@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Develop retained-layout publication and crash recovery with synchronized private
+  records, exclusive native moves and live process-bound leases. Source recovery
+  now resumes an exact recorded direction in a fresh process, keeps one initial
+  journal per reservation and checks prospective evidence and namespace capacity
+  before moving source. Public selected-layout application, relocation and renewed
+  cross-platform qualification remain unfinished (#265).
+
 - Record the included Codex runtime-state and remote file-ceiling work as explicit
   1.4 roadmap and release-manifest gates; both remain incomplete pending their
   existing implementation, review and native qualification.

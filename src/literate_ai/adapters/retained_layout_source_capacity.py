@@ -1,0 +1,155 @@
+"""Prospective bounds for every currently supported source-recovery record.
+
+This pure preflight grants no custody. Future direction-history schemas must
+extend its finite envelopes before they can acquire source-effect authority.
+"""
+
+from __future__ import annotations
+
+import stat
+from pathlib import Path
+
+from literate_ai.contracts.identity import canonical_json_bytes
+
+from .retained_layout_recovery import _RECORD_BYTES
+from .retained_layout_source_observation import (
+    _MAXIMUM_BYTES,
+    _MAXIMUM_NODES,
+    SourcePlacementObservation,
+    _source_projection,
+)
+from .retained_layout_source_recovery_plan import _recovery_document
+from .retained_layout_source_reservation import StoredSourcePlacementReservation
+
+# Canonical records admit signed 64-bit integers. The minimum signed value
+# takes the most decimal bytes, including its sign, of every admitted value.
+_FRAME = (-(2**63),) * 9
+_PADDING = 65536
+_IDENTITY = "sha256:" + "f" * 64
+
+
+def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
+    """Refuse unsupported metadata size before any native source rename.
+
+    Include both coordinates for each source node rather than enumerating all
+    prefixes. This intentionally overestimates each reachable observation and
+    stays linear in the immutable namespace and move graph.
+    """
+    if type(stored) is not StoredSourcePlacementReservation:
+        raise TypeError("Typed source reservation required for capacity preflight")
+    source, record = stored.plan.to_dict(), stored.to_dict()
+    moves, forest = source["geometry"]["moves"], record["forest"]
+    all_nodes = (*source["physical"]["nodes"], *record["extra_project_nodes"])
+    # Every original node remains present, each forest directory can be added to
+    # the project, and the observer also retains its root frame. No prefix can
+    # need more project entries or more non-directory payload than this union.
+    maximum_nodes = 1 + len(all_nodes) + (len(forest["directories"]) if forest else 0)
+    payload_bytes = sum(
+        row["physical"][3] for row in all_nodes if not stat.S_ISDIR(row["physical"][2])
+    )
+    if maximum_nodes > _MAXIMUM_NODES or payload_bytes > _MAXIMUM_BYTES:
+        raise ValueError("Source recovery prospective namespace exceeds its bound")
+    _, placed = _source_projection(moves, len(moves))
+    nodes = [{"path": ".", "physical": _FRAME}]
+
+    def admit(path, physical):
+        if len(physical) != 9 or any(
+            type(value) is not int or not -(2**63) <= value < 2**63
+            for value in physical
+        ):
+            raise ValueError("Source capacity physical frame exceeds its bound")
+        nodes.append({"path": path, "physical": _FRAME})
+
+    admit(".", source["physical"]["root"])
+    for row in source["physical"]["nodes"]:
+        admit(row["path"], row["physical"])
+        if placed(row["path"]) != row["path"]:
+            admit(placed(row["path"]), row["physical"])
+    for row in record["extra_project_nodes"]:
+        admit(row["path"], row["physical"])
+    staged = []
+    if forest is not None:
+        for row in forest["directories"]:
+            admit(
+                forest["target"] + ("" if row["path"] == "." else "/" + row["path"]),
+                row["physical"],
+            )
+            staged.append({"path": row["path"], "physical": _FRAME})
+    observation = {
+        "schema": "literate-ai/initial-source-recovery-observation@1",
+        "project_root": source["project_root"],
+        "reservation_identity": stored.identity,
+        "journal_identity": _IDENTITY,
+        "direction": "rollback",
+        "progress": len(moves) + 1,
+        "moved_count": len(moves),
+        "forest_published": False,
+        "complete": False,
+        "nodes": nodes,
+        "staged_forest_nodes": staged,
+        "live_custody_checked": False,
+        "qualified": False,
+    }
+    # Both complete sequences overestimate any initial direction or resume tail.
+    steps = []
+    for direction, count, published in (
+        ("finish", 0, False),
+        ("rollback", len(moves), forest is not None),
+    ):
+        start = dict(observation, moved_count=count, forest_published=published)
+        plan = _recovery_document(
+            Path(source["project_root"]),
+            stored,
+            SourcePlacementObservation(_IDENTITY, canonical_json_bytes(start)),
+            direction,
+        )
+        steps.extend(plan["steps"])
+    plan["steps"] = steps
+    journal = {
+        "schema": "literate-ai/initial-source-recovery-journal@1",
+        "project_root": source["project_root"],
+        "reservation_path": str(stored.path),
+        "reservation_identity": stored.identity,
+        "reviewed_plan_identity": _IDENTITY,
+        "reviewed_plan": plan,
+        "initial_observation_identity": _IDENTITY,
+        "initial_observation": observation,
+        "store_node": _FRAME,
+        "record_node": _FRAME,
+        "mutation_authorized": False,
+    }
+    resume = {
+        "schema": "literate-ai/source-recovery-resume-plan@1",
+        "project_root": source["project_root"],
+        "journal_path": str(
+            stored.path.parent / ("recover-source-" + "f" * 64 + ".json")
+        ),
+        "journal_identity": _IDENTITY,
+        "journal_physical": _FRAME,
+        "reservation_path": str(stored.path),
+        "reservation_identity": stored.identity,
+        "reviewed_plan_identity": _IDENTITY,
+        "observation_identity": _IDENTITY,
+        "progress": len(moves) + 1,
+        "direction": "rollback",
+        "remaining_steps": steps,
+        "complete": False,
+        "acknowledgement_required": True,
+        "live_custody_checked": False,
+        "execution_authorized": False,
+        "qualified": False,
+    }
+    bounds = {
+        name: len(canonical_json_bytes(document)) + _PADDING
+        for name, document in (
+            ("observation_bytes", observation),
+            ("direction_plan_bytes", plan),
+            ("journal_bytes", journal),
+            ("resume_plan_bytes", resume),
+        )
+    }
+    if any(size > _RECORD_BYTES for size in bounds.values()):
+        raise ValueError(
+            "Source recovery prospective metadata exceeds its record bound"
+        )
+    return bounds
