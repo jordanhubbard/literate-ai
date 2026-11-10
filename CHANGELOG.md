@@ -14,6 +14,8 @@
   retain every prior journal and resume in a fresh process after interruption.
   Selected placement now preserves empty declared catalog roots through reviewed,
   hash-bound marker files, matching ordinary initialization and clean-clone needs.
+  Shared catalog discovery now separates selected retained source from framework
+  authority, including taxonomy-shaped source and documentation/MCP checks.
   Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 

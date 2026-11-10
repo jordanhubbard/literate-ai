@@ -61,6 +61,23 @@ still apply. Receipt creation and lifecycle/package admission require the full
 renewed current authority. Do not expose a general caller-controlled switch that
 treats an unqualified layout as qualified, or accept a historical lock as current.
 
+Catalog discovery uses structurally current layout intent before qualification.
+For root placement it admits only exact declared framework files and their
+directory ancestry. For directory placement it prunes the actual implementation
+coordinate before traversing its descendants. Original Component, Flavor, skill,
+workflow, routing, MCP and documentation-shaped inputs, including future source
+files, remain retained source. Documentation advisories and MCP hygiene use the
+same boundary. A directory name or historical baseline file list alone cannot
+assign authority. Hash-bound current declaration, lift, wrapper and project
+inputs close each read-only discovery; missing declared evidence refuses rather
+than restoring legacy discovery. The authority graph binds the declared layout
+coordinates, while discovered authority nodes bind their own paths and content.
+Generated metadata ownership must not feed a graph-containing artifact's hash
+back into that same graph. Full declaration bytes still bind discovery freshness
+and source evidence. Catalog admission grants no source-exclusion, execution,
+recovery or qualified-admission authority, and existing independent-project boundaries remain
+protected by the placement owner.
+
 Existing projects without the new declaration keep their exact legacy behavior
 and evidence identities. A legacy lift-and-shift record remains readable through
 the same resolver. Selecting a new layout requires a supported transition; merely

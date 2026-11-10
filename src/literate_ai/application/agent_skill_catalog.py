@@ -7,7 +7,7 @@ import json
 import os
 import re
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -78,6 +78,7 @@ class AgentSkillCatalog:
         root_manifests: Iterable[Path] = (),
         validate_dependencies: bool = True,
         validate_references: bool = False,
+        admit_path: Callable[[Path], bool] | None = None,
     ) -> AgentSkillCatalog:
         """Read bounded real files beneath declared roots without following links."""
 
@@ -85,6 +86,7 @@ class AgentSkillCatalog:
             project_root,
             catalog_roots=catalog_roots,
             root_manifests=root_manifests,
+            admit_path=admit_path,
         )
         return cls.from_documents(
             documents,
@@ -100,6 +102,7 @@ class AgentSkillCatalog:
         *,
         catalog_roots: Iterable[Path],
         root_manifests: Iterable[Path] = (),
+        admit_path: Callable[[Path], bool] | None = None,
     ) -> tuple[Path, ...]:
         """Inventory safe sentinel files before domain-specific metadata validation."""
 
@@ -107,6 +110,7 @@ class AgentSkillCatalog:
             project_root,
             catalog_roots=catalog_roots,
             root_manifests=root_manifests,
+            admit_path=admit_path,
         )
         authorities = _manifest_authorities(documents)
         return tuple(physical[path] for path in sorted(authorities.values(), key=str))
@@ -372,6 +376,7 @@ def _discover_documents(
     *,
     catalog_roots: Iterable[Path],
     root_manifests: Iterable[Path],
+    admit_path: Callable[[Path], bool] | None = None,
 ) -> tuple[dict[PurePosixPath, bytes], dict[PurePosixPath, Path]]:
     root = _real_directory(project_root, label="project root")
     documents: dict[PurePosixPath, bytes] = {}
@@ -389,6 +394,9 @@ def _discover_documents(
             current_path = Path(current)
             for directory_name in tuple(directory_names):
                 candidate = current_path / directory_name
+                if admit_path is not None and not admit_path(candidate):
+                    directory_names.remove(directory_name)
+                    continue
                 if candidate.is_symlink():
                     raise AgentSkillCatalogError(
                         "agent_skill.symlink",
@@ -396,6 +404,8 @@ def _discover_documents(
                     )
             for file_name in file_names:
                 candidate = current_path / file_name
+                if admit_path is not None and not admit_path(candidate):
+                    continue
                 if candidate.is_symlink() or not candidate.is_file():
                     raise AgentSkillCatalogError(
                         "agent_skill.resource_invalid",
@@ -404,6 +414,11 @@ def _discover_documents(
                 _add_document(root, candidate, documents, physical)
     for configured in root_manifests:
         manifest = Path(configured)
+        if admit_path is not None and not admit_path(manifest):
+            raise AgentSkillCatalogError(
+                "agent_skill.manifest_unadmitted",
+                "root skill manifest is outside selected catalog authority",
+            )
         if manifest.is_symlink() or not manifest.is_file():
             raise AgentSkillCatalogError(
                 "agent_skill.manifest_invalid",
