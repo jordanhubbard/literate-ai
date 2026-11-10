@@ -1939,7 +1939,7 @@ source_dependencies: []
 ---
 # Legacy Project Pipeline Wrapper
 
-This Component exposes the quarantined project's proven pipeline through the
+This Component exposes the retained project's recorded pipeline through the
 top-level `litai.harness.mk` boundary. Proven stages (direct baseline ran) are
 {proven_list}; recorded but not executed are {unproven_list}; missing stages are
 {missing_list} and fail loudly rather than becoming silent no-ops.

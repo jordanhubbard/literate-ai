@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib import metadata
 from importlib.resources import files
@@ -757,6 +757,7 @@ def plan_convert(
             ".literate/legacy-harness-baseline.json",
             ".literate/legacy-wrapper-parity.json",
             ".literate/legacy-lift-shift.json",
+            ".literate/initial-retained-source.json",
             HARNESS_WRAPPER_FILENAME,
             REPOSITORY_PARENT_FILE,
             REPOSITORY_LINEAGE_FILE,
@@ -2881,6 +2882,19 @@ def _atomic_replace(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedProjectAuthoring:
+    """Resolved authoring inputs; no project writes, review or execution admission."""
+
+    definition: ProjectDefinition
+    origin: ProjectInitializationOrigin
+    selection: RepositoryParentSelection
+    lineage: RepositoryLineage
+    catalogs: InheritedCatalogPlan
+    standard_binding: StandardInitializationBinding | None
+    prerequisites: dict[str, object]
+
+
 class FilesystemProjectInitializationAdapter:
     """Create canonical projects without depending on CLI-private argument state."""
 
@@ -2906,6 +2920,107 @@ class FilesystemProjectInitializationAdapter:
         self._initialization_origin_provider = initialization_origin_provider
         self._repository_lineage_resolver = repository_lineage_resolver
         self._repository_catalog_planner = repository_catalog_planner
+
+    def prepare_authoring(
+        self,
+        resolved_target: Path,
+        *,
+        project_id: str | None,
+        profile: str,
+        source_intelligence_provider: str,
+        parent_selection: RepositoryParentSelection | None,
+        flavor_selectors: tuple[str, ...],
+        resolved_project_type: str,
+        repository_policy: RepositoryPolicy,
+    ) -> PreparedProjectAuthoring:
+        """Resolve the same initialization owners without writing target files."""
+        origin = self._initialization_origin_provider()
+        if not isinstance(origin, ProjectInitializationOrigin):
+            raise ProjectInitializationError(
+                "project.init_origin_invalid",
+                "initialization origin provider returned an invalid contract",
+            )
+        selection = parent_selection or _default_repository_parent(origin)
+        if not isinstance(selection, RepositoryParentSelection):
+            raise ProjectInitializationError(
+                "repository_lineage.selection_invalid",
+                "project initialization requires typed repository-parent authority",
+            )
+        try:
+            repository_lineage = self._repository_lineage_resolver(selection)
+        except (
+            GitRepositoryLineageError,
+            RepositoryLineageResolutionError,
+            ValueError,
+        ) as exc:
+            raise ProjectInitializationError(
+                str(getattr(exc, "code", "repository_lineage.resolve_failed")),
+                str(
+                    getattr(exc, "message", "repository lineage could not be resolved")
+                ),
+            ) from exc
+        if (
+            not isinstance(repository_lineage, RepositoryLineage)
+            or repository_lineage.selection != selection
+        ):
+            raise ProjectInitializationError(
+                "repository_lineage.resolution_invalid",
+                "repository-lineage resolver returned inconsistent evidence",
+            )
+        inherited_catalogs = InheritedCatalogPlan(repository_lineage, ())
+        if parent_selection is not None and repository_lineage.nodes:
+            try:
+                inherited_catalogs = self._repository_catalog_planner(
+                    repository_lineage
+                )
+            except RepositoryCatalogError as exc:
+                raise ProjectInitializationError(exc.code, exc.message) from exc
+            if (
+                not isinstance(inherited_catalogs, InheritedCatalogPlan)
+                or inherited_catalogs.lineage != repository_lineage
+            ):
+                raise ProjectInitializationError(
+                    "repository_catalog.plan_invalid",
+                    "repository catalog planner returned inconsistent evidence",
+                )
+        source_intelligence = _source_intelligence_policy(source_intelligence_provider)
+        prerequisites = _initialization_prerequisites()
+        try:
+            standard_binding = self._standard_binding_provider()
+        except StandardLifecycleBindingError as exc:
+            raise ProjectInitializationError(exc.code, exc.message) from exc
+        lifecycle_driver = None if standard_binding is None else standard_binding[0]
+        receipt_policy = None if standard_binding is None else standard_binding[1]
+        definition = ProjectDefinition(
+            project_id=_project_id(resolved_target, project_id),
+            version="1.0.0",
+            profile=profile,
+            agent_skill="SKILL.md",
+            component_roots=("components", "samples"),
+            flavor_roots=("flavors",),
+            skill_roots=("skills",),
+            workflow_roots=("workflows",),
+            routing_roots=("routing",),
+            mcp_roots=("mcps",),
+            documentation_roots=("docs",),
+            source_intelligence=source_intelligence,
+            test_receipt="verification/current.json",
+            test_receipt_policy=receipt_policy,
+            lifecycle_driver=lifecycle_driver,
+            default_flavor_selectors=flavor_selectors,
+            source_cache=_default_source_cache(),
+            project_type=resolved_project_type,
+            repository_policy=repository_policy,
+        )
+        return PreparedProjectAuthoring(
+            definition,
+            origin,
+            selection,
+            repository_lineage,
+            inherited_catalogs,
+            standard_binding,
+            prerequisites,
+        )
 
     def initialize(
         self,
@@ -3099,89 +3214,28 @@ class FilesystemProjectInitializationAdapter:
             ).is_file()
         elif resolved_target.exists():
             _require_initializable_target(resolved_target)
-        origin = self._initialization_origin_provider()
-        if not isinstance(origin, ProjectInitializationOrigin):
-            raise ProjectInitializationError(
-                "project.init_origin_invalid",
-                "initialization origin provider returned an invalid contract",
-            )
-        selection = parent_selection or _default_repository_parent(origin)
-        if not isinstance(selection, RepositoryParentSelection):
-            raise ProjectInitializationError(
-                "repository_lineage.selection_invalid",
-                "project initialization requires typed repository-parent authority",
-            )
-        try:
-            repository_lineage = self._repository_lineage_resolver(selection)
-        except (
-            GitRepositoryLineageError,
-            RepositoryLineageResolutionError,
-            ValueError,
-        ) as exc:
-            raise ProjectInitializationError(
-                str(getattr(exc, "code", "repository_lineage.resolve_failed")),
-                str(
-                    getattr(exc, "message", "repository lineage could not be resolved")
-                ),
-            ) from exc
-        if (
-            not isinstance(repository_lineage, RepositoryLineage)
-            or repository_lineage.selection != selection
-        ):
-            raise ProjectInitializationError(
-                "repository_lineage.resolution_invalid",
-                "repository-lineage resolver returned inconsistent evidence",
-            )
-        inherited_catalogs = InheritedCatalogPlan(repository_lineage, ())
-        if parent_selection is not None and repository_lineage.nodes:
-            try:
-                inherited_catalogs = self._repository_catalog_planner(
-                    repository_lineage
-                )
-            except RepositoryCatalogError as exc:
-                raise ProjectInitializationError(exc.code, exc.message) from exc
-            if (
-                not isinstance(inherited_catalogs, InheritedCatalogPlan)
-                or inherited_catalogs.lineage != repository_lineage
-            ):
-                raise ProjectInitializationError(
-                    "repository_catalog.plan_invalid",
-                    "repository catalog planner returned inconsistent evidence",
-                )
-        source_intelligence = _source_intelligence_policy(source_intelligence_provider)
+        authoring = self.prepare_authoring(
+            resolved_target,
+            project_id=project_id,
+            profile=profile,
+            source_intelligence_provider=source_intelligence_provider,
+            parent_selection=parent_selection,
+            flavor_selectors=flavor_selectors,
+            resolved_project_type=resolved_project_type,
+            repository_policy=repository_policy,
+        )
+        definition = authoring.definition
+        origin = authoring.origin
+        selection = authoring.selection
+        repository_lineage = authoring.lineage
+        inherited_catalogs = authoring.catalogs
+        standard_binding = authoring.standard_binding
+        prerequisites = authoring.prerequisites
         del bootstrap_tools
         tool_bootstrap: dict[str, object] = {
             "state": "disabled",
             "reason": "no-source-intelligence-provider",
         }
-        prerequisites = _initialization_prerequisites()
-        try:
-            standard_binding = self._standard_binding_provider()
-        except StandardLifecycleBindingError as exc:
-            raise ProjectInitializationError(exc.code, exc.message) from exc
-        lifecycle_driver = None if standard_binding is None else standard_binding[0]
-        receipt_policy = None if standard_binding is None else standard_binding[1]
-        definition = ProjectDefinition(
-            project_id=_project_id(resolved_target, project_id),
-            version="1.0.0",
-            profile=profile,
-            agent_skill="SKILL.md",
-            component_roots=("components", "samples"),
-            flavor_roots=("flavors",),
-            skill_roots=("skills",),
-            workflow_roots=("workflows",),
-            routing_roots=("routing",),
-            mcp_roots=("mcps",),
-            documentation_roots=("docs",),
-            source_intelligence=source_intelligence,
-            test_receipt="verification/current.json",
-            test_receipt_policy=receipt_policy,
-            lifecycle_driver=lifecycle_driver,
-            default_flavor_selectors=flavor_selectors,
-            source_cache=_default_source_cache(),
-            project_type=resolved_project_type,
-            repository_policy=repository_policy,
-        )
         active_flavors = initialization_flavor_directories(flavor_selectors)
         _validate_template_skill_catalog(active_flavors)
         template_files = render_initialization_template_files(active_flavors)
