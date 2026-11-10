@@ -15,7 +15,7 @@ from .harness_inventory import (
     HARNESS_DIAGNOSTIC_CHARS,
     HARNESS_WRAPPER_FILENAME,
     execute_harness_wrapper_parity,
-    execute_retained_harness,
+    execute_strict_harness_baseline,
     render_harness_wrapper,
     validate_harness_command_timeout,
     validate_harness_diagnostic_limit,
@@ -97,7 +97,7 @@ def capture_selected_harness_evidence(
         copy_retained_source_tree(
             source.implementation_root, execution, scope, source_context=source
         )
-        direct = execute_retained_harness(
+        direct = execute_strict_harness_baseline(
             inventory,
             legacy_root=execution,
             timeout_seconds=timeout_seconds,

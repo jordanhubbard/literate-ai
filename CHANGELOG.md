@@ -8,7 +8,9 @@
   journal per reservation and checks prospective evidence and namespace capacity
   before moving source. Complete disposable harness copies preserve exact modes,
   ignored inputs and native links; genuine strict direct and generated-wrapper
-  runs remain separate from metadata publication and qualification.
+  runs remain separate from qualification. Fresh evidence publication archives
+  old metadata before exclusive replacement and supports explicitly reviewed
+  native finish or rollback after interruption.
   Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 

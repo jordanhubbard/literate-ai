@@ -97,7 +97,7 @@ class SelectedHarnessEvidenceTests(unittest.TestCase):
         case, source, _ = self.fixture()
         with patch.object(
             evidence,
-            "execute_retained_harness",
+            "execute_strict_harness_baseline",
             side_effect=AssertionError("execution"),
         ):
             for overrides in (
@@ -128,7 +128,7 @@ class SelectedHarnessEvidenceTests(unittest.TestCase):
 
     def test_source_edit_after_direct_run_prevents_parity_and_final_evidence(self):
         _, source, _ = self.fixture("retained")
-        execute = evidence.execute_retained_harness
+        execute = evidence.execute_strict_harness_baseline
 
         def edit(*args, **kwargs):
             result = execute(*args, **kwargs)
@@ -139,7 +139,7 @@ class SelectedHarnessEvidenceTests(unittest.TestCase):
             return result
 
         with (
-            patch.object(evidence, "execute_retained_harness", side_effect=edit),
+            patch.object(evidence, "execute_strict_harness_baseline", side_effect=edit),
             patch.object(
                 evidence,
                 "execute_harness_wrapper_parity",

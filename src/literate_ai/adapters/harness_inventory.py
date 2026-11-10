@@ -1583,6 +1583,41 @@ def execute_retained_harness(
     timeout_seconds: int = HARNESS_COMMAND_TIMEOUT_SECONDS,
     diagnostic_limit_chars: int = HARNESS_DIAGNOSTIC_CHARS,
 ) -> dict[str, object]:
+    """Execute every admitted gate with the retained-run report contract."""
+    return _execute_strict_harness(
+        inventory,
+        legacy_root=legacy_root,
+        timeout_seconds=timeout_seconds,
+        diagnostic_limit_chars=diagnostic_limit_chars,
+        report_schema=RETAINED_HARNESS_RUN_SCHEMA,
+    )
+
+
+def execute_strict_harness_baseline(
+    inventory: dict[str, object],
+    *,
+    legacy_root: Path,
+    timeout_seconds: int = HARNESS_COMMAND_TIMEOUT_SECONDS,
+    diagnostic_limit_chars: int = HARNESS_DIAGNOSTIC_CHARS,
+) -> dict[str, object]:
+    """Produce a genuine baseline using the same strict all-passing gate owner."""
+    return _execute_strict_harness(
+        inventory,
+        legacy_root=legacy_root,
+        timeout_seconds=timeout_seconds,
+        diagnostic_limit_chars=diagnostic_limit_chars,
+        report_schema=HARNESS_BASELINE_SCHEMA,
+    )
+
+
+def _execute_strict_harness(
+    inventory: dict[str, object],
+    *,
+    legacy_root: Path,
+    timeout_seconds: int = HARNESS_COMMAND_TIMEOUT_SECONDS,
+    diagnostic_limit_chars: int = HARNESS_DIAGNOSTIC_CHARS,
+    report_schema: str,
+) -> dict[str, object]:
     """Execute every admitted retained quality gate for receipt evidence.
 
     The inventory remains the command authority. Unlike conversion-time baseline
@@ -1603,7 +1638,7 @@ def execute_retained_harness(
             "retained_receipt.test_stage_missing",
             "retained receipt requires an admitted test stage",
             {
-                "schema": RETAINED_HARNESS_RUN_SCHEMA,
+                "schema": report_schema,
                 "state": "failed",
                 "phases": [],
             },
@@ -1619,7 +1654,7 @@ def execute_retained_harness(
             "admitted retained harness drivers are unavailable: "
             + ", ".join(unavailable),
             {
-                "schema": RETAINED_HARNESS_RUN_SCHEMA,
+                "schema": report_schema,
                 "state": "failed",
                 "phases": [],
                 "unavailable": list(unavailable),
@@ -1632,7 +1667,7 @@ def execute_retained_harness(
         diagnostic_limit_chars=diagnostic_limit_chars,
         run_baseline=True,
     )
-    report["schema"] = RETAINED_HARNESS_RUN_SCHEMA
+    report["schema"] = report_schema
     if report.get("state") != "passed":
         raise HarnessBaselineError(
             "retained_receipt.harness_not_passed",

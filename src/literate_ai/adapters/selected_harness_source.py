@@ -106,12 +106,25 @@ def _initial_tree(value):
 
 def _metadata(access):
     values, frames = {}, []
-    for name in (
+    names = [
         INITIALIZATION_BASELINE_FILE,
         INITIAL_RETAINED_SOURCE_PATH,
         _LIFT_SHIFT_PATH,
         RETAINED_LAYOUT_PATH,
-    ):
+    ]
+    # These are freshness inputs, never source exclusions. Bind actual current
+    # initialized authority outside directory implementations as well as at root.
+    initial_raw, _ = _read_file(
+        access.directory((".literate",))[0],
+        "initialization-baseline.json",
+        _PAYLOAD_LIMITS.max_file_bytes,
+    )
+    initial = ProjectInitializationBaseline.from_dict(json.loads(initial_raw))
+    names = sorted(set(names) | {item.path for item in initial.files})
+    if len(names) > _PAYLOAD_LIMITS.max_entries:
+        raise ValueError("Selected authority freshness exceeds its entry bound")
+    total = 0
+    for name in names:
         parts = name.split("/")
         raw, physical = _read_file(
             access.directory(tuple(parts[:-1]))[0],
@@ -119,6 +132,9 @@ def _metadata(access):
             _PAYLOAD_LIMITS.max_file_bytes,
         )
         values[name] = raw
+        total += len(raw)
+        if total > _PAYLOAD_LIMITS.max_total_bytes:
+            raise ValueError("Selected authority freshness exceeds its byte bound")
         frames.append((name, physical, hashlib.sha256(raw).hexdigest()))
     return values, tuple(frames)
 

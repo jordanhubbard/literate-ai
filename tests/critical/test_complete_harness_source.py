@@ -64,6 +64,7 @@ class CompleteHarnessSourceTests(unittest.TestCase):
             expected_plan_identity=plan.identity,
             acknowledge=True,
         ).to_dict()
+        case.placement_result = result
         origin = None
         if implementation == ".":
             origin = read_initial_runtime_origin(
