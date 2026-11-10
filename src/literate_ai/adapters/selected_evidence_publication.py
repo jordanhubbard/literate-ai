@@ -39,6 +39,10 @@ from .retained_layout_recovery import (
     _write_file,
 )
 from .retained_project_inputs import _directory_access, _root
+from .selected_evidence_directions import (
+    LEGACY_PUBLICATION_SCHEMA,
+    reserved_direction_policy,
+)
 from .selected_evidence_records import (
     LIFT_PATH,
     PUBLICATION_SCHEMA,
@@ -418,6 +422,8 @@ def publish_initial_selected_evidence(
                 "qualified": False,
                 "mutation_authorized": False,
             }
+            if PUBLICATION_SCHEMA != LEGACY_PUBLICATION_SCHEMA:
+                document["direction_history_limits"] = reserved_direction_policy()
             descriptor = os.open(
                 "publication.json",
                 os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -445,6 +451,11 @@ def publish_initial_selected_evidence(
 
             def check():
                 custody.snapshot(root)
+                if os.path.lexists(store / "direction.json"):
+                    raise ValueError(
+                        "Evidence publication has recovery; "
+                        "explicit current owner required"
+                    )
                 _current_record(saved, descriptor, physical)
 
             check()

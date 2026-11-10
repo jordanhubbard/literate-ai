@@ -19,13 +19,18 @@ from .lifecycle_lock import project_lifecycle_lock_path
 from .retained_layout_recovery import _RECORD_BYTES, _fill_file, _read_file
 from .retained_layout_recovery_custody import _pin
 from .retained_project_inputs import _directory_access
+from .selected_evidence_directions import (
+    LEGACY_PUBLICATION_SCHEMA,
+    direction_candidate,
+    direction_policy,
+    require_direction_tip,
+)
 from .selected_evidence_publication import (
     _project_parent,
     _start_execution,
     _sync_recovery_namespace,
 )
 from .selected_evidence_records import (
-    expected_direction_bytes,
     observation_identity,
     observe_evidence_publication,
     read_evidence_publication,
@@ -44,29 +49,54 @@ class EvidencePublicationRecoveryPlan:
         return canonical_identity(self.to_dict()).uri
 
 
-def plan_evidence_publication_recovery(
-    project_root, store, *, expected_record_identity, direction
-):
+@dataclass(frozen=True, slots=True)
+class EvidenceDirectionRenewalPlan(EvidencePublicationRecoveryPlan):
+    """A passive opposite-direction proposal, not a saved execution owner."""
+
+
+def _plan(project_root, store, expected_record_identity, direction, *, renewal):
     saved = read_evidence_publication(
         store, project_root=project_root, expected_identity=expected_record_identity
     )
     observed = observe_evidence_publication(saved)
-    raw = expected_direction_bytes(saved, observed, direction)
-    return EvidencePublicationRecoveryPlan(
-        canonical_json_bytes(
-            {
-                "schema": "literate-ai/selected-evidence-recovery-plan@1",
-                "project_root": saved.to_dict()["project_root"],
-                "record_path": str(saved.path),
-                "record_identity": saved.identity,
-                "direction": direction,
-                "observation_identity": observation_identity(observed),
-                "direction_bytes": raw.hex(),
-                "qualified": False,
-                "mutation_authorized": False,
-            }
-        )
+    name, raw = direction_candidate(saved, observed, direction, renewal=renewal)
+    legacy = saved.to_dict()["schema"] == LEGACY_PUBLICATION_SCHEMA
+    document = {
+        "schema": "literate-ai/selected-evidence-direction-renewal-plan@1"
+        if renewal
+        else "literate-ai/selected-evidence-recovery-plan@1"
+        if legacy
+        else "literate-ai/selected-evidence-recovery-plan@2",
+        "project_root": saved.to_dict()["project_root"],
+        "record_path": str(saved.path),
+        "record_identity": saved.identity,
+        "direction": direction,
+        "observation_identity": observation_identity(observed),
+        "direction_bytes": raw.hex(),
+        "qualified": False,
+        "mutation_authorized": False,
+    }
+    if not legacy:
+        document["direction_name"] = name
+    return (
+        EvidenceDirectionRenewalPlan if renewal else EvidencePublicationRecoveryPlan
+    )(canonical_json_bytes(document))
+
+
+def plan_evidence_publication_recovery(
+    project_root, store, *, expected_record_identity, direction
+):
+    """Review current-direction continuation, including an unfinished successor."""
+    return _plan(
+        project_root, store, expected_record_identity, direction, renewal=False
     )
+
+
+def plan_evidence_direction_renewal(
+    project_root, store, *, expected_record_identity, direction
+):
+    """Review one bounded opposite successor without source or metadata effects."""
+    return _plan(project_root, store, expected_record_identity, direction, renewal=True)
 
 
 def _check_pin(pin):
@@ -79,18 +109,51 @@ def _check_pin(pin):
     access.require_current()
 
 
-def _direction_lease(stack, saved, observed, raw):
+def _pin_ancestor(stack, saved, access, entry):
+    """Lease every history inode while sharing its already pinned directory."""
+    parent = access.directory(())[0]
+    descriptor = os.open(
+        entry["name"],
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        dir_fd=parent,
+    )
+    stack.callback(os.close, descriptor)
+    raw, physical = _read_file(
+        parent, entry["name"], direction_policy(saved.to_dict())["maximum_record_bytes"]
+    )
+    if (
+        list(physical) != entry["physical"]
+        or raw.hex() != entry["raw"]
+        or file_observation_stamp(os.fstat(descriptor)) != physical
+    ):
+        raise ValueError("Evidence history changed before its lease")
+    _acquire(descriptor, saved.path.parent / entry["name"], timeout_seconds=0)
+    stack.callback(_release, descriptor)
+    return access, descriptor, entry["name"], physical, raw
+
+
+def _direction_lease(stack, saved, observed, raw, *, name="direction.json"):
     access = stack.enter_context(_directory_access(saved.path.parent))
     parent = access.directory(())[0]
-    existing = observed["direction"]
+    maximum = direction_policy(saved.to_dict())["maximum_record_bytes"]
+    existing = next(
+        (
+            entry
+            for entry in observed.get("direction_history", [])
+            if entry["name"] == name
+        ),
+        None,
+    )
+    if saved.to_dict()["schema"] == LEGACY_PUBLICATION_SCHEMA:
+        existing = observed["direction"]
     descriptor = os.open(
-        "direction.json",
+        name,
         os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT | os.O_EXCL if existing is None else 0),
         0o600,
         dir_fd=parent,
     )
     stack.callback(os.close, descriptor)
-    _acquire(descriptor, saved.path.parent / "direction.json", timeout_seconds=0)
+    _acquire(descriptor, saved.path.parent / name, timeout_seconds=0)
     stack.callback(_release, descriptor)
     if existing is None:
         os.fchmod(descriptor, 0o600)
@@ -98,9 +161,11 @@ def _direction_lease(stack, saved, observed, raw):
         node = file_observation_stamp(os.fstat(descriptor))
         document["node"] = [node[i] for i in (0, 1, 2, 7, 8)]
         raw = canonical_json_bytes(document)
-        physical = _fill_file(descriptor, parent, "direction.json", raw, 0o600)
+        if len(raw) > maximum:
+            raise ValueError("Evidence direction exceeds its reserved byte bound")
+        physical = _fill_file(descriptor, parent, name, raw, 0o600)
     else:
-        before_raw, before = _read_file(parent, "direction.json", 4096)
+        before_raw, before = _read_file(parent, name, maximum)
         if (
             list(before) != existing["physical"]
             or before_raw.hex() != existing["raw"]
@@ -118,31 +183,52 @@ def _direction_lease(stack, saved, observed, raw):
         os.fsync(descriptor)
         physical = file_observation_stamp(os.fstat(descriptor))
         if physical[:3] + physical[4:] != before[:3] + before[4:] or _read_file(
-            parent, "direction.json", 4096
+            parent, name, maximum
         ) != (raw, physical):
             raise ValueError("Evidence direction stage changed during continuation")
     os.fsync(parent)
-    return access, descriptor, "direction.json", physical, raw
+    return access, descriptor, name, physical, raw
 
 
 def recover_evidence_publication(plan, *, expected_plan_identity, acknowledge):
-    """Acquire the existing primary and immutable records; never restore an owner.
+    """Continue the exact current journal under fresh canonical/history leases."""
+    return _recover(
+        plan,
+        expected_plan_identity=expected_plan_identity,
+        acknowledge=acknowledge,
+        renewal=False,
+    )
 
-    One immutable direction is selected before recovery effects. Fresh resumers
-    continue that direction and can finish a truncated pre-effect direction file.
-    A different direction requires a separately implemented reviewed renewal;
-    it is never inferred from the current source or silently restarted.
-    """
+
+def renew_evidence_publication_direction(plan, *, expected_plan_identity, acknowledge):
+    """Publish and execute the exact reviewed opposite causal successor."""
+    return _recover(
+        plan,
+        expected_plan_identity=expected_plan_identity,
+        acknowledge=acknowledge,
+        renewal=True,
+    )
+
+
+def _recover(plan, *, expected_plan_identity, acknowledge, renewal):
     if acknowledge is not True:
         raise ValueError("Evidence recovery requires acknowledgement")
     if (
-        type(plan) is not EvidencePublicationRecoveryPlan
+        type(plan)
+        is not (
+            EvidenceDirectionRenewalPlan if renewal else EvidencePublicationRecoveryPlan
+        )
         or plan.identity != expected_plan_identity
     ):
         raise ValueError("Evidence recovery acknowledgement differs")
     document = plan.to_dict()
     root, path = Path(document["project_root"]), Path(document["record_path"])
-    fresh = plan_evidence_publication_recovery(
+    planner = (
+        plan_evidence_direction_renewal
+        if renewal
+        else plan_evidence_publication_recovery
+    )
+    fresh = planner(
         root,
         path.parent,
         expected_record_identity=document["record_identity"],
@@ -170,7 +256,7 @@ def recover_evidence_publication(plan, *, expected_plan_identity, acknowledge):
             expected_identity=saved.identity,
         )
         if (
-            plan_evidence_publication_recovery(
+            planner(
                 root,
                 path.parent,
                 expected_record_identity=saved.identity,
@@ -179,18 +265,40 @@ def recover_evidence_publication(plan, *, expected_plan_identity, acknowledge):
             != plan
         ):
             raise ValueError("Evidence recovery changed while acquiring leases")
+        name = document.get("direction_name", "direction.json")
+        ancestors = []
+        for entry in observed.get("direction_history", []):
+            if entry["name"] != name:
+                ancestors.append(_pin_ancestor(stack, saved, journal[0], entry))
+        if (
+            planner(
+                root,
+                path.parent,
+                expected_record_identity=saved.identity,
+                direction=document["direction"],
+            )
+            != plan
+        ):
+            raise ValueError(
+                "Evidence history changed while acquiring all journal leases"
+            )
         os.fsync(journal[1])
         _sync_recovery_namespace(saved, primary[1])
         direction_pin = _direction_lease(
-            stack, saved, observed, bytes.fromhex(document["direction_bytes"])
+            stack,
+            saved,
+            observed,
+            bytes.fromhex(document["direction_bytes"]),
+            name=name,
         )
         hint_pin = None
 
         def check():
             if os.getpid() != pid:
                 raise ValueError("Evidence recovery belongs to another process")
-            for pin in (primary, journal, direction_pin):
+            for pin in (primary, journal, *ancestors, direction_pin):
                 _check_pin(pin)
+            require_direction_tip(saved, name, direction_pin[4])
             if hint_pin is not None and file_observation_stamp(
                 os.fstat(hint_pin[1])
             ) != tuple(record["runtime"][1]["physical"]):

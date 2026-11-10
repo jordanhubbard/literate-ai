@@ -30,8 +30,14 @@ from .retained_layout_recovery import (
     _validate_runtime_observations,
 )
 from .retained_project_inputs import _directory_access, _root
+from .selected_evidence_directions import (
+    LEGACY_PUBLICATION_SCHEMA,
+    PUBLICATION_SCHEMA,
+    direction_policy,
+    read_direction_history,
+    validate_current_direction,
+)
 
-PUBLICATION_SCHEMA = "literate-ai/selected-evidence-publication@1"
 DIRECTION_SCHEMA = "literate-ai/selected-evidence-recovery-direction@1"
 LIFT_PATH = ".literate/legacy-lift-shift.json"
 
@@ -150,7 +156,12 @@ def read_evidence_publication(store, *, project_root, expected_identity):
             "qualified",
             "mutation_authorized",
         }
-        or document["schema"] != PUBLICATION_SCHEMA
+        | (
+            {"direction_history_limits"}
+            if document.get("schema") == PUBLICATION_SCHEMA
+            else set()
+        )
+        or document["schema"] not in {PUBLICATION_SCHEMA, LEGACY_PUBLICATION_SCHEMA}
         or document["qualified"] is not False
         or document["mutation_authorized"] is not False
     ):
@@ -163,6 +174,7 @@ def read_evidence_publication(store, *, project_root, expected_identity):
         raise ValueError("Evidence publication record is not privately owned")
     if document["evidence_identity"] != "sha256:" + document["evidence_sha256"]:
         raise ValueError("Evidence publication raw report identity differs")
+    direction_policy(document)
     _validate_runtime_observations(root, document["runtime"])
     RetainedProjectLimits.from_dict(document["limits"])
     rows = document["files"]
@@ -239,17 +251,22 @@ def _positions(root, store, document):
         }
         if frames != document["store_frames"]:
             raise ValueError("Evidence publication private directory changed")
-        actual_names = _names(private.directory(())[0], _PAYLOAD_LIMITS.max_entries + 8)
-        if not {"old", "new", "publication.json", "evidence.json"}.issubset(
-            actual_names
-        ) or actual_names - {
+        policy = direction_policy(document)
+        actual_names = _names(private.directory(())[0], 5 + policy["maximum_records"])
+        history = read_direction_history(private, document, actual_names)
+        allowed = {
             "old",
             "new",
             "publication.json",
             "evidence.json",
-            "direction.json",
             "runtime-owner.json",
-        }:
+        } | {entry["name"] for entry in history}
+        if (
+            not {"old", "new", "publication.json", "evidence.json"}.issubset(
+                actual_names
+            )
+            or actual_names - allowed
+        ):
             raise ValueError("Evidence publication store has unknown members")
         primary, hint = document["runtime"]
         if not _matches(
@@ -318,25 +335,24 @@ def _positions(root, store, document):
             or _names(private.directory(("new",))[0], len(rows)) != new_names
         ):
             raise ValueError("Evidence publication private payload membership changed")
-        direction = None
-        if "direction.json" in actual_names:
-            raw, physical = _read_file(private.directory(())[0], "direction.json", 4096)
-            if (
-                stat.S_IMODE(physical[2]) != 0o600
-                or list(physical[7:]) != document["record_node"][3:]
-            ):
-                raise ValueError("Evidence recovery direction is not privately owned")
-            direction = {"raw": raw.hex(), "physical": list(physical)}
+        direction = (
+            None
+            if not history
+            else {key: history[-1][key] for key in ("raw", "physical")}
+        )
         record_raw, record_frame = _read_file(
             private.directory(())[0], "publication.json", _RECORD_BYTES
         )
-        return {
+        result = {
             "statuses": statuses,
             "runtime_position": runtime_position,
             "direction": direction,
             "record_frame": list(record_frame),
             "record_sha256": hashlib.sha256(record_raw).hexdigest(),
         }
+        if document["schema"] == PUBLICATION_SCHEMA:
+            result["direction_history"] = history
+        return result
 
 
 def observe_evidence_publication(saved):
@@ -360,6 +376,7 @@ def observe_evidence_publication(saved):
             ended = True
         else:
             raise ValueError("Evidence publication is not one causal prefix")
+    validate_current_direction(document, opening.get("direction_history", []), progress)
     expected = copy.deepcopy(document["before"])
     for row, status in zip(document["files"], opening["statuses"], strict=True):
         if status == "retired":
@@ -400,11 +417,19 @@ def observation_identity(value):
 
 def core_identity(value):
     return canonical_identity(
-        {key: item for key, item in value.items() if key != "direction"}
+        {
+            key: item
+            for key, item in value.items()
+            if key not in {"direction", "direction_history"}
+        }
     ).uri
 
 
 def expected_direction_bytes(saved, observed, direction):
+    if saved.to_dict()["schema"] == PUBLICATION_SCHEMA:
+        from .selected_evidence_directions import direction_candidate
+
+        return direction_candidate(saved, observed, direction)[1]
     if direction not in {"finish", "rollback"}:
         raise ValueError("Evidence recovery direction is invalid")
     current = observed["direction"]

@@ -10,7 +10,8 @@
   ignored inputs and native links; genuine strict direct and generated-wrapper
   runs remain separate from qualification. Fresh evidence publication archives
   old metadata before exclusive replacement and supports explicitly reviewed
-  native finish or rollback after interruption.
+  native finish or rollback after interruption. Bounded causal direction changes
+  retain every prior journal and resume in a fresh process after interruption.
   Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 
