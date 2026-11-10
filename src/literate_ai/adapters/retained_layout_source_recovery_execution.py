@@ -68,6 +68,9 @@ class _SourceRecoveryExecution:
     def _check_pins(self):
         if not self._state.active or self.pid != os.getpid():
             raise ValueError("Source recovery execution is no longer live")
+        from .retained_layout_source_recovery_history import require_source_recovery_tip
+
+        require_source_recovery_tip(self.journal)
         self.custody._check_pins()
         access, descriptor, name, expected, content = self._pin
         raw, physical = _read_file(access.directory(())[0], name, _RECORD_BYTES)

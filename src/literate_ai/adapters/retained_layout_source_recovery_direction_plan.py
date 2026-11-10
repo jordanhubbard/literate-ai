@@ -80,6 +80,11 @@ def plan_source_recovery_direction(
         raise ValueError("Source recovery requires explicit finish or rollback")
     root = _root(Path(project_root))
     observation = observe_source_recovery(root, journal)
+    from .retained_layout_source_recovery_history import (
+        source_recovery_history_references,
+    )
+
+    source_recovery_history_references(journal)
     previous = journal.to_dict()
     if direction == previous["reviewed_plan"]["direction"]:
         raise ValueError("Unchanged source recovery direction requires resume")

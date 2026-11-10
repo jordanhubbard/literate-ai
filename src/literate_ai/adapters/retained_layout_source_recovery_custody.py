@@ -203,7 +203,22 @@ def acquire_source_recovery_resume_custody(
         Path(document["reservation_path"]),
         expected_identity=document["reservation_identity"],
     )
-    frames = _source_recovery_lease_frames(root, reservation)
+    from .retained_layout_source_recovery_journal import read_source_recovery_journal
+
+    journal = read_source_recovery_journal(
+        Path(document["journal_path"]),
+        project_root=root,
+        reservation_path=reservation.path,
+        expected_reservation_identity=reservation.identity,
+        expected_identity=document["journal_identity"],
+    )
+    frames = (
+        *_source_recovery_lease_frames(root, reservation),
+        *(
+            (Path(row["path"]), row["physical"], row["identity"], False)
+            for row in journal.to_dict().get("history", [])
+        ),
+    )
     with ExitStack() as stack:
         pins = [
             _pin(

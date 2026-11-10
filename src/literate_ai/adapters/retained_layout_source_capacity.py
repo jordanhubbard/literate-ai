@@ -1,7 +1,7 @@
 """Prospective bounds for every currently supported source-recovery record.
 
-This pure preflight grants no custody. Future direction-history schemas must
-extend its finite envelopes before they can acquire source-effect authority.
+This pure preflight grants no custody. Reserve every supported direction record
+and the complete finite history before any original source effect.
 """
 
 from __future__ import annotations
@@ -140,11 +140,16 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
         "qualified": False,
     }
     from .retained_layout_source_recovery_direction_plan import _direction_document
+    from .retained_layout_source_recovery_history import (
+        _HISTORY_BYTES,
+        _HISTORY_LIMIT,
+        _SCHEMA,
+    )
 
     renewal = _direction_document(
         Path(source["project_root"]),
         stored,
-        stored.path.parent / ("recover-source-" + "f" * 64 + ".json"),
+        stored.path.parent / ("recover-source-next-" + "f" * 64 + ".json"),
         _IDENTITY,
         _FRAME,
         SourcePlacementObservation(_IDENTITY, canonical_json_bytes(observation)),
@@ -152,6 +157,21 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
     )
     # Either direction can contain a full sequence at a renewal frontier.
     renewal["reviewed_plan"]["steps"] = steps
+    history_journal = dict(
+        journal,
+        schema=_SCHEMA,
+        history=[
+            {
+                "path": str(
+                    stored.path.parent / ("recover-source-next-" + "f" * 64 + ".json")
+                ),
+                "identity": _IDENTITY,
+                "physical": _FRAME,
+            }
+            for _ in range(_HISTORY_LIMIT - 1)
+        ],
+        renewal_plan_identity=_IDENTITY,
+    )
     bounds = {
         name: len(canonical_json_bytes(document)) + _PADDING
         for name, document in (
@@ -160,10 +180,16 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
             ("journal_bytes", journal),
             ("resume_plan_bytes", resume),
             ("direction_renewal_plan_bytes", renewal),
+            ("history_journal_bytes", history_journal),
         )
     }
     if any(size > _RECORD_BYTES for size in bounds.values()):
         raise ValueError(
             "Source recovery prospective metadata exceeds its record bound"
         )
+    bounds["history_total_bytes"] = (
+        bounds["journal_bytes"] + (_HISTORY_LIMIT - 1) * bounds["history_journal_bytes"]
+    )
+    if bounds["history_total_bytes"] > _HISTORY_BYTES:
+        raise ValueError("Source recovery prospective history exceeds its byte bound")
     return bounds

@@ -112,17 +112,23 @@ def _validate(document, root, reservation, store_node, record_node):
         raise ValueError("Source recovery journal reviewed plan differs")
 
 
-def read_source_recovery_journal(
+def _read_initial_source_recovery_journal(
     path: Path,
     *,
     project_root: Path,
     reservation_path: Path,
     expected_reservation_identity: str,
     expected_identity: str,
+    _maximum_bytes: int | None = None,
 ) -> StoredSourceRecoveryJournal:
     """Reopen exact immutable historical data without observing current source."""
     if os.name == "nt":
         raise ValueError("Source recovery journals require POSIX")
+    maximum_bytes = (
+        _RECORD_BYTES if _maximum_bytes is None else min(_RECORD_BYTES, _maximum_bytes)
+    )
+    if maximum_bytes < 1:
+        raise ValueError("Source recovery journal byte budget is exhausted")
     ContentIdentity.parse_uri(expected_identity)
     root, path = _root(Path(project_root)), Path(path)
     reservation = read_source_placement_reservation(
@@ -133,7 +139,7 @@ def read_source_recovery_journal(
     store_node = _private_directory(path.parent)
     with _directory_access(path.parent) as access:
         parent = access.directory(())[0]
-        raw, physical = _read_file(parent, path.name, _RECORD_BYTES)
+        raw, physical = _read_file(parent, path.name, maximum_bytes)
         document = json.loads(raw)
         if (
             physical[7] != os.getuid()
@@ -145,7 +151,7 @@ def read_source_recovery_journal(
         _validate(document, root, reservation, store_node, physical[:3])
         if path != _journal_path(reservation):
             raise ValueError("Source recovery journal is not at its canonical path")
-        again, closing = _read_file(parent, path.name, _RECORD_BYTES)
+        again, closing = _read_file(parent, path.name, maximum_bytes)
         if again != raw or closing != physical:
             raise ValueError("Source recovery journal changed during reading")
         if (
@@ -159,6 +165,37 @@ def read_source_recovery_journal(
             )
         access.require_current()
     return StoredSourceRecoveryJournal(path, expected_identity, raw, physical)
+
+
+def read_source_recovery_journal(
+    path: Path,
+    *,
+    project_root: Path,
+    reservation_path: Path,
+    expected_reservation_identity: str,
+    expected_identity: str,
+) -> StoredSourceRecoveryJournal:
+    """Read initial or renewed history without assuming it is the live tip."""
+    from .retained_layout_source_recovery_history import (
+        read_source_recovery_direction_journal,
+    )
+
+    root = _root(Path(project_root))
+    reservation = read_source_placement_reservation(
+        root, reservation_path, expected_identity=expected_reservation_identity
+    )
+    reader = (
+        _read_initial_source_recovery_journal
+        if Path(path) == _journal_path(reservation)
+        else read_source_recovery_direction_journal
+    )
+    return reader(
+        Path(path),
+        project_root=root,
+        reservation_path=reservation.path,
+        expected_reservation_identity=reservation.identity,
+        expected_identity=expected_identity,
+    )
 
 
 def prepare_source_recovery_journal(
