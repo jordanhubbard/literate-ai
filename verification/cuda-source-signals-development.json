@@ -1,0 +1,114 @@
+{
+  "schema": "literate-ai/development-inventory-qualification@1",
+  "goal": "CUDA-SIGNAL-001",
+  "issue": 396,
+  "release_target": "1.4.0",
+  "classification": "retained development variant and regression evidence; contributor PR398 is the integration route",
+  "source_base": "8489a4c4b83bfba4928ede023a7d233d360c4d7d",
+  "source_sha256": {
+    "src/literate_ai/source_to_specification/inventory.py": "752c64e6c255d53d9d507ca653af78ad2584ebbee2d0f39984c1ed4de9742e8e",
+    "tests/critical/test_source_inventory_cuda.py": "5a30796fba8b018809be7e52bf96cb6199ce3ee7f6621c1c384609f17d13c8e0"
+  },
+  "original_predecessor": {
+    "root_exit_code": 2,
+    "summary": {
+      "executed": 1,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 0,
+      "selected": 5,
+      "skipped": 0
+    },
+    "original_case": "SourceInventoryCudaTests.test_attribution_and_vendor_names_do_not_add_cuda, lib.rs",
+    "failure": "SPDX NVIDIA attribution wrongly adds FlavorSignal(cuda,accelerator)"
+  },
+  "focused": {
+    "root_exit_code": 0,
+    "summary": {
+      "executed": 14,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 14,
+      "selected": 14,
+      "skipped": 0
+    }
+  },
+  "whole_source_gate": {
+    "root_exit_code": 0,
+    "summary": {
+      "executed": 2660,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 2660,
+      "selected": 2780,
+      "skipped": 120
+    },
+    "worker_groups": 598,
+    "case_events_complete_and_report_agrees": true,
+    "all_indexed_instances_reconciled": true,
+    "repeated_discovery_names_preserved": {
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_failed_policy_update_rolls_back_inventory_and_preserves_source": 2,
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_git_tracked_additions_are_captured_but_ignored_files_are_not": 2,
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_refresh_is_read_only_until_acknowledged_and_invalidates_old_receipt": 2
+    },
+    "report_sha256": "3258c3a92d502b220e83144e094e2710186ebd8e34de3623bbcbdda7afd39864",
+    "event_audit_sha256": "a3749e025aabf11d6524eea6244f6f59333adfba468e753cfb55f831a62745d0"
+  },
+  "scope": "Public inert inventory retains input bytes and exact digests, excludes attribution-only/vendor evidence from CUDA inference, retains actual compiler/header/runtime/driver and suffix evidence, and preserves actual code after a closed attribution block. Existing exclusion classifications remain tested. No input is executed.",
+  "contributor_review": {
+    "candidate": "b05a0e3736f3e7786b91800d20ad45f8633ba2d1",
+    "inventory_sha256": "ea1cf6863bbde5ff752c3193530292a6eb0ef09253d226015f0073df74dc3608",
+    "cases": [
+      {
+        "case": "original.rs",
+        "expected_cuda": false,
+        "observed_cuda": false,
+        "passed": true,
+        "input_sha256": "e32df42f934205bff5811ef6cdce5bdd8cecfeec8b6ad44a1f2ecbf3f006f6d4",
+        "input_unchanged": true
+      },
+      {
+        "case": "license.cpp",
+        "expected_cuda": false,
+        "observed_cuda": true,
+        "passed": false,
+        "input_sha256": "0400e8e2c3aab1ddbe59721c7848b1c05848f44f99cf85db977c7ecbb0ce8728",
+        "input_unchanged": true
+      },
+      {
+        "case": "CMakeLists.txt",
+        "expected_cuda": true,
+        "observed_cuda": false,
+        "passed": false,
+        "input_sha256": "f5d7fd24b31c174c17ec11c6000e724e8a1dd1dc92b746e978b01363695927db",
+        "input_unchanged": true
+      },
+      {
+        "case": "runtime.cpp",
+        "expected_cuda": true,
+        "observed_cuda": false,
+        "passed": false,
+        "input_sha256": "e8e014d2e63cb2bb73244534249f186a7b7320796e4c335026585e43d96692d9",
+        "input_unchanged": true
+      },
+      {
+        "case": "driver.cpp",
+        "expected_cuda": true,
+        "observed_cuda": false,
+        "passed": false,
+        "input_sha256": "8712712c39568adcabc888e963930f619bf85ad64eceb8eac686bcd00f78a74d",
+        "input_unchanged": true
+      }
+    ],
+    "passed": 1,
+    "failed": 4
+  },
+  "remaining": [
+    "Reconcile corrected contributor PR398 and both roadmap intake records without duplicating source ownership.",
+    "Qualify actual integration candidate through noneditable inventory controls, independent source review, exact-head and resulting-main checks.",
+    "No GPU/generated-code acceptance or final release readiness is inferred from inert inventory."
+  ],
+  "driver_pin_advanced": false,
+  "goal_complete": false,
+  "release_attestation": false
+}

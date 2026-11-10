@@ -37,6 +37,8 @@ _SOURCE_LANGUAGES = {
     ".cpp": "cpp",
     ".cs": "csharp",
     ".cts": "typescript",
+    ".cu": "cpp",
+    ".cuh": "cpp",
     ".ex": "elixir",
     ".exs": "elixir",
     ".go": "go",
@@ -109,11 +111,24 @@ _GENERIC_SYMBOL = re.compile(
     r"(?m)^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?"
     r"(?:class|def|fn|func|function|interface|struct)\s+([A-Za-z_]\w*)"
 )
+_CUDA_ATTRIBUTION_LINE = re.compile(
+    r"(?i)^\ufeff?\s*(?://[!/]*|/\*+|\*+|#+|--|;)\s*"
+    r"(?:SPDX-(?:FileCopyrightText|License-Identifier)\s*:|Copyright\b)"
+)
 _TARGET_PATTERNS = (
     ("linux", "platform.os", re.compile(r"(?i)\blinux\b")),
     ("macos", "platform.os", re.compile(r"(?i)\b(?:macos|darwin)\b")),
     ("windows", "platform.os", re.compile(r"(?i)\bwindows\b|\bwin32\b")),
-    ("cuda", "accelerator", re.compile(r"(?i)\b(?:cuda|nvidia|nvcc)\b")),
+    (
+        "cuda",
+        "accelerator",
+        re.compile(
+            r"(?i)\b(?:cuda|cudatoolkit|nvcc)\b"
+            r"|\bcuda(?:_[a-z0-9_]+)?\.h\b"
+            r"|(?-i:\bcuda[A-Z]\w*"
+            r"|\bcu(?:Init|Device\w*|Ctx\w*|Mem\w*|Module\w*|Launch\w*)\s*\()"
+        ),
+    ),
     ("metal", "accelerator", re.compile(r"(?i)\b(?:metal|metalperformance)\b")),
 )
 
@@ -305,11 +320,27 @@ def _python_symbols(text: str) -> tuple[str, ...]:
 
 def _signals(path: str, text: str, language: str | None) -> tuple[FlavorSignal, ...]:
     searchable = f"{path}\n{text[:131072]}"
+    # Attribution remains in the original bytes, symbols and security scans.
+    # Its vendor/license text does not establish an accelerator requirement.
+    cuda_lines = []
+    for line in text[:131072].splitlines():
+        if _CUDA_ATTRIBUTION_LINE.match(line):
+            # A closed attribution block can share its line with actual code.
+            # Keep that suffix so metadata cannot hide a CUDA requirement.
+            comment = line.lstrip("\ufeff \t")
+            if comment.startswith(("/*", "*")) and "*/" in comment:
+                line = comment.partition("*/")[2]
+            else:
+                continue
+        cuda_lines.append(line)
+    cuda_searchable = path + "\n" + "\n".join(cuda_lines)
     result = {
         FlavorSignal(flavor_id, axis)
         for flavor_id, axis, pattern in _TARGET_PATTERNS
-        if pattern.search(searchable)
+        if pattern.search(cuda_searchable if flavor_id == "cuda" else searchable)
     }
+    if PurePosixPath(path).suffix.lower() in {".cu", ".cuh"}:
+        result.add(FlavorSignal("cuda", "accelerator"))
     if language is not None:
         result.add(FlavorSignal(language, "implementation.language-ecosystem"))
     return tuple(sorted(result, key=lambda item: (item.axis, item.flavor_id)))

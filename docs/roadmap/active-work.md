@@ -34353,3 +34353,21 @@ implementation, policy weakening, qualification or issue closure is recorded her
   - [ ] Draft and obtain acceptance of an authored-graph admission ADR, then implement the public front door and current authored/lock/export custody using existing qualification and retained-library owners.
 - **Evidence:**
   - [ ] Qualify a genuine three-library diamond through installed public admission, two clean all-node runs, closed relocatable replay and retained Cargo check/materialize/admit; refuse stale, substituted, missing or failed evidence and preserve source-derived admission.
+
+### [ ] CUDA-SIGNAL-001 — Keep vendor-only source attribution out of CUDA requirements
+
+- **Release target:** 1.4.0
+- **GitHub issue:** [#396](https://github.com/jordanhubbard/literate-ai/issues/396)
+- **Next action:** Reconcile the corrected contributor PR [#398](https://github.com/jordanhubbard/literate-ai/pull/398), its source/test inventories and both intake records before integrated noneditable/exact-head/main qualification. Preserve the retained development variant and original failed controls.
+- **Priority:** P1 (blocking 1.4.0 release goal)
+- **Owner:** Framework inert source inventory and proposed Flavor evidence; PROJECT Goals 1, 2, 4 and 5
+- **Direction:** Include newly filed issue396 in 1.4.0: NVIDIA copyright/license attribution alone must not propose a CUDA accelerator requirement for portable source.
+- **Conclusion:** The current public inert inventory reproduces a CUDA signal from the unchanged SPDX header of an ordinary Rust identity function. Narrow detection to CUDA-specific source, toolchain and API evidence while preserving input bytes, existing exclusions and the evidence-proposal role. Do not remove headers, rewrite signed projections or change source-intelligence policy.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [ ] Remove vendor-only CUDA inference and exclude source attribution metadata from CUDA evidence; retain explicit CUDA source suffix, compiler/toolchain, runtime and driver evidence through bounded inert analysis.
+  - [ ] Add original portable-source and genuine-CUDA regressions with exact byte/digest preservation and unchanged sensitive, generated, binary and test classification precedence.
+- **Evidence:**
+  - [x] Reproduce the original Rust SPDX false positive, then pass meaningful negative and positive source-inventory controls without executing any source or requiring GPU tooling. The retained development variant passes all 14 focused inventory controls and a fresh complete source suite: 2,660 passes, 120 skips, zero failures across 2,780 indexed instances and 598 reconciled worker groups. [Development evidence](../../verification/cuda-source-signals-development.json) keeps this distinct from PR398 integration acceptance.
+  - [ ] Run focused and complete qualification, independent review before driver repin, noneditable installed controls and exact-head/main integration; keep source promotion and source-intelligence authority unchanged.
