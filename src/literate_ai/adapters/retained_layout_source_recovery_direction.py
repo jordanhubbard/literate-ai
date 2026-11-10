@@ -120,6 +120,51 @@ def acquire_source_recovery_direction_custody(
             owner._state.active = False
 
 
+def source_recovery_direction_stage_path(journal):
+    return journal.path.parent / (
+        ".source-direction-stage-" + ContentIdentity.parse_uri(journal.identity).digest
+    )
+
+
+def _direction_journal_document(
+    root, reservation, journal, plan, store_node, record_node
+):
+    reviewed = plan.to_dict()
+    return {
+        "schema": _SCHEMA,
+        "project_root": str(root),
+        "reservation_path": str(reservation.path),
+        "reservation_identity": reservation.identity,
+        "reviewed_plan_identity": reviewed["reviewed_plan_identity"],
+        "reviewed_plan": reviewed["reviewed_plan"],
+        "initial_observation_identity": reviewed["predecessor_observation_identity"],
+        "initial_observation": reviewed["predecessor_observation"],
+        "history": source_recovery_history_references(journal),
+        "renewal_plan_identity": plan.identity,
+        "store_node": store_node,
+        "record_node": record_node,
+        "mutation_authorized": False,
+    }
+
+
+def require_published_source_direction(custody, path, *, expected_identity):
+    # The predecessor is now superseded. Check its still-live immutable pins,
+    # then reopen the successor and demand its exact zero-effect frontier.
+    custody._check_pins()
+    saved = read_source_recovery_journal(
+        path,
+        project_root=custody.root,
+        reservation_path=custody.reservation.path,
+        expected_reservation_identity=custody.reservation.identity,
+        expected_identity=expected_identity,
+    )
+    observed = observe_source_recovery(custody.root, saved).to_dict()
+    if observed["progress"] != 0:
+        raise ValueError("Source direction changed before execution handoff")
+    custody._check_pins()
+    return saved
+
+
 def prepare_source_recovery_direction_journal(custody, *, expected_plan_identity: str):
     """Synchronize one canonical successor while all predecessor leases are held."""
     from .retained_layout_source_capacity import require_source_recovery_capacity
@@ -130,24 +175,16 @@ def prepare_source_recovery_direction_journal(custody, *, expected_plan_identity
     if custody.plan.identity != expected_plan_identity:
         raise ValueError("Source direction journal acknowledgement differs")
     require_source_recovery_capacity(custody.reservation)
-    reviewed = custody.plan.to_dict()
     path = source_recovery_successor_path(custody.journal)
     store_node = _private_directory(path.parent)
-    document = {
-        "schema": _SCHEMA,
-        "project_root": str(custody.root),
-        "reservation_path": str(custody.reservation.path),
-        "reservation_identity": custody.reservation.identity,
-        "reviewed_plan_identity": reviewed["reviewed_plan_identity"],
-        "reviewed_plan": reviewed["reviewed_plan"],
-        "initial_observation_identity": reviewed["predecessor_observation_identity"],
-        "initial_observation": reviewed["predecessor_observation"],
-        "history": source_recovery_history_references(custody.journal),
-        "renewal_plan_identity": custody.plan.identity,
-        "store_node": store_node,
-        "record_node": (0, 0, stat.S_IFREG | 0o600),
-        "mutation_authorized": False,
-    }
+    document = _direction_journal_document(
+        custody.root,
+        custody.reservation,
+        custody.journal,
+        custody.plan,
+        store_node,
+        (0, 0, stat.S_IFREG | 0o600),
+    )
     if len(canonical_json_bytes(document)) > _RECORD_BYTES - 256:
         raise ValueError("Source direction journal exceeds its record bound")
     with _directory_access(path.parent) as access:
@@ -155,10 +192,7 @@ def prepare_source_recovery_direction_journal(custody, *, expected_plan_identity
         custody.revalidate()
         # One stage per predecessor also bounds uncertain failed attempts. It is
         # retained on failure and cannot be silently overwritten on another try.
-        name = (
-            ".source-direction-stage-"
-            + ContentIdentity.parse_uri(custody.journal.identity).digest
-        )
+        name = source_recovery_direction_stage_path(custody.journal).name
         descriptor = os.open(
             name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -186,20 +220,9 @@ def prepare_source_recovery_direction_journal(custody, *, expected_plan_identity
             expected_identity="sha256:" + hashlib.sha256(raw).hexdigest(),
             maximum_bytes=_RECORD_BYTES,
         )
-        # The predecessor is now superseded. Check its still-live immutable pins,
-        # then reopen the successor and demand its exact zero-effect frontier.
-        custody._check_pins()
-        saved = read_source_recovery_journal(
-            path,
-            project_root=custody.root,
-            reservation_path=custody.reservation.path,
-            expected_reservation_identity=custody.reservation.identity,
-            expected_identity=canonical_identity(document).uri,
+        saved = require_published_source_direction(
+            custody, path, expected_identity=canonical_identity(document).uri
         )
-        observed = observe_source_recovery(custody.root, saved).to_dict()
-        if observed["progress"] != 0:
-            raise ValueError("Source direction changed before execution handoff")
-        custody._check_pins()
         access.require_current()
     return saved
 

@@ -139,7 +139,10 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
         "execution_authorized": False,
         "qualified": False,
     }
-    from .retained_layout_source_recovery_direction_plan import _direction_document
+    from .retained_layout_source_recovery_direction_plan import (
+        SourceRecoveryDirectionPlan,
+        _direction_document,
+    )
     from .retained_layout_source_recovery_history import (
         _HISTORY_BYTES,
         _HISTORY_LIMIT,
@@ -172,6 +175,19 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
         ],
         renewal_plan_identity=_IDENTITY,
     )
+    from .retained_layout_source_recovery_stage_plan import _stage_plan_document
+
+    stage_recovery = _stage_plan_document(
+        Path(source["project_root"]),
+        SourceRecoveryDirectionPlan(_IDENTITY, canonical_json_bytes(renewal)),
+        stored.path.parent / (".source-direction-stage-" + "f" * 64),
+        _FRAME,
+        _IDENTITY,
+        _RECORD_BYTES // 2,
+        stored.path.parent / ("recover-source-next-" + "f" * 64 + ".json"),
+        _IDENTITY,
+        _RECORD_BYTES,
+    )
     bounds = {
         name: len(canonical_json_bytes(document)) + _PADDING
         for name, document in (
@@ -181,6 +197,7 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
             ("resume_plan_bytes", resume),
             ("direction_renewal_plan_bytes", renewal),
             ("history_journal_bytes", history_journal),
+            ("stage_recovery_plan_bytes", stage_recovery),
         )
     }
     if any(size > _RECORD_BYTES for size in bounds.values()):
