@@ -12,6 +12,8 @@
   old metadata before exclusive replacement and supports explicitly reviewed
   native finish or rollback after interruption. Bounded causal direction changes
   retain every prior journal and resume in a fresh process after interruption.
+  Selected placement now preserves empty declared catalog roots through reviewed,
+  hash-bound marker files, matching ordinary initialization and clean-clone needs.
   Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 

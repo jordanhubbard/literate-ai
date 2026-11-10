@@ -23,6 +23,7 @@ from literate_ai.projects import (
 
 from .project_initialization import (
     INITIALIZATION_BASELINE_FILE,
+    INITIALIZATION_EMPTY_ROOTS,
     INITIALIZATION_ORIGIN_FILE,
     initialization_baseline_for_files,
     initialization_flavor_directories,
@@ -133,6 +134,13 @@ def render_initial_layout_metadata(
         add(RetainedLayoutMetadataIntent(path, content))
     for item in retained_metadata:
         add(item)
+
+    # The ordinary initializer preserves these potentially empty roots in Git.
+    # Render their markers before ownership and baseline hashing so placement,
+    # collisions and interrupted recovery all use the same finite file intents.
+    for relative in INITIALIZATION_EMPTY_ROOTS:
+        if not any(path.startswith(relative + "/") for path in result):
+            add(RetainedLayoutMetadataIntent(relative + "/.gitkeep", b""))
 
     declaration = RetainedLayoutDeclaration.from_dict(
         {

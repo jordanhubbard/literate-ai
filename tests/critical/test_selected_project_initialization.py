@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from literate_ai.adapters.project_initialization import (
     FilesystemProjectInitializationAdapter,
     ProjectInitializationError,
 )
+from literate_ai.adapters.project_validation import FilesystemProjectValidationAdapter
 from literate_ai.adapters.repository_catalogs import (
     InheritedCatalogFile,
     InheritedCatalogItem,
@@ -50,6 +52,7 @@ from literate_ai.contracts import (
     canonical_identity,
     load_current_standard_lifecycle_policy,
 )
+from literate_ai.projects import discover_project, validate_project_structure
 from tests.support.fixtures_test_repository_lineage import fixture
 
 
@@ -205,6 +208,11 @@ class SelectedInitializationTests(unittest.TestCase):
                         result["stage"], "placed-awaiting-evidence-renewal"
                     )
                     self.assertFalse(result["qualified"])
+                    project = discover_project(case.root)
+                    self.assertIsNotNone(project)
+                    validate_project_structure(project)
+                    for relative in ("samples/.gitkeep", "mcps/.gitkeep"):
+                        self.assertEqual((case.root / relative).read_bytes(), b"")
                     retained = (
                         case.root
                         if implementation == "."
@@ -235,8 +243,47 @@ class SelectedInitializationTests(unittest.TestCase):
                     ):
                         resolve_legacy_implementation(case.root, lift)
                     self.assertFalse((retained / "MUST-NOT-RUN").exists())
+                    FilesystemProjectValidationAdapter().validate(
+                        case.root,
+                        require_authority_review=False,
+                        include_test_receipt=False,
+                        synchronize_source_intelligence=False,
+                    )
+                    # A file-only Git export must retain every declared catalog
+                    # root; incidental directories in the live tree cannot help.
+                    subprocess.run(
+                        ("git", "init", "--quiet", str(case.root)),
+                        check=True,
+                        capture_output=True,
+                    )
+                    subprocess.run(
+                        ("git", "add", "--", *files),
+                        cwd=case.root,
+                        check=True,
+                        capture_output=True,
+                    )
+                    exported = case.base / "exported"
+                    exported.mkdir()
+                    subprocess.run(
+                        ("git", "checkout-index", "--all", f"--prefix={exported}/"),
+                        cwd=case.root,
+                        check=True,
+                        capture_output=True,
+                    )
+                    validate_project_structure(discover_project(exported))
                 finally:
                     case.doCleanups()
+
+    def test_original_catalog_marker_collision_is_preserved_without_effects(self):
+        directory = self.root / "samples"
+        directory.mkdir()
+        marker = directory / ".gitkeep"
+        marker.write_bytes(b"original retained input\n")
+        with self.assertRaisesRegex(ValueError, "colli|occupied|original"):
+            self.prepare(implementation_directory=".")
+        self.assertEqual(marker.read_bytes(), b"original retained input\n")
+        self.assertFalse((self.root / ".literate").exists())
+        self.assertFalse(any(self.store.iterdir()))
 
     def test_actual_parent_catalog_provider_replaces_packaged_authority(self):
         selection, _, child, lineage = fixture()

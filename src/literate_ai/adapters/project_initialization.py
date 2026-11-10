@@ -191,6 +191,7 @@ def _initialization_prerequisites() -> dict[str, object]:
 DEFAULT_AUTHORITY_REVIEW_DOCUMENT = "docs/architecture/design-traceability.md"
 INITIALIZATION_ORIGIN_FILE = ".literate/initialization-origin.json"
 INITIALIZATION_BASELINE_FILE = ".literate/initialization-baseline.json"
+INITIALIZATION_EMPTY_ROOTS = ("components", "samples", "mcps", "verification")
 _MAXIMUM_INITIALIZED_FILE_BYTES = 16 * 1024 * 1024
 _PRESERVED_INITIALIZATION_ENTRIES = frozenset({".git", "README.md"})
 
@@ -3347,8 +3348,7 @@ class FilesystemProjectInitializationAdapter:
         # can also be empty when the initialized example lives under samples/.
         # docs/, flavors/, skills/, workflows/, and routing/ receive content.
         # See #207 and SUBMODULE-ORCH-001's clean-clone acceptance.
-        _GITKEEP_CANDIDATES = ("components", "samples", "mcps", "verification")
-        for relative in _GITKEEP_CANDIDATES:
+        for relative in INITIALIZATION_EMPTY_ROOTS:
             path = resolved_target.joinpath(*Path(relative).parts)
             if path.is_dir() and not any(path.iterdir()):
                 (path / ".gitkeep").write_text("", encoding="utf-8")
