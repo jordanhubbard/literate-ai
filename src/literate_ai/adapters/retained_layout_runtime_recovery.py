@@ -139,10 +139,7 @@ def _starting_frames(root, saved, plan):
         if physical is not None:
             physical = _physical(list(physical))
             expected = tuple(entry["physical"])
-            moved = state == "published" and entry["group"] is None
-            if (physical[:5] + physical[6:] if moved else physical) != (
-                expected[:5] + expected[6:] if moved else expected
-            ):
+            if physical != expected:
                 raise ValueError(
                     "Runtime recovery starting node differs from publication"
                 )
@@ -382,13 +379,11 @@ def _location(path, expected, sha256, *, moved=False):
             except FileNotFoundError:
                 return {**result, "state": "absent"}
             wanted = tuple(expected) if expected is not None else ()
-            comparable = physical[:5] + physical[6:] if moved else physical
-            wanted = wanted[:5] + wanted[6:] if moved else wanted
             result.update(
                 physical=physical,
                 sha256=hashlib.sha256(raw).hexdigest(),
                 state="matching"
-                if comparable == wanted and hashlib.sha256(raw).hexdigest() == sha256
+                if physical == wanted and hashlib.sha256(raw).hexdigest() == sha256
                 else "different",
             )
             access.directory(())
@@ -761,7 +756,6 @@ class InitialRuntimeRecovery:
                 for row in observed.get("artifacts", [])
                 if row["location"] is not None
             }
-            ctime_transition = None
             if kind == "primary":
                 if observed["primary"]["state"] == "published":
                     continue
@@ -786,7 +780,6 @@ class InitialRuntimeRecovery:
                         record["metadata"][0]["sha256"],
                         observed["primary"]["target"]["parent"][:3],
                     )
-                    ctime_transition = self.pins[0][1]
             elif kind == "archive":
                 if observed["old_diagnostic"]["state"] != "published":
                     continue
@@ -796,7 +789,6 @@ class InitialRuntimeRecovery:
                     self.saved.to_dict()["runtime_before"][1]["sha256"],
                     self.saved.to_dict()["recovery_node"],
                 )
-                ctime_transition = self.pins[2][1]
             else:
                 if observed["fresh_diagnostic"]["state"] == "published":
                     continue
@@ -808,14 +800,8 @@ class InitialRuntimeRecovery:
                     ).hexdigest(),
                     observed["fresh_diagnostic"]["target"]["parent"][:3],
                 )
-                ctime_transition = self.fresh
             for descriptor, expected in before.items():
                 actual = _file_stamp(os.fstat(descriptor))
-                if descriptor == ctime_transition:
-                    actual, expected = (
-                        actual[:5] + actual[6:],
-                        expected[:5] + expected[6:],
-                    )
                 if actual != expected:
                     raise ValueError(
                         "Runtime recovery changed an unrelated leased node"
@@ -834,14 +820,6 @@ class InitialRuntimeRecovery:
                 )
             for key, expected in historical_before.items():
                 actual = historical_after[key]
-                if (
-                    ctime_transition is not None
-                    and expected == before[ctime_transition]
-                ):
-                    actual, expected = (
-                        actual[:5] + actual[6:],
-                        expected[:5] + expected[6:],
-                    )
                 if actual != expected:
                     raise ValueError(
                         "Runtime recovery changed an unrelated historical node"

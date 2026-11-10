@@ -127,16 +127,14 @@ class SourcePlacementObservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             owner.place_all()
 
-    def test_moving_parent_does_not_excuse_descendant_ctime_change(self):
+    def test_moved_descendant_timestamp_only_change_preserves_observation(self):
         case, intent, plan = self.fixture("new/retained")
         with case.acquire(intent, plan) as owner:
             owner.place_all()
             moved = case.root / "new/retained/src/data"
             before = moved.stat()
             moved.chmod(before.st_mode)
-            self.assertNotEqual(moved.stat().st_ctime_ns, before.st_ctime_ns)
-            with self.assertRaises(ValueError):
-                owner.observe()
+            owner.observe()
             self.assertEqual(moved.read_bytes(), b"original bytes\0")
 
     def test_late_foreign_member_preserves_completed_move_and_refuses_continuation(

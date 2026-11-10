@@ -326,7 +326,7 @@ class RecoveredRuntimeHandoffTests(unittest.TestCase):
                 owner.handoff()
             self.assertEqual(path.read_bytes(), b"foreign")
             self.case.assert_busy(self.case.hint)
-        for kind in ("observation-inode", "record-ctime", "forged-origin"):
+        for kind in ("observation-inode", "record-bytes", "forged-origin"):
             with self.subTest(kind=kind):
                 self.fixture()
                 with self.acquire() as owner:
@@ -338,9 +338,10 @@ class RecoveredRuntimeHandoffTests(unittest.TestCase):
                     observed.path.rename(observed.path.with_suffix(".preserved"))
                     observed.path.write_bytes(observed.canonical_bytes)
                     observed.path.chmod(0o600)
-                elif kind == "record-ctime":
+                elif kind == "record-bytes":
                     path = saved.path / "recovery.json"
                     node = path.stat()
+                    path.write_bytes(path.read_bytes().replace(b"false", b"true ", 1))
                     os.utime(path, ns=(node.st_atime_ns, node.st_mtime_ns))
                 else:
                     document = observed.to_dict()

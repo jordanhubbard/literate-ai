@@ -379,8 +379,6 @@ def read_source_placement_reservation(
         for entry in metadata_action["metadata"]:
             actual = tuple(extra[entry["path"]])
             expected = tuple(entry["physical"])
-            if entry["group"] is None:
-                actual, expected = actual[:5] + actual[6:], expected[:5] + expected[6:]
             if actual != expected:
                 raise ValueError("Source reservation metadata file frame differs")
         for entry in plan_data["runtime"]:
@@ -396,11 +394,6 @@ def read_source_placement_reservation(
                     else group["path"] + "/" + row["path"]
                 )
                 actual, expected = tuple(extra[name]), tuple(row["physical"])
-                if row["path"] == ".":
-                    actual, expected = (
-                        actual[:5] + actual[6:],
-                        expected[:5] + expected[6:],
-                    )
                 if actual != expected:
                     raise ValueError(
                         "Source reservation metadata directory frame differs"

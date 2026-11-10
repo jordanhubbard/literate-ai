@@ -217,6 +217,7 @@ class RuntimeRecoveryHistoryTests(unittest.TestCase):
             result = publish(source, target, **kwargs)
             if target.name == "archive":
                 node = earlier.stat()
+                earlier.write_bytes(b"X" + earlier.read_bytes()[1:])
                 os.utime(earlier, ns=(node.st_atime_ns, node.st_mtime_ns))
             return result
 
@@ -227,7 +228,7 @@ class RuntimeRecoveryHistoryTests(unittest.TestCase):
                     "publish_file_between_owned_parents_exclusive",
                     side_effect=mutate,
                 ),
-                self.assertRaisesRegex(ValueError, "historical node"),
+                self.assertRaisesRegex(ValueError, "unresolved"),
             ):
                 second.recover_all()
             self.assertTrue((second.saved.path / "fresh").is_file())

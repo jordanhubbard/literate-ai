@@ -24,15 +24,19 @@ from .retained_project_inputs import _directory_access, _root
 
 
 def file_observation_stamp(metadata: os.stat_result) -> tuple[int, ...]:
-    """Physical observation only; never ownership or publication authority."""
+    """Physical custody only; content must be checked with its expected hash.
+
+    The two legacy time slots are reserved zeros. Filesystem timestamps are
+    neither reliable change detectors nor part of content identity.
+    """
 
     return (
         metadata.st_dev,
         metadata.st_ino,
         metadata.st_mode,
-        metadata.st_size,
-        metadata.st_mtime_ns,
-        metadata.st_ctime_ns,
+        0 if stat.S_ISDIR(metadata.st_mode) else metadata.st_size,
+        0,
+        0,
         metadata.st_nlink,
         metadata.st_uid,
         metadata.st_gid,
@@ -194,8 +198,14 @@ def publish_file_between_owned_parents_exclusive(
         )
         os.fsync(descriptor)
         parents_current()
-        if file_observation_stamp(os.fstat(descriptor)) != expected_source:
-            raise ValueError("File publication source changed before rename")
+        _verify_file(
+            source_parent,
+            source.name,
+            descriptor,
+            expected_source,
+            expected_identity,
+            maximum_bytes,
+        )
         _native_rename(
             source_parent,
             os.fsencode(source.name),
@@ -204,9 +214,8 @@ def publish_file_between_owned_parents_exclusive(
         )
         parents_current()
         after = file_observation_stamp(os.fstat(descriptor))
-        # A native rename may update ctime. The same held descriptor must retain
-        # every other identity/mode/size/mtime/link/owner field and exact bytes.
-        if after[:5] + after[6:] != expected_source[:5] + expected_source[6:]:
+        # The same held descriptor retains custody and exact bytes across rename.
+        if after != expected_source:
             raise ValueError("File publication changed the staged file")
         _names(destination_parent, destination.name, absent=False)
         source_gone()

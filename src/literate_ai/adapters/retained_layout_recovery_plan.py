@@ -298,11 +298,9 @@ def _side(path, expected_parent, entry, group, metadata, *, moved):
                 raw, actual = _read_file(parent, path.name, entry["size"])
                 result["sha256"] = hashlib.sha256(raw).hexdigest()
                 expected = tuple(entry["physical"])
-                comparable = actual[:5] + actual[6:] if moved else actual
-                wanted = expected[:5] + expected[6:] if moved else expected
                 if (
                     actual == observed
-                    and comparable == wanted
+                    and actual == expected
                     and result["sha256"] == entry["sha256"]
                 ):
                     result["state"] = "matching"

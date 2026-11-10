@@ -197,8 +197,8 @@ def move_source_entry_exclusive(
         after = file_observation_stamp(
             os.stat(destination.name, dir_fd=after_parent, follow_symlinks=False)
         )
-        if after[:5] + after[6:] != expected_source[:5] + expected_source[6:]:
-            raise ValueError("Moved source entry differs beyond native ctime")
+        if after != expected_source:
+            raise ValueError("Moved source entry custody differs")
         _verify(
             after_parent,
             destination.name,

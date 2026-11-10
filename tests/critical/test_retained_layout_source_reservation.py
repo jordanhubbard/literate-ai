@@ -517,14 +517,13 @@ with patch.object(r,'publish_directory_exclusive',side_effect=crash):
             "source-placement-reservation-exists", current.to_dict()["blocked_reasons"]
         )
 
-    def test_intent_header_frame_is_bound_before_any_source_lease(self):
+    def test_intent_timestamp_only_change_does_not_stale_source_plan(self):
         intent, plan = self.fixture()
         path = intent.path / "intent.json"
         node = path.stat()
         os.utime(path, ns=(node.st_atime_ns, node.st_mtime_ns + 1000000000))
-        with self.assertRaisesRegex(ValueError, "stale"):
-            with self.acquire(intent, plan):
-                self.fail("Header change was ignored")
+        with self.acquire(intent, plan) as owner:
+            owner.observe()
 
 
 if __name__ == "__main__":

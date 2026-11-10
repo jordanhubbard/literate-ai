@@ -54,10 +54,7 @@ class PostSourceMetadataTests(unittest.TestCase):
                             "intent_identity"
                         ],
                     )
-                    if layout != ".":
-                        self.assertFalse(
-                            original.to_dict()["source"]["original_unchanged"]
-                        )
+                    self.assertTrue(original.to_dict()["source"]["original_unchanged"])
                     plan = plans.plan_post_source_metadata(case.root, source.journal)
                     bounds = capacities.require_source_recovery_capacity(
                         source.custody.reservation
@@ -359,8 +356,7 @@ with se.acquire_source_recovery_resume_execution(root,plan=plan,
                 "publish_file_between_owned_parents_exclusive",
                 change_old_parent,
             ):
-                with self.assertRaisesRegex(ValueError, "another parent"):
-                    owner.execute_all()
+                self.assertTrue(owner.execute_all()["complete"])
             self.assertTrue(changed)
             with self.assertRaises(ValueError):
                 owner.execute_all()
@@ -419,6 +415,8 @@ with se.acquire_source_recovery_resume_execution(root,plan=plan,
             ),
             saved,
         )
+        self.assertTrue(plans.plan_post_source_metadata_resume(case.root, saved))
+        (case.root / "src/data").write_bytes(b"different bytes")
         with self.assertRaises(ValueError):
             plans.plan_post_source_metadata_resume(case.root, saved)
 

@@ -176,14 +176,8 @@ def read_initial_runtime_origin(
             raise ValueError("Runtime handoff source binding differs")
         for actual, staged in zip(origin.runtime, record["metadata"], strict=True):
             before = tuple(staged["physical"])
-            comparable = (
-                actual.physical[:5] + actual.physical[6:]
-                if staged["group"] is None
-                else actual.physical
-            )
-            expected = before[:5] + before[6:] if staged["group"] is None else before
             if (
-                comparable != expected
+                actual.physical != before
                 or actual.sha256 != staged["sha256"]
                 or actual.relative_path != staged["path"]
             ):

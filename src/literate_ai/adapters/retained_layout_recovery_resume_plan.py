@@ -1,7 +1,8 @@
 """Lease-free current observations bound to a durable recovery journal.
 
-Only a journaled move permits a native root ctime transition at its destination.
-Retained steps remain exact. This observer never restores a live mutation owner.
+Only journaled moves establish a returned publication's current coordinates.
+Custody and content hashes remain exact, without timestamp-derived exceptions.
+This observer never restores a live mutation owner.
 """
 
 from __future__ import annotations
@@ -42,9 +43,7 @@ from .retained_project_inputs import _directory_access, _root
 def _same(actual, expected, *, moved=False, directory=False):
     actual = _physical(actual, directory=directory)
     expected = tuple(expected)
-    if (actual[:5] + actual[6:] if moved else actual) != (
-        expected[:5] + expected[6:] if moved else expected
-    ):
+    if actual != expected:
         raise ValueError("Journal publication frame differs from immutable action")
     return actual
 

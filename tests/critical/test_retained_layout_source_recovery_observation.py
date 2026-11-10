@@ -121,16 +121,14 @@ class SourceRecoveryObservationTests(unittest.TestCase):
                     (case.root / (prefix + "top-peer")).stat().st_ino,
                 )
 
-    def test_initial_moved_entry_ctime_exception_does_not_excuse_later_changes(self):
+    def test_moved_link_timestamp_only_change_preserves_observation(self):
         case, _, journal = self.fixture()
         alias = case.root / "new/retained/alias"
         before = alias.lstat()
         os.utime(
             alias, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False
         )
-        self.assertNotEqual(alias.lstat().st_ctime_ns, before.st_ctime_ns)
-        with self.assertRaises(ValueError):
-            observe_source_recovery(case.root, journal)
+        observe_source_recovery(case.root, journal)
         self.assertEqual(os.readlink(alias), "src")
 
     def test_unknown_future_input_refuses_and_remains_untouched(self):
@@ -153,16 +151,14 @@ class SourceRecoveryObservationTests(unittest.TestCase):
             or (case.root / steps[1]["target"]).is_symlink()
         )
 
-    def test_returned_descendant_edit_is_not_excused_by_a_directory_move(self):
+    def test_returned_descendant_unchanged_mode_preserves_observation(self):
         case, reservation, journal = self.fixture()
         for row in journal.to_dict()["reviewed_plan"]["steps"]:
             self.step(case, reservation, row)
         source = case.root / "src/data"
         before = source.stat()
         source.chmod(before.st_mode)
-        self.assertNotEqual(source.stat().st_ctime_ns, before.st_ctime_ns)
-        with self.assertRaises(ValueError):
-            observe_source_recovery(case.root, journal)
+        observe_source_recovery(case.root, journal)
         self.assertEqual(source.read_bytes(), b"original bytes\0")
 
     def test_project_edit_during_private_forest_scan_refuses_at_global_closing(self):

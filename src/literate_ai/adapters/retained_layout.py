@@ -249,14 +249,43 @@ def read_retained_layout_declaration(
         try:
             content = os.read(descriptor, _MAX_LAYOUT_BYTES + 1)
             opened = os.fstat(descriptor)
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            if os.read(descriptor, _MAX_LAYOUT_BYTES + 1) != content:
+                raise RetainedLayoutError(
+                    "retained layout bytes changed during inspection"
+                )
         finally:
             os.close(descriptor)
         after = path.lstat()
         if (
-            (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-            != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
-            or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+            (
+                before.st_dev,
+                before.st_ino,
+                before.st_size,
+                before.st_mode,
+                before.st_nlink,
+            )
+            != (
+                opened.st_dev,
+                opened.st_ino,
+                opened.st_size,
+                opened.st_mode,
+                opened.st_nlink,
+            )
+            or (
+                before.st_dev,
+                before.st_ino,
+                before.st_size,
+                before.st_mode,
+                before.st_nlink,
+            )
+            != (
+                after.st_dev,
+                after.st_ino,
+                after.st_size,
+                after.st_mode,
+                after.st_nlink,
+            )
             or path_is_link_or_reparse(path)
         ):
             raise RetainedLayoutError("retained layout changed during inspection")

@@ -129,7 +129,7 @@ def observe_source_recovery(
         published,
     ):
         raise ValueError("Source recovery frontier changed during observation")
-    _close_namespace_frames(root, observed, git=git)
+    _close_namespace_frames(root, observed, digests=digests, git=git)
     if staged_observed:
         _close_namespace_frames(reservation.path / "forest", staged_observed)
     require_source_recovery_tip(journal)

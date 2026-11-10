@@ -102,9 +102,9 @@ def _stamp(node):
         node.st_dev,
         node.st_ino,
         node.st_mode,
-        node.st_size,
-        node.st_mtime_ns,
-        node.st_ctime_ns,
+        0 if stat.S_ISDIR(node.st_mode) else node.st_size,
+        0,
+        0,
         node.st_nlink,
     )
 

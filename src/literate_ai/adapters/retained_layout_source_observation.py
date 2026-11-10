@@ -39,21 +39,17 @@ class SourcePlacementObservation:
         return json.loads(self.canonical_bytes)
 
 
-def _without_ctime(node):
-    return node[:5] + node[6:]
-
-
 def _directory_identity(node):
     return node[:3] + node[7:]
 
 
 def _matches(actual, expected, rule):
+    if actual[4:6] != (0, 0) or expected[4:6] != (0, 0):
+        return False
     if rule == "parent":
         return stat.S_ISDIR(actual[2]) and _directory_identity(
             actual
         ) == _directory_identity(expected)
-    if rule == "renamed":
-        return _without_ctime(actual) == _without_ctime(expected)
     return actual == expected
 
 
@@ -161,8 +157,9 @@ def _exists(access, root, name):
     return True
 
 
-def _close_namespace_frames(root, observed, *, git=None):
-    """Close all named frames after other namespaces and inputs were inspected."""
+def _close_namespace_frames(root, observed, *, digests=None, git=None):
+    """Recheck custody, bytes and membership after inspecting other namespaces."""
+    digests = {} if digests is None else digests
     children = {name: set() for name, node in observed.items() if stat.S_ISDIR(node[2])}
     for name in observed:
         if name != ".":
@@ -181,6 +178,11 @@ def _close_namespace_frames(root, observed, *, git=None):
                 raise ValueError(
                     "Source namespace changed during cross-namespace closing"
                 )
+            if not stat.S_ISDIR(actual[2]):
+                if name not in digests:
+                    raise ValueError("Source closing check requires a content hash")
+                parent = access.parent(root / name)
+                _content(parent, name.rsplit("/", 1)[-1], actual, digests[name])
         for name, wanted in children.items():
             descriptor = access.directory(
                 () if name == "." else tuple(name.split("/"))
@@ -304,8 +306,7 @@ def _placement_graph(stored, intent_data, count, published):
         if row["state"] == "matching"
     )
     rules = {}
-    # Direct moved entries alone justify inode ctime changes; moving an
-    # enclosing directory cannot excuse edits to a descendant file.
+    # Record moved entries and their aliases; every file still requires its hash.
     aliases = {
         tuple(original_nodes[row["source"]][:2])
         for row in moves[:count]
@@ -339,7 +340,7 @@ def observe_source_placement(
     """Read a complete current prefix; saved observations confer no authority.
 
     Returned/rollback states intentionally refuse here. They require separate
-    causal direction records, rather than broad old-location ctime exceptions.
+    causal direction records identifying the reviewed return coordinates.
     """
     if type(stored) is not StoredSourcePlacementReservation:
         raise TypeError("Typed source reservation required")
@@ -401,7 +402,7 @@ def observe_source_placement(
         != stored
     ):
         raise ValueError("Source observation reservation changed during observation")
-    _close_namespace_frames(root, observed, git=git)
+    _close_namespace_frames(root, observed, digests=digests, git=git)
     if staged_observed is not None:
         _close_namespace_frames(stored.path / "forest", staged_observed)
     document = {

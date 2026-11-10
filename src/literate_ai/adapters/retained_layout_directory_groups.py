@@ -105,13 +105,7 @@ def observe_directory_group(path, group, metadata, *, moved=False):
                 descriptor = access.directory(parts)[0]
                 actual = _file_stamp(os.fstat(descriptor))
                 expected = tuple(row["physical"])
-                comparable = (
-                    actual[:5] + actual[6:] if moved and name == "." else actual
-                )
-                wanted = (
-                    expected[:5] + expected[6:] if moved and name == "." else expected
-                )
-                if comparable != wanted:
+                if actual != expected:
                     raise ValueError("Metadata directory group custody changed")
                 if _names(descriptor, len(children[name])) != children[name]:
                     raise ValueError("Metadata directory group membership changed")
@@ -134,11 +128,10 @@ def observe_directory_group(path, group, metadata, *, moved=False):
         for entry in entries:
             parts = entry["relative"].split("/")
             descriptor = access.directory(tuple(parts[:-1]))[0]
+            raw, physical = _read_file(descriptor, parts[-1], entry["size"])
             if (
-                _file_stamp(
-                    os.stat(parts[-1], dir_fd=descriptor, follow_symlinks=False)
-                )
-                != files[entry["path"]]
+                physical != files[entry["path"]]
+                or hashlib.sha256(raw).hexdigest() != entry["sha256"]
             ):
                 raise ValueError("Metadata group file changed during observation")
         access.directory(())

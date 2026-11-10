@@ -76,12 +76,47 @@ class RetainedOriginalNamespaceTests(unittest.TestCase):
         os.utime(source, ns=(node.st_atime_ns, node.st_mtime_ns + 1_000_000_000))
         after = self.observe().namespace
         self.assertEqual(before.content_identity, after.content_identity)
-        self.assertNotEqual(before.identity, after.identity)
-        source.unlink()
-        source.write_bytes(b"same bytes")
+        self.assertEqual(before.identity, after.identity)
+        # Keep the old inode alive so this is an actual replacement even on a
+        # filesystem that immediately reuses just-unlinked inode numbers.
+        with source.open("rb"):
+            source.unlink()
+            source.write_bytes(b"same bytes")
         replaced = self.observe().namespace
         self.assertEqual(before.content_identity, replaced.content_identity)
         self.assertNotEqual(after.identity, replaced.identity)
+
+    def test_same_size_edit_with_preserved_mtime_changes_content_identity(self):
+        source = self.root / "source"
+        source.write_bytes(b"first bytes")
+        before = self.observe().namespace
+        node = source.stat()
+        source.write_bytes(b"other bytes")
+        os.utime(source, ns=(node.st_atime_ns, node.st_mtime_ns))
+        after = self.observe().namespace
+        self.assertEqual(before.stamps, after.stamps)
+        self.assertNotEqual(before.content_identity, after.content_identity)
+
+    def test_same_size_edit_after_first_hash_refuses_at_closing(self):
+        source = self.root / "source"
+        source.write_bytes(b"first bytes")
+        stream = inventory._stream
+        changed = False
+
+        def read_and_change(*args, **kwargs):
+            nonlocal changed
+            result = stream(*args, **kwargs)
+            if not changed:
+                changed = True
+                node = source.stat()
+                source.write_bytes(b"other bytes")
+                os.utime(source, ns=(node.st_atime_ns, node.st_mtime_ns))
+            return result
+
+        with patch.object(inventory, "_stream", read_and_change):
+            with self.assertRaisesRegex(ValueError, "bytes changed"):
+                self.observe()
+        self.assertEqual(source.read_bytes(), b"other bytes")
 
     def test_original_modes_and_link_topology_are_bound(self):
         directory = self.root / "original"

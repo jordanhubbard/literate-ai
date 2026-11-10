@@ -157,10 +157,9 @@ class JournalRecoveryPlanningTests(unittest.TestCase):
         self.assertEqual(self.f.footprint(), after)
         self.assertNotEqual(before, after)
         self.assertEqual(plan.identity, canonical_identity(document).uri)
-        # The older planner must retain its exact stage checks; it cannot
-        # recognize the returned inode's changed ctime without the journal.
+        # The older planner also recognizes matching bytes and native custody.
         ordinary = self.f.plan(self.intent).to_dict()
-        self.assertIn("publication-state-unresolved", ordinary["blocked_reasons"])
+        self.assertNotIn("publication-state-unresolved", ordinary["blocked_reasons"])
 
     def test_native_file_and_group_finish_are_observed_without_mutation(self):
         self.fixture("staged", "finish")
@@ -176,7 +175,7 @@ class JournalRecoveryPlanningTests(unittest.TestCase):
         )
         self.assertEqual(self.f.footprint(), before)
 
-    def test_retained_stage_does_not_gain_a_ctime_exception(self):
+    def test_restored_stage_mode_preserves_current_observation(self):
         self.fixture("staged")
         record = json.loads(self.record.read_bytes())
         entry = next(row for row in record["metadata"] if row["path"] == "alpha.json")
@@ -185,7 +184,7 @@ class JournalRecoveryPlanningTests(unittest.TestCase):
         path.chmod(mode ^ 0o100)
         path.chmod(mode)
         before = self.f.footprint()
-        self.assertIn(
+        self.assertNotIn(
             "publication-state-unresolved", self.observe().to_dict()["blocked_reasons"]
         )
         self.assertEqual(self.f.footprint(), before)
@@ -236,14 +235,14 @@ class JournalRecoveryPlanningTests(unittest.TestCase):
             self.assertFalse(document["mutation_authorized"])
         self.assertEqual(self.f.footprint(), before)
 
-    def test_untouched_original_parent_does_not_gain_a_timestamp_exception(self):
+    def test_restored_original_parent_membership_preserves_observation(self):
         self.fixture("staged", shared=True)
         temporary = self.f.root / "shared/transient"
         temporary.mkdir()
         temporary.rmdir()
         before = self.f.footprint()
         document = self.observe().to_dict()
-        self.assertIn(
+        self.assertNotIn(
             "original-source-changed-or-unobserved", document["blocked_reasons"]
         )
         self.assertEqual(self.f.footprint(), before)

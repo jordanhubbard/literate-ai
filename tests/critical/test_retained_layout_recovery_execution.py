@@ -224,7 +224,7 @@ class InitialMetadataRecoveryExecutionTests(unittest.TestCase):
             (self.f.root / "original").read_bytes(), b"concurrent original edit"
         )
 
-    def test_unrelated_completed_metadata_change_is_not_absorbed_by_next_effect(self):
+    def test_restored_metadata_mode_does_not_stale_next_effect(self):
         self.fixture()
         publish = execution.publish_directory_between_owned_parents_exclusive
         staged = self.case.record.parent / "files/f000000"
@@ -243,11 +243,9 @@ class InitialMetadataRecoveryExecutionTests(unittest.TestCase):
                     "publish_directory_between_owned_parents_exclusive",
                     side_effect=touch_previous,
                 ),
-                self.assertRaisesRegex(ValueError, "unexpected node or source"),
             ):
                 owner.recover_all()
-            # Each node still satisfies a historical transition, but that does
-            # not authorize the extra change during this particular effect.
+            # The bytes, native identity and final mode remain the same.
             self.assertEqual(owner.inspect().to_dict()["blocked_reasons"], [])
         self.assertEqual(staged.read_bytes(), b"alpha")
 

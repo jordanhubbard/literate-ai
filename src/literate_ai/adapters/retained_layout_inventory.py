@@ -565,6 +565,12 @@ def _observe_namespace(
             initial_roots,
         ):
             raise RetainedLayoutError("Root namespace changed during observation")
+        for member in members:
+            size, mode, digest = _stream(
+                root, member.path, limits.max_file_bytes, access=access
+            )
+            if (size, mode, digest) != (member.size, member.mode, member.sha256):
+                raise RetainedLayoutError("Root bytes changed during observation")
         if git_stamp is not None:
             _worktree(root)
             current_git = (

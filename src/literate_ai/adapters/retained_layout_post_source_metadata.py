@@ -339,7 +339,7 @@ def observe_post_source_metadata(root, origin):
         original_record,
     ):
         raise ValueError("Post-source metadata changed during observation")
-    _close_namespace_frames(root, observed, git=git)
+    _close_namespace_frames(root, observed, digests=digests, git=git)
     if staged:
         _close_namespace_frames(reservation.path / "forest", staged_observed)
     result = {

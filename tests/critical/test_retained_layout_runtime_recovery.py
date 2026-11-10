@@ -330,7 +330,7 @@ with actions.acquire_initial_runtime_publication(root,original,recovery_root=sto
         self.assertEqual(self.case.hint.read_bytes(), old)
         self.assertEqual((saved.path / "archive").read_bytes(), b"foreign archive")
 
-    def test_closing_check_refuses_unrelated_primary_ctime_change(self):
+    def test_closing_check_accepts_primary_timestamp_only_change(self):
         self.fixture()
         publish = recovery.publish_file_between_owned_parents_exclusive
 
@@ -349,12 +349,11 @@ with actions.acquire_initial_runtime_publication(root,original,recovery_root=sto
                     "publish_file_between_owned_parents_exclusive",
                     side_effect=touch_primary,
                 ),
-                self.assertRaisesRegex(ValueError, "unrelated leased node"),
             ):
                 owner.recover_all()
-        self.assertFalse(self.case.hint.exists())
+        self.assertTrue(self.case.hint.exists())
         self.assertTrue((saved.path / "archive").exists())
-        self.assertTrue((saved.path / "fresh").exists())
+        self.assertFalse((saved.path / "fresh").exists())
 
     def test_store_sync_failure_yields_no_executor_and_keeps_prepared_evidence(self):
         self.fixture()

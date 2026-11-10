@@ -202,14 +202,25 @@ def _read_file(parent, name, maximum):
             size += len(chunk)
             if size > maximum:
                 raise ValueError("Layout recovery file exceeds its bound")
+        content = b"".join(chunks)
+        closing_digest = hashlib.sha256()
+        closing_size = 0
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        while chunk := os.read(descriptor, min(65536, maximum + 1 - closing_size)):
+            closing_size += len(chunk)
+            if closing_size > maximum:
+                raise ValueError("Layout recovery file exceeds its bound")
+            closing_digest.update(chunk)
         if (
             size != before.st_size
+            or closing_size != size
+            or closing_digest.digest() != hashlib.sha256(content).digest()
             or _file_stamp(os.fstat(descriptor)) != _file_stamp(opened)
             or _file_stamp(os.stat(name, dir_fd=parent, follow_symlinks=False))
             != _file_stamp(before)
         ):
             raise ValueError("Layout recovery file changed during reading")
-        return b"".join(chunks), _file_stamp(opened)
+        return content, _file_stamp(opened)
     finally:
         os.close(descriptor)
 
@@ -550,7 +561,7 @@ def read_layout_recovery_intent(
             raw, physical = _read_file(
                 payload_descriptor, entry["payload"], policy.max_file_bytes
             )
-            observed.append((entry["payload"], physical))
+            observed.append((entry["payload"], physical, entry["sha256"]))
             total += len(raw)
             if (
                 total > policy.max_total_bytes
@@ -576,12 +587,13 @@ def read_layout_recovery_intent(
         closing, closing_stamp = _read_file(descriptor, "intent.json", _RECORD_BYTES)
         if closing != content or closing_stamp != intent_stamp:
             raise ValueError("Layout recovery intent changed during observation")
-        for name, physical in observed:
+        for name, physical, digest in observed:
+            raw, closing_physical = _read_file(
+                payload_descriptor, name, policy.max_file_bytes
+            )
             if (
-                _file_stamp(
-                    os.stat(name, dir_fd=payload_descriptor, follow_symlinks=False)
-                )
-                != physical
+                closing_physical != physical
+                or hashlib.sha256(raw).hexdigest() != digest
             ):
                 raise ValueError("Layout recovery payload changed during observation")
         if _names(descriptor, 2) != {"intent.json", "files"}:

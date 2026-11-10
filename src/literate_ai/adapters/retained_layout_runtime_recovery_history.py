@@ -36,16 +36,14 @@ _HISTORY_LIMIT = 16
 
 def _key(physical, sha256):
     # Inodes may be reused after normal diagnostic retirement. Keep the exact
-    # stable frame and bytes; only native-rename ctime can legitimately change.
-    stable = tuple(physical[:5]) + tuple(physical[6:])
+    # custody frame and content hash, with no timestamp-derived distinctions.
+    stable = tuple(physical)
     return ":".join(str(value) for value in stable) + ":" + sha256
 
 
 def _same_node(actual, expected, sha256, expected_sha256, *, moved=False):
     a, b = tuple(actual), tuple(expected)
-    return (a[:5] + a[6:] if moved else a) == (
-        b[:5] + b[6:] if moved else b
-    ) and sha256 == expected_sha256
+    return a == b and sha256 == expected_sha256
 
 
 def _history(root, publication, path, identity):

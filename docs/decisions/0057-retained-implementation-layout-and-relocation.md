@@ -20,6 +20,21 @@ Component name. All three remain required for 1.4.
 
 ## Decision
 
+### Content guards
+
+The directing user's 2026-11-09 clarification requires hashes rather than
+timestamps for change detection. Source, link targets and metadata are checked
+against their content hashes, including at closing boundaries. Filesystem mtime
+and ctime are not freshness, ownership or recovery guards. A timestamp-only
+change, or a write subsequently restored to the same bytes, does not invalidate
+an otherwise identical observation. Native inode identity, type, mode, ownership,
+link topology and exact directory membership remain separate custody checks.
+Directory size is not a content guard; directory contents are checked by their
+explicit bounded membership.
+Legacy internal physical-tuple time positions are reserved zeros; previously
+recorded time-dependent private checkpoints require fresh plans and are never
+silently upgraded into live authority.
+
 ### One current layout authority
 
 Introduce an opt-in versioned retained-layout declaration that names the wrapper

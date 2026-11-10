@@ -185,6 +185,43 @@ class ExclusiveFilePublicationTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b"changed input")
         self.assertFalse(self.destination.exists())
 
+    def test_same_size_edit_during_sync_refuses_before_rename(self):
+        sync = os.fsync
+        changed = False
+
+        def edit(descriptor):
+            nonlocal changed
+            result = sync(descriptor)
+            if not changed:
+                changed = True
+                node = self.source.stat()
+                self.source.write_bytes(b"x" * len(self.content))
+                os.utime(self.source, ns=(node.st_atime_ns, node.st_mtime_ns))
+            return result
+
+        with patch.object(publication.os, "fsync", edit):
+            with self.assertRaisesRegex(ValueError, "bytes or custody changed"):
+                self.publish()
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(self.source.read_bytes(), b"x" * len(self.content))
+
+    def test_timestamp_only_change_during_sync_does_not_refuse_publication(self):
+        sync = os.fsync
+        changed = False
+
+        def touch(descriptor):
+            nonlocal changed
+            result = sync(descriptor)
+            if not changed:
+                changed = True
+                node = self.source.stat()
+                os.utime(self.source, ns=(node.st_atime_ns, node.st_mtime_ns + 1))
+            return result
+
+        with patch.object(publication.os, "fsync", touch):
+            self.publish()
+        self.assertEqual(self.destination.read_bytes(), self.content)
+
     def test_late_recreated_source_is_preserved_and_refused(self):
         sync = os.fsync
         changed = False
