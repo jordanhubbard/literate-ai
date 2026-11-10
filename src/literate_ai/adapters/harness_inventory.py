@@ -1495,6 +1495,16 @@ def execute_harness_baseline(
         required_paths=tuple(stage["evidence"] for stage in to_run),
     )
     before = observe_retained_tree(legacy_root, source_scope)
+    if (
+        isinstance(source_scope, dict)
+        and source_scope.get("schema") == "literate-ai/retained-source-scope@2"
+        and before["tree"]["identity"] != source_scope["tree_identity"]
+    ):
+        raise HarnessBaselineError(
+            "project.convert_source_scope_stale",
+            "complete harness inputs differ from the recorded scope before execution",
+            {"schema": HARNESS_BASELINE_SCHEMA, "state": "failed", "phases": []},
+        )
     report: dict[str, object] = {
         "schema": HARNESS_BASELINE_SCHEMA,
         "state": "running",
@@ -1696,6 +1706,7 @@ def execute_harness_wrapper_parity(
     timeout_seconds: int = HARNESS_COMMAND_TIMEOUT_SECONDS,
     diagnostic_limit_chars: int = HARNESS_DIAGNOSTIC_CHARS,
     workspace_links: tuple[HarnessWorkspaceLink, ...] = (),
+    source_context=None,
 ) -> dict[str, object]:
     """Run the generated wrapper and compare each stage with direct baseline output."""
 
@@ -1777,16 +1788,38 @@ def execute_harness_wrapper_parity(
                 report,
             ) from exc
 
+    source_scope = baseline.get("source_scope") or inventory.get("source_scope")
+    complete_source = (
+        isinstance(source_scope, dict)
+        and source_scope.get("schema") == "literate-ai/retained-source-scope@2"
+    )
+    if source_context is not None:
+        source_context.require_current()
     with tempfile.TemporaryDirectory(
         prefix=".literate-ai-convert-wrapper-",
-        dir=project_root,
+        dir=project_root.parent if complete_source else project_root,
     ) as parity_directory:
         workspace_root = Path(parity_directory)
         parity_root = workspace_root / "legacy"
-        source_scope = baseline.get("source_scope") or inventory.get("source_scope")
         if source_scope is None:
             source_scope = capture_retained_source_scope(legacy_root)
-        copy_retained_source_tree(legacy_root, parity_root, source_scope)
+        if source_context is None:
+            copy_retained_source_tree(legacy_root, parity_root, source_scope)
+        else:
+            copy_retained_source_tree(
+                legacy_root, parity_root, source_scope, source_context=source_context
+            )
+        if complete_source and (
+            observe_retained_tree(parity_root, source_scope)["tree"]["identity"]
+            != source_scope["tree_identity"]
+        ):
+            report["state"] = "failed"
+            raise HarnessBaselineError(
+                "project.convert_source_scope_stale",
+                "complete wrapper inputs differ from the recorded scope "
+                "before execution",
+                report,
+            )
         with materialize_harness_workspace_links(workspace_root, workspace_links):
             for baseline_phase in baseline_phases:
                 if not isinstance(baseline_phase, dict):
@@ -1863,6 +1896,8 @@ def execute_harness_wrapper_parity(
                         ),
                         report,
                     )
+    if source_context is not None:
+        source_context.require_current()
     report["state"] = "passed"
     report["phase_count"] = len(parity_phases)
     return report

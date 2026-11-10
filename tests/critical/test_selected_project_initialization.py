@@ -128,7 +128,9 @@ class SelectedInitializationTests(unittest.TestCase):
         inventory = self.value(files, ".literate/harness-inventory.json")
         scope = inventory["source_scope"]
         self.assertEqual(scope["schema"], preparation.SELECTED_SOURCE_SCOPE_SCHEMA)
-        self.assertIn("_build/input.h", scope["paths"])
+        self.assertIn(
+            "_build/input.h", [row["path"] for row in scope["tree"]["members"]]
+        )
         snapshot = self.value(files, preparation.INITIAL_RETAINED_SOURCE_PATH)
         self.assertEqual(
             snapshot["content_identity"], prepared.original.namespace.content_identity
@@ -145,8 +147,12 @@ class SelectedInitializationTests(unittest.TestCase):
             self.assertEqual(record["state"], "pending")
             self.assertEqual(record["phases"], [])
             self.assertFalse(record["qualified"])
-        with self.assertRaisesRegex(ValueError, "scope"):
-            observe_retained_tree(self.root, scope)
+        observation = observe_retained_tree(self.root, scope)
+        self.assertEqual(observation["source_tree"]["missing_count"], 0)
+        self.assertEqual(
+            observation["source_tree"]["file_count"],
+            len(prepared.original.namespace.members),
+        )
         with self.assertRaisesRegex(RetainedHarnessReceiptError, "baseline"):
             _require_qualified_parity(
                 {

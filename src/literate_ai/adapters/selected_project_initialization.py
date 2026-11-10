@@ -14,10 +14,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from literate_ai.contracts import RepositoryParentSelection
-from literate_ai.contracts.identity import canonical_identity, canonical_json_bytes
+from literate_ai.contracts.identity import canonical_json_bytes
 from literate_ai.projects import PROJECT_FILENAME
 
 from . import project_initialization as initialization
+from .harness_complete_tree import (
+    COMPLETE_SCOPE_SCHEMA,
+    CompleteHarnessTree,
+    complete_scope,
+)
 from .harness_inventory import (
     HARNESS_BASELINE_SCHEMA,
     HARNESS_PARITY_SCHEMA,
@@ -41,7 +46,7 @@ from .retained_layout_recovery import RetainedLayoutMetadataIntent, _original_co
 from .retained_project_inputs import _root
 
 INITIAL_RETAINED_SOURCE_PATH = ".literate/initial-retained-source.json"
-SELECTED_SOURCE_SCOPE_SCHEMA = "literate-ai/retained-source-scope@2"
+SELECTED_SOURCE_SCOPE_SCHEMA = COMPLETE_SCOPE_SCHEMA
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,8 +100,8 @@ def prepare_selected_initialization(
 
     Original source is observed before and after every provider and renderer.
     The provenance date affects authored bytes, never freshness or custody.
-    The complete source scope deliberately has a new schema: legacy Git-pruned
-    scope readers must reject it until their complete-namespace support exists.
+    The complete source scope has its own schema and topology-preserving copier;
+    it does not reinterpret the legacy Git-pruned scope wire format.
     """
     if not isinstance(adapter, initialization.FilesystemProjectInitializationAdapter):
         raise TypeError("Typed project initialization adapter required")
@@ -159,16 +164,9 @@ def prepare_selected_initialization(
     )
     inventory = inspect_harness(root)
     snapshot = _source_snapshot(original)
-    paths = [member.path for member in original.namespace.members]
-    inventory["source_scope"] = {
-        "schema": SELECTED_SOURCE_SCOPE_SCHEMA,
-        "policy": "complete-original-namespace@1",
-        "paths": paths,
-        "paths_identity": canonical_identity(paths).uri,
-        "snapshot_path": INITIAL_RETAINED_SOURCE_PATH,
-        "snapshot_identity": canonical_identity(snapshot).uri,
-        "content_identity": original.namespace.content_identity,
-    }
+    inventory["source_scope"] = complete_scope(
+        CompleteHarnessTree.from_namespace(original.namespace)
+    )
     authoring = replace(
         authoring,
         definition=replace(

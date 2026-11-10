@@ -6,7 +6,10 @@
   records, exclusive native moves and live process-bound leases. Source recovery
   now resumes an exact recorded direction in a fresh process, keeps one initial
   journal per reservation and checks prospective evidence and namespace capacity
-  before moving source. Public selected-layout application, relocation and renewed
+  before moving source. Complete disposable harness copies preserve exact modes,
+  ignored inputs and native links; genuine strict direct and generated-wrapper
+  runs remain separate from metadata publication and qualification.
+  Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 
 - Complete current-main native qualification of retained Windows system context,
