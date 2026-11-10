@@ -139,6 +139,19 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
         "execution_authorized": False,
         "qualified": False,
     }
+    from .retained_layout_source_recovery_direction_plan import _direction_document
+
+    renewal = _direction_document(
+        Path(source["project_root"]),
+        stored,
+        stored.path.parent / ("recover-source-" + "f" * 64 + ".json"),
+        _IDENTITY,
+        _FRAME,
+        SourcePlacementObservation(_IDENTITY, canonical_json_bytes(observation)),
+        "rollback",
+    )
+    # Either direction can contain a full sequence at a renewal frontier.
+    renewal["reviewed_plan"]["steps"] = steps
     bounds = {
         name: len(canonical_json_bytes(document)) + _PADDING
         for name, document in (
@@ -146,6 +159,7 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
             ("direction_plan_bytes", plan),
             ("journal_bytes", journal),
             ("resume_plan_bytes", resume),
+            ("direction_renewal_plan_bytes", renewal),
         )
     }
     if any(size > _RECORD_BYTES for size in bounds.values()):

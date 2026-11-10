@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 from literate_ai.adapters import retained_layout_source_capacity as capacities
 from literate_ai.adapters import retained_layout_source_recovery_execution as recoveries
+from literate_ai.adapters.retained_layout_source_recovery_direction_plan import (
+    plan_source_recovery_direction,
+)
 from literate_ai.adapters.retained_layout_source_recovery_plan import (
     plan_initial_source_recovery,
 )
@@ -126,6 +129,13 @@ class SourceRecoveryCapacityTests(unittest.TestCase):
                         len(owner.journal.canonical_bytes), bounds["journal_bytes"]
                     )
                     resume = plan_source_recovery_resume(case.root, owner.journal)
+                    renewal = plan_source_recovery_direction(
+                        case.root, owner.journal, direction="finish"
+                    )
+                    self.assertLessEqual(
+                        len(renewal.canonical_bytes),
+                        bounds["direction_renewal_plan_bytes"],
+                    )
                     self.assertLessEqual(
                         len(resume.canonical_bytes), bounds["resume_plan_bytes"]
                     )
