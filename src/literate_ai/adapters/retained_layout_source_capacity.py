@@ -188,6 +188,83 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
         _IDENTITY,
         _RECORD_BYTES,
     )
+    from .retained_layout_post_source_metadata import (
+        _initial_plan_document,
+        _journal_document,
+        _origin_document,
+    )
+    from .retained_layout_source_recovery_journal import StoredSourceRecoveryJournal
+
+    source_journal = StoredSourceRecoveryJournal(
+        stored.path.parent / ("recover-source-next-" + "f" * 64 + ".json"),
+        _IDENTITY,
+        canonical_json_bytes({"reservation_identity": stored.identity}),
+        _FRAME,
+    )
+    metadata_order = [row["path"] for row in record["extra_project_nodes"]]
+    metadata_origin = _origin_document(
+        Path(source["project_root"]),
+        stored,
+        source_journal,
+        SourcePlacementObservation(_IDENTITY, canonical_json_bytes(observation)),
+        {
+            "path": str(
+                Path(source["intent_path"]).parent
+                / ("action-" + "f" * 64)
+                / "action.json"
+            ),
+            "identity": _IDENTITY,
+            "physical": _FRAME,
+        },
+        metadata_order,
+    )
+    metadata_origin["reservation_physical"] = _FRAME
+    metadata_plan = _initial_plan_document(
+        metadata_origin,
+        _IDENTITY,
+        {
+            "state": "prefix",
+            "physical": _FRAME,
+            "identity": _IDENTITY,
+            "complete_identity": _IDENTITY,
+        },
+    )
+    metadata_journal = _journal_document(metadata_origin, _FRAME, _FRAME)
+    metadata_observation = {
+        "schema": "literate-ai/post-source-metadata-observation@1",
+        "origin_identity": _IDENTITY,
+        "progress": len(metadata_order),
+        "complete": False,
+        "steps": [
+            {
+                "path": name,
+                "kind": "directory-group",
+                "state": "published",
+                "physical": _FRAME,
+                "source_parent": _FRAME,
+                "target_parent": _FRAME,
+            }
+            for name in metadata_order
+        ],
+        "project_observation_identity": _IDENTITY,
+        "staged_forest_identity": _IDENTITY,
+        "qualified": False,
+    }
+    metadata_resume = {
+        "schema": "literate-ai/post-source-metadata-resume-plan@1",
+        "journal": {
+            "path": str(
+                stored.path.parent / ("source-metadata-rollback-" + "f" * 64 + ".json")
+            ),
+            "identity": _IDENTITY,
+            "physical": _FRAME,
+        },
+        "observation_identity": _IDENTITY,
+        "progress": len(metadata_order),
+        "acknowledgement_required": True,
+        "execution_authorized": False,
+        "qualified": False,
+    }
     bounds = {
         name: len(canonical_json_bytes(document)) + _PADDING
         for name, document in (
@@ -198,6 +275,10 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
             ("direction_renewal_plan_bytes", renewal),
             ("history_journal_bytes", history_journal),
             ("stage_recovery_plan_bytes", stage_recovery),
+            ("post_source_plan_bytes", metadata_plan),
+            ("post_source_journal_bytes", metadata_journal),
+            ("post_source_observation_bytes", metadata_observation),
+            ("post_source_resume_bytes", metadata_resume),
         )
     }
     if any(size > _RECORD_BYTES for size in bounds.values()):
@@ -209,4 +290,9 @@ def require_source_recovery_capacity(stored: StoredSourcePlacementReservation):
     )
     if bounds["history_total_bytes"] > _HISTORY_BYTES:
         raise ValueError("Source recovery prospective history exceeds its byte bound")
+    bounds["post_source_total_bytes"] = (
+        bounds["history_total_bytes"] + bounds["post_source_journal_bytes"]
+    )
+    if bounds["post_source_total_bytes"] > _HISTORY_BYTES + _RECORD_BYTES:
+        raise ValueError("Post-source metadata prospective storage exceeds its bound")
     return bounds

@@ -49,10 +49,26 @@ def source_recovery_successor_path(journal):
     )
 
 
-def require_source_recovery_tip(journal):
+def require_source_journal_history_tip(journal):
     if os.path.lexists(source_recovery_successor_path(journal)):
         raise ValueError(
             "Source recovery has a successor; explicit current direction required"
+        )
+
+
+def source_metadata_rollback_path(journal):
+    return journal.path.parent / (
+        "source-metadata-rollback-"
+        + ContentIdentity.parse_uri(journal.to_dict()["reservation_identity"]).digest
+        + ".json"
+    )
+
+
+def require_source_recovery_tip(journal):
+    require_source_journal_history_tip(journal)
+    if os.path.lexists(source_metadata_rollback_path(journal)):
+        raise ValueError(
+            "Source handed off to metadata; explicit metadata recovery required"
         )
 
 

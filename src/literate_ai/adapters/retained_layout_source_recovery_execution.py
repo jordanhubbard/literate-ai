@@ -39,6 +39,8 @@ _KEY = object()
 class _State:
     active: bool = True
     started: bool = False
+    handoff_started: bool = False
+    completed: bool = False
 
 
 class _SourceRecoveryExecution:
@@ -65,12 +67,9 @@ class _SourceRecoveryExecution:
     def __reduce__(self):
         raise TypeError("Source recovery execution cannot be serialized")
 
-    def _check_pins(self):
+    def _check_record_leases(self):
         if not self._state.active or self.pid != os.getpid():
             raise ValueError("Source recovery execution is no longer live")
-        from .retained_layout_source_recovery_history import require_source_recovery_tip
-
-        require_source_recovery_tip(self.journal)
         self.custody._check_pins()
         access, descriptor, name, expected, content = self._pin
         raw, physical = _read_file(access.directory(())[0], name, _RECORD_BYTES)
@@ -81,6 +80,14 @@ class _SourceRecoveryExecution:
         ):
             raise ValueError("Source recovery journal lease changed")
         access.require_current()
+
+    def _check_pins(self):
+        from .retained_layout_source_recovery_history import require_source_recovery_tip
+
+        self._check_record_leases()
+        if self._state.handoff_started:
+            raise ValueError("Source recovery handed off to metadata")
+        require_source_recovery_tip(self.journal)
 
     def observe(self):
         self._check_pins()
@@ -170,6 +177,7 @@ class _SourceRecoveryExecution:
         result = self.observe()
         if not result.to_dict()["complete"]:
             raise ValueError("Source recovery did not complete its reviewed direction")
+        self._state.completed = True
         return result
 
 
