@@ -338,6 +338,43 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
         original = self._read_bounded(
             root / target.manifest, label="original native manifest"
         )
+        if self._evidence_recorder is not None:
+            # Retain a source-only index under the existing generated tree CID.
+            # This binds the original manifest even for executable exports, whose
+            # sealed output contains no source package. No recorded path is later
+            # opened by archive replay.
+            source_index = []
+            for path in sorted(root.rglob("*")):
+                relative = path.relative_to(root)
+                if ".codegraph" in relative.parts:
+                    continue
+                if path_is_link_or_reparse(path):
+                    raise LocalStandardLifecycleError(
+                        "native source index contains a link"
+                    )
+                if path.is_dir():
+                    continue
+                if not path.is_file() or len(source_index) >= MAX_PROJECTION_FILES:
+                    raise LocalStandardLifecycleError(
+                        "native source index has an unsafe node or exceeds its bound"
+                    )
+                with path.open("rb") as stream:
+                    source_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    source_size = stream.tell()
+                source_index.append(
+                    {
+                        "path": relative.as_posix(),
+                        "size": source_size,
+                        "digest": "sha256:" + source_digest,
+                    }
+                )
+            source_index.sort(key=lambda row: row["path"])
+            if canonical_identity(source_index) != plan.request.source_tree_identity:
+                raise LocalStandardLifecycleError(
+                    "native source index differs from current source"
+                )
+            self._evidence_recorder.remember_json(source_index)
+            self._evidence_recorder.remember_bytes(original)
         workspace = self._cargo_workspace_identity(
             plan, providers, self._contract(plan.component_revision), native
         )

@@ -1,0 +1,107 @@
+{
+  "schema": "literate-ai/development-qualification-evidence@1",
+  "release_target": "1.4.0",
+  "goals": [
+    "NATIVE-CARGO-001",
+    "AUTHORED-GRAPH-QUALIFICATION-001"
+  ],
+  "issues": [
+    345,
+    393
+  ],
+  "software_base": "e09fb228d1ed4b6fa2d626e93661bc7b3129cc06",
+  "source_sha256": {
+    "src/literate_ai/adapters/authored_qualification_reopening.py": "ab09a1471171225f4f9e859e499c689c7e9a6dc0605dbfafcd55599e215f538a",
+    "src/literate_ai/adapters/lifecycle/native_cargo_projection.py": "af23e12d9fcb9492a59211e1bc5f57f64fb9b29e5f658152bea7ac17739fb2b0",
+    "src/literate_ai/adapters/lifecycle/standard_cargo.py": "0f4f72ef51ee8c0fcfed721eb2d00af579e8da30f2a1b6be7c17b29aa8c70398",
+    "src/literate_ai/adapters/qualification_capture.py": "722a4fd28966faf21622a911092483a08c8f134132f7b2363136f13048c8611a",
+    "src/literate_ai/adapters/qualification_cargo.py": "6e0e9df8b5fb9eaa560055b6143557215230723848fdab21966b0dcfb50dc26d",
+    "src/literate_ai/adapters/qualification_cargo_native.py": "7e7a0f7e4c60e71a01d9576a32de1ba4af7510c03c9949376b0972b217131849",
+    "tests/smoke/test_native_cargo_standard.py": "617a9bbabddfbf58930ef708a4bb04243bec70016b8ee627f84f7a8deb1e3e0f",
+    "tests/smoke/test_native_cargo_replay.py": "027055488e4d45402c091df8be8ebaf22d6b13eb81d9a0c4af851ade10c191c8"
+  },
+  "host": {
+    "os": "Linux",
+    "architecture": "aarch64",
+    "cargo": "1.95.0",
+    "rustc": "1.95.0",
+    "rustc_commit": "59807616e1fa2540724bfbac14d7976d7e4a3860"
+  },
+  "focused_regression": {
+    "selected": 70,
+    "passed": 70,
+    "failed": 0,
+    "skipped": 0,
+    "duration_seconds": 178.456,
+    "modules": [
+      "tests.smoke.test_native_cargo_coordinate",
+      "tests.smoke.test_native_cargo_projection",
+      "tests.smoke.test_native_cargo_standard",
+      "tests.smoke.test_native_cargo_replay",
+      "tests.critical.test_authored_qualification_reopening",
+      "tests.critical.test_authored_qualification_projection",
+      "tests.critical.test_authored_retained_cargo",
+      "tests.critical.test_qualification_capture",
+      "tests.smoke.test_standard_project_lifecycle"
+    ],
+    "log": {
+      "sha256": "cb9853938671ae96c746d667b3c7324154b28ee85e4f70ac7d02e752a7fd9c7d",
+      "bytes": 171
+    }
+  },
+  "fast_checks": {
+    "gates": [
+      "lint",
+      "format-check",
+      "repository-layout-check"
+    ],
+    "passed": true,
+    "log": {
+      "sha256": "33bebacf3306a236a6482ea37b64d92c87d7c7395936f4a71d439cb7f3f0ba64",
+      "bytes": 1955
+    }
+  },
+  "antecedent": {
+    "scope": "real two-node Cargo build with fixture current authority and generated candidates",
+    "after_exclusive_root_retirement": {
+      "leaf": "replayed",
+      "dependent": "qualification.capture.cargo-build-mismatch at the closed inventory check"
+    },
+    "log": {
+      "sha256": "07d20c2f5b5e1093a613b2191bea9bea28f90212c50ae34a5b6e1d00f3f9da5d",
+      "bytes": 2260
+    }
+  },
+  "scope": {
+    "real": [
+      "Native offline Cargo/rustc library and executable builds",
+      "Two-node and three-node transitive native graph replay after exclusive source/build/artifact roots are removed",
+      "Exact graph, qualified provider blobs, original source manifest/index, package projection, metadata and provider-lock joins",
+      "Path-open, path-resolution and subprocess refusal guards during positive inert replay",
+      "Rehashed graph/lock/schema/metadata/binding/provider-source/root-source substitution refusals",
+      "Two-clean native Standard build, relocation, cache and nominal provider consumer controls"
+    ],
+    "fixture_or_simulated": [
+      "Current Component locks, target/command contracts and generated source candidates; no model generation",
+      "Historical @1 writer shape simulated around actual Cargo builds; original source index/manifest records omitted before replay",
+      "Foreign Windows metadata coordinates are parser values, not a Windows runtime result",
+      "Existing authored capture/receiving boundary controls retain their injected ports and original scope"
+    ],
+    "not_established": [
+      "Genuine two-clean all-node authored generation under unchanged original Rust v2 independent oracles",
+      "Default installed authored apply/publication, native archive receiving and retained check/materialize/admit transaction",
+      "Three-node shared nominal provider use by the genuine retained consumer",
+      "Complete combined source and installed-wheel qualification",
+      "Native Windows/macOS qualification and exact-head/resulting-main release acceptance",
+      "Independent lifecycle driver review or permission to update the trusted pin"
+    ]
+  },
+  "driver_review": {
+    "schema": "literate-ai/lifecycle-driver-review@1",
+    "driver_id": "sample-host-conformance",
+    "state": "stale",
+    "pinned_identity": "sha256:0086cc0a419753fccae6f85b47c44a71ad1b01edba192bec635b64827a7aa1ed",
+    "computed_identity": "sha256:ca38839bc061868acf8ac25d7bfe9db74ef8404fe260b7e2120d4169f4374e4a",
+    "recorded": false
+  }
+}

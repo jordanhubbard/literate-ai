@@ -35,9 +35,12 @@ from tests.support.standard_source_evidence_fixture import register_strict_sourc
     shutil.which("cargo") and shutil.which("rustc"), "native Rust tools unavailable"
 )
 class NativeCargoStandardTests(unittest.TestCase):
-    def system(self, root):
+    def system(self, root, *, executable=False, transitive=False):
         snapshot, execution = _fixture(
-            root_name="service", library_names=frozenset({"service", "storage"})
+            root_name="application" if transitive else "service",
+            library_names=frozenset(
+                {"storage"} if executable and not transitive else {"service", "storage"}
+            ),
         )
         cargo, rustc = (
             fixture._native_tool_binding("cargo"),
@@ -49,8 +52,11 @@ class NativeCargoStandardTests(unittest.TestCase):
         }
         for generation in execution.generation_plans:
             revision = generation.component_revision
-            alpha = revision == snapshot.authority.lock.root_revision
-            name = "alpha" if alpha else "beta"
+            name = {"application": "gamma", "service": "alpha", "storage": "beta"}[
+                by_revision[revision].revision.definition.coordinate.name
+            ]
+            alpha = name == "alpha"
+            root_node = revision == snapshot.authority.lock.root_revision
             target = StandardCargoTarget(
                 revision,
                 fixture._identity("resolver"),
@@ -59,10 +65,12 @@ class NativeCargoStandardTests(unittest.TestCase):
                 "source/Cargo.toml",
                 name,
                 rustc.command,
-                library=True,
+                library=not (root_node and executable),
             )
             targets.append(target)
-            public = by_revision[revision].interface_bindings[0]
+            public = (
+                by_revision[revision].interface_bindings[0] if target.library else None
+            )
             contracts.append(
                 ComponentCommandContract(
                     component_revision=revision,
@@ -82,8 +90,8 @@ class NativeCargoStandardTests(unittest.TestCase):
                         for phase in ComponentCommandPhase
                     ),
                     artifact_export=ComponentArtifactExportShape(
-                        "library",
-                        "library",
+                        "library" if target.library else "application",
+                        "library" if target.library else "application",
                         fixture._identity("abi"),
                         fixture._identity("platform"),
                         "application/octet-stream",
@@ -97,10 +105,12 @@ class NativeCargoStandardTests(unittest.TestCase):
                                 public.capability,
                                 public.interface_identity,
                                 name,
-                                ("read" if alpha else "Event",),
+                                ("Event", "read") if alpha else ("Event",),
                             ),
                         ),
-                    ),
+                    )
+                    if target.library
+                    else None,
                 )
             )
             source = root / name
@@ -108,11 +118,21 @@ class NativeCargoStandardTests(unittest.TestCase):
             (source / "source/Cargo.toml").write_text(
                 '[package]\nname="' + name + '"\nversion="1.0.0"\nedition="2021"\n'
             )
-            (source / "source/src/lib.rs").write_text(
-                "pub fn read(event: &beta::Event) -> u32 { event.value }\n"
-                if alpha
-                else "pub struct Event { pub value: u32 }\n"
-            )
+            if root_node and executable:
+                (source / "source/src/main.rs").write_text(
+                    "fn main() { let event = alpha::Event { value: 37 }; "
+                    "assert_eq!(alpha::read(&event), 37); }\n"
+                    if transitive
+                    else "fn main() { let event = beta::Event { value: 37 }; "
+                    "assert_eq!(event.value, 37); }\n"
+                )
+            else:
+                (source / "source/src/lib.rs").write_text(
+                    "pub use beta::Event;\n"
+                    "pub fn read(event: &beta::Event) -> u32 { event.value }\n"
+                    if alpha
+                    else "pub struct Event { pub value: u32 }\n"
+                )
             candidates[revision] = register_strict_source(
                 registry,
                 source,
@@ -127,7 +147,7 @@ class NativeCargoStandardTests(unittest.TestCase):
             cargo_targets=tuple(targets),
             tool_bindings=(cargo, rustc),
         )
-        return ports, execution, candidates
+        return ports, execution, candidates, snapshot.authority.lock
 
     def test_two_clean_real_builds_reuse_exact_provider_and_preserve_source_and_sbom(
         self,
@@ -140,7 +160,7 @@ class NativeCargoStandardTests(unittest.TestCase):
                 ) as temporary,
             ):
                 root = Path(temporary)
-                ports, execution, candidates = self.system(root)
+                ports, execution, candidates, _ = self.system(root)
                 built = {}
                 plans = {}
                 ordered = sorted(

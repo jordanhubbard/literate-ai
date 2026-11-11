@@ -10,7 +10,18 @@ from literate_ai.adapters.lifecycle.standard_cargo import StandardCargoTarget
 from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
 
 
-def verify_qualification_cargo_build(reader, *, plan, observation, files) -> None:
+def verify_qualification_cargo_build(
+    reader,
+    *,
+    plan,
+    observation,
+    files,
+    exports=(),
+    provider_exports=None,
+    provider_materials=None,
+    current_commands=None,
+    current_lock=None,
+) -> None:
     """Bind all native phases and dependency bytes to the recorded build plan."""
 
     from literate_ai.adapters.qualification_capture import QualificationCaptureError
@@ -96,11 +107,26 @@ def verify_qualification_cargo_build(reader, *, plan, observation, files) -> Non
     )
     artifact_files = {item["path"]: "sha256:" + item["sha256"] for item in files}
     prefix = ".literate/cargo/"
-    if {path for path in artifact_files if path.startswith(prefix)} != {
+    native_path = prefix + "native-provider-graph.json"
+    has_native = native_path in artifact_files
+    if plan.provider_artifact_identities:
+        if not current_commands or not provider_exports:
+            mismatch()
+        providers = [
+            provider_exports[item] for item in plan.provider_artifact_identities
+        ]
+        if has_native != any(
+            current_commands[item.component_revision].is_library for item in providers
+        ):
+            mismatch()
+    elif has_native:
+        mismatch()
+    expected_files = {
         prefix + "Cargo.lock",
         prefix + "metadata.json",
         prefix + "evidence-manifest.json",
-    }:
+    } | ({native_path} if has_native else set())
+    if {path for path in artifact_files if path.startswith(prefix)} != expected_files:
         mismatch()
     manifest = reader.read_json(
         identity(artifact_files[prefix + "evidence-manifest.json"])
@@ -124,7 +150,12 @@ def verify_qualification_cargo_build(reader, *, plan, observation, files) -> Non
             "files": [
                 {"path": prefix + "Cargo.lock", "digest": lock_id.uri},
                 {"path": prefix + "metadata.json", "digest": metadata_id.uri},
-            ],
+            ]
+            + (
+                [{"path": native_path, "digest": artifact_files[native_path]}]
+                if has_native
+                else []
+            ),
         },
     )
     lock = tomllib.loads(reader.read_bytes(lock_id).decode("utf-8"))
@@ -148,3 +179,22 @@ def verify_qualification_cargo_build(reader, *, plan, observation, files) -> Non
 
     if packages(lock["package"]) != packages(metadata["packages"]):
         mismatch()
+    if has_native:
+        from literate_ai.adapters.qualification_cargo_native import (
+            verify_native_cargo_evidence,
+        )
+
+        verify_native_cargo_evidence(
+            reader,
+            plan=plan,
+            target=target,
+            files=files,
+            exports=exports,
+            evidence=reader.read_json(identity(artifact_files[native_path])),
+            metadata=metadata,
+            lock_bytes=reader.read_bytes(lock_id),
+            provider_exports=provider_exports,
+            provider_materials=provider_materials,
+            current_commands=current_commands,
+            current_lock=current_lock,
+        )

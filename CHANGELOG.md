@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reopen dependent native Cargo evidence against the current lock, command
+  contracts and exact qualified provider bytes. Check the complete evidence
+  inventory, shared projection, metadata edges and provider locks after original
+  workspaces retire. Genuine generation and retained consumer qualification
+  remain in progress (#393, #345).
+
 - Keep new native Cargo provider directory coordinates stable across fresh
   generated implementation and manifest bytes. Version the intent coordinate,
   projection and native evidence explicitly while retaining full material

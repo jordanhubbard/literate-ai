@@ -1003,7 +1003,9 @@ def reopen_qualification_products(
     if root_product is None:
         raise QualificationCaptureError("qualification.capture.root-export-mismatch")
     for member in result.runs:
-        execution = reopen_qualification_run(reader, member, current_commands=commands)
+        execution = reopen_qualification_run(
+            reader, member, current_commands=commands, current_lock=component_lock
+        )
         if {
             node.component_revision for node in execution.lifecycle.node_results
         } != set(recipes):
@@ -1537,6 +1539,7 @@ def verify_qualification_build(
     build: StandardBuildEvidence,
     provider_exports: Mapping | None = None,
     current_commands: Mapping | None = None,
+    current_lock: ComponentLock | None = None,
 ) -> None:
     """Bind build processes and the artifact tree's metadata-only transition."""
 
@@ -1630,7 +1633,11 @@ def verify_qualification_build(
             },
         )
 
+        provider_materials = None
+
         def artifact_tree():
+            nonlocal provider_materials
+
             def tree_files(identity):
                 document = reader.read_json(identity)
                 files = document["files"]
@@ -1719,6 +1726,7 @@ def verify_qualification_build(
                     "qualification.capture.artifact-tree-mismatch"
                 )
 
+            provider_materials = manifest["provider_materials"]
             return before
 
         value = reader.read_json(process_id)
@@ -1744,8 +1752,17 @@ def verify_qualification_build(
                 verify_qualification_cargo_build,
             )
 
+            files = artifact_tree()
             verify_qualification_cargo_build(
-                reader, plan=plan, observation=value, files=artifact_tree()
+                reader,
+                plan=plan,
+                observation=value,
+                files=files,
+                exports=build.exports,
+                provider_exports=provider_exports or {},
+                provider_materials=provider_materials,
+                current_commands=current_commands or {},
+                current_lock=current_lock,
             )
             return
         if value.get("schema") == "literate-ai/mix-build-evidence@1":
@@ -2425,6 +2442,7 @@ def reopen_qualification_run(
     run: QualificationLifecycleRunEvidence,
     *,
     current_commands: Mapping | None = None,
+    current_lock: ComponentLock | None = None,
 ) -> QualificationLifecycleExecution:
     """Reopen the complete typed lifecycle membership claimed by one run.
 
@@ -2454,6 +2472,7 @@ def reopen_qualification_run(
         execution=execution,
         component_lock_identity=run.component_lock_identity,
         current_commands=current_commands,
+        current_lock=current_lock,
     )
     fields = (
         "source_tree_identities",
@@ -2478,6 +2497,7 @@ def verify_qualification_standard_execution(
     execution: QualificationLifecycleExecution,
     component_lock_identity: ContentIdentity,
     current_commands: Mapping | None = None,
+    current_lock: ComponentLock | None = None,
 ):
     """Reopen common Standard stage observations without asserting an origin.
 
@@ -2494,6 +2514,13 @@ def verify_qualification_standard_execution(
         not isinstance(reader, QualificationEvidenceReader)
         or not isinstance(execution, QualificationLifecycleExecution)
         or not isinstance(component_lock_identity, ContentIdentity)
+        or (
+            current_lock is not None
+            and (
+                not isinstance(current_lock, ComponentLock)
+                or current_lock.identity != component_lock_identity
+            )
+        )
     ):
         raise QualificationCaptureError("qualification.capture.records-invalid")
     lifecycle = execution.lifecycle
@@ -2573,6 +2600,7 @@ def verify_qualification_standard_execution(
                 for export in member.exports
             },
             current_commands=current_commands,
+            current_lock=current_lock,
         )
         verify_qualification_generated_tests(
             reader,

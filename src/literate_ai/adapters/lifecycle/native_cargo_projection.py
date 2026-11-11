@@ -467,7 +467,7 @@ def validate_native_cargo_metadata(
     accepted from metadata. Registry nodes remain subject to normal lock/SBOM
     validation; this function never admits an additional path package.
     """
-    from pathlib import Path
+    from pathlib import PurePath
 
     _require(type(graph) is NativeCargoProviderGraph, "graph")
     _require(
@@ -475,7 +475,7 @@ def validate_native_cargo_metadata(
         "coordinate_version",
     )
     _require(
-        isinstance(projection_root, Path) and projection_root.is_absolute(),
+        isinstance(projection_root, PurePath) and projection_root.is_absolute(),
         "projection_root",
     )
     _path(root_manifest_path)

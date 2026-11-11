@@ -492,14 +492,27 @@ The combined source/wheel, default installed route and final native acceptance
 remain pending. The lifecycle driver pin stays unchanged pending independent
 review of the combined code.
 
-An actual two-node native Cargo build with fixture generation reproduces the
-archive gap after its exclusive temporary source, workspace and artifact root
-is removed. The leaf evidence replays; the dependent evidence fails at the
-closed inventory check. The archived-Cargo verifier still requires the
-three-file dependency-free evidence inventory, while dependent builds retain a
-fourth native provider graph file. The repair must verify the whole native
-plan/graph/material/manifest/metadata/lock closure rather than merely admit an
-extra filename.
+An actual two-node native Cargo build with fixture generation first reproduced
+the archive gap after its exclusive temporary source, workspace and artifact
+root was removed. The leaf replayed; the dependent evidence failed at the
+three-file inventory check. The private repair now verifies the complete
+four-file inventory and derives library bindings from independently current
+lock/command inputs and the same run's qualified exports. It compares the whole
+native graph, original source manifest, sealed projection bytes, metadata paths
+and aliases, and provider lock closure. New builds retain a streaming-hashed
+source index under the existing generated-source identity, so executable exports
+can bind their original manifest without keeping the old workspace alive.
+
+Twenty-eight coordinate, projection, native Standard and replay controls pass on
+Linux ARM64 with Cargo/rustc 1.95.0, using fixture generation. They include actual
+two-node library and executable builds, a three-node transitive executable build,
+and a simulated historical @1 writer using actual Cargo. Every original source,
+build and artifact root retires before replay, with path-open, path-resolution
+and subprocess guards. Rehashed graph, lock, schema, metadata-path/alias,
+binding and projected provider/root source substitutions refuse. Foreign Windows
+coordinate handling is a parser control, not native Windows qualification.
+These results establish neither genuine model generation nor the complete
+installed authored archive and retained consumer transaction.
 
 The original material-coordinate schema includes generated source-tree and
 original-manifest identities in provider directory names. An independent Rust v2
@@ -519,7 +532,8 @@ show that fresh generated implementation and manifest bytes change full material
 provenance while retaining intent coordinates, that a coordinate can be authored
 without a generated node, and that unknown projection versions refuse. They do
 not establish genuine model generation, qualification archive replay or retained
-consumer admission. The archived native graph verification above is still open.
+consumer admission. Complete combined source/wheel and independent review gates
+remain open.
 Do not author expected behavior or coordinates from a candidate's observed Cargo
 metadata, change a sealed oracle,
 reuse generated source to make the second run deterministic, or reduce the graph.

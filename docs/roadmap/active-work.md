@@ -34139,6 +34139,8 @@ implementation, policy weakening, qualification or issue closure is recorded her
 
 ### [ ] NATIVE-CARGO-001 — Project qualified Rust library provider graphs into Cargo builds
 
+- **Private replay integration:** [Native replay development evidence](../../verification/native-cargo-replay-development.json) records the versioned intent coordinate and closed native graph replay repair. Real fixture-source Cargo builds replay after their original roots retire; current lock/command/export joins, exact package projection, metadata aliases and provider locks remain required. Genuine all-node generation, installed authored publication/receiving, shared nominal consumer admission, complete combined source/wheel and independent review remain open.
+
 - **GitHub issue:** [#345](https://github.com/jordanhubbard/literate-ai/issues/345)
 - **Detailed contract:** [Native Cargo provider projection](native-cargo-provider-projection.md)
 - **Completion prerequisites:** none
@@ -34410,6 +34412,8 @@ implementation, policy weakening, qualification or issue closure is recorded her
   - [ ] Reproduce the nine-execution/three-raw-case diamond and qualify capture/replay, missing or failed provider refusal, per-suite duplicate refusal, installed/native and integrated gates.
 
 ### [ ] AUTHORED-GRAPH-QUALIFICATION-001 — Admit genuinely authored native graphs to public qualification
+
+- **Private native replay integration:** [Native replay development evidence](../../verification/native-cargo-replay-development.json) covers the archived native provider graph gap found while composing #347 with authored receiving. It includes real Cargo builds from fixture source and semantic substitution refusals after exclusive root retirement; it is not evidence of genuine generation or complete default installed receiving/retained admission. Keep this goal open through those remaining gates.
 
 - **Release target:** 1.4.0
 - **GitHub issue:** [#393](https://github.com/jordanhubbard/literate-ai/issues/393)
