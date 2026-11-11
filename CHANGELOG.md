@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add model-free authored receiving inputs and origin-specific retained Cargo
+  bindings. Reopen independently reviewed producer intent and actual publication
+  metadata under current custody before the shared native package and consumer
+  gates. Source-derived promotion checks remain separate; genuine shared-provider
+  native and retained qualification remain in progress (#393, #345).
+
 - Add acknowledged `project qualify apply` with bounded authored archive capture,
   transaction-owned run retirement and atomic reference publication. Interrupted
   staged archives can be replayed under fresh authority without restoring cleanup

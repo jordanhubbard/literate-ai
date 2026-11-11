@@ -10,12 +10,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from literate_ai.adapters.authored_qualification_capture import (
+    AuthoredQualificationRunCapture,
     ReopenedAuthoredProductMembership,
     _acceptances,
     _reopen_authored_product_records,
 )
-from literate_ai.adapters.authored_qualification_planning import (
-    CurrentAuthoredQualificationPlan,
+from literate_ai.adapters.authored_qualification_receiving import (
+    is_authored_qualification_evidence_owner,
 )
 from literate_ai.adapters.authored_qualification_runs import (
     observe_authored_qualification_run,
@@ -46,6 +47,7 @@ from literate_ai.source_to_specification.qualification_lifecycle import (
 class ReopenedAuthoredQualification:
     membership: ReopenedAuthoredProductMembership
     executions: tuple[tuple[ContentIdentity, QualificationLifecycleExecution], ...]
+    captures: tuple[AuthoredQualificationRunCapture, ...]
 
 
 def reopen_authored_qualification(
@@ -65,7 +67,7 @@ def reopen_authored_qualification(
     """
 
     if (
-        not isinstance(current, CurrentAuthoredQualificationPlan)
+        not is_authored_qualification_evidence_owner(current)
         or not isinstance(reader, QualificationEvidenceReader)
         or not isinstance(products_identity, ContentIdentity)
     ):
@@ -228,17 +230,22 @@ def reopen_authored_qualification(
             executions.append((run.request.run_identity, execution))
         current.require_unchanged()
         # Refuse stage/authority failures in either run before any product read.
+        captures = []
         for run in reopened.result.runs:
             exports = exports_by_run[run.request.run_identity]
-            capture_qualification_product_blobs(
+            acceptances = _acceptances(run, exports, lock.target_profile_identity)
+            blobs = capture_qualification_product_blobs(
                 exports,
-                _acceptances(run, exports, lock.target_profile_identity),
+                acceptances,
                 target_profile_identity=lock.target_profile_identity,
                 read_blob=lambda ref: reader.read_bytes(
                     ContentIdentity.parse_uri(ref.identity)
                 ),
                 max_bytes=max_package_bytes,
             )
+            captures.append(
+                AuthoredQualificationRunCapture(run, exports, acceptances, blobs)
+            )
             current.require_unchanged()
     current.require_unchanged()
-    return ReopenedAuthoredQualification(reopened, tuple(executions))
+    return ReopenedAuthoredQualification(reopened, tuple(executions), tuple(captures))

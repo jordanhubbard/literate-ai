@@ -1,7 +1,7 @@
 """Reopen every native observation against the original current private oracles."""
 
-from literate_ai.adapters.authored_qualification_planning import (
-    CurrentAuthoredQualificationPlan,
+from literate_ai.adapters.authored_qualification_receiving import (
+    is_authored_qualification_evidence_owner,
 )
 from literate_ai.adapters.qualification_capture import (
     QualificationCaptureError,
@@ -37,7 +37,7 @@ def compare_authored_qualification(
     """
 
     if (
-        not isinstance(current, CurrentAuthoredQualificationPlan)
+        not is_authored_qualification_evidence_owner(current)
         or not isinstance(run_identity, ContentIdentity)
         or not isinstance(root, StandardRootIntegrationEvidence)
         or not isinstance(reader, QualificationEvidenceReader)

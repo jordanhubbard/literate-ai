@@ -2335,11 +2335,15 @@ def _parser() -> JsonArgumentParser:
             "reviewed-gates",
             "provider-project",
             "provider-component",
-            "provider-profile",
-            "provider-id",
             "store-id",
         ):
             retained.add_argument("--" + option, required=True)
+        retained.add_argument("--provider-profile")
+        retained.add_argument("--provider-id")
+        retained.add_argument(
+            "--producer-review",
+            help="reviewed authored producer file (authored binding only)",
+        )
         for option in ("binding-size", "gate-size"):
             retained.add_argument("--" + option, type=int, required=True)
         retained.add_argument("--target", default="host")

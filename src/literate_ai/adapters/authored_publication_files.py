@@ -15,6 +15,9 @@ from literate_ai._filesystem import require_safe_directory, stat_is_link_or_repa
 from literate_ai.adapters.authored_qualification_planning import (
     CurrentAuthoredQualificationPlan,
 )
+from literate_ai.adapters.authored_qualification_receiving import (
+    is_authored_qualification_evidence_owner,
+)
 from literate_ai.adapters.qualification_workspace_namespace import (
     hold_qualification_workspace_namespace,
 )
@@ -26,8 +29,9 @@ from literate_ai.storage.cas import _native_cas_path
 class AuthoredPublicationFiles:
     def __init__(self, current, *, writable):
         if (
-            not isinstance(current, CurrentAuthoredQualificationPlan)
-            or type(writable) is not bool
+            type(writable) is not bool
+            or not is_authored_qualification_evidence_owner(current)
+            or (writable and not isinstance(current, CurrentAuthoredQualificationPlan))
         ):
             raise TypeError(
                 "original current authored plan and explicit writer mode required"

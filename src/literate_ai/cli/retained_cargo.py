@@ -2,9 +2,23 @@
 
 import os
 import re
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
+from literate_ai.adapters.authored_qualification_publication import (
+    DEFAULT_BYTES as AUTHORED_ARCHIVE_LIMIT,
+)
+from literate_ai.adapters.authored_qualification_publication import (
+    MAX_RECORDS as AUTHORED_RECORD_LIMIT,
+)
+from literate_ai.adapters.authored_qualification_receiving import (
+    open_reviewed_authored_qualification_inputs,
+)
+from literate_ai.adapters.authored_retained_cargo import (
+    materialize_authored_retained_cargo_archive,
+    open_authored_retained_cargo_inputs,
+    verify_authored_retained_cargo_archive,
+)
 from literate_ai.adapters.builders.cargo import discover_cargo_toolchain
 from literate_ai.adapters.builders.make import discover_make_toolchain
 from literate_ai.adapters.builders.rust import discover_rust_toolchain
@@ -37,6 +51,7 @@ from literate_ai.adapters.retained_provider_authority import (
 )
 from literate_ai.adapters.retained_provider_native import read_retained_provider_native
 from literate_ai.application.generation_preparation import GenerationPreparationRequest
+from literate_ai.contracts.authored_retained_cargo import AuthoredRetainedCargoBinding
 from literate_ai.contracts.blobs import BlobRef
 from literate_ai.contracts.identity import ContentIdentity
 from literate_ai.projects import PinnedInputClosure
@@ -95,22 +110,11 @@ def _run(args):
         token = os.environ.get(args.archive_token_env)
         if not token:
             raise ValueError("retained.cargo.credentials-required")
-    if args.archive_https:
-        transport = HttpsEvidenceStore(
-            args.archive_https,
-            bearer_token=token,
-            limits=EvidenceReadLimits(_ARCHIVE_LIMIT, _ARCHIVE_LIMIT, 1),
-        )
     binding_reference = _reviewed_json(args.reviewed_binding, args.binding_size)
     gate_reference = _reviewed_json(args.reviewed_gates, args.gate_size)
     root = Path(args.project).absolute()
     provider_root = Path(args.provider_project).absolute()
     archive_path = Path(args.archive).absolute() if args.archive else None
-    archive_inputs = PinnedInputClosure(
-        maximum_files=1,
-        maximum_file_bytes=_ARCHIVE_LIMIT,
-        maximum_total_bytes=_ARCHIVE_LIMIT,
-    )
     limits = dict(
         max_plan_bytes=_FILE_LIMIT,
         max_archive_bytes=_ARCHIVE_LIMIT,
@@ -124,7 +128,7 @@ def _run(args):
         if args.retained_cargo_command != "check"
         else nullcontext()
     )
-    with context:
+    with context, ExitStack() as owners:
         # Check the reviewed importer files before measuring the provider's tools.
         files = read_retained_cargo_files(
             root,
@@ -144,19 +148,82 @@ def _run(args):
             gate_plan_path=args.gates,
             reviewed_gate_plan=gate_reference,
         )
-        provider = read_retained_provider_authority(
-            provider_root,
-            GenerationPreparationRequest(
-                provider_root / args.provider_component, args.target
-            ),
-            provider_id=args.provider_id,
-            profile_path=args.provider_profile,
-            pipeline_model=args.model,
+        authored = type(files.binding) is AuthoredRetainedCargoBinding
+        if authored:
+            limits.update(
+                max_archive_bytes=AUTHORED_ARCHIVE_LIMIT,
+                max_package_bytes=AUTHORED_ARCHIVE_LIMIT,
+                max_records=AUTHORED_RECORD_LIMIT,
+            )
+        archive_inputs = PinnedInputClosure(
+            maximum_files=1,
+            maximum_file_bytes=limits["max_archive_bytes"],
+            maximum_total_bytes=limits["max_archive_bytes"],
         )
-        native = read_retained_provider_native(provider)
+        if args.archive_https:
+            transport = HttpsEvidenceStore(
+                args.archive_https,
+                bearer_token=token,
+                limits=EvidenceReadLimits(
+                    limits["max_archive_bytes"], limits["max_archive_bytes"], 1
+                ),
+            )
+        selection = GenerationPreparationRequest(
+            provider_root / args.provider_component, args.target
+        )
+        if authored:
+            if (
+                not args.producer_review
+                or args.provider_id is not None
+                or args.model is not None
+            ):
+                raise ValueError("retained.authored.cargo.review-selection-required")
+            provider = owners.enter_context(
+                open_reviewed_authored_qualification_inputs(
+                    root,
+                    review_path=args.producer_review,
+                    reviewed_review=files.binding.producer_review,
+                    configured_store_id=args.store_id,
+                    provider_project_root=provider_root,
+                    selection=selection,
+                )
+            )
+            if (
+                args.provider_profile is not None
+                and args.provider_profile != provider.review.profile_path
+            ):
+                raise ValueError("retained.authored.cargo.profile-selection-mismatch")
+            native = owners.enter_context(
+                open_authored_retained_cargo_inputs(
+                    files,
+                    importer,
+                    provider,
+                    maximum_archive_bytes=limits["max_archive_bytes"],
+                )
+            )
+            materialize = materialize_authored_retained_cargo_archive
+        else:
+            if (
+                args.producer_review
+                or not args.provider_id
+                or not args.provider_profile
+            ):
+                raise ValueError("retained.cargo.source-provider-selection-required")
+            provider = read_retained_provider_authority(
+                provider_root,
+                selection,
+                provider_id=args.provider_id,
+                profile_path=args.provider_profile,
+                pipeline_model=args.model,
+            )
+            native = read_retained_provider_native(provider)
+            materialize = materialize_retained_cargo_archive
 
         def current():
             archive_inputs.require_unchanged()
+            if authored:
+                native.require_unchanged()
+                return native
             return compose_retained_cargo_current_inputs(importer, native)
 
         def archive(store, reference, maximum):
@@ -178,25 +245,33 @@ def _run(args):
             return content
 
         if args.retained_cargo_command in {"materialize", "admit"}:
-            materialized = materialize_retained_cargo_archive(
+            materialized = materialize(
                 files, read_current=current, read_archive=archive, **limits
             )
             materialized.require_unchanged()
             package_count = len(materialized.packages)
             missing = 0
         else:
-            _, capture = verify_retained_cargo_archive(
-                files.binding,
-                files.plan_content,
-                read_current=current,
-                read_archive=archive,
-                **limits,
-            )
+            if authored:
+                _, capture = verify_authored_retained_cargo_archive(
+                    read_current=current, read_archive=archive, **limits
+                )
+            else:
+                _, capture = verify_retained_cargo_archive(
+                    files.binding,
+                    files.plan_content,
+                    read_current=current,
+                    read_archive=archive,
+                    **limits,
+                )
             destinations = dict(files.binding.destinations)
             blobs = dict(capture.blobs)
             trees = []
             missing = 0
-            remaining_bytes, remaining_entries = _ARCHIVE_LIMIT, _RECORD_LIMIT
+            remaining_bytes, remaining_entries = (
+                limits["max_package_bytes"],
+                limits["max_records"],
+            )
             for manifest in capture.exports.graph.manifests:
                 for export in manifest.exports:
                     destination = root / destinations[export.identity]

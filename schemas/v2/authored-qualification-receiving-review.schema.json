@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:literate-ai:schema:v2:authored-qualification-receiving-review",
+  "title": "Independently reviewed authored producer intent; no execution or importer permission",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "importer_project_id",
+    "source_store_id",
+    "reference",
+    "plan",
+    "coding_provider",
+    "pipeline_model",
+    "profile_path"
+  ],
+  "properties": {
+    "schema": {
+      "const": "urn:literate-ai:schema:v2:authored-qualification-receiving-review"
+    },
+    "importer_project_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "source_store_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    },
+    "reference": {
+      "$ref": "urn:literate-ai:schema:v2:authored-qualification-reference"
+    },
+    "plan": {
+      "$ref": "urn:literate-ai:schema:v2:authored-qualification-plan"
+    },
+    "coding_provider": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "pipeline_model": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "profile_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^litai/.+$"
+    }
+  }
+}

@@ -33,11 +33,41 @@ changing this policy or requalifying the provider. Changing commands or tools
 requires a new policy review. Policy parsing alone does not prove full test
 coverage or authorize consumer execution.
 
-Select the current provider project, Component, qualification profile and target.
+For a source-derived binding, select the current provider project, Component,
+qualification profile and target.
 The configured installed framework, provider lock, recipes, oracle and native tools
 must still match its qualification. `--provider-id` and optional `--model` select
 that existing generation authority; neither command generates or requalifies code.
 Native tool measurement can invoke installed tools.
+
+For an authored provider, the binding uses
+`urn:literate-ai:schema:v2:authored-retained-cargo-binding`. It names the exact
+published authored reference and the JSON blob for an independently reviewed
+producer record. Supply that record's consumer-relative path with
+`--producer-review PATH`. The record uses
+`urn:literate-ai:schema:v2:authored-qualification-receiving-review` and binds the
+importer, configured store, complete producer plan, historical provider/model
+intent and private qualification-profile path. Its digest and size must match
+the reviewed binding; hashing an unreviewed candidate does not approve it.
+
+Authored receiving reopens current provider authoring, locks, private oracles,
+Standard policy and native tools, plus the actual named publication marker and
+its intent/stage hashes. Keep that publication metadata with the current provider
+project when relocating it. Original generated run directories are not needed,
+and saved scratch coordinates never authorize deletion on the receiving host.
+The coding CLI is not required: historical model intent is checked through the
+logical planner without selecting or invoking a provider. Omit `--provider-id`
+and `--model`; authored bindings refuse them. If supplied, `--provider-profile`
+must match the reviewed record. Source-derived bindings require their existing
+provider selectors and refuse `--producer-review`.
+
+The authored public receiving integration remains under development in
+[#393](https://github.com/jordanhubbard/literate-ai/issues/393) and
+[ADR 0072](../decisions/0072-authored-native-graph-qualification.md). Genuine shared
+beta/alpha/gamma generation and retained Cargo consumption remain qualification
+requirements; controller or metadata checks do not establish them. The native
+consumer's reviewed manifests, full gates, test inventory and retirement
+acknowledgements remain mandatory for either origin.
 
 Supply the exact qualification archive as a local file with `--archive`, or choose
 an explicit HTTPS evidence CAS base URL with `--archive-https`. Both use the

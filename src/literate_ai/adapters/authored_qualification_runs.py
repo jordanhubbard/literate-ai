@@ -3,8 +3,8 @@
 from literate_ai.adapters.authored_qualification_comparison import (
     compare_authored_qualification,
 )
-from literate_ai.adapters.authored_qualification_planning import (
-    CurrentAuthoredQualificationPlan,
+from literate_ai.adapters.authored_qualification_receiving import (
+    is_authored_qualification_evidence_owner,
 )
 from literate_ai.contracts.authored_qualification_requests import (
     AuthoredQualificationLifecycleRequest,
@@ -28,7 +28,7 @@ def observe_authored_qualification_run(current, *, request, execution, reader):
     """
 
     if (
-        not isinstance(current, CurrentAuthoredQualificationPlan)
+        not is_authored_qualification_evidence_owner(current)
         or not isinstance(request, AuthoredQualificationLifecycleRequest)
         or not isinstance(execution, QualificationLifecycleExecution)
     ):

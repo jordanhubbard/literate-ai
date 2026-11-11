@@ -1213,6 +1213,16 @@
       "file": "authored-qualification-reference.schema.json",
       "root_id": "urn:literate-ai:schema:v2:authored-qualification-reference",
       "public_ids": []
+    },
+    {
+      "file": "authored-qualification-receiving-review.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:authored-qualification-receiving-review",
+      "public_ids": []
+    },
+    {
+      "file": "authored-retained-cargo-binding.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:authored-retained-cargo-binding",
+      "public_ids": []
     }
   ]
 }

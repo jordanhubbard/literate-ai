@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from literate_ai._filesystem import ensure_safe_directory, require_safe_directory
 from literate_ai.adapters._write_reservations import (
@@ -40,14 +41,23 @@ from literate_ai.cache_directories import resolve_cache_directories
 from literate_ai.contracts.blobs import BlobRef
 from literate_ai.contracts.retained_cargo import RetainedCargoWorkspacePlan
 
+if TYPE_CHECKING:
+    from literate_ai.adapters.authored_qualification_capture import (
+        AuthoredQualificationRunCapture,
+    )
+
+
+class _CurrentRetainedCargoAuthority(Protocol):
+    def require_unchanged(self) -> None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class RetainedCargoMaterialization:
     plan: RetainedCargoWorkspacePlan
-    capture: QualificationRunCapture
+    capture: QualificationRunCapture | AuthoredQualificationRunCapture
     packages: tuple[RetainedPackageTree, ...]
     _files: RetainedCargoFileSnapshot = field(repr=False)
-    _current: RetainedCargoImportInputs = field(repr=False)
+    _current: _CurrentRetainedCargoAuthority = field(repr=False)
     _reservations: tuple[WriteReservationTarget, ...] = field(repr=False)
 
     def require_unchanged(self) -> None:
@@ -112,6 +122,35 @@ def materialize_retained_cargo_archive(
     if plan != files.plan:
         raise ValueError("retained.materialize.plan-changed")
     baseline = observed[-1]
+    return _materialize_verified_retained_cargo_packages(
+        files,
+        plan=plan,
+        capture=capture,
+        baseline=baseline,
+        read_current=read_current,
+        max_package_bytes=max_package_bytes,
+        max_records=max_records,
+        environment=environment,
+    )
+
+
+def _materialize_verified_retained_cargo_packages(
+    files,
+    *,
+    plan,
+    capture,
+    baseline,
+    read_current,
+    max_package_bytes,
+    max_records,
+    environment=None,
+):
+    """Shared native publication after the origin-specific verifier succeeds.
+
+    This internal stage preserves original file, package and reservation owners.
+    Its caller must hold the original current provider/importer authority through
+    verification and publication; decoded capture data supplies no such owner.
+    """
     baseline.require_unchanged()
     files.require_unchanged()
     root = files.project.root

@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
 from literate_ai.adapters.retained_cargo_plan import reopen_retained_cargo_plan
+from literate_ai.contracts.authored_retained_cargo import AuthoredRetainedCargoBinding
 from literate_ai.contracts.blobs import BlobRef
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.contracts.paths import (
@@ -175,11 +176,18 @@ def read_retained_cargo_files(
         return content
 
     try:
-        binding = RetainedLibraryBinding.from_dict(
-            json.loads(
-                read(binding_path, reviewed_binding), object_pairs_hook=_unique_object
-            )
+        document = json.loads(
+            read(binding_path, reviewed_binding), object_pairs_hook=_unique_object
         )
+        # Closed wire dispatch supplies native declarations only. Each origin's
+        # verifier must still obtain its own live provider authority afterward.
+        parser = (
+            AuthoredRetainedCargoBinding
+            if isinstance(document, dict)
+            and document.get("schema") == AuthoredRetainedCargoBinding.SCHEMA
+            else RetainedLibraryBinding
+        )
+        binding = parser.from_dict(document)
     except (ValueError, TypeError, RecursionError):
         raise ValueError("retained.cargo.binding-file-invalid") from None
     if binding.importer_project_id != configuration.definition.project_id:

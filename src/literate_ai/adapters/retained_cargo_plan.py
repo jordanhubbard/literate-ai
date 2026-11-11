@@ -49,7 +49,7 @@ def verify_retained_cargo_inputs(
     reads. This preflight neither verifies an archive nor admits consumption.
     """
     if (
-        not isinstance(binding, RetainedLibraryBinding)
+        type(binding) is not RetainedLibraryBinding
         or not isinstance(reviewed_binding_identity, ContentIdentity)
         or binding.identity != reviewed_binding_identity
         or binding.importer_project_id != importer_project_id

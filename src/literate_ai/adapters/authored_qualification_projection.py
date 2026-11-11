@@ -16,6 +16,11 @@ from literate_ai.adapters.authored_qualification_execution import (
 from literate_ai.adapters.authored_qualification_planning import (
     CurrentAuthoredQualificationPlan,
 )
+from literate_ai.adapters.authored_qualification_receiving import (
+    ReviewedAuthoredQualificationInputs,
+    authored_qualification_model_intent,
+    is_authored_qualification_evidence_owner,
+)
 from literate_ai.adapters.authored_qualification_reopening import (
     reopen_authored_qualification,
 )
@@ -40,9 +45,10 @@ from literate_ai.contracts.identity import ContentIdentity
 class CurrentAuthoredQualificationProjection:
     """Original bounded input owner; no decoder and no publication grant."""
 
-    current: CurrentAuthoredQualificationPlan
+    current: CurrentAuthoredQualificationPlan | ReviewedAuthoredQualificationInputs
     _recipes: Mapping[ContentIdentity, GenerationRecipe] = field(repr=False)
     _commands: Mapping[ContentIdentity, ComponentCommandContract] = field(repr=False)
+    _toolchain: ProjectedStandardToolchainClosure = field(repr=False)
     _check: Callable[[object], None] = field(repr=False)
 
     def require_unchanged(self):
@@ -58,11 +64,16 @@ class CurrentAuthoredQualificationProjection:
         self.require_unchanged()
         return self._commands
 
+    @property
+    def cargo_targets(self):
+        self.require_unchanged()
+        return self._toolchain.cargo_targets
+
 
 @contextmanager
 def _open_projection(current, *, native_sdk_inputs, execution):
-    if not isinstance(current, CurrentAuthoredQualificationPlan):
-        raise TypeError("original current authored plan required")
+    if not is_authored_qualification_evidence_owner(current):
+        raise TypeError("original current authored evidence owner required")
     if execution is not None and (
         not isinstance(execution, CurrentAuthoredQualificationExecution)
         or not isinstance(execution.result, AuthoredQualificationResult)
@@ -83,11 +94,12 @@ def _open_projection(current, *, native_sdk_inputs, execution):
     with current.oracles.capture_current():
         snapshot = current.oracles.authority.locked
         plan = current.plan.execution_plan
+        coding_provider, pipeline_model = authored_qualification_model_intent(current)
         projector = LockedComponentNodePreparationAdapter(
             model_selector=LockedComponentModelSelectionAdapter(
-                pipeline_model=current._pipeline_model
+                pipeline_model=pipeline_model
             ),
-            coding_cli=current.standard.coding_cli.name,
+            coding_cli=coding_provider,
             native_sdk_inputs=native_sdk_inputs,
         )
         projector.guard(snapshot)
@@ -128,6 +140,7 @@ def _open_projection(current, *, native_sdk_inputs, execution):
                 or candidate.current is not current
                 or candidate._recipes is not recipe_views
                 or candidate._commands is not command_views
+                or candidate._toolchain is not closure
             ):
                 raise ValueError("qualification.authored.original_projection_required")
             authority()
@@ -149,7 +162,7 @@ def _open_projection(current, *, native_sdk_inputs, execution):
             authority()
 
         owner = CurrentAuthoredQualificationProjection(
-            current, recipe_views, command_views, check
+            current, recipe_views, command_views, closure, check
         )
         try:
             owner.require_unchanged()

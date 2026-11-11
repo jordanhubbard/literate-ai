@@ -217,33 +217,46 @@ def read_published_authored_qualification(
     attempt = _key(attempt)
     with AuthoredPublicationFiles(current, writable=False) as files:
         base = _base(current, attempt)
-        reference = AuthoredQualificationReference.from_dict(
-            _json(files, base + "/reference.json")
+        reference, stage, archive = _read_committed_authored_reference(
+            files, current, attempt, max_bytes, expected_identity=expected_identity
         )
-        intent, stage, archive = _stage(files, current, attempt, max_bytes)
-        if (
-            reference.attempt != attempt
-            or reference.origin != current.plan.origin
-            or reference.plan_identity != current.plan.identity
-            or reference.intent_identity != canonical_identity(intent)
-            or reference.stage_identity != canonical_identity(stage)
-            or reference.archive != archive
-            or reference.qualification_identity
-            != ContentIdentity.from_dict(stage["qualification_identity"])
-            or reference.products_identity
-            != ContentIdentity.from_dict(stage["products_identity"])
-            or (
-                expected_identity is not None
-                and reference.identity != expected_identity
-            )
-        ):
-            raise ValueError("qualification.authored.publication_reference_mismatch")
         _retired(files, current, attempt)
         with _replay(files, current, attempt, stage, archive, max_bytes=max_bytes):
             files.require_current()
             return PublishedAuthoredQualification(
                 reference, base + "/reference.json", base
             )
+
+
+def _read_committed_authored_reference(
+    files, current, attempt, max_bytes, *, expected_identity=None
+):
+    """Read actual named commit metadata under original namespace custody.
+
+    This does not reopen archive semantics or authorize consumption. Receivers
+    must keep this namespace and current importer/provider inputs held through
+    their own archive and native gates. Saved scratch paths grant no rights.
+    """
+    reference = AuthoredQualificationReference.from_dict(
+        _json(files, _base(current, attempt) + "/reference.json")
+    )
+    intent, stage, archive = _stage(files, current, attempt, max_bytes)
+    if (
+        reference.attempt != attempt
+        or reference.origin != current.plan.origin
+        or reference.plan_identity != current.plan.identity
+        or reference.intent_identity != canonical_identity(intent)
+        or reference.stage_identity != canonical_identity(stage)
+        or reference.archive != archive
+        or reference.qualification_identity
+        != ContentIdentity.from_dict(stage["qualification_identity"])
+        or reference.products_identity
+        != ContentIdentity.from_dict(stage["products_identity"])
+        or (expected_identity is not None and reference.identity != expected_identity)
+    ):
+        raise ValueError("qualification.authored.publication_reference_mismatch")
+    files.require_current()
+    return reference, stage, archive
 
 
 class _FreshScratch:

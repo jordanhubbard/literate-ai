@@ -1,0 +1,133 @@
+{
+  "schema": "literate-ai/development-qualification-evidence@1",
+  "release_target": "1.4.0",
+  "goal": "AUTHORED-GRAPH-QUALIFICATION-001",
+  "issue": 393,
+  "review": 401,
+  "adr": "0072",
+  "software_base": "97362d5c5a8a7966dce649a526f7b32b354af606",
+  "source_sha256": {
+    "schemas/v2/authored-qualification-receiving-review.schema.json": "ed19f5e85221cbafd85512421c266c31a77a54285116b3d71b1388fb937bc288",
+    "schemas/v2/authored-retained-cargo-binding.schema.json": "774ea0f5d4eb563142139cae14726aed4434b39bdc16a170c0f2e81b817f8573",
+    "schemas/v2/index.json": "a212a03ee559356f0017c132411c86d6fd8b87712a1ce50ac8618091368de684",
+    "src/literate_ai/adapters/authored_publication_files.py": "207767e33a1e5e0bab1291546edc5ff2acc5e3b0db503f7d390c344ef2482aee",
+    "src/literate_ai/adapters/authored_qualification_capture.py": "7dd551f961dc3d6e7cf14ed80b6714f8fa34cbd4579bd43bc7366f8953d5c289",
+    "src/literate_ai/adapters/authored_qualification_comparison.py": "4767451c73d87bcc09e767dfa4a41691cd3d36d2883d902b82b2e444b28b2eef",
+    "src/literate_ai/adapters/authored_qualification_projection.py": "5e6921343824f56067386d50e0c914e4a22d2657cafea04f3f73f73a2a851c0c",
+    "src/literate_ai/adapters/authored_qualification_publication.py": "ce37175889001c155298f56da8b0de421d8d53781bff3c9655b6da87d1050ad4",
+    "src/literate_ai/adapters/authored_qualification_receiving.py": "617423d3573faa2fd4df6a5ef2e537463b16698309f1055d1bc974c749dc9568",
+    "src/literate_ai/adapters/authored_qualification_reopening.py": "5a7bd0b1e3ea722f0e2d26062309adb4ab34625211c2d9c9469842d2d5300ffe",
+    "src/literate_ai/adapters/authored_qualification_runs.py": "5202cd029455aa6676eeb4d9a0437a931cd3f01d82fd4fdb9046f29a87012efb",
+    "src/literate_ai/adapters/authored_retained_cargo.py": "0f780e7c9f2efb45dd9aea0cfc5db5242d4bb8ec57225f620d0d852804d0ef23",
+    "src/literate_ai/adapters/retained_cargo_files.py": "850a1c6b0a5efe131a15135c522bde613b2899cbf2514745045afe2aaeff241b",
+    "src/literate_ai/adapters/retained_cargo_materialization.py": "7ccfa827e4e6e3a0dfbf23411a6e2d3dbab552b5adfca748c930a0d450c2eddf",
+    "src/literate_ai/adapters/retained_cargo_plan.py": "594632dc763eb1f491de389b2616f3201267d3a8157e46806eeeec06bddd5e13",
+    "src/literate_ai/cli/dispatch.py": "3aae8b7bcd47a8e9dcd7e7fea00c844475a779c4fc616ae8ec0cf0486f80a896",
+    "src/literate_ai/cli/retained_cargo.py": "dd8038674904574eb7fc681a7c87b41dab23f7354aa1eadab5f1279de0e49325",
+    "src/literate_ai/contracts/authored_qualification_receiving.py": "4b645f85ad36c7632cda4fabb4d11427adb678f1f3bd27aee29e0808650fcd08",
+    "src/literate_ai/contracts/authored_retained_cargo.py": "8b2dcc7b08712fbfcc1ca601f0a389eedcc8bd346bf0e43453feadf28f2fcceb",
+    "tests/critical/test_authored_qualification_receiving.py": "49e2ecd75c6279921cb8844fb42a52f24777eddf314fca85ef5f27bae208d71b",
+    "tests/critical/test_authored_retained_cargo.py": "cd1851046420461a5141b3201b942d793e37974f8a5c100b42814ae32c634c67"
+  },
+  "authored_family": {
+    "selected": 143,
+    "passed": 143,
+    "failed": 0,
+    "skipped": 0,
+    "log_sha256": "f00ff16775ac01dbf10ae9fcdc94203156125598a8e59b46aef13721034d8ae7"
+  },
+  "source_native_cli_https_schema_help": {
+    "selected": 13,
+    "passed": 13,
+    "failed": 0,
+    "skipped": 0,
+    "log_sha256": "1999c44118f228fef305dd8857327db840cfd4d101f8fa35ccb6166f9cdf4e20"
+  },
+  "full_source_and_wheel": {
+    "state": "pending",
+    "scope": "The preceding 76cdc1742 complete qualification does not cover this implementation. Complete combined native integration and qualify the resulting exact source."
+  },
+  "scope": {
+    "real": [
+      "Independent reviewed-file bytes and current importer/provider configurations",
+      "Current authored lock, private oracle and logical model reprojection without provider selection",
+      "Canonical recipe and controller Python tool projection",
+      "Receiving ownership expiry/copy/relocation controls",
+      "Closed authored native binding codec and source-origin dispatch refusal",
+      "Named publication lookup and read-only namespace custody",
+      "Reviewed local archive byte transport through public CLI routing control",
+      "Unchanged source-derived package materialization/CLI and HTTPS regressions"
+    ],
+    "injected": [
+      "Project review, framework and original producer-provider admission in receiving fixtures",
+      "Fixture macOS target on the Linux controller; not native macOS qualification",
+      "Historical publication metadata in boundary controls; not a genuine provider qualification",
+      "Provider/current native input and semantic archive admission in the public routing control"
+    ],
+    "not_established": [
+      "Genuine installed/default-admission shared native beta/alpha/gamma qualification",
+      "Positive default authored Cargo input-owner/semantic archive/materialize/admit composition with real native processes",
+      "Two genuine all-node generations with unchanged original Rust v2 oracles",
+      "Relocated closed native replay and direct shared nominal provider use by a retained consumer",
+      "Windows/macOS native receiving qualification",
+      "Independent driver review and exact-head/resulting-main release acceptance"
+    ]
+  },
+  "driver_review": {
+    "schema": "literate-ai/lifecycle-driver-review@1",
+    "driver_id": "sample-host-conformance",
+    "state": "stale",
+    "pinned_identity": "sha256:0086cc0a419753fccae6f85b47c44a71ad1b01edba192bec635b64827a7aa1ed",
+    "computed_identity": "sha256:41c49e282855ad5f3c32dbcc032d97e921be1f5ed886fc411f91bc7c1ec85fcf",
+    "implementation_paths": [
+      "scripts/run_samples.py",
+      "src/literate_ai",
+      "tests/conformance/support/durable_split_service.py",
+      "tests/conformance/support/runtime_oracles.py",
+      "tests/conformance/support/sample_runner.py",
+      "tests/conformance/support/standard_service_stack.py"
+    ],
+    "changed_since_pin": [
+      "src/literate_ai/adapters/authored_graph_acceptance.py",
+      "src/literate_ai/adapters/authored_publication_files.py",
+      "src/literate_ai/adapters/authored_qualification_authority.py",
+      "src/literate_ai/adapters/authored_qualification_capture.py",
+      "src/literate_ai/adapters/authored_qualification_comparison.py",
+      "src/literate_ai/adapters/authored_qualification_execution.py",
+      "src/literate_ai/adapters/authored_qualification_oracles.py",
+      "src/literate_ai/adapters/authored_qualification_planning.py",
+      "src/literate_ai/adapters/authored_qualification_projection.py",
+      "src/literate_ai/adapters/authored_qualification_publication.py",
+      "src/literate_ai/adapters/authored_qualification_receiving.py",
+      "src/literate_ai/adapters/authored_qualification_reopening.py",
+      "src/literate_ai/adapters/authored_qualification_runs.py",
+      "src/literate_ai/adapters/authored_retained_cargo.py",
+      "src/literate_ai/adapters/component_lock_planning.py",
+      "src/literate_ai/adapters/lifecycle/standard_local.py",
+      "src/literate_ai/adapters/locked_generation_authority.py",
+      "src/literate_ai/adapters/qualification.py",
+      "src/literate_ai/adapters/qualification_capture.py",
+      "src/literate_ai/adapters/qualification_workspace_namespace.py",
+      "src/literate_ai/adapters/retained_cargo_files.py",
+      "src/literate_ai/adapters/retained_cargo_materialization.py",
+      "src/literate_ai/adapters/retained_cargo_plan.py",
+      "src/literate_ai/adapters/standard_rebuild.py",
+      "src/literate_ai/cli/authored_qualification.py",
+      "src/literate_ai/cli/dispatch.py",
+      "src/literate_ai/cli/retained_cargo.py",
+      "src/literate_ai/contracts/authored_qualification_acceptance.py",
+      "src/literate_ai/contracts/authored_qualification_comparisons.py",
+      "src/literate_ai/contracts/authored_qualification_plans.py",
+      "src/literate_ai/contracts/authored_qualification_products.py",
+      "src/literate_ai/contracts/authored_qualification_profiles.py",
+      "src/literate_ai/contracts/authored_qualification_receiving.py",
+      "src/literate_ai/contracts/authored_qualification_reference.py",
+      "src/literate_ai/contracts/authored_qualification_requests.py",
+      "src/literate_ai/contracts/authored_qualification_runs.py",
+      "src/literate_ai/contracts/authored_retained_cargo.py",
+      "src/literate_ai/contracts/qualification_origins.py",
+      "src/literate_ai/schema_catalog.py"
+    ],
+    "recorded": false
+  }
+}
