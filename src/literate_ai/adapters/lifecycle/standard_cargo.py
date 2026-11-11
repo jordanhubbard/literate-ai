@@ -324,7 +324,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
                 if self.shared_cache
                 else None,
                 **(
-                    {"native_provider_projection_v1": native[0].identity.uri}
+                    {"native_provider_projection_v2": native[0].identity.uri}
                     if native
                     else {}
                 ),
@@ -351,6 +351,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
             / workspace.digest
             / "projection",
             metadata=metadata,
+            coordinate_version=2,
         )
         provider_locks = validate_native_cargo_provider_locks(
             graph=graph,
@@ -359,7 +360,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
             consumer_lock=lock_bytes,
         )
         return {
-            "schema": "literate-ai/standard-native-cargo-evidence@1",
+            "schema": "literate-ai/standard-native-cargo-evidence@2",
             "graph": graph.to_dict(),
             "original_manifest_identity": "sha256:"
             + hashlib.sha256(original).hexdigest(),
@@ -742,7 +743,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
                 "source_tree_identity": plan.request.source_tree_identity.uri,
                 "provider_materials": provider_materials,
                 **(
-                    {"native_provider_projection_v1": native[0].identity.uri}
+                    {"native_provider_projection_v2": native[0].identity.uri}
                     if native
                     else {}
                 ),
@@ -812,6 +813,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
                     ),
                     root_manifest_path=target.manifest,
                     sources=native[1],
+                    coordinate_version=2,
                 )
                 projected_manifest.write_bytes(rewritten)
                 for row in files:

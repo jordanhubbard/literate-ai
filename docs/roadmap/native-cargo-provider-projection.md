@@ -492,18 +492,34 @@ The combined source/wheel, default installed route and final native acceptance
 remain pending. The lifecycle driver pin stays unchanged pending independent
 review of the combined code.
 
-Code inspection confirms the archived-Cargo verifier still requires the
+An actual two-node native Cargo build with fixture generation reproduces the
+archive gap after its exclusive temporary source, workspace and artifact root
+is removed. The leaf evidence replays; the dependent evidence fails at the
+closed inventory check. The archived-Cargo verifier still requires the
 three-file dependency-free evidence inventory, while dependent builds retain a
 fourth native provider graph file. The repair must verify the whole native
 plan/graph/material/manifest/metadata/lock closure rather than merely admit an
 extra filename.
 
-The current material-coordinate schema also includes generated source-tree and
+The original material-coordinate schema includes generated source-tree and
 original-manifest identities in provider directory names. An independent Rust v2
 oracle names exact manifest coordinates before two fresh all-node generations;
 those implementation bytes are not known in advance or required to be identical.
-Reproduce that constraint and assess a separately versioned intent-coordinate
-projection which preserves full material/export provenance, duplicate-revision
-refusal and existing projection readers. Do not author expected behavior or
-coordinates from a candidate's observed Cargo metadata, change a sealed oracle,
+The private integration now uses separately versioned coordinate/projection @2
+for new Standard native builds. Its directory hint uses the locked Component
+revision, import surface and authored package name/version. Full generated
+source, original manifest and qualified export identities remain in the graph,
+provider admission and cache keys. Projection @1 remains the portable projector's
+default and both original-manifest readers remain supported; new native evidence
+is explicitly versioned @2 rather than reinterpreting an older record.
+
+Twenty-two focused coordinate, portable projection and native Standard controls
+pass, including real two-clean Cargo builds from fixture source. The controls
+show that fresh generated implementation and manifest bytes change full material
+provenance while retaining intent coordinates, that a coordinate can be authored
+without a generated node, and that unknown projection versions refuse. They do
+not establish genuine model generation, qualification archive replay or retained
+consumer admission. The archived native graph verification above is still open.
+Do not author expected behavior or coordinates from a candidate's observed Cargo
+metadata, change a sealed oracle,
 reuse generated source to make the second run deterministic, or reduce the graph.

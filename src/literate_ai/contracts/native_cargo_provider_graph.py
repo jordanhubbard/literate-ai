@@ -26,6 +26,33 @@ def _identities(*values: object) -> None:
     _require(all(type(value) is ContentIdentity for value in values), "identity")
 
 
+def native_cargo_provider_intent_coordinate(
+    component_revision, import_surface_identity, package, version
+):
+    """A pre-generation namespace hint, not material identity or admission.
+
+    Exact generated source, original manifests, exports and targets remain bound
+    by the complete qualified graph and its original input owners. One revision
+    may occur only once in that graph, even when different runs use this same
+    intent coordinate beneath their separately owned projection roots.
+    """
+    _identities(component_revision, import_surface_identity)
+    _require(type(package) is str and _NAME.fullmatch(package) is not None, "package")
+    try:
+        semantic_version(version, "native Cargo provider version")
+    except (TypeError, ValueError) as error:
+        raise NativeCargoProviderGraphError("cargo.provider.version") from error
+    return canonical_identity(
+        {
+            "schema": "literate-ai/native-cargo-provider-coordinate@2",
+            "component_revision": component_revision.uri,
+            "import_surface_identity": import_surface_identity.uri,
+            "package": package,
+            "version": version,
+        }
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class NativeCargoProviderNode:
     """One exact qualified export and its original, unprojected Cargo manifest."""
@@ -86,6 +113,15 @@ class NativeCargoProviderNode:
                 "package": self.package,
                 "version": self.version,
             }
+        )
+
+    @property
+    def intent_projection_identity(self) -> ContentIdentity:
+        return native_cargo_provider_intent_coordinate(
+            self.component_revision,
+            self.import_surface_identity,
+            self.package,
+            self.version,
         )
 
 

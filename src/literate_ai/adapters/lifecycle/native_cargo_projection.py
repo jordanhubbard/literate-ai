@@ -38,6 +38,11 @@ def _require(condition, code):
         raise NativeCargoProviderGraphError("cargo.provider." + code)
 
 
+def _coordinate(node, version):
+    _require(type(version) is int and version in (1, 2), "coordinate_version")
+    return node.projection_identity if version == 1 else node.intent_projection_identity
+
+
 def _digest(content):
     return ContentIdentity.parse_uri("sha256:" + hashlib.sha256(content).hexdigest())
 
@@ -204,7 +209,11 @@ def original_native_cargo_manifest(files, manifest, revision):
         "projection_record",
     )
     _require(
-        record["schema"] == "literate-ai/native-cargo-projection@1"
+        record["schema"]
+        in (
+            "literate-ai/native-cargo-projection@1",
+            "literate-ai/native-cargo-projection@2",
+        )
         and record["root_manifest"] == manifest,
         "projection_record",
     )
@@ -297,7 +306,9 @@ class NativeCargoProviderSource:
         )
 
 
-def project_native_cargo_graph(*, graph, root_manifest, root_manifest_path, sources):
+def project_native_cargo_graph(
+    *, graph, root_manifest, root_manifest_path, sources, coordinate_version=1
+):
     """Return a replacement root manifest and new files for a disposable tree.
 
     One shared canonical provider directory is used for every incoming edge.
@@ -306,6 +317,10 @@ def project_native_cargo_graph(*, graph, root_manifest, root_manifest_path, sour
     Existing admitted source/package directories are never edited here.
     """
     _require(type(graph) is NativeCargoProviderGraph, "graph")
+    _require(
+        type(coordinate_version) is int and coordinate_version in (1, 2),
+        "coordinate_version",
+    )
     _path(root_manifest_path)
     document = _manifest(root_manifest)
     _require(
@@ -340,7 +355,7 @@ def project_native_cargo_graph(*, graph, root_manifest, root_manifest_path, sour
     directories = {
         node.component_revision: _RESERVED
         + "/providers/"
-        + node.projection_identity.digest
+        + _coordinate(node, coordinate_version).digest
         for node in graph.nodes
     }
     manifests = {
@@ -395,7 +410,7 @@ def project_native_cargo_graph(*, graph, root_manifest, root_manifest_path, sour
                 )
             )
     record = {
-        "schema": "literate-ai/native-cargo-projection@1",
+        "schema": f"literate-ai/native-cargo-projection@{coordinate_version}",
         "root_manifest": root_manifest_path,
         "root_original_manifest_identity": _digest(root_manifest).uri,
         "graph": graph.to_dict(),
@@ -437,7 +452,14 @@ def project_native_cargo_graph(*, graph, root_manifest, root_manifest_path, sour
 
 
 def validate_native_cargo_metadata(
-    *, graph, root_manifest, root_manifest_path, sources, projection_root, metadata
+    *,
+    graph,
+    root_manifest,
+    root_manifest_path,
+    sources,
+    projection_root,
+    metadata,
+    coordinate_version=1,
 ):
     """Join actual Cargo path packages and aliases to the admitted shared graph.
 
@@ -448,6 +470,10 @@ def validate_native_cargo_metadata(
     from pathlib import Path
 
     _require(type(graph) is NativeCargoProviderGraph, "graph")
+    _require(
+        type(coordinate_version) is int and coordinate_version in (1, 2),
+        "coordinate_version",
+    )
     _require(
         isinstance(projection_root, Path) and projection_root.is_absolute(),
         "projection_root",
@@ -476,7 +502,7 @@ def validate_native_cargo_metadata(
             projection_root
             / _RESERVED
             / "providers"
-            / node.projection_identity.digest
+            / _coordinate(node, coordinate_version).digest
             / source.manifest,
         )
     _require(

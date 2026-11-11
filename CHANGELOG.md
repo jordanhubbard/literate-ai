@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep new native Cargo provider directory coordinates stable across fresh
+  generated implementation and manifest bytes. Version the intent coordinate,
+  projection and native evidence explicitly while retaining full material
+  provenance and original projection readers. Genuine graph and retained
+  qualification remain in progress (#393, #345).
+
 - Add model-free authored receiving inputs and origin-specific retained Cargo
   bindings. Reopen independently reviewed producer intent and actual publication
   metadata under current custody before the shared native package and consumer
