@@ -629,6 +629,7 @@ def _consumer(root, provider, cargo, rustc, invoke, values, installed_subject):
     )
     from literate_ai.contracts.library_products import LibraryArtifactProduct
     from literate_ai.contracts.testing import ProjectTestReceiptFinalizedCandidate
+    from literate_ai.projects import load_project
     from tests.support.fixtures_public_qualified_native_consumer import (
         prepare_public_qualified_native_consumer,
     )
@@ -733,7 +734,9 @@ def _consumer(root, provider, cargo, rustc, invoke, values, installed_subject):
         "finalized_candidate_identity": finalized.identity.uri,
         "receipt_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
         "committed_receipt_sha256": hashlib.sha256(
-            (project / "verification/current.json").read_bytes()
+            (
+                load_project(project).framework_root / "verification/current.json"
+            ).read_bytes()
         ).hexdigest(),
         "library_product_identity": product.identity.uri,
         "generated_nodes": 1,
