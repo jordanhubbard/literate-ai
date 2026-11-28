@@ -43,6 +43,10 @@ class ActualPublicQualifiedNativeConsumerTests(unittest.TestCase):
     def setUpClass(cls):
         prepare_native_verifier_class(cls)
 
+    # Deferred to 1.5.0 with user approval: QUALIFIED-LIBRARY-TARGET-001 in
+    # docs/roadmap/active-work.md. The borrow check compares per-lock target
+    # profile identities that cannot match across provider and consumer.
+    @unittest.expectedFailure
     def test_actual_qualified_provider_then_public_native_consumer(
         self,
     ):

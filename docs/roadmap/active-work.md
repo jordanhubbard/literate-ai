@@ -32465,6 +32465,22 @@ qualification, admission and cache reuse remain open.
     layout and public-export checks pass. Clean installed and actual application
     qualification remain open.
 
+### [ ] QUALIFIED-LIBRARY-TARGET-001 — Define target equivalence for borrowed qualified native libraries
+
+- **Priority:** P1
+- **Release target:** 1.5.0; deferred from 1.4.0 with the directing user's explicit approval on 2026-11-28
+- **GitHub issue:** none yet
+- **Owner:** native-root external qualified-library borrowing and qualification capture
+- **Direction:** A public native consumer must be able to borrow an independently qualified provider library when both build for the same target.
+- **Conclusion:** `borrow_external_qualified_libraries` requires the borrowed asset and the provider descriptor to carry the consumer's own `target_profile_identity`. That identity hashes the consumer's selected Flavor authoring identities, which embed the provider descriptor digest, so a consumer that selects Flavors can never match its provider. `authored_assets_from_lock` additionally records the whole node Flavor-selection identity as the asset target. Unit controls pass only with hand-built assets; the actual public journey (`tests/e2e/test_public_qualified_native_consumer.py`) refuses with `native_root_external_libraries.asset_mismatch`. The recommended design compares a portable target key (target name plus selected Flavor revisions) carried alongside borrowed inputs, leaving lock identities unchanged; redefining `target_profile_identity` was the broader alternative.
+- **Depends on:** a design decision on the portable target key
+- **Completion prerequisites:** none
+- **Next action:** Propose the portable target key, then update the borrow checks, the runtime caller, `qualification_capture` and `native_root_external_qualification`, and remove the expected-failure marker from the public consumer journey.
+- **Implementation:**
+  - [ ] Compare provider and consumer targets through an accepted portable key instead of per-lock target profile identities.
+- **Evidence:**
+  - [ ] The actual public qualified provider then native consumer journey passes, with refusal controls for a genuinely different target.
+
 ### [ ] HANDOFF-001 — Consolidate active framework work into one checkout and continue layout qualification
 
 - **Priority:** P1
