@@ -28,6 +28,7 @@ from literate_ai.application.native_root_continuation import (
 from literate_ai.contracts.standard_lifecycle_membership import (
     StandardNodeFailurePhase,
 )
+from literate_ai.projects import load_project
 from literate_ai.test_receipts import load_project_test_receipt_candidate
 
 
@@ -256,7 +257,7 @@ class NativeRootMixedObservations:
                 final_ledger.identity,
             )
             finalized, _content = load_project_test_receipt_candidate(
-                project / "verification/current.json"
+                load_project(project).framework_root / "verification/current.json"
             )
             current = finalized.receipt
             case.assertEqual(current.result_identity, lifecycle.identity)

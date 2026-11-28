@@ -415,7 +415,10 @@ class NativeCandidateRepairTests(unittest.TestCase):
             self.assertNotIn(fixture.oracle.harness_content.decode(), row["request"])
         self.assertEqual(fixture.oracle_path.read_bytes(), oracle_before)
         passed = status == 0
-        self.assertEqual((project / "verification/current.json").exists(), passed)
+        from literate_ai.projects import load_project
+
+        current = load_project(project).framework_root / "verification/current.json"
+        self.assertEqual(current.exists(), passed)
         self.assertLessEqual(len(requests), 3)
         if native_protocol_change is not None:
             self.assertEqual(observation_changes, [])

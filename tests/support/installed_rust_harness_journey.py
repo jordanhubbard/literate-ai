@@ -240,10 +240,17 @@ def main():
         raise RuntimeError(
             "actual installed public Rust rebuild refused; retained raw evidence"
         )
+    # Contained projects commit the receipt under the litai/ framework root.
+    framework = (
+        project / "litai"
+        if (project / "litai/literate.project.json").is_file()
+        else project
+    )
+    receipt = framework / "verification/current.json"
     if (
         result["result"].get("passed") is not True
         or result["result"].get("receipt_committed") is not True
-        or not (project / "verification/current.json").is_file()
+        or not receipt.is_file()
     ):
         raise RuntimeError("actual installed acceptance and committed receipt required")
     require_installed()
@@ -253,7 +260,7 @@ def main():
         maximum_total_bytes=8 * 1024**2,
     )
     receipt_bytes = receipt_inputs.pin(
-        project / "verification/current.json",
+        receipt,
         boundary=project,
         label="actual-installed-Rust-receipt",
     )

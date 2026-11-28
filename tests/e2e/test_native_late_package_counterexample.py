@@ -202,7 +202,8 @@ class NativeLatePackageCounterexampleTests(unittest.TestCase):
         for row in requests:
             self.assertNotIn("serde fixture", row["request"])
             self.assertNotIn(fixture.oracle.harness_content.decode(), row["request"])
-        self.assertEqual((project / "verification/current.json").exists(), status == 0)
+        current = store.context(project).framework_root / "verification/current.json"
+        self.assertEqual(current.exists(), status == 0)
         # Require the complete real journey; neither an early native pass nor
         # retained failure observations substitute for the final current receipt.
         if expect_success:
