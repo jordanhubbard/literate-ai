@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import traceback
@@ -98,6 +99,9 @@ class FrameworkMigrationCliTests(unittest.TestCase):
         self.assertTrue(plan["applicable"], plan["required_owners"])
         return plan
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_public_plan_descendant_apply_and_repeated_recovery(self):
         project = self.fixture()
         originals = dict(project.contents)

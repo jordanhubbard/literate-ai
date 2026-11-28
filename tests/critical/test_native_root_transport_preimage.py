@@ -37,7 +37,9 @@ from tests.support import (
 
 def _selection():
     return CodingCliSelection(
-        "claude", "/private/nonexistent/provider-credential-path", "sha256:" + "e" * 64
+        "claude",
+        os.path.abspath("/private/nonexistent/provider-credential-path"),
+        "sha256:" + "e" * 64,
     )
 
 

@@ -133,6 +133,9 @@ class MixedProducerEpochTests(unittest.TestCase):
         for path, content in self.authored.items():
             self.assertEqual(path.read_bytes(), content)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_normal_owners_join_both_epochs_and_restore_original_inodes(self):
         project, original, inodes, plan, public = self.fixture()
         journal, intent = catalog._decode_intent(project.root, plan["plan_identity"])

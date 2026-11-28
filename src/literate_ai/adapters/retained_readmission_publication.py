@@ -344,6 +344,11 @@ def publish_readmission_evidence(
             children, key=lambda path: len(path.parts), reverse=True
         ):
             _sync(stage / relative)
+        if os.name == "nt":
+            # NTFS refuses to rename a directory while handles inside it stay
+            # open, whatever their sharing. The captured file identities still
+            # bind the published tree in require_complete below.
+            stack.close()
         try:
             publish_directory_exclusive(
                 stage, history, expected_source=stage_node, expected_parent=parent
@@ -484,7 +489,9 @@ class ReadmissionPublication:
                 self.heads[name] = record
             activation = self.attempt / "activation.json"
             activation_fd = os.open(
-                activation, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                activation,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
             )
             stack.callback(
                 lambda: os.close(activation_fd) if activation_fd >= 0 else None

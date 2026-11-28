@@ -362,7 +362,11 @@ def _write_standard_candidate(path: Path, finalized: object) -> None:
     created = None
     try:
         require_scoped_runtime_candidate(path)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptor = os.open(
+            path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
         if owner is not None:
             created = os.fstat(descriptor)
         with os.fdopen(descriptor, "wb") as stream:

@@ -44,9 +44,11 @@ def write_release_file(path: Path, content: bytes) -> None:
     with atomic_write_scope(path) as ownership, _access(path.parent) as access:
         original = _optional(access, path.name)
         with ExitStack() as pins:
+            held = []
             if original is not None:
                 previous = _pin(access, path.name, share_write=True)
-                pins.callback(os.close, previous)
+                held.append(previous)
+                pins.callback(lambda: held and os.close(held.pop()))
                 if (
                     _value(os.fstat(previous), _descriptor_identity(access, previous))
                     != original
@@ -116,6 +118,12 @@ def write_release_file(path: Path, content: bytes) -> None:
                         temporary.name, path.name, src_dir_fd=parent, dst_dir_fd=parent
                     )
                 else:
+                    # MoveFileExW cannot replace a destination another handle
+                    # still holds, even with delete sharing. The identity check
+                    # above closed the pinned interval; the post-replace check
+                    # below binds the published node.
+                    if held:
+                        os.close(held.pop())
                     os.replace(temporary, path)
                 access.current()
                 written = _value(os.fstat(strict), created)

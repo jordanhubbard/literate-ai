@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
@@ -121,6 +122,9 @@ class CompactDispositionTests(unittest.TestCase):
         observed = dict(intent, observed_node=intent["node"])
         return self.step(manifest, index + 1, first, observed)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_empty_head_decision_is_distinct_from_absent_decision(self):
         manifest = self.manifest()
         head = self.pair(manifest)
@@ -133,6 +137,9 @@ class CompactDispositionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion lacks"):
             self.expand(manifest, decision=None, complete=None)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_manifest_namespace_and_epoch_are_bound_by_step_content_address(self):
         manifest = self.manifest()
         head = self.pair(manifest)
@@ -144,6 +151,9 @@ class CompactDispositionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "completion lacks"):
                     self.expand(changed, decision=None, complete=head)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_cached_projection_cannot_change_expansion_under_original_digest(self):
         manifest = self.manifest()
         head = self.pair(manifest)
@@ -157,6 +167,9 @@ class CompactDispositionTests(unittest.TestCase):
         self.assertEqual(json.loads(records[0][1]), self.header)
         self.assertEqual(len(records), 5)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_roster_rejects_reused_physical_source_and_retirement_overlap(self):
         other = self.root / "other"
         other.write_bytes(b"other")
@@ -171,6 +184,9 @@ class CompactDispositionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "outside new retirement"):
                     self.manifest(actions=[action], barrier=str(path))
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_normalization_requires_original_reservation_and_public_coordinate(self):
         path = self.root / "advisory"
         path.write_bytes(b"literate-ai-refresh-reservation\noriginal")
@@ -209,6 +225,9 @@ class CompactDispositionTests(unittest.TestCase):
                 ]
             )
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_retirement_observation_cannot_change_bytes_or_inode(self):
         manifest = self.manifest()
         intent = self.data(self.actions[0])
@@ -218,6 +237,9 @@ class CompactDispositionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "original native control custody"):
             self.expand(manifest, decision=None)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_forks_gaps_and_wrong_predecessors_refuse(self):
         manifest = self.manifest()
         intent = self.data(self.actions[0])
@@ -235,6 +257,9 @@ class CompactDispositionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "forked|gap|predecessor"):
                     self.expand(manifest, decision=None)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_interrupted_prefix_cannot_gain_receipts_after_acquisition_freeze(self):
         other = self.root / "other"
         other.write_bytes(b"other")
@@ -250,6 +275,9 @@ class CompactDispositionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "freeze exact abandoned prefix"):
             self.expand(manifest, decision=head, closed_head=head)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_payload_and_expansion_limits_refuse_before_subrecord_decoding(self):
         manifest = self.manifest()
         self.pair(manifest)
@@ -277,6 +305,9 @@ class CompactDispositionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "plain content digest"):
                     self.expand(manifest, **{name: False})
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_manifest_rejects_nonprivate_root_and_untyped_nested_values(self):
         header = copy.deepcopy(self.header)
         header["retirement_node"]["mode"] = 0o40755

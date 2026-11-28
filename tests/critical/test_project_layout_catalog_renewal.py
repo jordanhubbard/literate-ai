@@ -100,6 +100,9 @@ class CatalogRenewalTests(unittest.TestCase):
             self.assertEqual((project.root / path).read_bytes(), payload)
             self.assertEqual((project.root / path).stat().st_ino, inodes[path])
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_process_renews_actual_pair_without_rebasing_original_history(self):
         project, original, inodes, plan, journal, intent = self.fixture()
         history = (journal / "intent.json").read_bytes()
@@ -148,6 +151,9 @@ class CatalogRenewalTests(unittest.TestCase):
             self.assertTrue(checked["current"])
         self.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_current_pair_preserves_inodes_without_a_renewal_journal(self):
         project, original, inodes, plan, _journal, _intent = self.fixture(
             alternate=False
@@ -182,6 +188,9 @@ class CatalogRenewalTests(unittest.TestCase):
         self.assertEqual([path.stat().st_ino for path in paths], native)
         self.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_copied_preparation_and_new_git_boundary_refuse_before_intent(self):
         project, original, inodes, plan, journal, intent = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):

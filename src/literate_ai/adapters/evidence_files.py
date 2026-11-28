@@ -10,7 +10,11 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from literate_ai._filesystem import ensure_safe_directory, stat_is_link_or_reparse
+from literate_ai._filesystem import (
+    cross_api_ctime_ns,
+    ensure_safe_directory,
+    stat_is_link_or_reparse,
+)
 from literate_ai.contracts.paths import canonical_relative_posix_path
 
 _CHUNK = 1024 * 1024
@@ -35,7 +39,7 @@ def _signature(node):
         node.st_gid,
         node.st_size,
         node.st_mtime_ns,
-        node.st_ctime_ns,
+        cross_api_ctime_ns(node),
         node.st_nlink,
     )
 

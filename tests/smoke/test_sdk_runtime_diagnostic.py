@@ -48,6 +48,10 @@ def grant(value, identifier="DO-NOT-RECORD-AUTHORIZATION"):
 
 
 class SDKRuntimeDiagnosticTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix",
+        "runtime diagnostic output requires POSIX directory descriptors",
+    )
     def test_output_is_bounded_private_and_never_overwrites_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -85,6 +89,10 @@ class SDKRuntimeDiagnosticTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 diagnostic.diagnostic_output_path(root, target)
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "runtime diagnostic output requires POSIX directory descriptors",
+    )
     def test_output_exclusive_open_refuses_racing_replacement(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()

@@ -209,6 +209,9 @@ class ReferenceTargetTests(unittest.TestCase):
                 finally:
                     namespace[name] = original
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_imported_reference_is_not_owned_and_equal_byte_replacement_is_stale(self):
         template = resources.initialization._template_text("SKILL.md").encode()
         helper = support.MixedComponentChannelTests("runTest")

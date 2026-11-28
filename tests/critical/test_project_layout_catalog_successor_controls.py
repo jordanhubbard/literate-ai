@@ -32,6 +32,9 @@ class CatalogSuccessorControls(unittest.TestCase):
         self.addCleanup(helper.doCleanups)
         return helper, *helper.fixture()
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_replaced_successor_guard_is_never_called_or_granted_custody(self):
         helper, project, original, inodes, plan, public = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):
@@ -61,6 +64,9 @@ class CatalogSuccessorControls(unittest.TestCase):
         )
         helper.recover(project, original, inodes, plan, public)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_original_v1_pair_journal_remains_recoverable_without_a_successor(self):
         helper = standalone.CatalogRenewalTests("runTest")
         self.addCleanup(helper.doCleanups)
@@ -83,6 +89,9 @@ class CatalogSuccessorControls(unittest.TestCase):
         path.write_bytes(canonical_json_bytes(record) + b"\n")
         helper.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_equal_byte_foreign_successor_beforeimage_refuses_before_intent(self):
         helper, project, original, inodes, plan, public = self.fixture()
         frame, intent = framework._decode(project.root, public["plan_identity"])
@@ -127,6 +136,9 @@ class CatalogSuccessorControls(unittest.TestCase):
             saved.rename(path)
         helper.recover(project, original, inodes, plan, public)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_wrong_recovery_order_preserves_live_pair_and_retained_history(self):
         helper, project, original, inodes, plan, public = self.fixture()
         result = helper.child(project, plan, public, "catalog")
@@ -151,6 +163,9 @@ class CatalogSuccessorControls(unittest.TestCase):
         self.assertFalse((journal / "rolled-back").exists())
         helper.recover(project, original, inodes, plan, public)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_child_exit_after_real_catalog_backup_recovers_after_framework_undo(self):
         helper, project, original, inodes, plan, public = self.fixture()
         injection = """

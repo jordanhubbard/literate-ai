@@ -115,6 +115,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
             )
             self.assertTrue(result["components_finalized"])
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_exact_framework_sibling_closes_then_recovers_original_inodes(self):
         project, original, inodes, plan, public = self.fixture()
         self.finalize(project, plan, public)
@@ -130,6 +133,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
             self.assertEqual((project.root / name).read_bytes(), content)
             self.assertEqual((project.root / name).stat().st_ino, inodes[name])
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_default_stays_strict_and_unknown_sibling_or_descendant_is_preserved(self):
         project, _, _, plan, public = self.fixture()
         parent, intent = catalog._decode_intent(project.root, plan["plan_identity"])
@@ -168,6 +174,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
                 project.root, parent, intent, None, lease=lease, successor=binding
             )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_foreign_member_observer_is_refused_before_invocation_and_lease_expires(
         self,
     ):
@@ -265,6 +274,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
                 )
             foreign.assert_not_called()
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_cold_no_catalog_history_recovers_and_retains_exact_empty_anchor(
         self,
     ):
@@ -361,6 +373,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
                     )
                     effect.assert_not_called()
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_explicit_successor_rejects_noncatalog_fallback_before_rollback(self):
         from literate_ai.adapters import project_layout_migration as migration
 
@@ -413,6 +428,9 @@ class CatalogSuccessorMembershipTests(unittest.TestCase):
                 finally:
                     target.__code__ = original
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_rolled_back_moved_reference_rejects_foreign_destination(self):
         template = resources.initialization._template_text("SKILL.md").encode()
         before = template + b"\n[peer](samples/peer/component.md)\n"

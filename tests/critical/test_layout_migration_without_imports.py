@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -72,6 +73,9 @@ class LayoutMigrationWithoutImportsTests(unittest.TestCase):
             self.root, (), place_forward_skills=False, **options
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_root_metadata_apply_and_repeated_recovery_preserve_absence(self):
         head, index = (
             self.git("rev-parse", "HEAD"),
@@ -123,6 +127,9 @@ class LayoutMigrationWithoutImportsTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual((self.root / ".git/index").read_bytes(), index)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_approved_application_reference_does_not_acquire_framework_base(self):
         path = "docs/application-notes.md"
         original = b"# Local notes\nSee [manifest](../literate.project.json).\n"
@@ -149,6 +156,9 @@ class LayoutMigrationWithoutImportsTests(unittest.TestCase):
         )
         self.assertEqual((self.root / path).read_bytes(), original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_edited_framework_reference_keeps_original_framework_base(self):
         path = "docs/user/project-layout.md"
         before = dict(UpdateBases(self.root).scopes["framework"])
@@ -266,6 +276,9 @@ class LayoutMigrationWithoutImportsTests(unittest.TestCase):
         with self.assertRaises(ProjectLayoutPlanError):
             self.plan()
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_catalog_history_without_imports_refuses(self):
         path = self.root / ".literate/update-bases.json"
         value = json.loads(path.read_bytes())

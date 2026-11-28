@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Any
 
 from literate_ai._filesystem import (
+    cross_api_ctime_ns,
     require_safe_directory,
     stat_is_link_or_reparse,
 )
@@ -83,7 +84,7 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
         value.st_mode,
         value.st_size,
         value.st_mtime_ns,
-        value.st_ctime_ns,
+        cross_api_ctime_ns(value),
         value.st_nlink,
     )
 

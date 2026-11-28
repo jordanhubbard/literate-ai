@@ -15,7 +15,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from literate_ai._filesystem import path_is_link_or_reparse, require_safe_directory
+from literate_ai._filesystem import (
+    cross_api_ctime_ns,
+    path_is_link_or_reparse,
+    require_safe_directory,
+)
 from literate_ai.contracts.paths import canonical_relative_posix_paths
 from literate_ai.contracts.retained_project import (
     RetainedProjectLimits,
@@ -317,7 +321,7 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
         value.st_mode,
         value.st_size,
         value.st_mtime_ns,
-        value.st_ctime_ns,
+        cross_api_ctime_ns(value),
     )
 
 

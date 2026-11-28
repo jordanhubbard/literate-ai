@@ -16,6 +16,7 @@ from pathlib import Path
 from literate_ai._filesystem import (
     UnsafeFilesystemPathError,
     capture_directory_ancestries,
+    cross_api_ctime_ns,
     path_is_link_or_reparse,
     require_safe_directory,
 )
@@ -383,7 +384,7 @@ def _materialized_file_stamp(value):
         value.st_nlink,
         value.st_size,
         value.st_mtime_ns,
-        value.st_ctime_ns,
+        cross_api_ctime_ns(value),
     )
 
 
@@ -396,7 +397,7 @@ def _materialized_directory_stamp(value):
         value.st_mode,
         value.st_nlink,
         value.st_mtime_ns,
-        value.st_ctime_ns,
+        cross_api_ctime_ns(value),
     )
 
 

@@ -4,6 +4,7 @@ No model or generated native command executes. Transport anchoring, ledger and
 preparation eligibility are explicit test inputs; full history is not attested.
 """
 
+import os
 import tempfile
 import unittest
 from contextlib import chdir
@@ -204,7 +205,9 @@ class NativeRootSourceHistoryReplayTests(unittest.TestCase):
             self.workspace,
         )
         self.selection = CodingCliSelection(
-            self.provider, "/nonexistent/modeled-codex", "sha256:" + "e" * 64
+            self.provider,
+            os.path.abspath("/nonexistent/modeled-codex"),
+            "sha256:" + "e" * 64,
         )
         self.transport = NativeRootSourceReplayTransport(
             self.provider,

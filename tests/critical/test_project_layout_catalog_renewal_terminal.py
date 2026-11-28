@@ -1,6 +1,7 @@
 """A real catalog-only change renews the audit and preserves the current lock."""
 
 import json
+import os
 import unittest
 
 from literate_ai.adapters import component_lock_operations as operations
@@ -14,6 +15,9 @@ from tests.critical import test_project_layout_catalog_renewal as support
 
 
 class CatalogRenewalTerminalTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_unselected_catalog_change_renews_only_audit_and_remains_terminal(self):
         helper = support.CatalogRenewalTests("runTest")
         self.addCleanup(helper.doCleanups)

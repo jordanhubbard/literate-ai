@@ -5,6 +5,7 @@ are real. These controls never qualify/promote a native producer or execute code
 """
 
 import copy
+import os
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,6 +24,9 @@ from literate_ai.cli import qualified_library_receivers as cli
 from literate_ai.cli.errors import CliFailure
 from literate_ai.contracts.blobs import BlobRef
 
+# Operator coordinates must be absolute on the host: drive-qualified on Windows.
+_DRIVE = os.path.splitdrive(os.path.abspath(os.sep))[0]
+
 
 def configuration():
     return {
@@ -30,7 +34,7 @@ def configuration():
         "receivers": [
             {
                 "selection_ids": ["library"],
-                "importer_project": "/local/importer",
+                "importer_project": _DRIVE + "/local/importer",
                 "reviewed_binding": BlobRef(
                     "a" * 64, 123, media_type="application/json"
                 ).to_dict(),
@@ -38,14 +42,14 @@ def configuration():
                 "workspace_plan_path": "review/workspace.json",
                 "gate_policy_path": "review/gates.json",
                 "test_inventory_path": "review/tests.json",
-                "provider_project": "/local/provider",
+                "provider_project": _DRIVE + "/local/provider",
                 "provider_component": "components/library",
                 "provider_profile": "profiles/native.json",
                 "provider_id": next(iter(CODING_CLIS)),
                 "pipeline_model": None,
                 "provider_target": "host",
                 "provider_flavors": ["+rust"],
-                "archive_path": "/local/archives/qualified.zip",
+                "archive_path": _DRIVE + "/local/archives/qualified.zip",
             }
         ],
         "limits": dict(QualifiedReceiverConfiguration._LIMITS),
@@ -56,7 +60,7 @@ class QualifiedReceiverConfigurationTests(unittest.TestCase):
     def test_explicit_raw_review_ref_and_provider_choices_are_retained(self):
         data = configuration()
         value = QualifiedReceiverConfiguration.from_dict(data)
-        value.require_distinct_projects(Path("/local/consumer"))
+        value.require_distinct_projects(Path(_DRIVE + "/local/consumer"))
         row = value.receivers[0]
         self.assertEqual(
             row.reviewed_binding,
@@ -92,36 +96,36 @@ class QualifiedReceiverConfigurationTests(unittest.TestCase):
 
     def test_self_nested_case_alias_and_duplicate_writers_refuse_before_io(self):
         for importer in (
-            "/local/consumer",
-            "/local/consumer/child",
+            _DRIVE + "/local/consumer",
+            _DRIVE + "/local/consumer/child",
             "/LOCAL/CONSUMER/child",
-            "/local",
+            _DRIVE + "/local",
         ):
             with self.subTest(importer=importer):
                 data = configuration()
                 data["receivers"][0]["importer_project"] = importer
                 value = QualifiedReceiverConfiguration.from_dict(data)
                 with self.assertRaises(ValueError):
-                    value.require_distinct_projects(Path("/local/consumer"))
+                    value.require_distinct_projects(Path(_DRIVE + "/local/consumer"))
         data = configuration()
         other = copy.deepcopy(data["receivers"][0])
         other["selection_ids"] = ["other"]
         data["receivers"].append(other)
         with self.assertRaises(ValueError):
             QualifiedReceiverConfiguration.from_dict(data).require_distinct_projects(
-                Path("/local/consumer")
+                Path(_DRIVE + "/local/consumer")
             )
 
     def test_provider_cannot_overlap_any_mutating_importer(self):
         data = configuration()
-        data["receivers"][0]["provider_project"] = "/local/importer/provider"
+        data["receivers"][0]["provider_project"] = _DRIVE + "/local/importer/provider"
         with self.assertRaises(ValueError):
             QualifiedReceiverConfiguration.from_dict(data).require_distinct_projects(
-                Path("/local/consumer")
+                Path(_DRIVE + "/local/consumer")
             )
 
     def test_relative_or_traversing_operator_coordinates_refuse(self):
-        for value in ("relative/provider", "/local/../provider"):
+        for value in ("relative/provider", _DRIVE + "/local/../provider"):
             data = configuration()
             data["receivers"][0]["provider_project"] = value
             with self.assertRaises(ValueError):
@@ -211,7 +215,7 @@ class QualifiedPreparationOriginalOwnerTests(unittest.TestCase):
 
 class QualifiedReceivingCliCustodyTests(unittest.TestCase):
     def setUp(self):
-        self.project = SimpleNamespace(root=Path("/local/consumer"))
+        self.project = SimpleNamespace(root=Path(_DRIVE + "/local/consumer"))
         self.args = SimpleNamespace(
             qualified_library_receivers="receivers.json", allow_host_execution=True
         )
@@ -321,7 +325,7 @@ class QualifiedReceivingOriginalArchiveReaderTests(unittest.TestCase):
             evidence_store_id="store", reviewed_binding_identity=object()
         )
         reader, _ = operation._readers(
-            reviewed, object(), selected, archive, Path("/local/a.zip"), pins
+            reviewed, object(), selected, archive, Path(_DRIVE + "/local/a.zip"), pins
         )
         for store, reference, maximum in (
             ("foreign", archive, 10),

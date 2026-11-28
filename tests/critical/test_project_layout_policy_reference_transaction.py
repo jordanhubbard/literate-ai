@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import unittest
 from dataclasses import replace
 from unittest.mock import patch
@@ -78,6 +79,9 @@ class PolicyReferenceTransactionTests(unittest.TestCase):
             for name in (LEDGER, POLICY_PATH)
         }
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_real_reference_publication_replans_approval_and_rolls_back_exact_files(
         self,
     ):
