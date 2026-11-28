@@ -15,6 +15,7 @@ from literate_ai.adapters.component_acceptance import (
 from literate_ai.adapters.lifecycle import LocalStandardLifecycleError, standard_local
 from literate_ai.adapters.lifecycle.standard_runtime import (
     STANDARD_PYTHON_SDK_RUNTIME_DRIVER,
+    STANDARD_PYTHON_SDK_SUPPORT,
 )
 from literate_ai.adapters.native_sdk_qualification import packaged_sdk_process_fields
 from literate_ai.adapters.qualification_capture import (
@@ -74,6 +75,7 @@ def library_contract(contract):
                     "-B",
                     "-c",
                     STANDARD_PYTHON_SDK_RUNTIME_DRIVER,
+                    STANDARD_PYTHON_SDK_SUPPORT,
                     "{native_sdk_inputs}",
                     "{artifact_root}",
                     "{export_path}",

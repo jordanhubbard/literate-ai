@@ -15,6 +15,7 @@ from literate_ai.adapters.lifecycle import (
 )
 from literate_ai.adapters.lifecycle.standard_runtime import (
     STANDARD_PYTHON_SDK_RUNTIME_DRIVER,
+    STANDARD_PYTHON_SDK_SUPPORT,
     direct_service_process_argv,
 )
 from literate_ai.adapters.native_sdk_execution import prepare_native_sdk_execution
@@ -55,6 +56,7 @@ class NativeSdkExecutionTests(unittest.TestCase):
                     "-B",
                     "-c",
                     STANDARD_PYTHON_SDK_RUNTIME_DRIVER,
+                    STANDARD_PYTHON_SDK_SUPPORT,
                     "{native_sdk_inputs}",
                     "{artifact_root}",
                     "{export_path}",

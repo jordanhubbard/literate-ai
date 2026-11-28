@@ -23,7 +23,7 @@ class ReleaseSemverRequirementTests(unittest.TestCase):
                 self.subTest(schema=schema),
                 tempfile.TemporaryDirectory() as directory,
             ):
-                parent = Path(directory)
+                parent = Path(directory).resolve()
                 root, remote = helper.initialize(parent)
                 policy_path = root / "literate.release.json"
                 policy = json.loads(policy_path.read_text())
