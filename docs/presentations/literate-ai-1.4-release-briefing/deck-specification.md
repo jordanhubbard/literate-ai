@@ -15,11 +15,12 @@ what moves to 1.5.0 and how ready the release candidate is.
 
 ## Slide sequence
 
-1. Cover: Literate AI 1.4.0, faster pull requests and dependable adoption.
+1. Cover: Literate AI 1.4.0, less repeated work and dependable adoption.
 2. Summary: the five things 1.4.0 delivers or defers.
 3. Refresher: what Literate AI is.
 4. Priority: why pull-request time came first.
-5. Measured: before and after timings from the commits that made each change.
+5. Source: where the repeated work was removed, before and in 1.4.0. No timing
+   is claimed until fresh qualified measurements exist.
 6. Safety: how observation reuse refuses stale state.
 7. CI: explicit timing, de-duplicated qualification and the CI profile draft.
 8. Adoption: the native adoption flow and its 1.4 corrections.
@@ -30,9 +31,10 @@ what moves to 1.5.0 and how ready the release candidate is.
 
 ## Authority boundary
 
-Claims come from `CHANGELOG.md` (1.4.0 highlights), the named commits, the
-release-goal manifest `docs/roadmap/release-goals.json`, the roadmap
-`docs/roadmap/active-work.md` and the approved deferral records. Timings are
-single-host observations, not benchmarks. Regenerate the deck when the release
+Claims come from `CHANGELOG.md` (1.4.0 highlights), the named source changes (not
+commit messages), the release-goal manifest `docs/roadmap/release-goals.json`, the
+roadmap `docs/roadmap/active-work.md` and the approved deferral records. The deck
+quotes no timing: earlier figures were not bound to the source that ran. Measured
+improvements will be reported from fresh qualified measurements. Regenerate the deck when the release
 scope or readiness counts change before publication. The deck is a status
 artifact, not release evidence.
