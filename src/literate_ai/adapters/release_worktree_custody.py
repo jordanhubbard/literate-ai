@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -26,6 +27,8 @@ from .remote_cleanup import _access
 
 _CURRENT = ContextVar("release_worktree_custody", default=None)
 _LIMIT = 200_000
+# Bounded wait for an exited root's Windows Job members to be retired.
+_JOB_QUIESCENCE_SECONDS = 5.0
 
 
 class ReleaseWorktreeCustodyError(ValueError):
@@ -239,19 +242,28 @@ class _Owner:
                 ]
 
             job = ownership.job
-            info = Accounting()
-            if (
-                job is None
-                or not job._kernel32.QueryInformationJobObject(
+            if job is None:
+                _fail("original Git job quiescence unproven; retained")
+            # A terminal root can be signaled before the kernel has retired
+            # its last Job members (e.g. a just-exiting helper or console
+            # host). Wait a bounded interval for the actual Job to drain; any
+            # member still active at the deadline is retained as before.
+            deadline = time.monotonic() + _JOB_QUIESCENCE_SECONDS
+            while True:
+                info = Accounting()
+                if not job._kernel32.QueryInformationJobObject(
                     ctypes.c_void_p(job._handle),
                     1,
                     ctypes.byref(info),
                     ctypes.sizeof(info),
                     None,
-                )
-                or info.active
-            ):
-                _fail("original Git job quiescence unproven; retained")
+                ):
+                    _fail("original Git job quiescence unproven; retained")
+                if not info.active:
+                    break
+                if time.monotonic() >= deadline:
+                    _fail("original Git job quiescence unproven; retained")
+                time.sleep(0.02)
         # This is the original Popen completion boundary, before caller code.
         self.nodes = self.snapshot()
         self.commands += 1

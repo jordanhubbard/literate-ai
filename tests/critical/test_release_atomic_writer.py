@@ -141,6 +141,8 @@ class ReleaseAtomicWriterTests(unittest.TestCase):
             fixture = release_fixture.ReleaseBackportTests("runTest")
             root = fixture.initialize(Path(directory).resolve(strict=True))
             fixture.git(root, "branch", "release/1.0.x", "HEAD")
+            # The fixture writes text mode; Windows stores CRLF in the checkout.
+            checkout = (root / "file.txt").read_bytes()
             with release._release_backport_worktree(root, "release/1.0.x") as worktree:
                 release._atomic_write_bytes(
                     worktree / "file.txt", b"actual original writer\n"
@@ -151,7 +153,7 @@ class ReleaseAtomicWriterTests(unittest.TestCase):
                 fixture.git(root, "show", "release/1.0.x:file.txt"),
                 "actual original writer",
             )
-            self.assertEqual((root / "file.txt").read_bytes(), b"base\n")
+            self.assertEqual((root / "file.txt").read_bytes(), checkout)
             self.assertFalse(worktree.parent.exists())
 
     def test_actual_local_bare_default_advancement_and_clean_retirement(self):
@@ -217,8 +219,9 @@ class ReleaseAtomicWriterTests(unittest.TestCase):
             self.assertEqual(
                 seen["path"].read_bytes(), b"retain original advancement private state"
             )
+            # Git reports worktree paths with forward slashes on Windows.
             self.assertIn(
-                str(seen["path"].parent),
+                seen["path"].parent.as_posix(),
                 fixture.git(root, "worktree", "list", "--porcelain"),
             )
 

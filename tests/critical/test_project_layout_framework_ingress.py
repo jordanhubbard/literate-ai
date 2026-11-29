@@ -13,6 +13,7 @@ from literate_ai.adapters.project_layout_planning import (
     ProjectLayoutObservation,
     ProjectLayoutPlanError,
 )
+from literate_ai.contracts import CatalogImportsFile
 from tests.critical import test_project_layout_framework_source_proofs as support
 
 
@@ -56,6 +57,21 @@ class FrameworkIngressTests(unittest.TestCase):
             public["owned_placements"]["SKILL.md"]["destination"], "litai/SKILL.md"
         )
         self.assertNotIn("observation_owner", public)
+
+    def test_standard_copy_slot_cache_keeps_observation_current(self):
+        _project, _resources, _public, selection = self.fixture()
+        # copyreg caches [] on this slotless record at its first deep copy,
+        # e.g. inside a catalog provenance parse scope in the same process.
+        copy.copy(object.__new__(CatalogImportsFile))
+        self.assertEqual(vars(CatalogImportsFile).get("__slotnames__"), [])
+        production.require_current_observed_framework_selection(selection)
+        for value in (["foreign"], (), None):
+            with (
+                self.subTest(value=value),
+                patch.object(CatalogImportsFile, "__slotnames__", value, create=True),
+            ):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    production.require_current_observed_framework_selection(selection)
 
     def test_pure_selection_and_copied_attached_selection_refuse_effect_origin(self):
         _project, _resources, _public, selection = self.fixture()

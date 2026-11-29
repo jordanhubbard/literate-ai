@@ -144,9 +144,32 @@ _CLOSURE = ComponentCatalogSnapshot.locked_input_closure
 _PROJECT_READ = ProjectConfigurationStore.read
 
 
+def _standard_slot_names(cls, mro):
+    """Return the slot names copyreg derives (and caches) for ``cls``."""
+    names = []
+    for owner in mro if hasattr(cls, "__slots__") else ():
+        slots = vars(owner).get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            if name.startswith("__") and not name.endswith("__"):
+                stripped = owner.__name__.lstrip("_")
+                name = f"_{stripped}{name}" if stripped else name
+            names.append(name)
+    return names
+
+
 def _classes_current():
     for cls, expected, bases, mro in _NAMESPACES:
         current = vars(cls)
+        if "__slotnames__" in current and "__slotnames__" not in dict(expected):
+            # Standard copyreg caches slot names on a class's first copy or
+            # pickle (e.g. catalog provenance parses deep-copy CatalogImport
+            # records). Admit only the exact value copyreg derives.
+            current = dict(current)
+            cache = current.pop("__slotnames__")
+            if type(cache) is not list or cache != _standard_slot_names(cls, mro):
+                _fail("original Component producer slot cache changed")
         if cls.__bases__ is not bases or cls.__mro__ is not mro:
             _fail("original producer class lineage changed")
         if set(current) != {name for name, _ in expected} or any(

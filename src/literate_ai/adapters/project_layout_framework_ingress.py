@@ -534,14 +534,24 @@ def _bind_original_ingress(imported_originals):
     def _class_current():
         for cls, namespace, bases, mro in _CLASSES:
             current = dict(vars(cls))
-            if cls is UpdateBases and "__slotnames__" in current:
-                if (
-                    type(current["__slotnames__"]) is not list
-                    or current["__slotnames__"]
-                ):
-                    _fail("original UpdateBases runtime cache changed")
-                if "__slotnames__" not in dict(namespace):
-                    current.pop("__slotnames__")
+            if "__slotnames__" in current and "__slotnames__" not in dict(namespace):
+                # Standard copyreg caches each class's slot names on its first
+                # copy or pickle (e.g. a catalog provenance parse deep-copying
+                # CatalogImportsFile). Admit only the exact value copyreg
+                # derives from the original MRO; anything else is foreign.
+                expected = []
+                for owner in mro if hasattr(cls, "__slots__") else ():
+                    slots = vars(owner).get("__slots__", ())
+                    for name in (slots,) if isinstance(slots, str) else slots:
+                        if name in ("__dict__", "__weakref__"):
+                            continue
+                        if name.startswith("__") and not name.endswith("__"):
+                            stripped = owner.__name__.lstrip("_")
+                            name = f"_{stripped}{name}" if stripped else name
+                        expected.append(name)
+                cache = current.pop("__slotnames__")
+                if type(cache) is not list or cache != expected:
+                    _fail("original framework runtime slot cache changed")
             if (
                 cls.__bases__ is not bases
                 or cls.__mro__ is not mro

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import tempfile
 import unittest
@@ -207,6 +208,21 @@ class ComponentProducerTransitionTests(unittest.TestCase):
             with self.assertRaises(ProjectLayoutPlanError):
                 selection.require_current()
         self.assertEqual(calls, [])
+
+    def test_standard_copy_slot_cache_keeps_producer_current(self):
+        selection = self.select()
+        # copyreg caches [] on these slotless records at their first deep copy,
+        # e.g. inside a catalog provenance parse scope in the same process.
+        copy.copy(object.__new__(CatalogImport))
+        selection.require_current()
+        self.assertEqual(vars(CatalogImport).get("__slotnames__"), [])
+        for value in (["foreign"], (), None):
+            with (
+                self.subTest(value=value),
+                patch.object(CatalogImport, "__slotnames__", value, create=True),
+            ):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    selection.require_current()
 
     def test_matrix_environment_change_refuses_without_reopening_new_mapping(self):
         selection = self.select()
