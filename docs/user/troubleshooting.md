@@ -364,47 +364,34 @@ commit that single file so Git records history.
 
 ## `make python-check`/`make release-check` reruns everything after a small edit
 
-Both gates are fail-fast **repair-resume** checkpoints
-(`scripts/run_checkpointed_unittests.py`, `scripts/run_checkpointed_gates.py`), not a
-change-DAG-aware selective test runner. Two different granularities exist and they
-behave differently:
+This is intended. Both gates are fail-fast runners
+(`scripts/run_checkpointed_unittests.py`, `scripts/run_checkpointed_gates.py`). They
+are not change-aware selective test runners, and they no longer resume a repair from
+the point of failure.
 
-- `python-check`'s checkpoint (`OBJ_DIR/python-test-checkpoint.json`) stores completed
-  individual test names beneath one aggregate suite pin. That pin covers the lifecycle-
-  driver TCB plus the ordered discovered test list and all discovered test-class source
-  bytes. Changing any covered test source invalidates reuse for the whole suite; an
-  unchanged aggregate pin may reuse the exact tests that passed in an unfinished run.
-- `release-check`'s checkpoint (`OBJ_DIR/release-checkpoint.json`) tracks whole named
-  gates (`repository-layout-check`, `python-check`, `lint`, `wheel-check`, ...). Each
-  gate is bound to either the resolved lifecycle-driver TCB pin or the documentation-
-  authority pin as appropriate. The checkpoint also records global completion order;
-  prior passes are reusable only when the combined completed names are the exact prefix
-  of the current ordered gate plan and each remains under the same pin. A changed plan
-  resets repair progress. This is still coarser than a dependency-aware selective test
-  graph and does not fingerprint the entire commit or the worker environment.
+A Make recipe or a Python test can read any file, environment variable, tool or
+remote state. Nothing in these runners enforces or verifies those reads, so their
+input coverage is unknown (TEST-CACHE-001 row 1), and unknown means execution. The
+lifecycle-driver TCB and documentation-authority pins identify the run; they do not
+cover what the gates and tests read. Every invocation therefore:
 
-Both reset themselves automatically the instant a full run succeeds -- the checkpoint
-file only survives between invocations when the previous run *failed* partway through,
-specifically so the next run can resume from the point of failure instead of starting
-over.
+- starts at gate one or test one and stops at the first failure;
+- discards progress recorded by an earlier failed run;
+- never skips a gate or suite because a stored receipt is trusted;
+- executes every test that has a known-failure annotation.
 
-**Do**: after a failure, just rerun the same `make` target plain. It resumes from
-where it stopped; this is the entire point of the mechanism.
+The checkpoint files (`OBJ_DIR/release-checkpoint.json`,
+`OBJ_DIR/python-test-checkpoint.json`) still record the progress of the current
+run, the last report and any retained known-failure annotations. A run that
+passes completely returns 0 and is fresh evidence for that invocation.
 
-**Don't**: delete the checkpoint file (or pass `--reset`) before every run "to be
-safe." That discards genuine resume state and forces a full rerun from test/gate one
-every time, for no benefit, on every gate/test whether or not it was affected by your
-change.
+**Do**: after a failure, fix the cause and rerun the same `make` target. To iterate
+faster on one failure, narrow the suite yourself (for example
+`make python-check PYTHON_TEST_PATTERN='test_one_module.py'`), then run the
+complete gate again.
 
-**Do** reset explicitly (`make release-check-reset`, or the finer-grained
-`run_checkpointed_unittests.py --state ... --reset` equivalent) before re-validating a
-**different commit or worker** whose checkpoint might hold gate-level "passed" state
-recorded against a different exact state. The framework pins cover declared TCB and
-documentation authority, not every repository path, external dependency, or host-state
-input, and final release evidence must begin at gate one. This matters most for a
-persistent SSH worker fleet (`litai release check --target local`): reset every worker's
-checkpoint whenever you resync it to new source before trusting its next release
-attestation, even when the automatic pin comparison would invalidate most prior work.
+`make release-check-reset` and the `--reset` option remain available. They are no
+longer needed to protect a release check, because no earlier progress is reused.
 
 ### Configure parallel test execution
 
@@ -454,10 +441,8 @@ Temporary fixtures and both JUnit reports remain there after failure or success;
 a later invocation does not delete earlier runs or the legacy `<checkout>.tmp`
 tree. Inspect and archive evidence before explicitly cleaning completed runs.
 `1` disables
-xdist. Its pytest gate has no checkpoint resume contract; the Make adapter retains
-that contract. Parallel repair still exits 2 after finishing a resumed run and
-requires a fresh from-zero pass for release evidence. Worker count does not bypass
-known-failure context checks or `--release-evidence`.
+xdist. Neither the pytest gate nor the Make adapter resumes a repair: every run
+starts at the first test. Worker count does not change that.
 
 ### A classified failure wastes every repair rerun
 
@@ -469,22 +454,21 @@ universal-authority identity), the original failure fingerprint and evidence nod
 credential-free cause/reason, and either manual revalidation or an expiry.
 
 The built-in Python adapter derives that pin from the exact discovered test-source
-bytes as well as the framework authority. Changing a test therefore invalidates every
-annotation bound to the old suite pin before the adapter decides whether to execute
-it. External runners must supply their own exact source pin when importing events.
+bytes as well as the framework authority. Changing a test therefore leaves every
+annotation bound to the old suite pin without a match. External runners must
+supply their own exact source pin when importing events.
 
-A matching repair run does not execute that one test. It emits a synthetic
-`known-failure`, continues with later tests, persists the full outcome totals as
-`last_report` in the checkpoint, and exits nonzero. It can never create or replace a
-passing project-test receipt. Changed source, context, failure fingerprint, expiry, a
-malformed record, or a requested revalidation fails closed; the test executes.
-Release-evidence runs always start at test one and execute annotated tests.
+An annotation is retained debt, not permission to skip. The built-in Python and
+gate runners cannot cover what a test reads, so they execute annotated tests like
+any other test and report their real outcomes. A successful built-in run, including a
+`--release-evidence` run or one after `revalidate`, does not clear an annotation:
+an execution with unknown input coverage might have observed a mixed candidate.
+It can never create or replace a passing project-test receipt.
 
-Use `inspect` to make retained debt visible, `revalidate` to force the next exact test
-execution, and `clear` only after remediation or an explicit operator decision. Never
-put credentials, private endpoint tokens, or raw logs in the annotation.
-A clean run in another context clears reusable pass progress but preserves annotations
-for the contexts in which their failures were observed.
+Use `inspect` to keep retained debt visible. `revalidate` marks an annotation
+for revalidation; it is a request, not a clear. Use `clear` only after remediation
+or an explicit operator decision. Never put credentials, private endpoint tokens
+or raw logs in the annotation.
 
 ## OpenSpec validation tools are missing
 

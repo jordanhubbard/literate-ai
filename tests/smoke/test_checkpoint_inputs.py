@@ -1,13 +1,12 @@
-"""Maintained probes: checkpoint resume is diagnostic, not dependency-bound reuse.
+"""Maintained probes: checkpoint resume never reuses work after an input change.
 
-Gate and Python-suite resume binds only the lifecycle-driver TCB and the
-documentation authority. No coverage contract binds the other inputs those
-pipelines read, so the independent reviewer's probes still resume a passing gate
-after each of these real input changes. They are expected failures that record
-open TEST-CACHE-001 row 1 work; each must start passing (and lose its marker) only
-when a real per-pipeline coverage contract, bound to existing input, content and
-toolchain authorities, makes that pipeline rerun. Resume never yields release
-evidence: a resumed run returns 2 and requires a fresh run from gate one.
+A gate plan or Python suite may read any file, environment variable, tool or
+symlink referent, and nothing enforces or verifies those reads. Their input
+coverage is therefore unknown (TEST-CACHE-001 row 1), and unknown means
+execution: every probe below changes one real input class after a failed attempt
+and requires the next run to start at gate one. These probes do not qualify any
+reusable pipeline; a declared, bounded consumer must bring its own coverage
+controls before any reuse is allowed.
 """
 
 from __future__ import annotations
@@ -24,9 +23,9 @@ from tests.support.checkpoint_project import declare_checkpoint_project, git
 from tests.support.symlinks import skip_unless_symlinks_followable
 
 GIT = shutil.which("git")
-OPEN_ROW_1 = (
-    "TEST-CACHE-001 row 1: no coverage contract binds this input; diagnostic "
-    "resume reuses the earlier gate"
+UNKNOWN_RERUNS = (
+    "TEST-CACHE-001 row 1: input coverage is unknown, so an earlier passing gate "
+    "must execute again"
 )
 
 
@@ -56,7 +55,11 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def resumed_calls(self, change) -> list[str]:
-        """Fail the second gate, apply one input change, then run again."""
+        """Fail the second gate, apply one input change, then run again.
+
+        The second run must be a complete fresh execution that returns 0, not a
+        diagnostic resume (2) that skipped the earlier passing gate.
+        """
 
         calls: list[str] = []
         failing = {"second"}
@@ -78,7 +81,7 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
         failing.clear()
         change()
         calls.clear()
-        attempt()
+        self.assertEqual(attempt(), 0, UNKNOWN_RERUNS)
         return calls
 
     def test_declared_driver_change_reruns(self) -> None:
@@ -87,29 +90,36 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
 
         self.assertEqual(self.resumed_calls(change), ["first", "second"])
 
-    @unittest.expectedFailure
+    def test_unchanged_inputs_still_rerun_every_gate(self) -> None:
+        """Unknown coverage is not change detection: nothing earlier is reused."""
+
+        self.assertEqual(self.resumed_calls(lambda: None), ["first", "second"])
+
     def test_probe_assume_unchanged_tracked_bytes(self) -> None:
         def change():
             git(self.root, "update-index", "--assume-unchanged", "helper.txt")
             (self.root / "helper.txt").write_text("helper v2\n")
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
-    @unittest.expectedFailure
     def test_probe_ignored_runtime_input(self) -> None:
         def change():
             (self.root / "ignored-input.txt").write_text("ignored input v2\n")
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
-    @unittest.expectedFailure
     def test_probe_ignored_declared_accepted_source_cache(self) -> None:
         def change():
             (self.root / "accepted-cache/entry.json").write_text('{"accepted": 2}\n')
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
-    @unittest.expectedFailure
     def test_probe_native_tool_bytes_at_same_inode_size_mtime(self) -> None:
         tools = self.base / "tools"
         tools.mkdir()
@@ -128,9 +138,10 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
                 stream.write(b"\x7fELF fixture tool content version 2\n")
             os.utime(tool, ns=(before.st_atime_ns, before.st_mtime_ns))
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
-    @unittest.expectedFailure
     def test_probe_undeclared_environment_variable(self) -> None:
         mode = patch.dict(os.environ, {"APPLICATION_MODE": "production"})
         mode.start()
@@ -139,9 +150,10 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
         def change():
             os.environ["APPLICATION_MODE"] = "debug"
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
-    @unittest.expectedFailure
     def test_probe_external_symlink_referent(self) -> None:
         skip_unless_symlinks_followable(self, self.base)
         outside = self.base / "outside.txt"
@@ -151,7 +163,9 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
         def change():
             (self.base / "outside.txt").write_text("external referent v2\n")
 
-        self.assertEqual(self.resumed_calls(change), ["first", "second"], OPEN_ROW_1)
+        self.assertEqual(
+            self.resumed_calls(change), ["first", "second"], UNKNOWN_RERUNS
+        )
 
 
 if __name__ == "__main__":
