@@ -1,16 +1,19 @@
 # Documentation
 
 **[Browse the documentation website](https://jordanhubbard.github.io/literate-ai/docs/README.html)**
-or [get started](user/getting-started.md) with the current development guide.
-`main` develops 1.4.0; 1.3.1 is the latest published release. Check
+or [get started](user/getting-started.md). This documentation describes
+**Literate AI 1.4.0**; the [1.4.0 release highlights](../CHANGELOG.md#140-highlights)
+summarize the release and the work deferred to 1.5.0. The root README's *Latest
+release* section names the newest published release. Check
 [current features and release posture](user/current-features.md) before using a
-development-only command with the published wheel.
+command with an older wheel.
 
 - [Coding CLI release plugins](user/coding-cli-plugins.md)
 - [1.1 SDLC audit and graded concept assessment](roadmap/1.1-sdlc-audit.md)
 
 Large retained native trees can opt into
-[bounded catalog and input-closure scale limits](architecture/large-retained-catalogs.md).
+[bounded catalog and input-closure scale limits](architecture/large-retained-catalogs.md);
+their downstream whole-tree qualification is deferred to 1.5.0.
 
 ## User documentation
 
@@ -25,14 +28,18 @@ Large retained native trees can opt into
 Start with [Getting started](user/getting-started.md) for the shortest runnable path,
 then use the [Literate AI user guide](user/README.md) as the task map.
 
-For a presentation-length introduction, use the editable
-[Literate AI overview deck](presentations/literate-ai-overview.pptx). It explains the
+For the release introduction, open the
+[1.4 release briefing](presentations/literate-ai-1.4-release-briefing/README.md), an
+editable deck with speaker notes. The older
+[Literate AI overview deck](presentations/literate-ai-overview.pptx) is the initial
+public-release edition, retained as history. It explains the
 thesis, lifecycle, evidence model, source-promotion path, cost controls, and enterprise
 agent-system boundary for a technically sophisticated new audience.
 
-For the existing 1.2.0 manager and engineering narrative, use the reproducible
+For the manager and engineering presentation and narrative, use the reproducible
 [manager and engineering overview package](presentations/literate-ai-manager-overview/README.md).
-The 1.4 document pair will be regenerated and reviewed against the final candidate.
+Its checked-in pair is the accepted 1.4.0 candidate edition; the stable Google
+Workspace copies are updated in place when 1.4.0 is published.
 Maintained presentations and documents are modeled inside the Component system; read
 [documentation artifacts as Components](architecture/documentation-artifacts.md) for the
 document-pair capability, its ecosystem Flavors, and the terminal-Component rule.
@@ -41,8 +48,8 @@ The [1.3.1 release briefing](presentations/literate-ai-1.3.1-release-briefing/RE
 [AI Unprompted conference deck](presentations/literate-ai-evolution-conference/README.md),
 and [conference attendee kit](conference/README.md) are historical material. The
 [presenter guide](conference/presenter-guide.md) records that event's running order.
-The 1.4 release introduction and slides will be linked after they pass the
-[release collateral review](roadmap/1.4-release-collateral.md).
+The [1.4 release collateral review](roadmap/1.4-release-collateral.md) records the
+inventory and disposition of every current surface.
 
 For the complete test story, read [the three test boundaries](user/framework-flow.md#three-test-artifacts-three-jobs),
 [clean major rebuilds](user/models-and-generation.md#clean-major-rebuilds), and

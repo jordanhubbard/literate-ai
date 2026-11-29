@@ -1,10 +1,13 @@
 # Installation and first run
 
-New to Literate AI? Start with the [current getting-started guide](getting-started.md).
-The [1.3.1 animated onboarding film](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4) and
+New to Literate AI? Start with the [getting-started guide](getting-started.md), which
+installs the published 1.4.0 wheel (`literate_ai-1.4.0-py3-none-any.whl`) into a
+virtual environment. This page covers the maintainer `make install` path, host
+prerequisites and worker wheelhouses. The
+[1.3.1 animated onboarding film](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4) and
 [instructional courses](../courses/README.md) remain available as historical tours;
 check [current features and release posture](current-features.md) for version-specific
-commands before installing.
+commands.
 
 ## Requirements
 

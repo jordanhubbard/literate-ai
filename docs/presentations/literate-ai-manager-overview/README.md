@@ -1,12 +1,15 @@
 # Manager and engineering overview
 
-The checked-in presentation and narrative record the published 1.3.0 edition of
-`component://literate-ai/literate-ai-overview`. The authoring sources now generate
-a 1.4.0 candidate preview covering locked SDK preparation and retained Cargo
-admission. The final edition requires regeneration and review against the final
-1.4 candidate.
+The checked-in presentation and narrative are the accepted **1.4.0 candidate
+edition** of `component://literate-ai/literate-ai-overview`, regenerated from these
+authoring sources. All 11 document-pair acceptance scenarios pass
+([acceptance record](../../../verification/document-pair-1.4-candidate-acceptance.json)).
+The 1.4 release collateral review regenerated the pair again at candidate
+`cb9073b2c`; every package part matched the checked-in members. The stable Google
+Workspace pair below still carries the published 1.3.0 edition until 1.4.0
+publication updates both resources in place and verifies them by export-back.
 
-**1.3.0 edition.** This package carries the verified local 1.3.0 edition:
+**1.3.0 edition (published, history).** The earlier published edition covered:
 reviewed original-source first binding, target-bound Python source projection,
 FreeBSD worker and target foundations, native SDK tree custody, and retained
 execution hardening on the 1.2 repair, cross-host worker, Mix, and forge foundation.
@@ -17,7 +20,7 @@ Published presentation: [Literate-AI — Application Foundry Vision](https://doc
 
 Published narrative: [Literate-AI — Application Foundry Narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
 
-Start with the [1.3.0 deliverables](current-deliverables.md), then read
+Start with the [current deliverables](current-deliverables.md), then read
 the [deck specification](deck-specification.md),
 [narrative specification](narrative-specification.md), [source notes](source-notes.md),
 and [QA ledger](qa-ledger.md). The local [regeneration skill](SKILL.md) describes the
