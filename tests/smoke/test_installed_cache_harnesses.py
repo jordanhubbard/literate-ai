@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import py_compile
+import shlex
 import shutil
 import subprocess
 import sys
@@ -131,6 +132,110 @@ class SshOwnershipCommandTests(unittest.TestCase):
             ("sh", "-c", command), capture_output=True, text=True, check=False
         )
 
+    def release(self, token, owned=None):
+        return ssh_harness.release_command(
+            str(owned or self.owned), token, python=sys.executable
+        )
+
+    def claim_with_foreign_sibling(self):
+        self.workspace.mkdir()
+        claimed = self.sh(
+            ssh_harness.claim_command(str(self.workspace), str(self.owned), "token")
+        )
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        (self.owned / "runtime/bin").mkdir(parents=True)
+        (self.owned / "runtime/bin/litai").write_text("owned")
+        (self.owned / "runtime/bin").chmod(0o500)
+        foreign = self.workspace / "foreign"
+        foreign.mkdir()
+        (foreign / "preserve.txt").write_text("foreign bytes")
+        return foreign
+
+    def foreign_bytes(self):
+        return sorted(
+            str(path.relative_to(self.workspace))
+            for path in self.workspace.rglob("preserve.txt")
+            if path.read_text() == "foreign bytes"
+        )
+
+    def test_substitution_at_the_former_chmod_boundary_keeps_foreign_bytes(self):
+        """Reviewer control: swap the owned path for a foreign tree at chmod."""
+
+        foreign = self.claim_with_foreign_sibling()
+        aside = self.workspace / "aside"
+        shim = self.root / "shim"
+        shim.mkdir()
+        real = shutil.which("chmod")
+        (shim / "chmod").write_text(
+            "#!/bin/sh\n"
+            f"mv -- {shlex.quote(str(self.owned))} {shlex.quote(str(aside))}\n"
+            f"mv -- {shlex.quote(str(foreign))} {shlex.quote(str(self.owned))}\n"
+            f'exec {shlex.quote(real)} "$@"\n'
+        )
+        (shim / "chmod").chmod(0o755)
+        completed = subprocess.run(
+            ("sh", "-c", self.release("token")),
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"},
+        )
+        self.assertTrue(self.foreign_bytes(), completed)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(self.owned.exists() and not foreign.exists())
+
+    def test_substitution_after_the_held_open_never_enters_the_replacement(self):
+        foreign = self.claim_with_foreign_sibling()
+        aside = self.workspace / "aside"
+        helper = {"__name__": "release_helper"}
+        exec(ssh_harness.RELEASE_HELPER, helper)
+
+        def substitute():
+            self.owned.rename(aside)
+            foreign.rename(self.owned)
+
+        with self.assertRaisesRegex(helper["Refused"], "substituted"):
+            helper["release"](
+                str(self.workspace), self.owned.name, "token", after_open=substitute
+            )
+        self.assertEqual(self.foreign_bytes(), [f"{self.owned.name}/preserve.txt"])
+        # The held original was emptied through its descriptor, never by path.
+        self.assertEqual(list(aside.iterdir()), [])
+
+    def test_foreign_tree_at_the_owned_path_refuses_and_survives(self):
+        foreign = self.claim_with_foreign_sibling()
+        aside = self.workspace / "aside"
+        self.owned.rename(aside)
+        foreign.rename(self.owned)
+        completed = self.sh(self.release("token"))
+        self.assertEqual(completed.returncode, 5, completed.stderr)
+        self.assertEqual(self.foreign_bytes(), [f"{self.owned.name}/preserve.txt"])
+        self.assertTrue((aside / "runtime/bin/litai").is_file())
+
+    def test_link_at_the_owned_path_refuses_without_following(self):
+        foreign = self.claim_with_foreign_sibling()
+        (foreign / ".litai-harness-owner").write_text("token")
+        aside = self.workspace / "aside"
+        self.owned.rename(aside)
+        self.owned.symlink_to(foreign, target_is_directory=True)
+        completed = self.sh(self.release("token"))
+        self.assertEqual(completed.returncode, 5, completed.stderr)
+        self.assertTrue((foreign / "preserve.txt").is_file())
+        self.assertTrue(self.owned.is_symlink())
+
+    def test_release_of_an_absent_owned_directory_is_a_no_op(self):
+        self.workspace.mkdir()
+        completed = self.sh(self.release("token"))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(list(self.workspace.iterdir()), [])
+
+    def test_release_removes_a_read_only_owned_tree(self):
+        foreign = self.claim_with_foreign_sibling()
+        completed = self.sh(self.release("token"))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(self.owned.exists())
+        self.assertTrue((foreign / "preserve.txt").is_file())
+
     def test_claim_refuses_a_missing_workspace_without_creating_it(self):
         completed = self.sh(
             ssh_harness.claim_command(str(self.workspace), str(self.owned), "t")
@@ -158,10 +263,10 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.assertEqual(claimed.returncode, 0, claimed.stderr)
         self.assertEqual(Path(claimed.stdout.strip()), self.owned.resolve())
         (self.owned / "runtime").mkdir()
-        refused = self.sh(ssh_harness.release_command(str(self.owned), "other"))
+        refused = self.sh(self.release("other"))
         self.assertEqual(refused.returncode, 5)
         self.assertTrue(self.owned.is_dir())
-        released = self.sh(ssh_harness.release_command(str(self.owned), "token"))
+        released = self.sh(self.release("token"))
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertFalse(self.owned.exists())
         self.assertTrue(sibling.is_dir())

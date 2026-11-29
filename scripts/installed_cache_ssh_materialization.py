@@ -91,19 +91,99 @@ def claim_command(workspace: str, owned: str, token: str) -> str:
     )
 
 
-def release_command(owned: str, token: str) -> str:
-    """Remove the owned directory only when it still carries this run's token."""
+# Stdlib-only cleanup owner executed by the worker's python3. It opens the
+# workspace and then the owned child once (no symlink following), verifies the
+# owner token through that held descriptor, and deletes only relative to held
+# descriptors (openat/unlinkat/rmdirat with O_NOFOLLOW). A path substituted
+# after the open is never entered: the held original is emptied, and the final
+# removal of its now-empty directory happens only when the workspace entry
+# still names the held inode. Any other state refuses with status 5.
+RELEASE_HELPER = r"""
+import os, stat, sys
 
-    return "; ".join(
+OWNER = ".litai-harness-owner"
+FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+class Refused(Exception):
+    pass
+
+
+def _empty(fd):
+    os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
+    with os.scandir(fd) as entries:
+        names = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+    for name, directory in names:
+        if directory:
+            child = os.open(name, FLAGS, dir_fd=fd)
+            try:
+                _empty(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
+def release(workspace, name, token, after_open=None):
+    parent = os.open(os.path.expanduser(workspace), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            held = os.open(name, FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            raise Refused("owned path is not a held directory") from exc
+        try:
+            identity = os.fstat(held)
+            if after_open is not None:
+                after_open()
+            try:
+                marker = os.open(OWNER, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=held)
+            except OSError as exc:
+                raise Refused("owned harness directory changed ownership") from exc
+            try:
+                content = os.read(marker, 4096)
+            finally:
+                os.close(marker)
+            if content != token.encode():
+                raise Refused("owned harness directory changed ownership")
+            _empty(held)
+        finally:
+            os.close(held)
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+            raise Refused("owned path was substituted; held original was emptied")
+        os.rmdir(name, dir_fd=parent)
+        return 0
+    finally:
+        os.close(parent)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(release(*sys.argv[1:4]))
+    except (Refused, FileNotFoundError) as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(5)
+"""
+
+
+def release_command(owned: str, token: str, *, python: str = "python3") -> str:
+    """Remove the owned directory through the descriptor-anchored helper."""
+
+    workspace, separator, name = owned.rstrip("/").rpartition("/")
+    if not separator or not name.startswith(OWNED_PREFIX):
+        raise OwnershipRefusal("release requires the harness-owned directory")
+    return " ".join(
         (
-            "set -eu",
-            f"owned={shell_path(owned)}",
-            'if [ -L "$owned" ] || [ ! -d "$owned" ]; then exit 0; fi',
-            'if [ "$(cat -- "$owned/.litai-harness-owner" 2>/dev/null || true)" != '
-            f"{shlex.quote(token)} ]; then "
-            "echo 'owned harness directory changed ownership' >&2; exit 5; fi",
-            'chmod -R u+w -- "$owned"',
-            'rm -rf -- "$owned"',
+            shlex.quote(python),
+            "-I",
+            "-c",
+            shlex.quote(RELEASE_HELPER),
+            shlex.quote(workspace),
+            shlex.quote(name),
+            shlex.quote(token),
         )
     )
 
