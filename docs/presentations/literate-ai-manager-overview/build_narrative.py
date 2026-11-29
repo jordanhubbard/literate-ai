@@ -556,24 +556,29 @@ def build() -> Path:
         "docs/decisions/0034-continuous-evidence-bound-release-closure.md.",
     )
     heading(doc, 2, "Gates that remember where they stopped")
-    heading(doc, 3, "Fail-fast, checkpointed, content-fingerprinted resume")
+    heading(doc, 3, "Fail-fast, checkpointed, pin-bound repair resume")
     body(
         doc,
         "A checkpointed test or gate run records only tests or gates that actually executed "
         "and passed. A run interrupted partway resumes from that exact point on the next "
-        "invocation rather than restarting. python-check's checkpoint is keyed by a content "
-        "hash of each test module's own bytes, so it is always safe to trust a resume. The "
-        "coarser release-check gate-level checkpoint has no such content fingerprint — it "
-        "tracks only the ordered gate-name list — so it is reset explicitly before "
-        "re-validating a checkout against a different commit than it last ran against. "
+        "invocation rather than restarting. Both paths use PinDispatchService. python-check "
+        "stores completed individual test names beneath one aggregate suite pin covering "
+        "the lifecycle-driver TCB, the ordered discovered test list and all discovered "
+        "test-class source, so any covered change invalidates reuse for the whole suite. "
+        "release-check binds each named gate to the lifecycle-driver TCB pin or the "
+        "documentation-authority pin and reuses prior passes only as the exact prefix of "
+        "the current ordered gate plan. These pins do not cover every repository path, "
+        "external dependency or worker environment, so the checkpoint is reset before "
+        "validating a different commit or worker; dependency-bound selective reuse remains "
+        "open work (TEST-CACHE-001). "
         "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, "
         "and docs/user/troubleshooting.md.",
     )
     body(
         doc,
         "The Makefile RELEASE_GATES list is fifteen names: repository-layout-check, "
-        "public-export-check, python-check, lint, format-check, openspec-check, documentation-check, "
-        "driver-review, skills-check, installed-e2e, wheel-check, install-check, "
+        "public-export-check, lint, format-check, openspec-check, documentation-check, "
+        "python-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, "
         "installed-project-e2e, samples, test-receipt-current. 1.2 added "
         "public-export-check, so an organization-internal reference in tracked files fails "
         "the release gate instead of surfacing only at export. There is no codegraph-ready "

@@ -774,8 +774,9 @@ def build() -> Path:
 
     # 19 - RELEASE ENGINEERING 1/4 - checkpointed resume
     s = add_slide(C["white"])
-    title(s, "Release checks resume from where they stopped, not from zero.", "python-check resumes from content-keyed checkpoints; release-check resumes by gate name and needs a reset after the checkout changes.", False, 19, "RELEASE ENGINEERING · 1/4")
-    gates = ["layout", "export", "python", "lint", "format", "openspec", "doc-check", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
+    title(s, "Release checks resume from where they stopped, not from zero.", "Repair-resume, not selective testing: reuse needs unchanged framework pins, and final release evidence still starts at gate one.", False, 19, "RELEASE ENGINEERING · 1/4")
+    # Order is the Makefile RELEASE_GATES order.
+    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
     gate_w = 71
     start_x = 70
     y0 = 316
@@ -795,14 +796,15 @@ def build() -> Path:
         fill = C["panel"] if state == "skipped" else C["green2"]
         shape(s, "roundRect", x, 432, gate_w, 44, fill, radius="rounded-lg")
         text(s, g, x, 432 + 15, gate_w, 20, 8, C["muted"] if state == "skipped" else C["ink"], True, align="center")
-    text(s, "SECOND RUN — the first seven gates are not rerun; only driver-review onward executes", 70, 484, 900, 20, 13, C["green"], True)
+    text(s, "SECOND RUN — pins unchanged: the first seven gates are reused; the completed repair exits 2", 70, 484, 900, 20, 13, C["green"], True)
     shape(s, "roundRect", 70, 528, 1140, 96, C["code"], radius="rounded-lg")
-    mono(s, "python-check: content-hash per test module — a resume reruns any changed module\nrelease-check: gate-name list only, no content fingerprint — reset explicitly\n                before re-validating a checkout against a different commit", 92, 546, 1096, 64, 13, C["fog"])
+    mono(s, "python-check:  passed test names under one aggregate suite pin\n               (driver TCB + ordered test list + all test-class source)\nrelease-check: exact ordered gate prefix, each gate under its TCB or docs pin\nboth:          a resumed repair exits 2 — rerun from gate one for evidence", 92, 540, 1096, 80, 13, C["fog"])
     footer(s, 19)
     notes(s, [
         "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, and docs/user/troubleshooting.md's checkpoint sections.",
-        "Gate names abbreviated for slide width; the real 15-gate list is repository-layout-check, public-export-check, python-check, lint, format-check, openspec-check, documentation-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (see the Makefile's RELEASE_GATES). There is no codegraph-ready gate.",
-        "A checkpointed run that resumed prior state deliberately reports a distinct exit status from a from-scratch clean pass and asks for one more full run before it counts as release evidence — a resumed pass is never silently promoted to the same evidentiary weight as a full one.",
+        "Gate names abbreviated for slide width; the real 15-gate list, in order, is repository-layout-check, public-export-check, lint, format-check, openspec-check, documentation-check, python-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (the Makefile's RELEASE_GATES).",
+        "Both checkpoints go through PinDispatchService. python-check stores completed individual test names beneath one aggregate suite pin covering the lifecycle-driver TCB, the ordered discovered test list and all discovered test-class source; any covered change invalidates reuse for the whole suite. release-check binds each gate to the lifecycle-driver TCB pin or the documentation-authority pin and reuses prior passes only as the exact prefix of the current ordered gate plan; when framework authority cannot be resolved it falls back to a suite pin that disables cross-revision reuse.",
+        "Limits: the pins cover declared TCB and documentation authority, not every repository path, external dependency or worker environment, so reset before validating a different commit or worker. Dependency-bound selective reuse is the open TEST-CACHE-001 work, not a shipped claim. A resumed repair that completes exits with status 2 and asks for a fresh full run before it counts as release evidence.",
     ])
 
     # 20 - RELEASE ENGINEERING 2/4 - Release Policy
@@ -879,12 +881,19 @@ def build() -> Path:
     shape(s, "roundRect", 70, 272, 552, 250, C["panel"], radius="rounded-lg", stroke=C["orange"], strokeWidth=2)
     text(s, "WHAT THE PIN PROTECTS", 92, 288, 500, 22, 15, C["orange"], True)
     text(s, "One content-addressed digest over the declared source-file closure. Any change invalidates it. Re-recording is an explicit one-line diff.", 92, 318, 508, 56, 14, C["fog"], fit=True)
-    chip(s, "pinned   sha256:c36c33630e23…", 92, 384, 508, C["code"], C["green2"], 13)
-    chip(s, "computed sha256:c36c33630e23…", 92, 426, 508, C["code"], C["green2"], 13)
-    text(s, "match — current lifecycle driver TCB", 92, 472, 508, 22, 13, C["orange2"], True)
+    # Read from this source revision's literate.project.json at build time, so the
+    # slide never shows another revision's digest as current.
+    driver = json.loads((REPO / "literate.project.json").read_text(encoding="utf-8"))[
+        "lifecycle_driver"
+    ]
+    pinned = driver["implementation_identity"]["digest"]
+    chip(s, f"recorded pin  sha256:{pinned[:12]}…", 92, 384, 508, C["code"], C["green2"], 13)
+    text(s, "driver-review recomputes it and refuses any mismatch", 92, 430, 508, 40, 13, C["orange2"], True)
     shape(s, "roundRect", 658, 272, 552, 250, C["code"], radius="rounded-lg")
-    text(s, "A REAL PIN CHECK", 680, 288, 500, 22, 13, C["orange2"], True)
-    mono(s, "lifecycle driver : sample-host-conformance\nstate            : current\ndeclared TCB:\n    scripts/run_samples.py\n    src/literate_ai\n    tests/conformance/support/runtime_oracles.py\n    …", 680, 318, 508, 180, 12, C["fog"])
+    text(s, "DECLARED TCB IN THIS SOURCE", 680, 288, 500, 22, 13, C["orange2"], True)
+    paths = driver["implementation_paths"]
+    listing = "\n".join(f"    {path}" for path in paths[:5]) + ("\n    …" if len(paths) > 5 else "")
+    mono(s, f"lifecycle driver : {driver['driver_id']}\nrecorded pin     : sha256:{pinned[:12]}…\nimplementation paths:\n{listing}", 680, 318, 508, 180, 12, C["fog"])
     # Evidence chain as chevrons, not a paragraph.
     stages22 = ["release", "gate", "host", "sample", "variant", "phase"]
     for i, label in enumerate(stages22):
@@ -895,7 +904,7 @@ def build() -> Path:
     footer(s, 22, True)
     notes(s, [
         "Authority: src/literate_ai/adapters/project_lifecycle_driver.py (lifecycle_driver_implementation_identity, the TCB pin), scripts/review_lifecycle_driver.py, and docs/user/troubleshooting.md.",
-        "The right-panel excerpt is a shortened rendering of the current scripts/review_lifecycle_driver.py pin-check output and declared implementation paths, generated from this repository rather than a hypothetical.",
+        "The recorded pin and the declared implementation paths are read from literate.project.json of the source revision this deck was built from; they are not a claim about any other revision. make driver-review (scripts/review_lifecycle_driver.py) recomputes the digest over those paths and refuses when it differs from the recorded pin.",
         "The documentation-authority marker (docs/architecture/design-traceability.md) is the same fail-closed pattern applied to the documentation surface instead of the source closure.",
         "Evidence authority: src/literate_ai/evidence_ledger.py, src/literate_ai/project_releases.py, and src/literate_ai/step_harness.py. The ledger indexes and points; it does not authorize a build or accept a release.",
         "Failure custody retains failed sample scratch, installed workspaces, and diagnostics; successful steps still clean up. The sample scratch remains external to the checkout.",

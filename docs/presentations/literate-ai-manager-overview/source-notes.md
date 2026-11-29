@@ -785,7 +785,22 @@ duplicate, or stale" section (the documentation-authority marker).
 everything after a small edit" section documents the same checkpoint mechanics for
 users, not only this ledger.
 
-- A checkpointed test/gate run records only tests or gates that actually executed and
+- **Current (1.4.0 candidate, corrected 2026-11-29 against
+  `src/literate_ai/test_checkpointing.py` and `docs/roadmap/pinned-test-dispatch.md`):**
+  a checkpointed test/gate run records only tests or gates that actually executed and
+  passed, and an interrupted run resumes from that point. Both paths use
+  `PinDispatchService`. `python-check` stores completed individual test names beneath
+  one aggregate suite pin covering the lifecycle-driver TCB, the ordered discovered test
+  list and all discovered test-class source. `release-check` binds each gate to the
+  lifecycle-driver TCB pin or the documentation-authority pin and reuses prior passes
+  only as the exact prefix of the current ordered gate plan; without resolvable
+  framework authority it falls back to a suite pin that disables cross-revision reuse.
+  The pins do not cover every repository path, external dependency or worker
+  environment, so reset before validating a different commit or worker. Dependency-bound
+  selective reuse is open work (TEST-CACHE-001). The gate order is the Makefile
+  `RELEASE_GATES` order, with `python-check` seventh, after `documentation-check`.
+- *Historical (superseded; retained as the earlier ledger entry):* A checkpointed
+  test/gate run records only tests or gates that actually executed and
   passed; a run interrupted partway resumes from that exact point on the next
   invocation rather than restarting. `python-check`'s checkpoint is keyed by a content
   hash of each test module's own bytes, so it is always safe to trust a resume. The
