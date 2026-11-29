@@ -24075,7 +24075,6 @@ implementation, policy weakening, qualification or issue closure is recorded her
   - [ ] Stub worker lifecycle tests prove lost replies, duplicates, expiry and cleanup failure behavior.
   - [ ] Record platform-specific and skill behavioral evidence separately from source inspection and simulation.
 
-
 ### [x] RELEASE-MANIFEST-001 — Reconcile the landed optional contribution-manifest fix
 
 - **Priority:** P1
@@ -24128,3 +24127,19 @@ implementation, policy weakening, qualification or issue closure is recorded her
   - [ ] Require fresh exact-head CI and a successful website deployment on the landed workflow before closure.
 
 PAGES-DEPLOY-001 retains failed website run `46994622286`: attempt 1 finalized artifact `15666127130` before an empty lookup; attempt 2 uploaded another artifact and failed on two matches. [Upstream report #451](https://github.com/actions/deploy-pages/issues/451) corroborates the lookup race and duplicate retry failure. Separating jobs permits deployment-only retry without re-upload; a fresh landed deployment remains required.
+
+### [x] SAMPLE-COVERAGE-001 — Assert product features in spec-driven samples
+
+- **Priority:** P1
+- **Owner:** framework conformance samples
+- **Direction:** Samples the spec-driven suite runs must cover a product feature. They are not tutorials, and adoption or native handoff teaching stays out of them.
+- **Conclusion:** Eight feature samples were wired to the hello lifecycle handler, so the suite never asserted their product behavior. Dedicated handlers now check each pinned oracle. hello-component remains the lifecycle proof. backend-base, frontend-base, and webmcp-page were unharnessed teaching peers the suite was supposed to run; they now have closed contracts and harness files. Ordering is exceptional because diagnosis had to identify which samples the suite actually executes before the queue item could name the boundary.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Rewire feature samples off the hello scenario onto handlers that match their pinned oracles
+  - [x] Harness backend-base, frontend-base, and webmcp-page to closed contracts
+  - [x] Remove tutorial and onboarding wording from samples the suite runs
+  - [x] Record the sample-to-feature inventory
+- **Evidence:**
+  - [x] Conformance acceptance and host-recipe tests pass for the rewired samples. `tests.conformance.test_sample_acceptance_interfaces`, `NeutralSampleLadderTests.test_all_host_recipes_compose_from_specs_and_real_flavors`, `test_freebsd_recipes_keep_native_flavor_and_exclude_foreign_samples`, and `test_derived_starter_oracle_matches_the_repository_greeting_card` passed on the make-managed interpreter. `make format-check` and `make lint` passed.
