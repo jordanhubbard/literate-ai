@@ -399,11 +399,19 @@ need them to discard the outer runners' own repair progress, because these runne
 never reuse it. That fresh start covers only that outer checkpoint progress. It does
 not make the whole release current:
 
-- The nested `installed-e2e` gate (`scripts/installed_e2e_gate.py`) still keeps its
-  own success sentinel. It is not yet qualified, and it can still skip its proof
-  inside an otherwise fresh `release-check`.
+- The nested `installed-e2e` gate (`scripts/installed_e2e_gate.py`) now runs its
+  proof on every invocation. It never reads, writes or removes the old
+  `.literate-ai-installed-e2e.json` sentinel, and `make installed-e2e-status` and
+  `--status` are gone. It proves the committed `HEAD`, never uncommitted edits. It
+  resolves that commit once, exports it, and records the commit, its tree and the
+  observed source match on its evidence node. `make release-check` refuses a dirty
+  tree before this gate runs, and any run fails if `HEAD` or the working tree
+  changes while it runs. `make validate` and direct runs only label a dirty tree.
+  These are before-and-after observations, not a mutation guard. A passing run is
+  an observation under unqualified input coverage, not release qualification.
 - Guards against inputs changing during a run (mixed candidates) are not
-  implemented, and final release acceptance remains open (TEST-CACHE-001).
+  implemented. Final release acceptance, including checking that the installed-e2e
+  subject is the release candidate, remains open (TEST-CACHE-001).
 
 ### Configure parallel test execution
 
