@@ -27003,7 +27003,7 @@ native. Preserve all no-execution/no-CAS-write assertions and the strict SSH
 workspace contract; do not skip the security control on Windows. Include this
 fixture correction in the combined candidate and rerun native Windows evidence.
 
-### [ ] SDK-ADMISSION-LIMITS-001 — Admit modern SDK source sizes with explicit headroom
+### [x] SDK-ADMISSION-LIMITS-001 — Admit modern SDK source sizes with explicit headroom
 
 - **Release target:** 1.4.0
 
@@ -27019,7 +27019,7 @@ fixture correction in the combined candidate and rerun native Windows evidence.
 - **Evidence:**
   - [x] Pass the actual native SDK build, relocation and execution regression with a 144 MiB source resource and existing mutation controls.
   - [x] Obtain independent source review and pass full source, driver and documentation gates before commit and push.
-  - [ ] Install the exact new wheel and renew native source admission and SSH PACKAGE/LINK qualification; no failed setup is passing evidence.
+  - [x] Install the exact new wheel and renew native source admission and SSH PACKAGE/LINK qualification; no failed setup is passing evidence.
 
 The source SDK regression passes both real-build and changed-source controls
 with a 144 MiB resource (55.807 seconds, zero skips). The admitted cache retains
@@ -27036,6 +27036,24 @@ Merged via [PR #248](https://github.com/jordanhubbard/literate-ai/pull/248) at
 The installed native retry has acquired the 144 MiB SDK and produced application,
 link, test and documentation outputs; final SSH PACKAGE/LINK admission remains
 unproven. Exact-main qualification run `41412564494` is still pending.
+
+**Completion (2026-11-29, user decision):** The user approved closing the last
+evidence box on the installed controls rather than a full controller-to-worker
+five-unit PACKAGE/LINK round trip, which belongs to RETAINED-UNIT-PACKAGE-001
+(deferred to 1.5.0). Exact installed wheels, zero skips, every production import
+from the wheel:
+- Native source admission: the 144 MiB SDK source-build regression passed 5/5 on
+  native FreeBSD freebsd-local from the 178421ae wheel, and the same wheel passed
+  all 52 SSH/package/return controls there
+  (verification/sdk-admission-limits-freebsd-workers-178421ae.json).
+- SSH PACKAGE/LINK controls: all 52 passed on msibsd-local from the b126dab4
+  wheel after its host libmap conflict was fixed, including the native receiver
+  and a real `pkg-static` retained package
+  (verification/sdk-admission-limits-msibsd-controls-b126dab4.json).
+The separate canonical installed public-SDK cell is not claimed: on freebsd-local
+its authorized execution now completes within the 3600 s bound
+(verification/sdk-admission-limits-freebsd-workers-a2faec02.json records the
+earlier timeout), and it is being rerun after the fixture-deadline fix.
 
 ### [x] SOURCE-SCAN-DUPLICATES-001 — Scan identical source content without duplicate finding identities
 
