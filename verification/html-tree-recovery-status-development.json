@@ -1,0 +1,121 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "schemas/v2/index.json": "d76f1eb36203ae682a88d44a4df3fab4dd61c80822c67fcdc6c4d34979fccba8",
+    "schemas/v2/retained-tree-html.schema.json": "b5c27579826023b286ed469bf5aaecfb8685b07e4e74623eaa3a40b35a9dec49",
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "09a255e308bce9c5ac5f52eaca1465e1845196f6b77239e7dd3b5e4d12d90f0f",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "bfe3206d0367d87f4bbd0c14672d9b586f2142cab945da44fd4c61a008eeb9a2",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "5618733689f1ee0841421ad76b50289974cfc904174c89323de667b057dc602a",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "7448a5539773633886be3f87233ed76f1a2d7b760151eb19a3460e43f7debcc5",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "911b94c2302572e6a195c75a6ef1bbaf1756766f893fabbbcd461a1535bc37fd",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "54967416c50442ce41c887df0b6fa468c2418bd2d8bb0574f66da734463b6f17",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "d54262a706b26392017cf627502071ca0bde16c5449d5b5bda385a8e90e102b9",
+    "src/literate_ai/cli/render_tree.py": "6b840ac9ec2a791b606d4d24eeb05a3474b956c24e77b009be53eb4ff3b007b8",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b"
+  },
+  "tests": {
+    "selected": 117,
+    "passed": 116,
+    "skipped": 1,
+    "case_inventory_sha256": "f83c35fc4d27c2cc5e961549ade6325a1130d9493fb9918d5d06e8fa1e26362d",
+    "runs": [
+      {
+        "group": "cold status and actual process exits",
+        "artifact": "litai14-html-cold-status-controls-current.log",
+        "artifact_sha256": "b4201912162270408ca029aa20fad52c8c151d728b8dc18e9166fe21cc2fef4f",
+        "selected": 13,
+        "passed": 13,
+        "skipped": 0,
+        "seconds": 511.814
+      },
+      {
+        "group": "recovery apply",
+        "artifact": "litai14-html-cold-status-apply-controls-current.log",
+        "artifact_sha256": "bb3e710400d65e1fc228696ebb631be95f908c2867bba16bdf895bc6c9222f9c",
+        "selected": 11,
+        "passed": 11,
+        "skipped": 0,
+        "seconds": 281.515
+      },
+      {
+        "group": "shared inventory, native custody, existing HTML and schema controls",
+        "artifact": "litai14-html-cold-status-shared-controls-current.log",
+        "artifact_sha256": "9f43ab99ea783f18e180dc4be18900656f26d973d8bb03a905cad136e2544e65",
+        "selected": 93,
+        "passed": 92,
+        "skipped": 1,
+        "seconds": 61.608
+      }
+    ],
+    "declared_skips": [
+      {
+        "case": "tests.critical.test_retained_project_inputs.RetainedProjectInputTests.test_windows_executable_selection_does_not_depend_on_posix_mode_bits.test_windows_executable_selection_does_not_depend_on_posix_mode_bits",
+        "reason": "skipped 'Windows portable mode contract'"
+      }
+    ]
+  },
+  "public_command": "litai render tree --recovery-status ATTEMPT --root ROOT --declaration DECLARATION",
+  "verified_behavior": [
+    "real publisher process exits leave pending, two-name linked, or committed-unrecorded indices; a separate process reopens each without mutation",
+    "complete original intent and journal, recovery plan acknowledgement, original generation file signatures and current hash-only source are independently joined",
+    "complete publication requires the final recorded index signature; restored-byte metadata drift refuses",
+    "equal-byte foreign inode substitution, extra links, source drift and missing completed indices refuse and preserve state",
+    "an incomplete final journal record reports only its complete prefix",
+    "a consistently rechained journal cannot substitute the original approved recovery plan",
+    "an ordinary interruption that cleans the canonical temporary is reported as absent",
+    "cold observations cannot be copied, restored or used to mint a new publication authorization",
+    "only a live genuine recovery source context verifies the exact two current index names before a linked source exclusion; that guard expires and ordinary multiply-linked exclusions still refuse",
+    "public CLI success conforms to closed schemas; acknowledgement and attempt escape refuse"
+  ],
+  "regression_discovered": {
+    "case": "test_two_name_link_after_real_process_exit_is_read_only",
+    "before": "original shared source inventory rejects the actual interrupted two-name publication as an unsafe excluded hardlink",
+    "before_artifact_sha256": "fe5f19f165ce2f4e05f249be5e88093881913606e4c30b161aebb696b5cef835",
+    "fix": "a separate live source-context guard verifies both exact names, actual inode, full current signature and link count; the default inventory rule remains strict",
+    "focused_fix_seconds": 47.793,
+    "after": "the complete current cold-status suite passes, including guard expiry and unchanged default refusal"
+  },
+  "schema_catalog": {
+    "schema_file_count": 118,
+    "resource_count": 578,
+    "release": "1.4.0",
+    "verification": "passed"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "host_path_policy": "passed",
+    "repository_layout": "passed",
+    "tcb_pin": "stale; independent source review and repin are not claimed"
+  },
+  "measurement_boundary": "framework distribution observation and operator-path lookup are explicit test seams; source capture, CAS, held native descriptors, journals, locks, exclusive moves, actual index linking and abrupt process exit execute; no installed-wheel, native SDK or production containment admission is manufactured",
+  "remaining": [
+    "independent source review and reviewed TCB pin",
+    "freshly acknowledged cold continuation of pending or committed recovery indices",
+    "complete interruption and rollback/refusal qualification",
+    "rerender and bounded retained-generation lifecycle",
+    "per-unit joins",
+    "native source/ports scale and browser qualification",
+    "current clean exact-commit integrated, native and installed release gates"
+  ]
+}

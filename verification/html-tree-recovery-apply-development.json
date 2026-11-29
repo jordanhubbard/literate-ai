@@ -1,0 +1,110 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "d570a3d4586805b69a100690d6105205d68c8b45c2e7ee4c5fa6fca5bea687ff",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "308f34deb79b6cf173720b8f09946288b5c7c138cedabd67e814d42a42089621",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "9abb104272f88a375b931ba0be27db59dfebac437d60057c7ce95bb4dc6a6e89",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "339fc2004de5dc3a96f8619d5bf8bd5bbd2af883a366f37a70ec6453bab75c84",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "20f27e9861acb9b385bfc3e02d786dc509c8e88c908ee3730be689bbb05f6fc3",
+    "src/literate_ai/cli/render_tree.py": "907b8a0687a1c4256613301a9c65c11b7932c16499a2d323517a630325348cac",
+    "src/literate_ai/cli/dispatch.py": "48f45b1e1011a3c468ee773516a1325eab62f94f6b9d1ac1bce6ac3af146de53",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "schemas/v2/retained-tree-html.schema.json": "ce75cad21895a333636572151689ffb3a125a7ed5c092cbaa76586d78aebcd34",
+    "schemas/v2/index.json": "938309539a5ea9ed7aa8c602e6ee78b36a8791ab3424c4cea77eaffc04fb646d"
+  },
+  "tests": {
+    "distinct_cases_passed": 84,
+    "skipped": 0,
+    "coverage": "73 existing HTML/schema controls plus all 11 recovery-apply cases; targeted runs, not one full-package run",
+    "runs": [
+      {
+        "group": "existing HTML and schema controls",
+        "passed": 73,
+        "seconds": 49.461
+      },
+      {
+        "group": "initial recovery controls",
+        "passed": 8,
+        "seconds": 191.253
+      },
+      {
+        "group": "public success recheck and new retry/budget controls",
+        "passed": 3,
+        "seconds": 155.226
+      },
+      {
+        "group": "current history bound, retry and attempt-cap controls",
+        "passed": 3,
+        "seconds": 86.846
+      },
+      {
+        "group": "current bounded-membership control",
+        "passed": 1,
+        "seconds": 13.984
+      }
+    ]
+  },
+  "public_commands": [
+    "litai render tree --recovery-plan --root ROOT --declaration DECLARATION",
+    "litai render tree --recover --ack-plan SHA256_URI --root ROOT --declaration DECLARATION"
+  ],
+  "verified_behavior": [
+    "fresh exact recovery acknowledgement is revalidated under the same canonical physical-target lock as initial publication",
+    "new process-local noncopyable authorization requires a genuine live source/output candidate; original intent and journal remain frozen",
+    "original generation directory moves exclusively and is followed by full new original-file and source observation",
+    "canonical HTML writer supplies the real newly created index inode; only its live observation can join pending/committed index data to source verification",
+    "new recovery journal binds index inode before exclusive index commit and retains the verified successful result",
+    "both staged and generation-visible initial states recover through the public CLI and pass the existing public freshness check",
+    "original intent and journal inode/mtime/ctime/bytes remain unchanged",
+    "atomic index collision, equal-byte foreign index after commit, generation tampering and precommit source drift refuse without replacing changed bytes",
+    "stale acknowledgements and missing acknowledgements do not reserve output",
+    "recovery stopped before index temporary creation can retry with a fresh plan; previous frozen attempt remains unchanged",
+    "at most 16 retained attempts and the total storage allowance bound retry accumulation",
+    "unexpected prior-attempt membership refuses at its first foreign entry",
+    "initial metadata-only source capture hashes actual bytes without retaining source payloads in operator CAS; one future recovery journal is reserved before initial output mutation"
+  ],
+  "counterfactual": {
+    "case": "test_foreign_attempt_membership_refuses_after_first_unexpected_entry",
+    "before": "earlier history helper collects names and fails the maintained control by reading a second unexpected entry",
+    "after": "current helper refuses after the first unexpected native entry",
+    "current_seconds": 13.984,
+    "before_seconds": 13.777
+  },
+  "schema_catalog": {
+    "schema_file_count": 118,
+    "resource_count": 576,
+    "verification": "passed"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "tcb_pin": "stale; independent source review and repin are not claimed"
+  },
+  "measurement_boundary": "framework distribution observation and operator-path selection are explicit test stand-ins; real filesystem, source capture, original-file custody, CAS, lock, journal, exclusive generation mover and index publisher execute; no installed/native SDK qualification is manufactured",
+  "remaining": [
+    "independent source review and reviewed TCB pin",
+    "cold continuation/status for pending or already committed recovery indices",
+    "complete index-interruption and rollback/refusal qualification",
+    "rerender and bounded retained-generation lifecycle",
+    "per-unit joins",
+    "native source/ports scale/browser qualification",
+    "current clean exact-commit integrated/native/installed release gates"
+  ]
+}

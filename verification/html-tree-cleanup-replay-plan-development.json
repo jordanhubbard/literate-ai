@@ -1,0 +1,190 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "schemas/v2/index.json": "08d30faf356a2de9854362aba1b47f94afb6f89c87c4b99d0e898d9bbb33c1aa",
+    "schemas/v2/retained-tree-html.schema.json": "eb646d9b4f41243b9757f3f344c38912fe692aaf558f9ecfb92f6d3811c44f02",
+    "src/literate_ai/adapters/exclusive_directory.py": "c5c4217e856975e9d4b07b058996cc826e60f7dbf5a9a6bd13aa03c1ee793c33",
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_cleanup_observation.py": "d2831d8ac4512d0c74fcdeaf406b39500a57f305b9e9e04db392c2cb77e45353",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_plan.py": "367f51d7a13364340495ee7a3ec2f4be522ea5ff4048bef824552090efe295ea",
+    "src/literate_ai/adapters/html_tree_continuation_apply.py": "7cd8bb8465bfd7ca9aa0cc88d1f35d9e46bc60d73037bdc90985ad073b4f7fb4",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "563e18c28852c08577a595dbbb2432a03237c90b334fb977ca0e312d697a8f73",
+    "src/literate_ai/adapters/html_tree_continuation_status.py": "12b25f6778d8d68abaca48bb6ec96d670afee4e246b07d43549cc61e26c671b2",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "079737ba2f40ffef4441ee45ca83a957188e39b3a2fbc7c17156a088fb95b8c4",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "aabbc3fc1e127764f4a8e6c362fcb3f5a55bd1a05dd3efedf2ba94aef1c79184",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "835c4fdc31158114164a434a81097708bbd587b4efc6bf9b2737b59670db8fc7",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "0079fdba4c0162b7f2048ebca12fd675ea672954f6b119be6abf8069e43c6487",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "fafaae0a4ce9c9d9f2b1daf3b2b41b07e0f1af198d94f115f8daeaff3c15eb5a",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "34691a975a17e9cc0554b10b882df8fdd1610842af73480713668333e812e7d6",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "67195655d2dab4986928035678d3e4bd295ea8333be3ae6537f07466c9fd4a9c",
+    "src/literate_ai/cli/render_tree.py": "0025151c93d0b655ecbe176a8aae921d5ce34ae75cf62601e7af5bbde69a3cd0",
+    "tests/critical/test_html_tree_cleanup_observation.py": "57daecb72853c66a4efef278951904d7de63b08901d7069139ee0691c02dd467",
+    "tests/critical/test_html_tree_continuation_apply.py": "7ddfcc4890d4f3293fed5f732205c5d657f624df15f8adc6e2b183b65ad8786b",
+    "tests/critical/test_html_tree_continuation_plan.py": "a388607304000fd07e39a1f000648ea5e0ef24de724807886401f6536b89ed4d",
+    "tests/critical/test_html_tree_continuation_status.py": "70cec424edb47071de104f225387beb61c46de20429abca5e6ac970e7696d6a2",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b"
+  },
+  "tests": {
+    "distinct_selected": 13,
+    "passed": 13,
+    "skipped": 0,
+    "runs": [
+      {
+        "artifact": "litai14-html-cleanup-replay-public-current-control.log",
+        "artifact_sha256": "b5fffc8d7774c396b585318408385f058abc50f8094b69d65ec7aa9164aed02f",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 345.733
+      },
+      {
+        "artifact": "litai14-html-cleanup-replay-quarantined-current-control.log",
+        "artifact_sha256": "f7884918163ebbd7981402e50a9bdad3fd7caf940930f342f5af9fa665749afa",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 254.336
+      },
+      {
+        "artifact": "litai14-html-cleanup-replay-empty-current-control.log",
+        "artifact_sha256": "5c0f3c54d83cb63f91154d693955236489063f13b2d1057328627f949ac258eb",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 326.884
+      },
+      {
+        "artifact": "litai14-html-cleanup-replay-absent-control.log",
+        "artifact_sha256": "a47ad2282fd6bf7d299bd1f90ee9b32382069ee988cf9eec3e8d6eda45367b72",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 258.889
+      },
+      {
+        "artifact": "litai14-html-cleanup-replay-prior-plans.log",
+        "artifact_sha256": "2d256ac9a14c410084932340fd7264dec44a546170f18f7b94d2fd76fa444f1f",
+        "selected": 9,
+        "passed": 9,
+        "skipped": 0,
+        "seconds": 518.351
+      }
+    ]
+  },
+  "pending_regressions": [],
+  "predecessor_regression": {
+    "source_checkpoint_patch_sha256": "ba615aa4955e686a1eed072a42c41e28b0eabc3a93232c71f9635b91da28cafe",
+    "artifact": "litai14-html-cleanup-observation-recovery-regression.log",
+    "scope": "earlier recovery apply and completed continuation status",
+    "measurement_boundary": "Started on the preceding cleanup-observation source; not exact-current replay qualification",
+    "artifact_sha256": "9765a21f1196668d8de9c4386786efc40791470a62decbbd0235aee7de9b148a",
+    "selected": 15,
+    "passed": 15,
+    "skipped": 0,
+    "seconds": 1559.137
+  },
+  "verified_behavior": [
+    "actual publisher exit before quarantine move, after move, after unlink and after directory removal produces four distinct read-only replay plans",
+    "plans bind selected retained intent identity and native signature, selected complete/partial journal identities, bootstrap journal references, current original index and cleanup custody",
+    "only the required move, exact quarantined-link removal, exact empty-directory removal, source/index verification and new completion evidence are planned",
+    "public result and plan conform to closed schemas and reject an ownership-grant forgery",
+    "the earlier continuation writer refuses the new schema with an exact acknowledgement before lock or mutation",
+    "a directory metadata transition changes the new complete plan identity even when final membership is still empty",
+    "all planning and refusal controls preserve source, output and retained evidence"
+  ],
+  "schema_catalog": {
+    "catalog_version": "v2",
+    "catalog_id": "urn:literate-ai:schema-catalog:v2",
+    "schema_file_count": 118,
+    "resource_count": 586,
+    "release": "1.4.0",
+    "verification": "passed",
+    "artifact": "litai14-html-cleanup-replay-schema-verification.txt",
+    "artifact_sha256": "c83634082949884d30434d12d8703fe0764f123910a5e16412723230243d11ff"
+  },
+  "release_scope": {
+    "goals": 61,
+    "open": 44,
+    "invalid": 0,
+    "release_ready": false,
+    "sweep_identity": "sha256:71789e2dee31e7a58520ac81a2d4e85aac540074fdb5492184d022384f30c5e2",
+    "unclassified": [
+      {
+        "kind": "issue",
+        "number": 361,
+        "reasons": [
+          "missing-current-release-disposition"
+        ]
+      },
+      {
+        "kind": "worktree",
+        "reasons": [
+          "attached-worktree-is-dirty"
+        ]
+      },
+      {
+        "kind": "worktree",
+        "reasons": [
+          "attached-worktree-is-dirty"
+        ]
+      },
+      {
+        "kind": "worktree",
+        "reasons": [
+          "attached-worktree-is-dirty"
+        ]
+      },
+      {
+        "kind": "worktree",
+        "reasons": [
+          "attached-worktree-is-dirty"
+        ]
+      }
+    ],
+    "disposition": "all 61 existing goals retained; newly discovered issue 361 awaits operator milestone choice"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "host_path_policy": "passed",
+    "repository_layout": "passed",
+    "tcb_pin": "stale across 25 runtime files; independent source review and repin not claimed"
+  },
+  "measurement_boundary": "Framework distribution and operator path selection remain explicit test seams. Real original source capture, CAS/custody, canonical lock/journal, native link/rename/unlink/rmdir, abrupt process exit and descriptor reopening execute. These are focused development results, not clean exact-commit, installed-wheel, native SDK, production-containment or release admission.",
+  "remaining": [
+    "fresh acknowledged cleanup replay mutation with bounded retained predecessor history",
+    "repeated interrupted cleanup replay and complete refusal/rollback qualification",
+    "independent source review and reviewed TCB pin",
+    "rerender, bounded retained-generation lifecycle and unit joins",
+    "actual native source/ports scale, browser and installed qualification",
+    "clean exact-commit integrated release gates"
+  ],
+  "driver_review": {
+    "state": "stale",
+    "changed_runtime_files": 25,
+    "artifact": "litai14-html-cleanup-replay-current-driver-review.txt",
+    "artifact_sha256": "c5f379b8e3dfec6e8743e5e937caf57853fd9757e274b6eda95d72adb1054c71",
+    "qualification": "refused as expected; pin not advanced"
+  },
+  "end_survey_identity": "sha256:279d6bb4cb8d7d1f25b002e7b549f67cfc579858f97da700a80be7ab5dd18b9e"
+}

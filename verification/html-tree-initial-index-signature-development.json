@@ -1,0 +1,44 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted Linux ARM64 source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "preceding_source_checkpoint_patch_sha256": "3bed8e2e13b487f01f3112b01bdcbe213a05957968981a19333d437036dda692",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "fafb8b03cbe7018f1932a34e29d8185de55df432032518196976144f9bb3d6e2",
+    "tests/critical/test_html_tree_publication_races.py": "07a37dfdb90641960ba0b639a2dd55315ecd80355502df86aaeea7dadfd29050",
+    "schemas/v2/retained-tree-html.schema.json": "f1b14ac343c96b0112a4458d0fc35fd9e1ed94ae83aa47addf2f9cb060452f8a"
+  },
+  "tests": {
+    "selected": 3,
+    "passed": 3,
+    "skipped": 0
+  },
+  "schema_controls": {
+    "actual_result_valid": true,
+    "malformed_signature_refusals": 4,
+    "catalog": {
+      "catalog_version": "v2",
+      "catalog_id": "urn:literate-ai:schema-catalog:v2",
+      "schema_file_count": 118,
+      "resource_count": 588,
+      "release": "1.4.0"
+    }
+  },
+  "counterfactual": {
+    "expected_failure_confirmed": true,
+    "reason": "The preceding exact staged initial publisher fails the maintained native phase-chain control with a missing index_signature.",
+    "invalid_harness_retained": "The first counterfactual copied module globals before the framework test seam was installed and refused before publication; it is not evidence for the defect. The corrected harness installs the same explicit framework seam as the maintained source control."
+  },
+  "logs": {
+    "litai14-html-initial-index-signature.log": "810e48c92cdc0d28830d7c23b3e8ca542f7df3a3d9385abd8ed19e5d546ac46c",
+    "litai14-html-initial-index-signature-schema.log": "5f00e5b85f384a1c5302b8c73a4e025139c0b4d3cf0cb7f6c669313e0bb15c8f",
+    "litai14-html-initial-index-signature-counterfactual-r2.log": "ffbe781e0e0e9f87c0e0f0e9c8077ab05f194cc1511d54f92b6b30a6ecca7c9d"
+  },
+  "boundary": "The canonical live publisher checks its actual returned snapshot and retains the final native signature in the original complete journal and public result. This does not implement a cold reader, rerender authorization, installed-wheel or platform qualification. The framework-distribution measurement is an explicit source-test seam.",
+  "remaining": [
+    "cold normal completed-publication observation with original native generation and current source",
+    "fresh acknowledged rerender, generation collection and unit joins",
+    "independent review and reviewed TCB pin",
+    "full integrated exact-commit, installed, native/browser and release gates"
+  ]
+}

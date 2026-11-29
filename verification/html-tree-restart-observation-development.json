@@ -1,0 +1,75 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "e8361b945bc9b3bcbb620680efcf219b10891b09acd17269ab3517ef282ee58c",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "ae694ddf326799a677b7aeb372346012587d11d52302215e501289678fe17445",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "aed5717a6468d098ca4f49ec8823dec2da7891d9e18ce2431e0cc58b547c7a10",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "783ff20ba4b588ad8f2da2e572c5bc2e2c084c2a3e67317324eca2384c49279b",
+    "tests/critical/test_html_tree_publication_races.py": "bcf52c0342f713db884cd2bac66c2f61982f315dc50a9001f243a99d487526ce",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_restart_observation.py": "9a6dc5d8f11d7979f446294e20878f774b1fd7a8b656589555898d153d998619"
+  },
+  "tests": {
+    "selected": 49,
+    "passed": 49,
+    "skipped": 0,
+    "failed": 0,
+    "seconds": 25.182,
+    "modules": [
+      "tests.critical.test_html_tree_publication_races",
+      "tests.critical.test_html_tree_restart_observation",
+      "tests.critical.test_html_tree_journal",
+      "tests.critical.test_html_tree_journal_observation",
+      "tests.e2e.test_tree_html_freshness"
+    ]
+  },
+  "verified_behavior": [
+    "original project and output nodes are included in live publication checkpoints",
+    "staged payload and generation moved before index publication reopen through original held directory descriptors",
+    "every recorded file matches its original inode, mode, size, mtime, ctime and streamed content hash",
+    "complete namespace, wrapper, generation and metadata membership is required",
+    "existing deterministic generation reader reopens the full actual closure without writes",
+    "actual subprocess exits 29 before publication; fresh process composes independently bound journal guard and native recorded-file observation",
+    "equal-byte foreign leaf, control, directory and whole-project substitutions refuse and are preserved",
+    "changed-then-restored file bytes and hardlinks refuse",
+    "expired contexts, copying, serialization and use as an output/source-exclusion owner refuse",
+    "existing index is preserved and left to a separate publication observation",
+    "external journal bookkeeping, decoded controls, record sets and generation reader allocations are charged",
+    "page counts and cumulative page, metadata and retained bytes are checked before reading each next file",
+    "understated custody-chain byte totals refuse before descendant CAS read"
+  ],
+  "counterfactual": {
+    "case": "test_custody_understated_byte_budget_refuses_before_descendant_read",
+    "change": "remove only pre-read cumulative custody-chain byte admission",
+    "outcome": "fails because a descendant CAS read precedes byte admission; guarded function passes"
+  },
+  "measurement_boundary": "framework distribution measurement is an explicit test stand-in; filesystem, source capture, CAS, staging, journal and deterministic generation owners execute on actual POSIX files; no installed/native SDK admission is manufactured",
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "tcb_pin": "stale; not advanced before independent review"
+  },
+  "not_granted": [
+    "publication or recovery writer",
+    "source exclusion",
+    "current source acceptance",
+    "current index/publication acceptance",
+    "cleanup or collection"
+  ],
+  "remaining": [
+    "independent source review and reviewed TCB pin",
+    "fresh authorized source-currentness context and read-only exclusion composition",
+    "reviewed public recovery planning and acknowledged publication",
+    "index-stage interruption and rollback/recovery handling",
+    "rerender and retained-generation lifecycle",
+    "per-unit joins",
+    "native source/ports scale and browser qualification",
+    "current clean exact-commit integrated/native/installed release gates"
+  ]
+}

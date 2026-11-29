@@ -1,0 +1,324 @@
+{
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "base_review_patch_sha256": "53adbab2743ed272e95322e3a3bd9e27c3c32bdb28961bc782fc72eabdc58339",
+  "changes": [
+    "Retain the original bounded no-follow project/source and private-state directory lineages through the existing directory access owner; revalidate them on every guard call.",
+    "Read current cache-marker bytes through the held original directories; verify each descriptor still names its original node, including after descriptor reuse.",
+    "Recheck current cache project ownership before and after marker reads; preserve complete path checks when handle budget or path depth prevents caching.",
+    "Charge 720896 additional metadata bytes for both bounded directory owners and marker buffers before evidence reading. No input/output quota or deadline is relaxed.",
+    "Retain the original observation's immutable memory accounting once per context; every accounting/capture guard still validates original native evidence."
+  ],
+  "counterfactual_controls": {
+    "expected_assertion_failures": 3,
+    "log": {
+      "bytes": 3192,
+      "name": "litai14-html-state-paths-final-counterfactual.log",
+      "sha256": "10ba318e5848e018cc7c13e1c73aadc02233b5e7bb58d761328fd4280c6ae4d4"
+    },
+    "not_passing_test_results": true,
+    "scope": "Independently remove only the early state-lineage checks, early project/source-lineage checks, or held-descriptor node comparison in an isolated function. Each maintained actual-native counterexample then fails; closing-only checks cannot conceal an unsafe early return."
+  },
+  "focused_controls": {
+    "cohorts": [
+      {
+        "canonical_make_exit": 0,
+        "cohort": "native-state-paths",
+        "log": {
+          "bytes": 1945,
+          "name": "litai14-html-state-paths-final-check.log",
+          "sha256": "f1f4409508c5a79f22baac139b1c2d1b8b87c1c22ccf06753b916053c0280584"
+        },
+        "report": {
+          "bytes": 3420,
+          "name": "python-test-report-state-paths-final.json",
+          "sha256": "ad8fa25aab5cbba1c63af67df71b6ca5ad1aac319faca727c38457811b194a5a"
+        },
+        "summary": {
+          "executed": 11,
+          "failed": 0,
+          "known_failed": 0,
+          "passed": 11,
+          "selected": 11,
+          "skipped": 0
+        }
+      },
+      {
+        "canonical_make_exit": 0,
+        "cohort": "status",
+        "log": {
+          "bytes": 1960,
+          "name": "litai14-html-state-final-status.log",
+          "sha256": "0375f0365220eb1434b00d93450722a575b740421b516afbd10774fa6fb2a3b0"
+        },
+        "report": {
+          "bytes": 7904,
+          "name": "python-test-report-state-final-status.json",
+          "sha256": "1a8f8df41a8a36386121f97287b5d6b7d75a785e8556e5bd96665edf5b3cd1d6"
+        },
+        "summary": {
+          "executed": 26,
+          "failed": 0,
+          "known_failed": 0,
+          "passed": 26,
+          "selected": 26,
+          "skipped": 0
+        }
+      },
+      {
+        "canonical_make_exit": 0,
+        "cohort": "plan",
+        "log": {
+          "bytes": 1952,
+          "name": "litai14-html-state-final-plan.log",
+          "sha256": "aba9432e3c6bf298446c9617b7c5255ba72ed8bd4f0e2678e3a738dd4bf29df1"
+        },
+        "report": {
+          "bytes": 7458,
+          "name": "python-test-report-state-final-plan.json",
+          "sha256": "f424ba165e5163b903571ae6a726cab11370a30ef84b45d855ca36860cdea8b4"
+        },
+        "summary": {
+          "executed": 25,
+          "failed": 0,
+          "known_failed": 0,
+          "passed": 25,
+          "selected": 25,
+          "skipped": 0
+        }
+      },
+      {
+        "canonical_make_exit": 0,
+        "cohort": "source",
+        "log": {
+          "bytes": 1950,
+          "name": "litai14-html-state-final-source.log",
+          "sha256": "9047085beaab1c9633d90b2f47bca08cd6a5ce549885734eaf294c830da1bdb5"
+        },
+        "report": {
+          "bytes": 3261,
+          "name": "python-test-report-state-final-source.json",
+          "sha256": "2af8b65fdfe2e3133d7138e93b4503435f42c02d5568ee6e0764e7e93e0fc843"
+        },
+        "summary": {
+          "executed": 10,
+          "failed": 0,
+          "known_failed": 0,
+          "passed": 10,
+          "selected": 10,
+          "skipped": 0
+        }
+      }
+    ],
+    "distinct_selected": 72,
+    "passed": 72,
+    "skipped": 0
+  },
+  "full_source_gate": {
+    "all_case_events_match_final_report": true,
+    "all_groups_done_successfully": true,
+    "canonical_make_exit": 0,
+    "checkpoint_absent_after_success": true,
+    "completed_event_audit": {
+      "bytes": 266703,
+      "name": "html-live-state-paths-r6-completed-event-audit.json",
+      "sha256": "16c7cedd2f7d31725c30914099d66d1d337a91385e60475cfaf05ef3fca2c729"
+    },
+    "event_totals": {
+      "done": 610,
+      "fixture_skip": 8,
+      "skip": 90,
+      "start": 2892,
+      "success": 2802
+    },
+    "groups": 610,
+    "log": {
+      "bytes": 4922,
+      "name": "litai14-html-live-state-paths-python-check-r6.log",
+      "sha256": "2b36fd3e25293db16eeabae3975583134f39f4cc8ec111a2a229af2d93f3e3d5"
+    },
+    "report": {
+      "bytes": 801507,
+      "name": "python-test-report-qa-ready.json",
+      "sha256": "86deab5eada6cf3387fa932673686e1e03c140913208ab9cf23aec4f748d3f97"
+    },
+    "root_exec_session": 54991,
+    "scope": "Canonical contributor source gate on unchanged 57 source/test/schema hashes; no independent review, installed-wheel, native-scale, browser or release attestation.",
+    "selected": 2921,
+    "source_patch_sha256": "1dd940e08c13b9528964a03d245891addcb5b3e518b958ecc3062112c247af59",
+    "summary": {
+      "executed": 2802,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 2802,
+      "selected": 2921,
+      "skipped": 119
+    },
+    "unchanged_worker_timeout_seconds": 3600,
+    "unittest_summary": {
+      "elapsed_seconds": 3620.871,
+      "ran": 2892,
+      "skipped_events": 98
+    }
+  },
+  "incremental_patch_sha256": "6a48e0c14aa480fc857cd26d127daaf926a653be47d7a8ea2d7d9793ec2c00ea",
+  "independent_review": {
+    "driver_review_exit": 2,
+    "log_sha256": "9df9b247f4c418a1ac18d43bb0c98c9c84a492482eb1be089dd1d1a42596e03c",
+    "observed": [
+      "pinned           : sha256:d34218f13e3d144614a111d330b91e8bdeecf5e99284e4932bd15c47cba30134",
+      "computed         : sha256:58272b068c2d83ac2cad36a143732d401756bd1da4bd79320f2ce26eeb9bfb3d",
+      "changed since pin: 30 file(s) under the declared TCB"
+    ],
+    "state": "pending",
+    "tcb_pin_advanced": false
+  },
+  "kind": "native-html-live-directory-guard-development-verification",
+  "performance": {
+    "after": {
+      "calls": 119070288,
+      "native_calls": {
+        "<built-in method posix.fstat>": 2026303,
+        "<built-in method posix.lstat>": 1885023,
+        "<built-in method posix.open>": 1578707,
+        "<built-in method posix.read>": 442462
+      },
+      "profile": {
+        "bytes": 101545,
+        "name": "html-cleanup-status-final-paths.pstats",
+        "sha256": "b65ed7311395c724daacfd9ab82206521ab609e3f566e823f79eff0ebae51645"
+      },
+      "profiled_seconds": 34.491906484000026
+    },
+    "before": {
+      "calls": 241797731,
+      "native_calls": {
+        "<built-in method posix.fstat>": 3816996,
+        "<built-in method posix.lstat>": 4921829,
+        "<built-in method posix.open>": 4140551,
+        "<built-in method posix.read>": 180966
+      },
+      "profile": {
+        "bytes": 97933,
+        "name": "html-cleanup-status-baseline-frozen.pstats",
+        "sha256": "0b4799c89a917531c08f4a5d0b51d2a863f28dd26ef838a523e5880186056f41"
+      },
+      "profiled_seconds": 66.81670218200003
+    },
+    "log": {
+      "bytes": 107,
+      "name": "litai14-html-cleanup-status-final-paths-profile.log",
+      "sha256": "fc2528a595dfb48c3d37638cd7b4a34d192ca022efcce5e5255adfd08c36825c"
+    },
+    "scope": "One small actual native cold cleanup-status fixture with the existing framework-measurement seam. Profiling overhead is included. These are development call/I-O counts, not production latency or native-scale qualification."
+  },
+  "platform": {
+    "architecture": "aarch64",
+    "os": "linux",
+    "python": "3.15.2"
+  },
+  "preserved_failures": [
+    {
+      "canonical_make_exit": 2,
+      "final_report_summary": {
+        "executed": 2766,
+        "failed": 1,
+        "known_failed": 0,
+        "passed": 2765,
+        "selected": 2910,
+        "skipped": 119
+      },
+      "log": {
+        "bytes": 5522,
+        "name": "litai14-html-rerender-fixtures-python-check-r5.log",
+        "sha256": "9d70e81caa781d6eadbfe2f1776d5ca67b741077023b93de87e01c531bcd61c1"
+      },
+      "note": "Eleven prior successes in the timed-out group are not credited by the transactional final report; 25 selected cases lack final success/skip outcomes.",
+      "patch_sha256": "53adbab2743ed272e95322e3a3bd9e27c3c32bdb28961bc782fc72eabdc58339",
+      "raw_event_successes": 2776,
+      "reason": "Cleanup-observation module exceeded its unchanged 3600-second deadline during prepared-only replay recovery.",
+      "scope": "Preceding frozen full source gate"
+    },
+    {
+      "logs": [
+        {
+          "bytes": 3366,
+          "name": "litai14-html-state-paths-check.log",
+          "sha256": "dcff1632b60716a9345ac97f6d1226e77f0d09d0016730c5b346c480c1a0ffb9"
+        },
+        {
+          "bytes": 3602,
+          "name": "litai14-html-state-paths-r3-check.log",
+          "sha256": "6c91ff9103a802cb66ba8b2aeff68e3b57e50e2f8afc51d73d570de35b4101f0"
+        }
+      ],
+      "reason": "First native tests used ValueError for the existing CacheDirectoryError refusal; a later pre-read harness incorrectly rejected reads of other valid markers. Corrected the exception type and scoped the payload-read counterexample to the actual oversized native inode.",
+      "scope": "New helper test harness"
+    }
+  ],
+  "release_attestation": false,
+  "remaining": [
+    "Independent source review and lifecycle-driver repin",
+    "Fresh acknowledged rerender mutation, collection and unit joins",
+    "Clean exact-source, installed, browser, native-scale and required platform/release qualification"
+  ],
+  "source_hash_count": 57,
+  "source_sha256": {
+    "schemas/v2/index.json": "e3392a09d79db796de4877feb4f4a3d6be261af927438c1aa98933c98c9b6769",
+    "schemas/v2/retained-tree-html.schema.json": "a2853e1f1ed91ee424d27f2beee01a945a8880cd95400b7366c7b512763dac5c",
+    "src/literate_ai/adapters/exclusive_directory.py": "c5c4217e856975e9d4b07b058996cc826e60f7dbf5a9a6bd13aa03c1ee793c33",
+    "src/literate_ai/adapters/html_tree_apply.py": "fafb8b03cbe7018f1932a34e29d8185de55df432032518196976144f9bb3d6e2",
+    "src/literate_ai/adapters/html_tree_cleanup_observation.py": "d2831d8ac4512d0c74fcdeaf406b39500a57f305b9e9e04db392c2cb77e45353",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_apply.py": "8646d35a5127c446b6d9e2ba96da5c848e97e41a899ee0c3430f168ff6a871d9",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_plan.py": "6feaa042d6100f0b3281d45aabf6a7b44125b9492ae6fc2115b9802e4226edf2",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_status.py": "69953ed8082d0e21838d2e780151ddfa4ca3463c672ebc79f9d8410a7ed58568",
+    "src/literate_ai/adapters/html_tree_continuation_apply.py": "6b890aa34e10af8bb16a57d78247e3ebabc107738992430518d9e183b2e0c362",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "c8bcf1791ccb5aa76112c587b6729b11d127b7355131975d5f0631485be531a9",
+    "src/literate_ai/adapters/html_tree_continuation_status.py": "943b2b5cc94205d1567f84400e2c9306e78da0d28a9bec2dd9748db446f2b0c6",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_publication_status.py": "7ba98fc407575b8a778809ce441ce985e5114f07fc2b5d007df3b9923c943e50",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "afb56f95087bb58b0dac0e7423d29f78cc0d25c097591f4ecddb1e69127265d5",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "68c93e4365ac00005857fdc64a4026f49b4f5c58175ef6089689d4bf373ebd4e",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "835c4fdc31158114164a434a81097708bbd587b4efc6bf9b2737b59670db8fc7",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "117bcdc2cc7e70a45c3fa6598abbe5220b253b17515c85073e1b7d007a2fa5d5",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "c0f70a01599f0ede00bd3c3fb2f930bdd85b1814f88f4649c972c3c3d3248b80",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "fafaae0a4ce9c9d9f2b1daf3b2b41b07e0f1af198d94f115f8daeaff3c15eb5a",
+    "src/literate_ai/adapters/html_tree_rerender_plan.py": "ccc3c7b14c6105692990e2b76d73cff83d4600f2f6a54e9be8ec2fe851619f74",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "e21e8597b07e0a123992dd434fae0585e9a4fcec0617e13edbd5d4029923df24",
+    "src/literate_ai/adapters/html_tree_state_paths.py": "424e5a64fec77d99fe17682f492e0e08b06d48e6f4e87ce8e4396fa2e43dfd5b",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "b538cbbcecb9a507337d2932c68676e0f645ee2d624afba92978e36b4f56cb76",
+    "src/literate_ai/cli/render_tree.py": "6c5ea0038b37f41fde635329ec6ad33165d2d36b40e4f4389d08d554ff67b651",
+    "tests/critical/test_html_tree_cleanup_observation.py": "0c4c912d2acdc1cb9586fe9b2d258f5a4bf2e0aebcf4bc8bca58829b31bb447a",
+    "tests/critical/test_html_tree_continuation_apply.py": "a61e6ff4045c6b4482b3e5b738700bcbfde0de9083b4d4c17d90245122b62c37",
+    "tests/critical/test_html_tree_continuation_plan.py": "39f91c3ee7a4ae35e9d1aa4ce7e6f56009b8a202ca52b6a4e4c83ae4574d5d83",
+    "tests/critical/test_html_tree_continuation_status.py": "0b841cd5e70fef0e51e9eea85627dc3255518a19febeccadc1f22954b33247b1",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "096c577bb9615c30d950f63b7b6bf7a3f82942aba4fe7d634d74970a7a397454",
+    "tests/critical/test_html_tree_publication_status.py": "996065374089c6458b730d3bdce772f94f48d7f4efca80ae380eb663c792c247",
+    "tests/critical/test_html_tree_recovery_apply.py": "0e35fa6c600cc853e02b36aac3236b12cbd87bf063454d2202b89f7123821593",
+    "tests/critical/test_html_tree_recovery_plan.py": "1850412bfb4bcc2b0b5e7330134fecc508764bf0446e0d7f394793fb77b1e277",
+    "tests/critical/test_html_tree_recovery_source.py": "29763d8ebe9d19714397fe376a5e5b50fbcf30602eee22da5d314a4063f29063",
+    "tests/critical/test_html_tree_recovery_status.py": "831d638c95d75d387a4df933b5ab344c9b2a76eb0dac57fac45d74e13ea10c1c",
+    "tests/critical/test_html_tree_rerender_plan.py": "001ae565a9a010f28c094889c406fbd27a86ace79e6ce1ed82921f32dc01fba0",
+    "tests/critical/test_html_tree_restart_observation.py": "1e85b64dde86e5bf3a98ebcd6bd07dcf2afc4e0d55737ec01acc96a09eaa2cde",
+    "tests/critical/test_html_tree_state_paths.py": "2f3f6e01d14b54ac76900adf14cc4ba98e34246b2c166fff52cc3d3e125b3171",
+    "tests/e2e/test_accepted_retained_source_export.py": "b768535b6eb0967f11770e341aab9bed5726a99c133a8b4d7c06c52858f50938",
+    "tests/support/fixtures_html_tree_continuation_apply.py": "e88d8bcf0274ec6894596b3d04cd2bdd97d38c572cce2d26a008afd14251fcb6",
+    "tests/support/fixtures_html_tree_continuation_plan.py": "f7620038d55c7ac9dae4227882656257b4fd2cf340da1491e99cd275cea4041f",
+    "tests/support/fixtures_html_tree_continuation_status.py": "fbed9ca86bb3375c85eaad03334b018d0d13b7cde45dd30552cc7754e53492d5",
+    "tests/support/fixtures_html_tree_publication_races.py": "8b59bb7babeacf72326ba941d42e4db648b166cf257092e368bcfda417bf1732",
+    "tests/support/fixtures_html_tree_recovery_apply.py": "84ab349f825453b43c2444eee9e8675c6b412766b9390ef257bbb989a285fa9c",
+    "tests/support/fixtures_html_tree_recovery_plan.py": "e7897221844c29beb41ad02822f4665aab61f415f0e0cefbcbf8d08790e9c174",
+    "tests/support/fixtures_html_tree_recovery_source.py": "f40d4d60381a603769b69d544ebaec93210c54d9b6b0eb74f6bcae0335c602fb",
+    "tests/support/fixtures_html_tree_recovery_status.py": "33be5d03d5c10b2157c5632ebb9b9ecf33deabe95c44a7e7564a900a8fb991ab",
+    "tests/support/fixtures_html_tree_restart_observation.py": "1525449e981f9438e50d88f7a4ab19c54048907034e9ed0191d30c2b12cc0272"
+  }
+}

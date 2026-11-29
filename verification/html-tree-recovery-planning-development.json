@@ -1,0 +1,82 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "fef2aca3e78d25cfa5a65cbd33b32333e6622673ca3bc57a0b01a31b68c02280",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "275d2aea483e05afe25b1ad58b4e4e8f732b3244619ef4bc590e0debb1c45a41",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "12fea61186df5600ced95699d8891ac6912bbc9c00e29b46de86875c7180ce6d",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "358dc22b6c53378f9436503de5bfa75ba45c2cd4da306c2a2b0c0a9825e11dbc",
+    "src/literate_ai/cli/render_tree.py": "562daf781d2ca3322e74e608f0a7a581dffdf518d6ec7cf3ea16270850fafcd8",
+    "src/literate_ai/cli/dispatch.py": "214a1f2ee392994344296c31db42c315817d8f6b16444522854dd8ac37f764cf",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "schemas/v2/retained-tree-html.schema.json": "997ecbde0fbdbca716bbfd12d7fc412667e76d642fb4f62a7052d2b54cb5efc2",
+    "schemas/v2/index.json": "1d4768e67f809b139f3729af90e2080291e350a3e5f0f87bb244e5c19141d1d1"
+  },
+  "tests": {
+    "selected": 73,
+    "passed": 73,
+    "skipped": 0,
+    "failed": 0,
+    "seconds": 55.662,
+    "modules": [
+      "tests.critical.test_html_tree_publication_races",
+      "tests.critical.test_html_tree_restart_observation",
+      "tests.critical.test_html_tree_recovery_source",
+      "tests.critical.test_html_tree_recovery_plan",
+      "tests.critical.test_html_tree_intent",
+      "tests.critical.test_html_tree_journal",
+      "tests.critical.test_html_tree_journal_observation",
+      "tests.e2e.test_tree_html_freshness",
+      "tests.smoke.test_schema_catalog"
+    ]
+  },
+  "public_command": "litai render tree --root ROOT --declaration DECLARATION --recovery-plan",
+  "verified_behavior": [
+    "complete original plan is exclusively retained and fsynced before initial output mutation; journal binds its original file signature",
+    "partial intent writes, equal-byte intent substitution and private-parent replacement refuse and preserve files",
+    "original source node is independently bound in output checkpoints",
+    "separately issued recovery source context uses canonical hash-only capture with no temporary files or CAS writes",
+    "source payload edits, complete namespace additions, changed aliases and equal-byte copied source roots refuse",
+    "source selection expires and cannot be copied, serialized or used to publish",
+    "public read-only recovery plan verifies original intent, three complete journal records, complete physical generation custody, renderer, declaration and fresh complete source",
+    "both staged and generation-visible states plan successfully without source/output/operator-state writes",
+    "missing intent, partial journal, changed source, foreign intent and existing completed publications refuse without cleanup",
+    "closed JSON result schema refuses forged publication permission",
+    "recovery planning cannot accompany apply, check or plan acknowledgement"
+  ],
+  "schema_catalog": {
+    "version": "v2",
+    "schema_file_count": 118,
+    "resource_count": 574,
+    "release": "1.4.0",
+    "verification": "passed; new public recovery plan/result IDs indexed"
+  },
+  "measurement_boundary": "framework distribution observation and operator-path selection are explicit test stand-ins; all native filesystem, capture, CAS, intent, journal, source and generation owners execute; no installed-wheel/native-SDK qualification is manufactured",
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "tcb_pin": "stale; no independent source review or repin claimed"
+  },
+  "remaining": [
+    "independent source review and reviewed TCB pin",
+    "acknowledged public recovery apply with fresh source/output/evidence revalidation",
+    "index-stage interruption, complete publication recovery and rollback handling",
+    "rerender and bounded retained-generation lifecycle",
+    "per-unit joins",
+    "native source/ports scale/browser qualification",
+    "current clean exact-commit integrated/native/installed release gates"
+  ]
+}
