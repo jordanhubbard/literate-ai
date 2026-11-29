@@ -7835,8 +7835,8 @@ the reported failure.
   macOS, 12-node installed Linux or Linux/Windows transport qualification
   that keeps CACHE-007 open. Both goals keep every requirement. Feeding
   real admission evidence into `AdmissionEvent` remains this goal's own
-  Standard-lifecycle integration work. Detailed-plan progress (commits
-  `80f768b0c`, `50e170eb2`) is recorded in
+  Standard-lifecycle integration work. Source development progress, including
+  the withdrawn first attempt and the open rows, is recorded in
   [Pinned test dispatch](pinned-test-dispatch.md#source-development-progress-2026-11-29).
 - **Implementation:**
   - [x] Gate and Python checkpoint runners consult `PinDispatchService`; this is

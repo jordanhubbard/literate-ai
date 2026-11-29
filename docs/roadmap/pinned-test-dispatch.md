@@ -111,74 +111,53 @@ cannot authorize skipping required currentness or clean release checks.
 ## Source development progress (2026-11-29)
 
 This is source development evidence from focused managed runs. It is not
-installed, worker, platform or CI evidence, and it ticks none of the rows
-above. Commits `80f768b0c` and `50e170eb2` on `work/trk-deps` carry it. On a
-clean clone of `50e170eb2`, the managed `make python-check` runner (itself
-using the new input coverage) passes 64 tests with no failures or skips:
+installed, worker, platform or CI evidence, and it closes none of the nine rows
+above. Independent review rejected the first attempt (`80f768b0c`): a generic
+all-files tracker cannot prove coverage of arbitrary runtime inputs. That code and
+its bounded-retry runner are withdrawn. All nine rows stay open.
 
-| Module | Passed |
-|---|---|
-| `test_checkpoint_inputs` | 13 |
-| `test_pinned_test_dispatch` | 6 |
-| `test_checkpointed_gates` | 4 |
-| `test_checkpointed_unittests` | 3 |
-| `test_known_failure_checkpoints` | 3 |
-| `test_parallel_unittests` | 19 |
-| `test_installed_native_root_qualification_gate` | 16 |
-
-- **Dependency coverage.** Framework gate and Python-suite pins covered only the
-  lifecycle-driver TCB, documentation authority and the selected test sources.
-  A repair resume could therefore skip a check after a runtime-read helper,
-  script, Make recipe, interpreter, distribution, native tool or policy
-  variable changed. `src/literate_ai/checkpoint_inputs.py` now folds the
-  repository tree into both pins: Git's index plus the bytes and mode of
-  every modified, deleted or untracked non-ignored path. It also folds the
-  interpreter and platform, the installed distributions, resolved native
-  tools, and the driver's declared environment plus `LITAI_*`/`PYTHON*`
-  variables. Anything it cannot observe exactly makes the identity unknown,
-  and an unknown identity reruns everything. Examples are a missing Git, a
-  nested repository, a dirty submodule, or exceeding the limits. Ignored paths
-  remain declared derived output and are not inputs. Still open: per-pipeline
-  completeness for Component, native and Standard pipelines, which use their
-  own owners.
-- **Composed pipelines.** `pin_from_composition` binds an integration
-  pipeline to every participant's closure identity. Controls show that
-  changing any participant reruns the composition. Unrelated siblings stay
-  skipped, and their inputs are not opened. Still open: no lifecycle consumer
-  builds composition pins yet. The service-stack sample is the intended first
-  one.
-- **Native, Standard and CI adoption.** No change. Gate and Python runners
-  consult the dispatch service. Still open: `litai build`/`test`, the
-  Standard lifecycle and CI do not yet consult it.
-- **Generation trigger.** Controls show that `schedule()` enqueues only pins
-  named by this run's admission events. A composition follows only when one
-  of its participants was admitted, and an unknown admission refuses. Still
-  open: wiring real CACHE-007 source-admission evidence into `AdmissionEvent`
-  values. That wiring belongs to the Standard lifecycle consumer.
-- **Receipt and SBOM provenance.** `admit_tested_pin_evidence` admits a
-  committed receipt only when all of these hold:
-  - it is keyed by the pin and by the current ordered plan;
-  - the packaged SBOM property names the same pin;
-  - its `package-result` and `resolved-sbom` identities match the observed
-    bytes;
-  - explicit trust is current at the time of use.
-
-  Controls refuse a changed pipeline, revoked or untrusted evidence, expired
-  evidence, a naive time, artifact or SBOM substitution, missing or mismatched
-  provenance and missing evidence. Still open: package and release consumers
-  do not call it yet.
-- **Mutation and concurrency.** Gates and Python suites recompute their pins
-  after running. A change means the results span two candidates. Nothing is
-  recorded, progress resets and the runner returns 3. Each consumer holds an
-  exclusive lock beside its state, so a concurrent consumer is refused with
-  status 4 before it runs anything. A truncated state file reuses nothing.
-- **Infrastructure retry.** `run_gates` retries a gate only when its producer
-  writes a typed `literate-ai/infrastructure-failure@1` record with an
-  allowlisted transient code. Retries stay within an explicit budget of 0 to
-  3; the default is 0, and the CLI option is `--infrastructure-retries`.
-  Every attempt is a separate evidence node, and only an attempt that exits
-  zero passes. Assertion and unclassified failures are never retried. Python
-  suites never retry. Still open: no gate producer writes the record yet, and
-  `release-check` does not opt in.
-- **Installed/native qualification and measurement.** These rows need the
-  frozen candidate and are not started here.
+- **Dependency coverage (open).** Gate and Python-suite resume still binds only
+  the lifecycle-driver TCB and the documentation authority. It is diagnostic
+  repair progress, not dependency-bound reuse; a resumed run returns 2 and
+  requires a fresh run from gate one.
+  - `tests/smoke/test_checkpoint_inputs.py` keeps the reviewer's probes as
+    expected failures. Each shows a resumed gate reused after a real input
+    change: tracked bytes hidden by `assume-unchanged`, an ignored runtime input,
+    an ignored declared accepted-source cache, native tool bytes at the same
+    inode/size/mtime, an undeclared environment variable, and an external
+    symlink referent.
+  - Next step: bind each real reusable pipeline to its existing authorities, for
+    example `projects.PinnedInputClosure` for declared inputs and
+    `PythonToolchain.identity` (or another existing toolchain identity owner) for
+    tools. Anything outside that closure, and any tool without a content owner,
+    is unknown and reruns. Each probe should then lose its expected-failure
+    marker.
+- **Composed pipelines (contract only).** `pin_from_composition` binds every
+  participant. `schedule()` computes the affected set as a fixed point over
+  composition membership. Permutation controls cover nested, deep and diamond
+  compositions, including the reviewer's outer-first probe. No real lifecycle
+  consumer builds composition pins yet.
+- **Native, Standard and CI adoption (open).** Only the gate and Python runners
+  consult the dispatch service.
+- **Generation trigger (contract only).** Only admitted pins and the compositions
+  that transitively contain them are scheduled. Real CACHE-007 admission
+  evidence is not yet fed into `AdmissionEvent`.
+- **Receipt and SBOM provenance (contract only).** Trust covers
+  `tested_pin_binding_identity`: the receipt's canonical identity, recomputed
+  from every field, plus the ordered plan. A trusted result digest no longer
+  admits a different binding. Controls refuse subject, project, revision,
+  suite, plan, artifact and SBOM substitution at an unchanged result identity,
+  including the reviewer's probe. No package or release consumer calls the
+  admission helper yet.
+- **Trust at decision time (contract only).** `PinDispatchService._decide` skips
+  on a stored receipt only when its binding is trusted at decision time. It
+  reruns when trust has expired or been revoked since admission, or when no trust
+  or clock is configured.
+- **Mutation and concurrency (open).** No consumer lock and no closing input
+  check remain. Without a coverage contract, a mixed candidate cannot be
+  detected.
+- **Infrastructure retry (open).** There is no retry. A retry needs an owning
+  producer, plus a record bound to the job, the attempt, a runner nonce and the
+  producer identity.
+- **Installed/native qualification and measurement (open).** These need the
+  frozen candidate.
