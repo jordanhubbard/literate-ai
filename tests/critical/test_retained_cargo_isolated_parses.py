@@ -308,7 +308,12 @@ class RetainedCargoIsolatedObservationTests(unittest.TestCase):
             len([row for row in candidate["fences"] if row[0] == "enter"]), 16
         )
         self.assertGreater(candidate["validations"], 0)
-        self.assertLess(candidate["parses"], baseline["parses"])
+        # Each validation pass already reuses its one Flavor load for its graph,
+        # so the scoped observation adds exactly its one capture and retains
+        # its final currentness close.
+        self.assertEqual(
+            candidate["parses"], baseline["parses"] + candidate["captures"]
+        )
         self.assertEqual(candidate["captures"], 1)
         self.assertEqual(baseline["captures"], 0)
         again = self.observe_flavors(reuse=True)

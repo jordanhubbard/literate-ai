@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import os
+import posixpath
 import stat
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from enum import Enum
 from pathlib import Path
 
 from literate_ai._atomic_publication import (
+    _scoped_atomic_writer,
     publish_atomic_file_if_scoped,
     scoped_writer_permits_project_read,
 )
@@ -261,6 +263,108 @@ def read_only_project_manifest_metadata() -> Iterator[None]:
             owner.reset(token)
 
 
+class _ProjectObservationPass:
+    """Pure project-authority observations reused inside one validation pass.
+
+    A frame belongs to exactly one guard's validation call on one thread. It is
+    never shared across guards or retained after the call: every reused value
+    is observed afresh when the frame closes and any difference refuses the
+    whole pass.
+    """
+
+    __slots__ = ("thread", "contexts", "snapshots", "coordinates", "skill_manifests")
+
+    def __init__(self) -> None:
+        self.thread = threading.get_ident()
+        self.contexts: dict[Path, ProjectContext] = {}
+        self.snapshots: dict[tuple[Path, int], ProjectConfigurationSnapshot] = {}
+        self.coordinates: dict[Path, dict[str, str]] = {}
+        self.skill_manifests: dict[
+            tuple[object, ...], tuple[LoadedProject, tuple[Path, ...]]
+        ] = {}
+
+
+_PROJECT_OBSERVATION_PASS: ContextVar[_ProjectObservationPass | None] = ContextVar(
+    "project_validation_observation_pass", default=None
+)
+
+
+def _project_observation_pass() -> _ProjectObservationPass | None:
+    frame = _PROJECT_OBSERVATION_PASS.get()
+    if frame is None or frame.thread != threading.get_ident():
+        return None
+    from literate_ai.adapters.bounded_role_observation import (
+        current_role_observation,
+    )
+
+    # Writers and bounded role captures keep their own per-read semantics; any
+    # doubt about either scope leaves every observation to its original owner.
+    try:
+        if (
+            _scoped_atomic_writer() is not None
+            or current_role_observation() is not None
+        ):
+            return None
+    except Exception:
+        return None
+    return frame
+
+
+@contextmanager
+def project_observation_pass() -> Iterator[None]:
+    """Reuse context, manifest and catalog-coordinate observations in one pass.
+
+    Only pure observations made between this frame's opening and closing are
+    shared. Closing recomputes each of them with no frame active, so the pass
+    still refuses when any project authority location, manifest byte, recorded
+    catalog coordinate or validated skill catalog changed while it ran.
+    """
+    frame = _ProjectObservationPass()
+    token = _PROJECT_OBSERVATION_PASS.set(frame)
+    try:
+        yield
+    finally:
+        _PROJECT_OBSERVATION_PASS.reset(token)
+    token = _PROJECT_OBSERVATION_PASS.set(None)
+    try:
+        _require_project_observation_pass_current(frame)
+    finally:
+        _PROJECT_OBSERVATION_PASS.reset(token)
+
+
+def _require_project_observation_pass_current(frame: _ProjectObservationPass) -> None:
+    for root, context in frame.contexts.items():
+        if ProjectConfigurationStore.context(root) != context:
+            raise ProjectError(
+                "project.manifest_stale",
+                "project manifest location changed during validation",
+            )
+    for (root, maximum), snapshot in frame.snapshots.items():
+        current = ProjectConfigurationStore(root, maximum_bytes=maximum).read()
+        if (
+            current.root != snapshot.root
+            or current.content != snapshot.content
+            or current.manifest_path != snapshot.manifest_path
+            or current.directory_binding != snapshot.directory_binding
+        ):
+            raise ProjectError(
+                "project.manifest_stale",
+                "project manifest changed during validation",
+            )
+    for root, coordinates in frame.coordinates.items():
+        if contained_catalog_coordinates(root) != coordinates:
+            raise ProjectError(
+                "project.skill_placement_conflict",
+                "contained catalog coordinates changed during validation",
+            )
+    for project, manifests in frame.skill_manifests.values():
+        if _project_skill_manifest_paths(project) != manifests:
+            raise ProjectError(
+                "project.skill_invalid",
+                "project skill catalog changed during validation",
+            )
+
+
 def serialize_project_configuration(definition: ProjectDefinition) -> bytes:
     if not isinstance(definition, ProjectDefinition):
         raise TypeError("project configuration must be a ProjectDefinition")
@@ -347,9 +451,19 @@ class ProjectConfigurationStore:
     @staticmethod
     def context(root: Path) -> ProjectContext:
         """Select direct authority without probing redirected target ancestry."""
-        from literate_ai._filesystem import stat_is_link_or_reparse
-
         root = Path(root)
+        frame = _project_observation_pass()
+        if frame is None:
+            return ProjectConfigurationStore._observe_context(root)
+        context = frame.contexts.get(root)
+        if context is None:
+            context = ProjectConfigurationStore._observe_context(root)
+            frame.contexts[root] = context
+        return context
+
+    @staticmethod
+    def _observe_context(root: Path) -> ProjectContext:
+        from literate_ai._filesystem import stat_is_link_or_reparse
 
         def entry(path):
             try:
@@ -493,6 +607,24 @@ class ProjectConfigurationStore:
         return root
 
     def read(self) -> ProjectConfigurationSnapshot:
+        frame = _project_observation_pass()
+        if frame is None:
+            return self._read()
+        key = (Path(self.root), self.maximum_bytes)
+        snapshot = frame.snapshots.get(key)
+        if snapshot is None:
+            snapshot = self._read()
+            frame.snapshots[key] = snapshot
+        # Callers never share the frame's definition object.
+        return ProjectConfigurationSnapshot(
+            snapshot.root,
+            deepcopy(snapshot.definition),
+            snapshot.content,
+            snapshot.manifest_path,
+            snapshot.directory_binding,
+        )
+
+    def _read(self) -> ProjectConfigurationSnapshot:
         context = self.context(self._root())
         root, path = context.root, context.manifest_path
         content = self._read_manifest(path)
@@ -2305,6 +2437,18 @@ del _bind_initialization_coordinate_baseline
 
 def contained_catalog_coordinates(root: Path) -> dict[str, str]:
     """Resolve recorded initialized and imported contained catalog coordinates."""
+    frame = _project_observation_pass()
+    if frame is None:
+        return _contained_catalog_coordinates(root)
+    key = Path(root)
+    coordinates = frame.coordinates.get(key)
+    if coordinates is None:
+        coordinates = _contained_catalog_coordinates(root)
+        frame.coordinates[key] = coordinates
+    return dict(coordinates)
+
+
+def _contained_catalog_coordinates(root: Path) -> dict[str, str]:
     store = ProjectConfigurationStore(root)
     if store.context(root).framework_root == root:
         return {}
@@ -2596,6 +2740,37 @@ def project_skill_catalog(project: LoadedProject) -> AgentSkillCatalog:
         raise ProjectError(exc.code, exc.message) from exc
 
 
+def project_skill_manifest_paths(project: LoadedProject) -> tuple[Path, ...]:
+    """Return the validated project skill catalog's physical manifest paths.
+
+    Inside one validation pass, the validated catalog is discovered once for the
+    same project authority and rediscovered when that pass closes.
+    """
+    frame = _project_observation_pass()
+    if frame is None:
+        return _project_skill_manifest_paths(project)
+    definition = project.definition
+    key = (
+        project.root,
+        definition.framework_directory,
+        definition.skill_roots,
+        definition.agent_skill,
+    )
+    entry = frame.skill_manifests.get(key)
+    if entry is None:
+        entry = (project, _project_skill_manifest_paths(project))
+        frame.skill_manifests[key] = entry
+    return entry[1]
+
+
+def _project_skill_manifest_paths(project: LoadedProject) -> tuple[Path, ...]:
+    return tuple(
+        skill.manifest_path
+        for skill in project_skill_catalog(project).skills
+        if skill.manifest_path is not None
+    )
+
+
 def _skill_manifest_paths(
     project: LoadedProject,
     direction: str,
@@ -2609,11 +2784,7 @@ def _skill_manifest_paths(
         return ()
     prefixes = tuple((root / direction).resolve() for root in roots)
     if validate_catalog:
-        manifests = tuple(
-            skill.manifest_path
-            for skill in project_skill_catalog(project).skills
-            if skill.manifest_path is not None
-        )
+        manifests = project_skill_manifest_paths(project)
     else:
         try:
             manifests = AgentSkillCatalog.discover_manifest_paths(
@@ -2632,9 +2803,24 @@ def _skill_manifest_paths(
         sorted(
             manifest
             for manifest in manifests
-            if any(manifest.is_relative_to(prefix) for prefix in prefixes)
+            if any(_is_relative_to(manifest, prefix) for prefix in prefixes)
         )
     )
+
+
+def _is_relative_to(path: Path, prefix: Path) -> bool:
+    """Return ``path.is_relative_to(prefix)`` without building every ancestor."""
+    prefix_parts = prefix.parts
+    count = len(prefix_parts)
+    if not count:
+        return path.is_relative_to(prefix)
+    parts = path.parts
+    if len(parts) < count:
+        return False
+    if path.parser is posixpath and prefix.parser is posixpath:
+        # POSIX path equality is exact equality of normalized components.
+        return parts[:count] == prefix_parts
+    return path.with_segments(*parts[:count]) == prefix
 
 
 def specification_to_source_skill_paths(
