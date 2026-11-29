@@ -1,0 +1,58 @@
+{
+  "cases": [
+    "tests.critical.test_source_inventory_credentials.SourceInventoryCredentialTests.test_literal_uncertain_and_private_key_controls_remain_excluded",
+    "tests.critical.test_source_inventory_credentials.SourceInventoryCredentialTests.test_non_ascii_offsets_do_not_exempt_a_later_literal",
+    "tests.critical.test_source_inventory_credentials.SourceInventoryCredentialTests.test_nonliteral_mapping_and_empty_defaults_remain_eligible",
+    "tests.critical.test_source_inventory_credentials.SourceInventoryCredentialTests.test_ordinary_assignment_and_rename_control_derive_without_execution",
+    "tests.critical.test_source_inventory_credentials.SourceInventoryCredentialTests.test_safe_binding_does_not_hide_other_credential_literals",
+    "tests.critical.test_source_inventory_modules.SourceInventoryModuleTests.test_large_module_source_remains_large",
+    "tests.critical.test_source_inventory_modules.SourceInventoryModuleTests.test_module_and_jsx_extensions_derive_with_their_unchanged_paths",
+    "tests.critical.test_source_inventory_modules.SourceInventoryModuleTests.test_sensitive_binary_and_generated_exclusions_still_precede_source",
+    "tests.critical.test_source_inventory_modules.SourceInventoryModuleTests.test_test_and_minified_names_keep_their_classifications",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_attribution_metadata_is_not_cuda_evidence",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_cuda_source_compiler_headers_and_apis_remain_detectable",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_genuine_cuda_evidence_after_attribution_is_retained",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_long_indented_source_finishes_within_inert_read_budget",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_metadata_filter_does_not_hide_original_prompt_injection",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_similar_identifiers_and_bytes_beyond_cuda_window_are_portable",
+    "tests.critical.test_source_inventory_targets.SourceInventoryTargetTests.test_vendor_attribution_does_not_imply_cuda_or_mutate_source"
+  ],
+  "fixtures": {
+    "tests/critical/test_source_inventory_credentials.py": "4e3b80c7899ae728c0779735e8a780a06dc416f97ad8d08dcd3f6803faaa6685",
+    "tests/critical/test_source_inventory_modules.py": "e60045eaf25e23a24b835c87191a945e7044578aa7061caaad525407c8e5f446",
+    "tests/critical/test_source_inventory_targets.py": "b07e948f9b8530e2d7c276756a8b9f163ffc505a4c424d5e811bff0e1e0eecf2"
+  },
+  "framework_module_count": 201,
+  "installed_module_origins_verified": true,
+  "modules": {
+    "literate_ai.source_to_specification.inventory": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/source_to_specification/inventory.py",
+      "sha256": "5491df4a5f4132edde3aee328210c7999b7f45bc9a8e4db5242e934ca9d51339"
+    },
+    "literate_ai.source_to_specification.skills": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/source_to_specification/skills.py",
+      "sha256": "17dbd629745fbfdb1f30ad4c1b7bc90db3def4373c91c9264675a4e3a22a67bc"
+    },
+    "literate_ai.source_to_specification.static_workflow": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/source_to_specification/static_workflow.py",
+      "sha256": "fd2a0b86587646a32d209bdcebe49db691e5535bbb063b5cbcffb513e035eb25"
+    }
+  },
+  "passed": 16,
+  "schema": "literate-ai/installed-maintained-controls@1",
+  "scope": "cuda-inventory",
+  "selected": 16,
+  "skipped": 0,
+  "status": "passed",
+  "test_python_input_identity": "sha256:06005688988876a8e9d67f0f70dfcbcf2f4fa2f27a5036a29df9a6c113a09fcb",
+  "test_python_members": 1528,
+  "candidate": "b1e7a023dbff2586d297a95f0714672f31c3de29",
+  "wheel_sha256": "37c1ebe92dca7849dba0d91fff29163f48ebe490cdf929d75007d57c2da1c220",
+  "host": {
+    "os": "linux",
+    "machine": "aarch64",
+    "python": "3.15.2"
+  },
+  "recorded": "2026-11-28",
+  "release_attestation": false
+}

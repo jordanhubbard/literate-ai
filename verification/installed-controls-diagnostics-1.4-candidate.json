@@ -1,0 +1,78 @@
+{
+  "cases": [
+    "tests.critical.test_qualification_capture.QualificationCaptureTests.test_authority_drift_during_final_package_read_exposes_no_capture",
+    "tests.critical.test_qualification_capture.QualificationCaptureTests.test_changed_or_mutable_package_bytes_refuse",
+    "tests.critical.test_qualification_capture.QualificationCaptureTests.test_real_packaged_process_recorder_reopens_after_cleanup",
+    "tests.critical.test_qualification_capture.QualificationCaptureTests.test_rehashed_parity_observations_cannot_preserve_a_false_pass",
+    "tests.critical.test_qualification_capture.QualificationCaptureTests.test_shared_case_inventory_reopens_all_diamond_suites",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_existing_byte_and_record_bounds_include_diagnostic_metadata",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_later_adapter_failure_drops_every_prior_qualified_capture",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_launch_failure_binds_the_active_case_without_an_invented_observation",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_original_process_failure_records_survive_and_cannot_admit_products",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_rehashed_success_header_and_cross_plan_case_records_refuse",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_stream_bytes_cannot_assign_themselves_a_case_role",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_timeout_retains_partial_streams_and_the_active_run_case",
+    "tests.critical.test_qualification_diagnostics.QualificationDiagnosticTests.test_timeout_retention_bounds_never_replace_the_original_refusal",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_failed_public_qualification_retains_only_a_diagnostic_reference",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_foreign_diagnostic_path_preserves_original_public_failure",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_legacy_inventory_requires_verified_rebind_migration",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_legacy_parity_executes_and_reopens_accepted_inventory",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_legacy_parity_rejects_source_drift_after_execution",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_native_acceptance_failure_preserves_code_with_or_without_retention",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_prior_project_configuration_rejects_oversized_file",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_prior_project_configuration_rejects_symlink",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_prior_project_configuration_requires_recertification",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_prior_project_configuration_uses_windows_handle_identity",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_public_qualification_still_rejects_a_changed_verifier_harness",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_public_qualification_uses_library_oracle_and_projects_accepted_result",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_recertification_rejects_profile_drift_before_archive_publication",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_recertify_current_qualified_publishes_archive_and_new_projection",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_recertify_current_qualified_requires_retained_store",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_retention_write_failure_prevents_qualification_admission",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_unavailable_diagnostic_helper_preserves_original_public_failure",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_verified_rebind_accepts_entry_compatible_legacy_inventory",
+    "tests.smoke.test_cli_library_qualification.PublicLibraryQualificationTests.test_verified_rebind_rejects_source_change_during_qualification"
+  ],
+  "fixtures": {
+    "tests/critical/test_qualification_capture.py": "c75d1a95ceec2969fa02352bf6f24bc80a1378110c5e8c0c5610b4fe235cfb73",
+    "tests/critical/test_qualification_diagnostics.py": "03439b21871d9d3190163f7561f6b791660bd5bf10e8cc85a875ab471d6ea81b",
+    "tests/smoke/test_cli_library_qualification.py": "a025357b8d0621eea03640b45b8474639120f7523e992cef4e4c4343a17fe025"
+  },
+  "framework_module_count": 651,
+  "installed_module_origins_verified": true,
+  "modules": {
+    "literate_ai.adapters.qualification": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/adapters/qualification.py",
+      "sha256": "ad31450ab91e0914d1493f1f39df42dab60a54bdd83c1d6d5919e540ba61bcfb"
+    },
+    "literate_ai.adapters.qualification_capture": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/adapters/qualification_capture.py",
+      "sha256": "b1b5c6e427bd06acd8fc1d5aaa1b08767b5accdfee043af1162ff22aaceebede"
+    },
+    "literate_ai.adapters.qualification_diagnostics": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/adapters/qualification_diagnostics.py",
+      "sha256": "dacba469769bfafd761981e8d1717eb3579ee7bdcd66c43d5b2e1c26ad4a87f9"
+    },
+    "literate_ai.cli.source_to_specification": {
+      "relative_path": "lib/python3.15/site-packages/literate_ai/cli/source_to_specification.py",
+      "sha256": "37320d41741878645f22d8b4783c8c8383ec45234e3dbaf71022c1b9562d7d89"
+    }
+  },
+  "passed": 32,
+  "schema": "literate-ai/installed-maintained-controls@1",
+  "scope": "diagnostics",
+  "selected": 32,
+  "skipped": 0,
+  "status": "passed",
+  "test_python_input_identity": "sha256:06005688988876a8e9d67f0f70dfcbcf2f4fa2f27a5036a29df9a6c113a09fcb",
+  "test_python_members": 1528,
+  "candidate": "b1e7a023dbff2586d297a95f0714672f31c3de29",
+  "wheel_sha256": "37c1ebe92dca7849dba0d91fff29163f48ebe490cdf929d75007d57c2da1c220",
+  "host": {
+    "os": "linux",
+    "machine": "aarch64",
+    "python": "3.15.2"
+  },
+  "recorded": "2026-11-28",
+  "release_attestation": false
+}
