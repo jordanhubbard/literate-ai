@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import marshal
 import os
-import py_compile
 import shlex
 import shutil
 import subprocess
@@ -14,10 +15,107 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import installed_cache_continuation_smoke as continuation
 from scripts import installed_cache_ssh_materialization as ssh_harness
 from scripts import wheel_smoke
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# This test's own exact-byte oracle, independent of WORKER_COMPILE, the local
+# continuation oracle and the fixture compiler. Marshal records whether the
+# code's filename string is interned, so it never compiles inside the long-lived
+# test process: once "main.py" is interned there (by Path("main.py") or
+# sys.intern), one marker byte differs while the code object stays equal. It
+# runs in a fresh isolated subject interpreter that interns nothing first.
+INDEPENDENT_COMPILE = (
+    "import py_compile,sys\n"
+    "{prelude}"
+    "py_compile.compile(sys.argv[1],cfile=sys.argv[2],dfile='main.py',doraise=True,"
+    "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)\n"
+)
+RETAINED_SOURCE = "print('retained')\n"
+
+
+# Runs the harness's local oracle as the installed smoke does: in a fresh
+# process whose first "main.py" string is the harness's own. In-process
+# compilation there would write that dfile as interned and differ on 3.11; this
+# test process's history must not decide that outcome.
+LOCAL_ORACLE = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "sys.path[:0] = sys.argv[1:3]\n"
+    "from scripts.installed_cache_continuation_smoke import expected_bytecode\n"
+    "sys.stdout.buffer.write(expected_bytecode(Path(sys.argv[3]), Path(sys.argv[4])))\n"
+)
+
+
+def local_oracle(source: Path, compiled: Path) -> bytes:
+    return subprocess.run(
+        (
+            sys.executable,
+            "-I",
+            "-c",
+            LOCAL_ORACLE,
+            str(ROOT),
+            str(ROOT / "src"),
+            str(source),
+            str(compiled),
+        ),
+        capture_output=True,
+        timeout=120,
+        check=True,
+    ).stdout
+
+
+def independent_bytecode(source: Path, compiled: Path, *, prelude="") -> bytes:
+    subprocess.run(
+        (
+            sys.executable,
+            "-I",
+            "-c",
+            INDEPENDENT_COMPILE.format(prelude=prelude),
+            str(source),
+            str(compiled),
+        ),
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    return compiled.read_bytes()
+
+
+def code_equal_substitute(artifact: bytes) -> bytes:
+    """Same header and equal code, re-marshalled in the older format 2."""
+
+    substitute = artifact[:16] + marshal.dumps(marshal.loads(artifact[16:]), 2)
+    if substitute == artifact:
+        raise AssertionError("re-marshalling did not substitute different bytes")
+    return substitute
+
+
+def fixture_build(root: Path, output: str) -> bytes:
+    """Run the retained fixture's own build step as its Makefile recipe does."""
+
+    module = ast.parse(
+        (ROOT / "tests/support/fixtures_retained_native.py").read_text(encoding="utf-8")
+    )
+    compiler = next(
+        ast.literal_eval(value)
+        for node in ast.walk(module)
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "tools/compile.py"
+    )
+    (root / "tools").mkdir(exist_ok=True)
+    (root / "tools/compile.py").write_bytes(compiler)
+    subprocess.run(
+        (sys.executable, "tools/compile.py", output),
+        cwd=root,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    return (root / output).read_bytes()
 
 
 class CacheContinuationGateTests(unittest.TestCase):
@@ -73,6 +171,45 @@ class CacheContinuationGateTests(unittest.TestCase):
             '"multi-component-project-relative": (multi_component_scenario, True)',
         ):
             self.assertIn(name, source)
+
+    def test_local_bytecode_oracle_matches_the_fixture_build(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(RETAINED_SOURCE, encoding="utf-8")
+        built = fixture_build(root, "export/main.pyc")
+        expected = local_oracle(root, root / "expected.pyc")
+        self.assertEqual(expected, built)
+        self.assertEqual((root / "expected.pyc").read_bytes(), built)
+        continuation.require_exact_artifact(
+            {"passed": True, "artifact": str(root / "export/main.pyc")}, expected
+        )
+
+    def test_local_bytecode_oracle_refuses_substituted_artifacts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(RETAINED_SOURCE, encoding="utf-8")
+        built = fixture_build(root, "export/main.pyc")
+        expected = continuation.expected_bytecode(root, root / "expected.pyc")
+        other = root / "other"
+        other.mkdir()
+        (other / "main.py").write_text(RETAINED_SOURCE + "# other\n", "utf-8")
+        substitutes = {
+            "other revision": continuation.expected_bytecode(other, root / "other.pyc"),
+            "code-equal bytes": code_equal_substitute(built),
+        }
+        for label, substitute in substitutes.items():
+            with (
+                self.subTest(label),
+                self.assertRaisesRegex(RuntimeError, "different bytes"),
+            ):
+                artifact = root / "substituted.pyc"
+                artifact.write_bytes(substitute)
+                continuation.require_exact_artifact(
+                    {"passed": True, "artifact": str(artifact)}, expected
+                )
+        with self.assertRaisesRegex(RuntimeError, "different bytes"):
+            continuation.require_exact_artifact(
+                {"passed": False, "artifact": str(root / "export/main.pyc")},
+                expected,
+            )
 
 
 class SshMaterializationOwnershipTests(unittest.TestCase):
@@ -523,34 +660,74 @@ class RemoteDispatchOracleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "differ"):
             ssh_harness.evidence_blob(root, "sha256:" + digest)
 
-    def test_worker_compile_oracle_matches_an_independent_checked_hash(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "main.py").write_text("print('retained')\n", encoding="utf-8")
-        reported = subprocess.run(
+    def worker_compile(self, root: Path, output="oracle.pyc") -> str:
+        return subprocess.run(
             (
                 sys.executable,
                 "-I",
                 "-c",
                 ssh_harness.WORKER_COMPILE,
                 "main.py",
-                "oracle.pyc",
+                output,
             ),
             cwd=root,
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
-        py_compile.compile(
-            str(root / "main.py"),
-            cfile=str(root / "independent.pyc"),
-            dfile="main.py",
-            doraise=True,
-            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
-        )
+
+    def test_worker_compile_oracle_matches_an_independent_checked_hash(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(RETAINED_SOURCE, encoding="utf-8")
+        reported = self.worker_compile(root)
+        independent = independent_bytecode(root / "main.py", root / "independent.pyc")
+        self.assertEqual((root / "oracle.pyc").read_bytes(), independent)
+        self.assertEqual(reported, hashlib.sha256(independent).hexdigest())
+
+    def test_worker_compile_oracle_refuses_substituted_artifacts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(RETAINED_SOURCE, encoding="utf-8")
+        reported = self.worker_compile(root)
+        artifact = (root / "oracle.pyc").read_bytes()
+        (root / "other.py").write_text(RETAINED_SOURCE + "# other\n", "utf-8")
+        substitutes = {
+            "other revision": independent_bytecode(
+                root / "other.py", root / "other.pyc"
+            ),
+            "code-equal bytes": code_equal_substitute(artifact),
+        }
         self.assertEqual(
-            reported,
-            hashlib.sha256((root / "independent.pyc").read_bytes()).hexdigest(),
+            marshal.loads(substitutes["code-equal bytes"][16:]),
+            marshal.loads(artifact[16:]),
         )
+        for label, substitute in substitutes.items():
+            with self.subTest(label):
+                self.assertNotEqual(hashlib.sha256(substitute).hexdigest(), reported)
+
+    def test_interned_dfile_in_the_oracle_process_changes_exact_bytes(self):
+        # Negative control for parent-process pollution: the same compile in a
+        # process that first interned the very "main.py" object it passes as
+        # dfile (sys.intern, or pathlib parsing it) is code-equal but, on the
+        # 3.11 CI cell, not byte-equal: marshal then writes an interned string.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(RETAINED_SOURCE, encoding="utf-8")
+        reported = self.worker_compile(root)
+        artifact = (root / "oracle.pyc").read_bytes()
+        for label, prelude in (
+            ("sys.intern", "sys.intern('main.py')\n"),
+            ("Path", "import pathlib\npathlib.Path('main.py')\n"),
+        ):
+            with self.subTest(label):
+                polluted = independent_bytecode(
+                    root / "main.py", root / "polluted.pyc", prelude=prelude
+                )
+                self.assertEqual(
+                    marshal.loads(polluted[16:]), marshal.loads(artifact[16:])
+                )
+                if sys.version_info[:2] != (3, 11):
+                    continue
+                self.assertNotEqual(polluted, artifact)
+                self.assertNotEqual(hashlib.sha256(polluted).hexdigest(), reported)
 
     def test_worker_materialization_probe_lists_the_authenticated_tree(self):
         from literate_ai.adapters.source_materialization import _archive_bytes
