@@ -418,6 +418,9 @@ def forge_public_run_evidence(store, retained_receipt, promotion_reference, *, k
         actual_report = read(target)
         actual_report["cases"][0]["outcome"] = "failed"
         raw = canonical_json_bytes(actual_report)
+    elif kind == "nonobject-record":
+        target = by_identity[completed["command_observations"][0]]
+        raw = canonical_json_bytes([])
     elif kind in {"stdout", "stderr"}:
         observation = read(by_identity[completed["acceptance_observations"][0]])
         target = by_identity[observation[kind + "_identity"]]

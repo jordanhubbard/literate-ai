@@ -414,6 +414,7 @@ class RetainedReceiptPromotionTests(unittest.TestCase):
             store = FileSystemCAS(Path(run["custody_root"]), create=False)
             for kind, required_message in (
                 ("report", "retained.unit.test-report-content-differs"),
+                ("nonobject-record", "retained.unit.canonical-run-document-required"),
                 ("stdout", "retained.completion.acceptance-observation-mismatch"),
                 ("stderr", "retained.completion.acceptance-observation-mismatch"),
             ):

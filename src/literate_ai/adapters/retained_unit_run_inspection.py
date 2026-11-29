@@ -116,7 +116,7 @@ class _Reader:
         raw = self.raw(reference)
         if reference.identity not in self.documents:
             value = json.loads(raw)
-            if canonical_json_bytes(value) != raw:
+            if type(value) is not dict or canonical_json_bytes(value) != raw:
                 raise ValueError("retained.unit.canonical-run-document-required")
             self.documents[reference.identity] = value
         self.guard()
