@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import stat
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from literate_ai.contracts.paths import canonical_relative_posix_path
@@ -98,9 +98,22 @@ def _from_original(census, native, coordinate):
     )
 
 
+def _observed(path, expected):
+    """Compare at the original roster's precision.
+
+    Original rosters are pathname-stat rows without a handle identity. Windows
+    ``layout_entry_node`` adds one; every pathname fact is still compared.
+    """
+    from .exclusive_entry import layout_entry_node
+
+    actual = layout_entry_node(path)
+    if expected is not None and expected.native_identity is None:
+        actual = replace(actual, native_identity=None)
+    return actual
+
+
 def _require_current(state, maximum_entries):
     """Known native facts and first missing prefix; no payload reads."""
-    from .exclusive_entry import layout_entry_node
     from .retained_layout_partition import _lineage
     from .retained_layout_transaction import _absence
 
@@ -111,7 +124,7 @@ def _require_current(state, maximum_entries):
         if expected is None:
             _absence(path, maximum_entries)
             break
-        if layout_entry_node(path) != expected:
+        if _observed(path, expected) != expected:
             raise ValueError("layout.destination: original prefix native facts changed")
-    if layout_entry_node(state.anchor) != state.anchor_node:
+    if _observed(state.anchor, state.anchor_node) != state.anchor_node:
         raise ValueError("layout.destination: original anchor membership changed")

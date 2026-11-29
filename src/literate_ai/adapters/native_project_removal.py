@@ -54,7 +54,11 @@ from literate_ai.contracts.operator_adoption import (
     ConversionAuthorityState,
 )
 from literate_ai.contracts.original_project import OriginalProjectAdoptionPlan
-from literate_ai.projects import ProjectConfigurationStore, parse_project_configuration
+from literate_ai.projects import (
+    ProjectConfigurationStore,
+    ProjectError,
+    parse_project_configuration,
+)
 
 SCHEMA = "literate-ai/native-project-removal@1"
 MANIFEST = "litai/literate.project.json"
@@ -249,6 +253,32 @@ def _worktree_content(root, relative):
     if _node(path) != before:
         _fail("path_changed", "A selected native-profile file changed while read")
     return {"identity": _digest(content), "node": before}, content
+
+
+def _lock_worktree(root, relative):
+    """Observe lifecycle-lock residue for review without taking its lock.
+
+    Windows byte-range locks deny every other handle's read of a live owner's
+    locked byte, which POSIX advisory locks permit. Such a plan records the
+    held lock's node without content identity, so application still refuses
+    while the owner lives and a released lock never matches the review.
+    """
+    try:
+        return _worktree(root, relative)
+    except ProjectError as error:
+        if os.name != "nt" or not isinstance(error.__cause__, PermissionError):
+            raise
+    path = root / relative
+    require_safe_directory(path.parent)
+    before = _node(path)
+    if (
+        path_is_link_or_reparse(path)
+        or not stat.S_ISREG(before["mode"])
+        or before["links"] != 1
+        or before["size"] > 256 * 1024
+    ):
+        _fail("path_unsafe", "A selected native-profile path has unsupported custody")
+    return {"identity": None, "node": before}
 
 
 @contextmanager
@@ -749,7 +779,7 @@ def prepare_native_project_removal(
     _require_git_boundary(root, write_paths)
     try:
         _require_git_boundary(root, (lock,))
-        lock_state = _worktree(root, lock.relative_to(root).as_posix())
+        lock_state = _lock_worktree(root, lock.relative_to(root).as_posix())
     except (NativeProjectRemovalError, UnsafeFilesystemPathError, OSError):
         if live:
             raise

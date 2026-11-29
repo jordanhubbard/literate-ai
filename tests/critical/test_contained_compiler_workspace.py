@@ -145,17 +145,29 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
         )
         self.assertFalse(self.observed[0].exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_authorized_rust_compiler_output_is_contained(self):
         self.assert_native_output(self.build())
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_authorized_go_compiler_output_is_contained(self):
         self.assert_native_output(self.build(language="go"), go_output=True)
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_authorized_composite_backend_output_is_contained(self):
         self.assert_native_output(
             self.build(language="rust-javascript"), composite=True
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_foreign_native_output_survives_original_runtime_cleanup(self):
         seen = {}
 
@@ -172,6 +184,9 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
         self.assertEqual(seen["path"].read_bytes(), b"preserve compiler private state")
         self.assertEqual(self.f.native.read_bytes(), b"original application\n")
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_compiler_rejection_wins_over_private_cleanup_refusal(self):
         seen = {}
 
@@ -189,6 +204,9 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
             any("disposal refused" in note for note in caught.exception.__notes__)
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_equal_byte_executable_replacement_refuses(self):
         seen = {}
 
@@ -205,6 +223,9 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
         self.assertEqual(seen["path"].stat().st_ino, seen["inode"])
         self.assertEqual(seen["path"].read_bytes(), seen["retained"].read_bytes())
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_postprocess_trace_cannot_enroll_private_output(self):
         seen = {}
 
@@ -255,6 +276,9 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "compiler_fixture_launch_failed")
         self.assertFalse(self.process_output.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_live_owned_descendant_refuses_and_is_stopped_before_release(self):
         stop = _process._terminate_process_tree
         observed = []
@@ -293,6 +317,9 @@ class ContainedCompilerWorkspaceTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(self.process_output.is_dir())
 
+    @unittest.skipUnless(
+        os.name == "posix", "native compiler workspace custody is POSIX-only"
+    )
     def test_actual_standalone_contained_project_issues_fresh_compiler_owner(self):
         self.close()
         self.assert_native_output(self.build(standalone=True))

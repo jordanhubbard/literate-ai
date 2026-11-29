@@ -399,6 +399,9 @@ class ContainedMonorepoStagingTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "monorepo.staging_conflict")
         self.assertEqual(list(private.iterdir()), [])
 
+    @unittest.skipUnless(
+        os.name == "posix", "contained retained execution workspace is POSIX-only"
+    )
     def test_live_runtime_cleanup_preserves_refused_native_workspace(self):
         from literate_ai.adapters.project_runtime import (
             allocate_project_runtime,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -451,6 +452,11 @@ class NativeChildReplacementJourneyTests(unittest.TestCase):
             ).is_dir()
         )
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Windows refuses to rename a framework directory while the replacement "
+        "holds its registry and conversion-authority lock handles inside it",
+    )
     def test_framework_replacement_during_creation_preserves_original_and_copy(self):
         from literate_ai.cli import source_to_specification as source_cli
 

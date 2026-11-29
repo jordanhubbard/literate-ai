@@ -155,9 +155,13 @@ class RetainedLayoutReservationRetentionTests(unittest.TestCase):
         target = self.target("lifecycle.lock", advisory=True)
         with reservations.acquire_write_reservations((target,)) as owned:
             owned.retain_for_explicit_recovery()
-            before = self.snapshot()
+            # Windows byte-range locks are mandatory, so the held marker's bytes
+            # are readable only after the original owner releases its lock.
+            before = self.snapshot() if os.name != "nt" else None
             descriptors = [marker.descriptor for marker in owned._markers]
         self.assert_closed(descriptors)
+        if before is None:
+            before = self.snapshot()
         result = subprocess.run(
             [
                 sys.executable,

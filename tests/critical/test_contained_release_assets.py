@@ -1,6 +1,7 @@
 """Actual local downloader processes/files; no HTTP or real GitHub qualification."""
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
                     self.artifacts,
                 )
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_00_original_downloader_output_is_contained_and_retired(self):
         self.verify()
         self.assertEqual(len(self.seen), 1)
@@ -138,6 +142,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "release.published_artifact_mismatch")
         self.assertFalse(self.seen[-1].exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_private_after_actual_process_is_preserved_through_runtime_close(self):
         seen = {}
 
@@ -154,6 +161,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
             seen["path"].read_bytes(), b"retain native readback private state"
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_equal_byte_replacement_after_actual_process_keeps_both_inodes(self):
         seen = {}
 
@@ -177,6 +187,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
         self.assertEqual(seen["original"].stat().st_ino, seen["original_inode"])
         self.assertEqual(seen["path"].read_bytes(), seen["original"].read_bytes())
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_actual_rejection_wins_over_private_disposal_conflict(self):
         self.write_downloader("sys.exit(9)\n")
         seen = {}
@@ -195,6 +208,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
         self.close()
         self.assertEqual(seen["path"].stat().st_ino, seen["inode"])
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_actual_downloader_deadline_is_enforced_by_original_process_owner(self):
         self.write_downloader("import time; time.sleep(30)\n")
         original = builders.run_bounded_process
@@ -212,6 +228,9 @@ class ContainedReleaseAssetTests(unittest.TestCase):
         )
         self.assertFalse(self.seen[-1].exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "release asset workspace custody is POSIX-only"
+    )
     def test_fresh_standalone_readback_uses_actual_declared_project(self):
         self.close()
         self.verify()

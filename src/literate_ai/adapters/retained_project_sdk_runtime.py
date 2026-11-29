@@ -193,7 +193,10 @@ class RetainedProjectSdkRuntime:
             raise AuthorizationError("retained.sdk.command-outside-reviewed-authority")
         self._grant_sequence += 1
         now = datetime.now(UTC)
-        expires_at = now + timedelta(minutes=5)
+        # The grant must outlive one complete command: its completion postcheck
+        # re-validates it. Match the default policy ceiling; slow qualification
+        # guests run single SDK commands for well over five minutes.
+        expires_at = now + timedelta(hours=1)
         if self.receiver_context is not None:
             self.receiver_context.require_custody_current()
             expires_at = min(

@@ -112,8 +112,11 @@ class MigrationNamespaceCompositionTests(unittest.TestCase):
 
         with self.model(), custody.hold_migration_namespaces(self.root) as owner:
             mode = stat.S_IMODE(self.root.stat().st_mode)
+            # Windows chmod maps only the write bit, to FILE_ATTRIBUTE_READONLY,
+            # which lstat reports as the directory's mode.
+            bit = stat.S_IWUSR if os.name == "nt" else stat.S_IXUSR
             try:
-                os.chmod(self.root, mode ^ stat.S_IXUSR)
+                os.chmod(self.root, mode ^ bit)
                 with self.assertRaisesRegex(ValueError, "mode changed"):
                     owner.require_current()
             finally:

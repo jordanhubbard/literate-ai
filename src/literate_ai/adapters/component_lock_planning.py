@@ -2249,10 +2249,14 @@ def _pin_catalog_reference(
             return closure.pin(
                 path, boundary=boundary, label=label, expected_identity=expected_uri
             )
+    # Without direct capture (for example on Windows), Flavor content still
+    # resolves through the same recorded catalog placement as the capture path.
     path = (
         _component_reference_path(root, reference, boundary=boundary)
         if component
-        else _resolve_path(root, reference.uri, boundary=boundary)
+        else _resolve_reference_path(
+            root, reference.kind, reference.uri, boundary=boundary
+        )
     )
     return closure.pin(
         path, boundary=boundary, label=label, expected_identity=reference.identity

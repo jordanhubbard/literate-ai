@@ -92,6 +92,9 @@ class ContainedReleaseWheelTests(unittest.TestCase):
         with project_runtime_scope(self.owner, self.f.project):
             return release._build_wheel(self.root)
 
+    @unittest.skipUnless(
+        os.name == "posix", "release wheel workspace custody is POSIX-only"
+    )
     def test_actual_pip_backend_staging_is_contained(self):
         result = self.build()
         self.assertEqual(result.name, NAME)
@@ -119,6 +122,9 @@ class ContainedReleaseWheelTests(unittest.TestCase):
         )
         self.assertFalse(Path(source).exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "release wheel workspace custody is POSIX-only"
+    )
     def test_actual_backend_cache_and_bytecode_paths_are_contained(self):
         result = self.build()
         with zipfile.ZipFile(result) as wheel:
@@ -140,6 +146,9 @@ class ContainedReleaseWheelTests(unittest.TestCase):
         self.assertFalse(list(self.f.framework.glob("_build/.nx-*")))
         self.assertFalse((release._release_build_root(self.root) / NAME).exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "release wheel workspace custody is POSIX-only"
+    )
     def test_private_after_real_pip_refuses_before_publication_and_survives_runtime(
         self,
     ):
@@ -163,6 +172,9 @@ class ContainedReleaseWheelTests(unittest.TestCase):
             seen["path"].read_bytes(), b"preserve native wheel private state"
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "release wheel workspace custody is POSIX-only"
+    )
     def test_original_pip_rejection_wins_over_private_disposal_conflict(self):
         (self.root / "fixture_backend.py").write_text(
             "raise RuntimeError('fixture backend rejected')\n"
@@ -187,6 +199,9 @@ class ContainedReleaseWheelTests(unittest.TestCase):
         )
         self.assertEqual(seen["path"].stat().st_ino, seen["inode"])
 
+    @unittest.skipUnless(
+        os.name == "posix", "release wheel workspace custody is POSIX-only"
+    )
     def test_replaced_staged_wheel_does_not_copy_external_private_target(self):
         original = release._run_wheel_packaging
         outside = self.root / "operator-wheel-source"

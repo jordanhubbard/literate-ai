@@ -162,10 +162,15 @@ class AuthoredRetainedCargoWrapperTests(unittest.TestCase):
                 if stat.S_ISLNK(node.st_mode):
                     result[name] = node.st_mode, os.readlink(path)
                 elif stat.S_ISREG(node.st_mode):
-                    result[name] = (
-                        node.st_mode,
-                        hashlib.sha256(path.read_bytes()).hexdigest(),
-                    )
+                    try:
+                        content = hashlib.sha256(path.read_bytes()).hexdigest()
+                    except PermissionError:
+                        # Windows byte-range locks are mandatory: the live
+                        # peer's held lock byte cannot be read by another handle.
+                        if os.name != "nt":
+                            raise
+                        content = ("locked", node.st_size)
+                    result[name] = (node.st_mode, content)
                 else:
                     result[name] = (node.st_mode,)
             return result

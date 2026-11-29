@@ -64,8 +64,10 @@ class RetainedPythonWrapperTests(unittest.TestCase):
             "    def test_answer(self): self.assertEqual(answer(), 42)\n"
             "    def test_positive(self): self.assertGreater(answer(), 0)\n"
         )
+        # Make chooses its recipe shell; on Windows native GNU Make prefers any
+        # sh.exe on PATH. A quoted forward-slash path runs under sh and cmd.exe.
         python = (
-            subprocess.list2cmdline((sys.executable,))
+            '"' + Path(sys.executable).as_posix() + '"'
             if os.name == "nt"
             else shlex.quote(sys.executable)
         )

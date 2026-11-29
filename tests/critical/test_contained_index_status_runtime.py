@@ -6,6 +6,7 @@ import sqlite3
 
 # Reuse the original ordinary project fixture, not its test cases.
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,9 +31,12 @@ class ContainedIndexStatusRuntimeTests(unittest.TestCase):
         metadata = "litai" if contained else ".codegraph"
         directory = self.root / metadata
         directory.mkdir(exist_ok=True)
-        with sqlite3.connect(directory / "codegraph.db") as connection:
-            connection.execute("CREATE TABLE fixture(value TEXT)")
-            connection.execute("INSERT INTO fixture VALUES ('original index')")
+        # A sqlite3 connection's context only commits; close it explicitly so
+        # Windows does not keep the database open until cyclic collection.
+        with closing(sqlite3.connect(directory / "codegraph.db")) as connection:
+            with connection:
+                connection.execute("CREATE TABLE fixture(value TEXT)")
+                connection.execute("INSERT INTO fixture VALUES ('original index')")
         (self.root / "sample.py").write_bytes(b"answer = 42\n")
         self.engine = _CodeGraphCommandEngine(
             "fixture-not-executed", timeout_seconds=60, metadata_directory=metadata
@@ -41,10 +45,12 @@ class ContainedIndexStatusRuntimeTests(unittest.TestCase):
     def status(self, shadow):
         self.shadows.append(shadow)
         self.assertEqual((shadow / "sample.py").read_bytes(), b"answer = 42\n")
-        with sqlite3.connect(
-            (shadow / self.engine.metadata_directory / "codegraph.db").as_uri()
-            + "?mode=ro",
-            uri=True,
+        with closing(
+            sqlite3.connect(
+                (shadow / self.engine.metadata_directory / "codegraph.db").as_uri()
+                + "?mode=ro",
+                uri=True,
+            )
         ) as connection:
             self.assertEqual(
                 connection.execute("SELECT value FROM fixture").fetchone(),

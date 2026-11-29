@@ -86,7 +86,8 @@ class SDKRuntimeDiagnostic:
     def __init__(self, project_root):
         root = Path(project_root).resolve()
         self._prefixes = tuple(
-            (str(root / name) + "/", name + "/")
+            # co_filename uses native separators (and case rules) on Windows.
+            (os.path.normcase(str(root / name) + os.sep), name + "/")
             for name in ("src/literate_ai", "tests/smoke", "tests/support")
         )
         self._lock = threading.Lock()
@@ -130,8 +131,8 @@ class SDKRuntimeDiagnostic:
                 code = frame.f_code
                 filename = code.co_filename
                 for prefix, logical in self._prefixes:
-                    if filename.startswith(prefix):
-                        name = logical + filename[len(prefix) :]
+                    if os.path.normcase(filename).startswith(prefix):
+                        name = logical + filename[len(prefix) :].replace(os.sep, "/")
                         if (
                             ".." not in name.split("/")
                             and name.endswith(".py")

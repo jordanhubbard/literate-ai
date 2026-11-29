@@ -107,6 +107,10 @@ class ProjectLayoutRuntimeOwnerTests(unittest.TestCase):
         with self.assertRaises(ProjectRuntimeError):
             require_project_runtime(owner, self.project)
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Windows refuses renaming a runtime whose reservation descriptor is held",
+    )
     def test_foreign_runtime_replacement_is_never_deleted(self):
         owner = allocate_project_runtime(self.project)
         path = owner.path

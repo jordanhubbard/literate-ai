@@ -87,16 +87,29 @@ class BundleInputTests(unittest.TestCase):
         )
         scan = scanner.scan_bundle_envelopes
         held = self.root / "original.json"
+        blocked = []
 
         def replace_after_scan(descriptor, size, **kwargs):
             result = scan(descriptor, size, **kwargs)
-            self.path.rename(held)
+            try:
+                self.path.rename(held)
+            except PermissionError:
+                # Windows denies renaming a file the original reader holds
+                # open, so no replacement can exist for it to reopen.
+                if os.name != "nt":
+                    raise
+                blocked.append(True)
+                raise
             self.path.write_bytes(b'{"foreign":"retain"}')
             return result
 
         with mock.patch.object(scanner, "scan_bundle_envelopes", replace_after_scan):
             with self.assertRaises(subject.CliFailure):
                 subject._read_bundle_json(self.path)
+        if blocked:
+            self.assertFalse(held.exists())
+            self.assertGreater(self.path.stat().st_size, 16 * 1024**2)
+            return
         self.assertEqual(self.path.read_bytes(), b'{"foreign":"retain"}')
         self.assertGreater(held.stat().st_size, 16 * 1024**2)
 
