@@ -383,7 +383,11 @@ cover what the gates and tests read. Every invocation therefore:
 The checkpoint files (`OBJ_DIR/release-checkpoint.json`,
 `OBJ_DIR/python-test-checkpoint.json`) still record the progress of the current
 run, the last report and any retained known-failure annotations. A run that
-passes completely returns 0 and is fresh evidence for that invocation.
+passes completely returns 0. That status and its report are observed outcomes of
+a fresh execution, not acceptance of a qualified candidate: these runners do not
+yet detect source or input changes made while they run, so a run can observe a
+mixed candidate. Mutation and concurrency protection (TEST-CACHE-001 row 6) is
+not implemented and remains open.
 
 **Do**: after a failure, fix the cause and rerun the same `make` target. To iterate
 faster on one failure, narrow the suite yourself (for example
@@ -460,10 +464,12 @@ supply their own exact source pin when importing events.
 
 An annotation is retained debt, not permission to skip. The built-in Python and
 gate runners cannot cover what a test reads, so they execute annotated tests like
-any other test and report their real outcomes. A successful built-in run, including a
+any other test and report their observed outcomes. Those outcomes are not
+acceptance of a qualified candidate. A successful built-in run, including a
 `--release-evidence` run or one after `revalidate`, does not clear an annotation:
-an execution with unknown input coverage might have observed a mixed candidate.
-It can never create or replace a passing project-test receipt.
+an execution with unknown input coverage might have observed a mixed candidate,
+and mutation and concurrency protection (TEST-CACHE-001 row 6) is not implemented
+and remains open. It can never create or replace a passing project-test receipt.
 
 Use `inspect` to keep retained debt visible. `revalidate` marks an annotation
 for revalidation; it is a request, not a clear. Use `clear` only after remediation

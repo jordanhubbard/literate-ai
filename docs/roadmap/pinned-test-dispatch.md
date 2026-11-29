@@ -128,9 +128,13 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   trusted at decision time), and never reuse a known-failure annotation. A pin,
   whether resolved or supplied by the caller, is a report coordinate, not
   coverage.
-  - Retained known-failure debt survives every such run. A success under unknown
-    coverage, including a mixed-input or release-evidence success, never clears an
-    annotation; a revalidation request is not a clear.
+  - Retained known-failure debt survives every such run, whatever its outcome. A
+    success observed under unknown coverage, including a release-evidence run or
+    a run whose inputs changed while it ran, never clears an annotation; a
+    revalidation request is not a clear. Such outcomes are observations, not
+    acceptance of a qualified candidate. Mutation and concurrency protection
+    (row 6) is not implemented and remains open; the mixed-input control
+    requires only debt retention, so it holds if a future guard refuses the run.
   - The reviewer's six probes in `tests/smoke/test_checkpoint_inputs.py` now pass
     as ordinary tests. The separate `fixed` precondition in the parallel-unittest
     fixture reruns in both declared and unmanaged projects.

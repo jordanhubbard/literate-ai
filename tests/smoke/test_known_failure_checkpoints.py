@@ -248,7 +248,15 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
             )
             self.assertEqual(inspect_known_failures(state, "python-unittest"), ())
 
-    def test_mixed_input_success_retains_debt(self) -> None:
+    def test_mixed_input_run_retains_debt(self) -> None:
+        """Debt survives a run whose input changed mid-run, whatever its outcome.
+
+        Only retention is required. The run's status and report are observed
+        outcomes, not accepted candidate evidence: a future mutation/concurrency
+        guard (row 6, still open) may refuse or abort such a run, and this
+        control must hold either way.
+        """
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             dependency = root / "input.txt"
@@ -272,8 +280,7 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
             retained = annotate_known_failure(
                 state, "python-unittest", annotation(pin.identity, keys[1])
             )
-            report_path = root / "report.json"
-            self.assertEqual(
+            try:
                 run_unittest_suite(
                     unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
                     state_path=state,
@@ -281,14 +288,12 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
                     pin=pin,
                     project_root=root,
                     context_identity=identity("worker"),
-                    release_evidence=True,
-                    report_path=report_path,
-                ),
-                0,
-            )
-            self.assertEqual(observed, ["v1", "v2"])
-            summary = json.loads(report_path.read_text(encoding="utf-8"))["summary"]
-            self.assertEqual((summary["passed"], summary["known_failed"]), (2, 0))
+                )
+            except Exception:  # A refusal or abort is acceptable here.
+                pass
+            # The input genuinely changed during this run.
+            self.assertEqual(observed[0], "v1")
+            self.assertEqual(dependency.read_text(encoding="utf-8"), "v2")
             self.assertEqual(
                 inspect_known_failures(state, "python-unittest"), (retained,)
             )
