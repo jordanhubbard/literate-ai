@@ -1,0 +1,11 @@
+{
+  "schema": "literate-ai/release-deferral@1",
+  "goal": "RETAINED-SCALE-LIMITS-001",
+  "source_release": "1.4.0",
+  "destination_release": "1.5.0",
+  "approved_by": "user",
+  "approved_on": "2026-11-29",
+  "approval_quote": "defer retained scale limits to 1.5.0",
+  "evidence": "verification/retained-scale-freebsd-1.4-candidate.json",
+  "boundary": "The remaining evidence box needs the downstream daemonarchy source Component catalog with whole-tree input ownership and project test receipts for both trees. Implementation and the ports-tree measurement on the 1.4 candidate are unchanged."
+}

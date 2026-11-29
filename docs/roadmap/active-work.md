@@ -26162,7 +26162,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
 
 ### [ ] RETAINED-SCALE-LIMITS-001 — Admit explicitly bounded large retained catalogs and input closures
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-29; verification/retained-scale-limits-deferral.json)
 - **GitHub issue:** [#234](https://github.com/jordanhubbard/literate-ai/issues/234)
 
 - **Priority:** P1

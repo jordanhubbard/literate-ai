@@ -163,7 +163,11 @@
         "id": "NATIVE-PROMOTION-FLAVORS-001"
       },
       {
-        "id": "RETAINED-SCALE-LIMITS-001"
+        "id": "RETAINED-SCALE-LIMITS-001",
+        "disposition": "defer",
+        "to": "1.5.0",
+        "approved_by": "user",
+        "approval_reference": "verification/retained-scale-limits-deferral.json"
       },
       {
         "id": "HTTP-CACHE-REFERENCE-001"
@@ -540,6 +544,9 @@
       },
       {
         "id": "LOCK-CHECK-SCALE-001"
+      },
+      {
+        "id": "RETAINED-SCALE-LIMITS-001"
       }
     ]
   }
