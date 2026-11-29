@@ -537,6 +537,9 @@
       },
       {
         "id": "LAB-AUTHORITY-001"
+      },
+      {
+        "id": "LOCK-CHECK-SCALE-001"
       }
     ]
   }

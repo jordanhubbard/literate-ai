@@ -26219,6 +26219,24 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   and `test_schema_catalog_check_scope`. This closes the default and opt-in
   framework evidence criterion. Complete source-catalog qualification remains open.
 
+### [ ] LOCK-CHECK-SCALE-001 — Make project-wide lock currentness linear in Component count
+
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-29; verification/lock-check-scale-deferral.json)
+- **Priority:** P1
+- **Owner:** Component lock planning and currentness
+- **Direction:** Project-wide `litai lock --check` with no Component argument re-reads and re-parses the whole catalog for every Component and retains each copy, so time and memory grow quadratically.
+- **Conclusion:** Share one bounded catalog observation per project-wide check while keeping each Component's exact lock currentness, revalidation and fail-closed refusal. Per-Component `lock --check` and the lock gate inside `verify` already scale and are unaffected.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [ ] Check all Components against one shared catalog observation per project-wide pass, re-observed at close.
+- **Evidence:**
+  - [ ] Measure 100/200/400 Components and the 35,290-Component ports catalog showing linear time and bounded memory, with drift-refusal regressions.
+
+- **Found by:** RETAINED-SCALE-LIMITS-001 FreeBSD measurement on the 1.4 candidate
+  (verification/retained-scale-freebsd-1.4-candidate.json): 100 Components took
+  85 s / 185 MB, 200 took 350 s / 408 MB and 400 took 1,086 s / 1.27 GB.
+
 ### [x] HTTP-CACHE-REFERENCE-001 — Provide a bounded reference HTTP shared-cache service
 
 - **Release target:** 1.4.0
