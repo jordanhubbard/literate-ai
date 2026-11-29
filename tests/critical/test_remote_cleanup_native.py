@@ -211,6 +211,11 @@ class NativeCleanupTests(unittest.TestCase):
                 ticket=self.ticket,
             )
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows denies renaming the control ticket cleanup holds open, so "
+        "this replacement race cannot be staged",
+    )
     def test_control_replacement_after_read_refuses_before_move(self):
         self.prepare()
         changed = []

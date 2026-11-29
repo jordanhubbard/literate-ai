@@ -100,6 +100,9 @@ class PolicyReferenceTransactionTests(unittest.TestCase):
         self.assertTrue(helper.recover(project, public)["rolled_back"])
         self.assertEqual(self.facts(project.root), before)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_interrupt_after_reference_publication_preserves_original_recovery(self):
         helper, project, public, selected = self.fixture()
         before = dict(selected.original_contents)

@@ -22,6 +22,9 @@ from literate_ai.adapters.retained_layout_journal import _LayoutJournalWriter
 from literate_ai.contracts.identity import canonical_json_bytes
 
 
+# The retained layout journal refuses non-POSIX hosts by design
+# (layout.journal.native-context-required), as the borrowed fixture does.
+@unittest.skipUnless(os.name == "posix", "actual fresh canonical recovery locks")
 class ControlPlanHistoryTests(unittest.TestCase):
     git = fixture.ForestObservationTests.git
     init_git = fixture.ForestObservationTests.init_git

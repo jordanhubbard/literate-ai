@@ -195,6 +195,9 @@ class FrameworkMigrationCliTests(unittest.TestCase):
             transaction.journal_path(project.root, plan["plan_identity"]).exists()
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_public_recovery_uses_original_journal_while_manifest_is_backed_up(self):
         project = self.fixture()
         plan = self.plan(project)

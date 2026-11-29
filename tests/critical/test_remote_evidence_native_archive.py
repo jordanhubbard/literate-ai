@@ -95,9 +95,19 @@ class NativeEvidenceArchiveTests(unittest.TestCase):
                     archive.extractfile(member).read(),
                     (self.source / member.name).read_bytes(),
                 )
-            self.assertEqual(archive.getmember("child/run").mode, 0o755)
+            # Windows has no POSIX execute bits; chmod only sets read-only, so
+            # the native source is observed (and archived) as non-executable.
+            self.assertEqual(
+                archive.getmember("child/run").mode,
+                0o755 if os.name == "posix" else 0o644,
+            )
             self.assertEqual(archive.getmember("payload.bin").mode, 0o644)
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows denies renaming a file the archiver holds open, so this "
+        "replacement race cannot be staged",
+    )
     def test_source_replacement_during_streaming_refuses_and_preserves_it(self):
         inode = self.leaf.stat().st_ino
         original, changed = os.read, []
@@ -140,6 +150,11 @@ class NativeEvidenceArchiveTests(unittest.TestCase):
         self.assertEqual(self.output.stat().st_ino, created[0])
         self.assertEqual(self.output.read_bytes(), b"concurrent publisher\n")
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows denies renaming a file the archiver holds open, so this "
+        "replacement race cannot be staged",
+    )
     def test_replaced_partial_is_preserved_and_never_accepted(self):
         original, foreign = os.link, []
 

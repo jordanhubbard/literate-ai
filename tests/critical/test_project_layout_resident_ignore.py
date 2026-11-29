@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import unittest
 from dataclasses import replace
 
@@ -62,6 +63,9 @@ class OriginalResidentIgnoreTests(unittest.TestCase):
         self.addCleanup(ingress.close_observed_framework_selection, selected)
         return public, selected
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_actual_placement_base_is_recognized_by_fresh_original_read(self):
         helper = transactions.FrameworkAuthorityTransactionTests("runTest")
         self.addCleanup(helper.doCleanups)
