@@ -1,0 +1,65 @@
+{
+  "schema": "literate-ai/verification-record@1",
+  "goal": "CODEX-STATE-001",
+  "reviewed_head": "f6d82907c4062ed743b3ccb582451e01ca6ad252",
+  "comparison_base": "dd260929e15ffc3539127441e84f16960c598a66",
+  "reviewer_role": "independent non-author Codex reviewer",
+  "decision": "no blocking finding in reviewed Codex private-state/process-lifetime delta",
+  "classification": "scoped source review and actual local OS fixture controls; not installed/native provider or platform/release qualification",
+  "scope": [
+    "Codex private SQLite/log context, supported argv configuration, task/generation/status call paths",
+    "Pinned native executable launch with preserved invocation name and before/after selection currentness",
+    "Shared bounded runner delegation with terminate_descendants=True and original output/timeout bounds",
+    "Exceptional/successful process-tree retirement before provider private-state context removal",
+    "Shared process ownership changes reviewed for interaction with the default non-observation Codex path; optional Windows observation source inspected only"
+  ],
+  "excluded": [
+    "OpenCode private profile design and Node SDK source semantics are separate feature owners",
+    "Actual selected native Codex model generation under finite profile",
+    "Native Windows Job/private-state qualification; four Windows-only process-tree tests skipped on Linux",
+    "Full source, installed-wheel, exact-head and resulting-main qualification"
+  ],
+  "source_sha256": {
+    "src/literate_ai/adapters/models/coding_cli.py": "288e2138c1864c4a6e123c863ec1e45fd87cc8162be0915c3575dec33cbd6931",
+    "src/literate_ai/adapters/_processes.py": "26ecb3c53bec50fb967f586628a7f75739f8eefb258c557620626e196c0dd67c",
+    "src/literate_ai/adapters/builders/_process.py": "6aff36629895c3dc57e1ea5d8e9736817ca31cf5a74e0a064e387b13b893ef2a",
+    "tests/critical/test_codex_runtime_state.py": "03b9114b7f863001db269a216477d2076fd8ea6d986aa5d1fdf01b8ad444df59",
+    "tests/critical/test_coding_cli_generation.py": "90d3f8c8aa0cf9fc0b7b2d3e7ce9a2476b5f82f06c31131140e95b13dff4a96e",
+    "tests/critical/test_coding_cli_multicall.py": "45d150984f43b8bcd497c6147f7b684cd5adc3cb8cbe8c775d204fddad5e8d5a",
+    "tests/critical/test_coding_cli_success_cleanup.py": "45e17b531919a7821660ad7fc21daa02ce06e1095faee24831aab1899a6e52c4",
+    "tests/critical/test_process_tree.py": "d07a87a04eb1b45a61fc7013b73904ff5e419b8dd0ca3649656f8f0c42c9a338"
+  },
+  "tests_rerun": {
+    "canonical_make": true,
+    "environment": "isolated ba14 session editable environment, Linux aarch64/Python3.15",
+    "coding_cli_modules": {
+      "selected": 34,
+      "passed": 34,
+      "skipped": 0,
+      "seconds": 5.551,
+      "report": "codex-state-focused-report.json"
+    },
+    "process_tree": {
+      "selected": 13,
+      "passed": 9,
+      "skipped": 4,
+      "seconds": 1.29,
+      "report": "codex-process-tree-report.json"
+    }
+  },
+  "supplementary": {
+    "actual_os_children": 2,
+    "probe": "codex-bounded-cleanup-probes.json",
+    "results": [
+      "Injected original wait RuntimeError propagates; actual child killed before private state retirement",
+      "Native stdout overflow retains coding_cli.output_limit; child killed and private state removed"
+    ]
+  },
+  "findings": [],
+  "release_attestation": false,
+  "remaining": [
+    "Renew actual installed native finite-profile Codex generation with an operator-configured supported model",
+    "Complete installed/native platform and full current-head/main gates",
+    "Re-review any later changes to these execution owners before final lifecycle pin renewal"
+  ]
+}
