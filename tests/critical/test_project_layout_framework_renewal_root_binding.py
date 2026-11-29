@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,9 @@ from tests.critical import test_project_layout_framework_producer_renewal as sup
 
 
 class FrameworkRenewalRootBinding(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_foreign_root_transition_refuses_before_any_renewal_intent(self):
         first = support.FrameworkProducerRenewalTests("runTest")
         second = support.FrameworkProducerRenewalTests("runTest")
@@ -32,6 +36,9 @@ class FrameworkRenewalRootBinding(unittest.TestCase):
             [],
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_recorded_namespace_identity_is_pure_after_planned_metadata_changes(self):
         helper = support.FrameworkProducerRenewalTests("runTest")
         self.addCleanup(helper.doCleanups)

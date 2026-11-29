@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import unittest
 from dataclasses import replace
@@ -229,6 +230,9 @@ class RecordedCompositionTests(unittest.TestCase):
                 ["git", *arguments], cwd=project.root, check=True, capture_output=True
             )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_real_default_placement_and_rollback_preserve_retained_source(self):
         project, _resources, _retained = self.fixture(without_imports=True)
         self.initialize_git(project)
@@ -295,6 +299,9 @@ class RecordedCompositionTests(unittest.TestCase):
         for path, content in original.items():
             self.assertEqual((project.root / path).read_bytes(), content)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_inherited_skill_preserved_through_mixed_catalog_apply_and_recovery(self):
         project, _resources, _retained = self.fixture()
         self.initialize_git(project)

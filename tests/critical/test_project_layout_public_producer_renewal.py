@@ -123,6 +123,9 @@ class PublicProducerRenewalTests(unittest.TestCase):
             with self.assertRaises(ProjectLayoutPlanError):
                 decode_framework_producer_result(changed)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_cold_public_current_pair_keeps_native_inodes_and_no_renewal_journal(self):
         helper = initialized.FrameworkProducerRenewalTests("runTest")
         self.addCleanup(helper.doCleanups)
@@ -142,6 +145,9 @@ class PublicProducerRenewalTests(unittest.TestCase):
         )
         self.recover(project, public, original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_cold_public_descendant_real_renewal_and_public_repeated_rollback(self):
         helper = support.FreshProducerTests("runTest")
         self.addCleanup(helper.doCleanups)
@@ -170,6 +176,9 @@ class PublicProducerRenewalTests(unittest.TestCase):
         self.recover(project, public, original)
         self.assertEqual((flavor.read_bytes(), spec.read_bytes()), authored)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_scope_ack_selection_and_late_git_refuse_before_normal_preparation(self):
         helper = support.FreshProducerTests("runTest")
         self.addCleanup(helper.doCleanups)

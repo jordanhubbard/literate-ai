@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
@@ -12,6 +13,9 @@ from tests.support.fixtures_test_schema_catalog import V2_ROOT, SchemaCatalog
 
 
 class PlacedFrameworkConsumerTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_transformed_bootstrap_loads_exact_created_helper_and_recovers(self):
         helper = support.FrameworkAuthorityTransactionTests("runTest")
         self.addCleanup(helper.doCleanups)

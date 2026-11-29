@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import unittest
 from pathlib import Path
@@ -21,6 +22,9 @@ class FrameworkProducerRenewalControls(unittest.TestCase):
         self.addCleanup(helper.doCleanups)
         return helper, *helper.fixture()
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_foreign_equal_byte_producer_inode_refuses_without_reclaiming_it(self):
         helper, project, public, endpoint, original = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):
@@ -47,6 +51,9 @@ class FrameworkProducerRenewalControls(unittest.TestCase):
         saved.rename(target)
         helper.recover(project, public, original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_substituted_local_admission_cannot_create_any_renewal_intent(self):
         helper, project, public, endpoint, original = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):
@@ -61,6 +68,9 @@ class FrameworkProducerRenewalControls(unittest.TestCase):
         )
         helper.recover(project, public, original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_ordinary_replacement_mode_and_exact_original_modes_both_survive(self):
         helper, project, _public, _endpoint, _original = self.fixture()
         # The first fixture is already placed. Roll it back, choose native old
