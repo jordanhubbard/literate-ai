@@ -31,6 +31,7 @@ from literate_ai.projects import ProjectConfigurationStore
 from literate_ai.release_contributions import (
     ReleaseContributionsError,
     _roadmap_release_goals,
+    require_release_contributions_ready,
 )
 
 
@@ -465,3 +466,149 @@ class RoadmapDependencyTests(unittest.TestCase):
                 )
             self.assertEqual(queue.read_bytes(), before)
             self.assertFalse((root / "docs/decisions").exists())
+
+
+def execution(work_id, version, requires, box="Read back the published release"):
+    return (
+        f"### [ ] {work_id} — Post-publication readback\n\n"
+        f"- **Release execution:** {version} (post-publication obligation)\n"
+        f"- **Completion prerequisites:** {requires}\n"
+        f"- **Evidence:**\n  - [ ] {box}\n"
+    )
+
+
+class ReleaseExecutionObligationTests(unittest.TestCase):
+    """Post-publication readback stays required without gating its own release."""
+
+    manifest = {"releases": {"1.3.1": [{"id": "AAA-001"}]}}
+
+    def goal(self, *boxes, state="x"):
+        return (
+            item("AAA-001", target="1.3.1", state=state)
+            + "- **Evidence:**\n"
+            + "".join(f"  - [{mark}] {text}\n" for mark, text in boxes)
+        )
+
+    def split_roadmap(self, readback="[ ]"):
+        return (
+            self.goal(("x", "Verify the candidate collateral"))
+            + execution(
+                "READBACK-001", "1.3.1", "AAA-001, release:1.3.1:published"
+            ).replace("- [ ] Read back", f"- {readback} Read back")
+            + item("RELEASE-EXEC-001", "release:1.3.1:synchronized, READBACK-001")
+        )
+
+    def readiness(self, root, content):
+        RoadmapDependencyTests.project(self, root, content)
+        return _roadmap_release_goals(
+            root, release="1.3.1", manifest_path="docs/roadmap/goals.json"
+        )
+
+    def assert_invalid(self, content, manifest=None):
+        with self.assertRaises(RoadmapDependencyError) as caught:
+            validate_roadmap_dependencies(content, manifest)
+        self.assertEqual(caught.exception.code, "roadmap.release_execution_invalid")
+        return caught.exception.message
+
+    def test_separated_readback_is_acyclic_but_goal_readback_is_a_cycle(self):
+        validate_roadmap_dependencies(self.split_roadmap(), self.manifest)
+        with self.assertRaises(RoadmapDependencyError) as caught:
+            validate_roadmap_dependencies(
+                item("AAA-001", "release:1.3.1:published", "1.3.1"), self.manifest
+            )
+        self.assertEqual(caught.exception.code, "roadmap.dependency_cycle")
+        self.assertIn("AAA-001 -> release:1.3.1:published", caught.exception.message)
+
+    def test_post_publication_obligation_does_not_block_release_plan_gate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.readiness(Path(directory).resolve(), self.split_roadmap())
+        self.assertTrue(report["ready"])
+        self.assertEqual(report["open"], [])
+        require_release_contributions_ready({"roadmap_goals": report})
+        # The same unfinished readback inside the goal blocks readiness instead.
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.readiness(
+                Path(directory).resolve(),
+                self.goal(
+                    ("x", "Verify the candidate collateral"),
+                    (" ", "Complete the post-publication README/provider readback"),
+                    state="~",
+                ),
+            )
+        self.assertEqual(report["open"], ["AAA-001"])
+        with self.assertRaises(ReleaseContributionsError) as caught:
+            require_release_contributions_ready({"roadmap_goals": report})
+        self.assertEqual(caught.exception.code, "release.roadmap_goals_incomplete")
+
+    def test_readback_blocks_final_release_closure_until_its_evidence_exists(self):
+        content = self.split_roadmap()
+        with self.assertRaises(RoadmapWorkError) as caught:
+            close_work(content, "READBACK-001")
+        self.assertEqual(caught.exception.code, "roadmap_work.incomplete")
+        with self.assertRaises(RoadmapWorkError) as caught:
+            close_work(content, "RELEASE-EXEC-001")
+        self.assertEqual(caught.exception.code, "roadmap_work.prerequisite_incomplete")
+        self.assertIn("READBACK-001", caught.exception.message)
+        evidenced = self.split_roadmap(readback="[x]")
+        with self.assertRaises(RoadmapWorkError) as caught:
+            close_work(evidenced, "RELEASE-EXEC-001")
+        self.assertEqual(caught.exception.code, "roadmap_work.prerequisite_incomplete")
+        closed = close_work(evidenced, "READBACK-001")
+        self.assertIn("### [x] READBACK-001", closed)
+        self.assertIn(
+            "### [x] RELEASE-EXEC-001", close_work(closed, "RELEASE-EXEC-001")
+        )
+
+    def test_prepublication_goal_cannot_be_relabeled_post_publication(self):
+        published = "release:1.3.1:published"
+        # A manifest goal, with or without its target, cannot become execution.
+        message = self.assert_invalid(
+            execution("AAA-001", "1.3.1", published), self.manifest
+        )
+        self.assertIn("not a release goal", message)
+        self.assert_invalid(
+            execution("AAA-001", "1.3.1", published).replace(
+                "- **Completion", "- **Release target:** 1.3.1\n- **Completion"
+            )
+        )
+        # Execution must follow publication of the release it names.
+        for requires in (
+            "none",
+            "AAA-001",
+            "release:1.3.1:ready",
+            "release:1.3.1:checked",
+            "release:1.3.1:qualified",
+            "release:1.3.0:published",
+        ):
+            with self.subTest(requires=requires):
+                self.assert_invalid(
+                    self.goal()
+                    + item("OLD-001", target="1.3.0", state="x")
+                    + execution("READBACK-001", "1.3.1", requires),
+                    self.manifest,
+                )
+        for declaration in ("next release", "1.3"):
+            with self.subTest(declaration=declaration):
+                self.assert_invalid(execution("READBACK-001", declaration, published))
+        self.assert_invalid(
+            self.goal()
+            + execution("READBACK-001", "1.3.1", published).replace(
+                "- **Completion",
+                "- **Release execution:** 1.3.1\n- **Completion",
+            ),
+            self.manifest,
+        )
+        # Goal acceptance has no per-box phase exemption: prose does not move it.
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.readiness(
+                Path(directory).resolve(),
+                self.goal(
+                    (" ", "(post-publication) Verify the candidate collateral"),
+                    state="~",
+                ).replace(
+                    "- **Completion",
+                    "- **Post-publication readback:** see READBACK-001\n- **Completion",
+                ),
+            )
+        self.assertEqual(report["open"], ["AAA-001"])
+        self.assertFalse(report["ready"])

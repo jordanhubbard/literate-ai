@@ -86,7 +86,10 @@ published.`. Explicit opt-in permits advertising the prepared prerelease.
 Policies without this declaration retain their existing wire identity and manual
 README obligations. This framework enables the policy for 1.4; feature acceptance
 and its fixture checks precede publication, while RELEASE-INTEGRATION-005 owns the
-final 1.4 provider/README readback so the prepublication goal is acyclic.
+final 1.4 provider/README readback so the prepublication goal is acyclic. It does so
+through the [post-publication obligations](roadmap-dependencies.md#post-publication-release-obligations)
+RELEASE-COLLATERAL-READBACK-001 and RELEASE-CLOSURE-READBACK-001, which it must
+close first.
 
 An optional `artifact_gate` policy runs a declared argv after the release gates and
 requires a fresh manifest under `_build`. It declares `timeout_seconds`, `manifest`,

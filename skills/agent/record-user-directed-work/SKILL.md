@@ -58,6 +58,9 @@ Do not treat a plausible interpretation as permission to improvise silently.
    `release:VERSION:PHASE`), using `none` when independent. `litai work record`
    accepts repeated `--completion-prerequisite` arguments. Keep deliverable
    completion separate from its consuming release's readiness/publication.
+   Record post-publication acceptance (for example readback) as a separate item
+   with `Release execution: VERSION` and a `release:VERSION:published` (or later)
+   prerequisite; never as an unchecked box in that release's goal.
    The shared graph validator rejects explicit and implicit phase cycles;
    prose-only prerequisites still require review.
 
