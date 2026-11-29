@@ -1,0 +1,48 @@
+{
+  "schema": "literate-ai/independent-review@1",
+  "goal": "PYTHON-BINARY-CLOSURE-001",
+  "verdict": "accept",
+  "evidence_record": "verification/python-worker-wheel-inputs-main.json",
+  "evidence_subject": "638845ec00272776ae4644944d6e1dec4b1c4ff6",
+  "ci_runs": {
+    "43016945880": "success 27/27 at d840a78de",
+    "43038760305": "success 27/27 at 638845ec0; ubuntu Python 3.11.18 wheel-check ok, wheel sha256:09723b89 rehashed from the retained artifact"
+  },
+  "raw_local_evidence_host": "sparky",
+  "raw_local_evidence": {
+    "_build/ci-wheels/run-4oag6xdz/manifest.json": "sha256:7710ce787fe525efb5abacdcd557babd2b2e916361fff27ab603eb1d5954d9c8",
+    "_build/release14/main6388-artifacts.jsonl": "sha256:bb02162aca4ab4dd3a15b1f86765694ab5ac175cd4372d6793091698e0422e22",
+    "_build/release14/main6388-current-review-gates.log": "sha256:176ff14008e7672e1bccc8d729278b4e601d7cb04b0e8df4f6cd935f0bc7fdee",
+    "_build/release14/main6388-full-ci-current.json": "sha256:41239bcad6988bb1b68a9466f30e4693cf56ecf298d7f8e9c328f6885095a203",
+    "_build/release14/main6388-full-ci-terminal.json": "sha256:79cf5b198f73b7ee1343d7c302005a0a33ce75f27e1c6ce59100116988061cec",
+    "_build/release14/main6388-linux311-job.log": "sha256:8bc696a1e9a8990c7e19b039cdba0d12c096609bd546e82a3145f3a62d49dfa8",
+    "_build/release14/main6388-linux311-wheel-result.json": "sha256:15393218c2bd4b3450bf306b209599faa1e6f60eb620b4eeac8475969e2c4ed0",
+    "_build/release14/main6388-python311-bootstrap.log": "sha256:72e10c5b9d18cb4415dcc9b5ea165dccf6f2a7a759a09ea242337bade786e519",
+    "_build/release14/main6388-python311-uv-worker-result.json": "sha256:2ecb691087743f534ee22c2bafbfda3c220dc56a2588a657c65554769244d622",
+    "_build/release14/main6388-python311-uv-worker.log": "sha256:47430ac9ee1da8bf0fd1fddaf7a027aa4e26f9f904c3775e4052d9818368127c",
+    "_build/release14/main6388-python315-bootstrap.log": "sha256:aabd2a81ad0e845b4f28c99a29f834132ec4fb3f9cd942cca6f11556a5e8da4b",
+    "_build/release14/main6388-python315-harness-restore.log": "sha256:1d18c344d1d5c01ab10f8615cbe06772fda5de7345f32fb3c4bf834ccfbe8e9b",
+    "_build/release14/main6388-python315-source-case-audit.json": "sha256:db7d064f75253adda1ff43eb711f1cbb5323704f501b4efd840364a1e53dc4cb",
+    "_build/release14/main6388-python315-source-report.json": "sha256:97ffd331adf63e569f754fcce188b840355af3b233b3e091b0fc3cc4983fc7e2",
+    "_build/release14/main6388-python315-source.log": "sha256:ce6d7aa5183bf8f60d5659c26bb16aad764b67916c793c093168c98c9bbfce3f",
+    "_build/release14/main6388-python315-wheel-r1-result.json": "sha256:cd631451959d14f5c6f191e051aae13c943a74f1729c11845d74b96fe3637f86",
+    "_build/release14/main6388-python315-wheel-r1.log": "sha256:467af49daa0dd07d38e9e26a6e47e55002805c24b7ceef2685854fad99b1b96f",
+    "_build/release14/main6388-qualified-wheel-readback.json": "sha256:0c10e17d8a5db8c30e1a4151399286f2f2626263c9bcee55fbab1c9688eb3890",
+    "_build/release14/main6388-runs-initial.json": "sha256:d01aa88b8fb82d70c2d9b0b96e0967995c363bd4b00db1d6198a293c798cfece",
+    "_build/release14/main6388-worker-input-refusals.json": "sha256:8535df3735a7d247dd4bad5eecba5d22e9e2e743295024bb00ddd0dd41cd8d5c"
+  },
+  "confirmed": [
+    "Python 3.15.2 whole-wheel gate with the 36 reviewed dependency inputs passed on both ordinary and uv paths (closure sha256:227a556d)",
+    "Python 3.11.14 aarch64 uv worker run matches the record",
+    "worker input refusals exit before installer start",
+    "original 77353a8d6 failure preserved",
+    "no worker/wheelhouse/bootstrap code changed between 638845ec0 and the 1.4 candidate"
+  ],
+  "caveats": [
+    "raw 3.15 and 3.11-uv evidence is local to sparky _build; this record pins its digests",
+    "local run revision binding relies on tool-written fields",
+    "the whole-wheel gate is renewed at the release candidate by the release check, not by this review"
+  ],
+  "reviewer": "independent fresh-context agent review",
+  "recorded": "2026-11-28"
+}

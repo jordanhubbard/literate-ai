@@ -31881,7 +31881,7 @@ Source partial: converted framework-resource observation now includes the origin
 
 - **Historical candidate qualification:** The exact reviewed integration `88fd979250a5257bc265aa3cf05fc628315cb986` retains unchanged native repair implementation/test bodies plus the earlier inventory and typed-diagnostic fixes. Its full noneditable-wheel gate and genuine installed Rust acceptance pass; an additional isolated installation passes all sixteen typed-diagnostic boundary controls separately from the actual native-result repair journey. That journey executes two actual fresh source requests/workspaces, observes one native ACCEPT result rejection, repairs within the original budget and commits the final packaged receipt. Original runtime, source authority, custody and private verifier data remain unchanged. The normal merge of newer main's qualified transport/diagnostic cohort is a separate source composition awaiting its overlap checks and supported authority renewal; these candidate results do not claim that resulting-main integration is complete. This records early node rejection followed by a successful final package, not rejection of an already constructed root package or the full versioned continuation required above.
 
-### [ ] PYTHON-BINARY-CLOSURE-001 — Qualify binary framework dependency closure for every supported Python runtime
+### [x] PYTHON-BINARY-CLOSURE-001 — Qualify binary framework dependency closure for every supported Python runtime
 
 - **Release target:** 1.4.0
 - **GitHub issue:** [#418](https://github.com/jordanhubbard/literate-ai/issues/418)
@@ -31895,7 +31895,7 @@ Source partial: converted framework-resource observation now includes the origin
 - **Implementation:**
   - [x] Reconcile package, installer, bootstrap, release profile and documentation support authority; implement an explicit reviewed dependency-wheel input for the complete gate, preserving existing offline export authority and dependency pins.
 - **Evidence:**
-  - [ ] Preserve the original native Python 3.15 failure and pass the complete canonical whole-wheel and offline installed-worker paths for the affected supported runtime/target, minimum-runtime compatibility, meaningful refusals and exact integration gates.
+  - [x] Preserve the original native Python 3.15 failure and pass the complete canonical whole-wheel and offline installed-worker paths for the affected supported runtime/target, minimum-runtime compatibility, meaningful refusals and exact integration gates.
 
 - **Retained failure:** The actual canonical whole-wheel run at software `77353a8d6` under native Linux ARM64/Python 3.15.2 fails with `worker.wheelhouse_download_failed`; the isolated binary download exits1 with `No matching distribution found for PyYAML==6.0.3`. All 80 focused source controls pass on that interpreter. The separately selected Python 3.12.3 whole-wheel gate succeeds with archive `eb39d3f57b828a729e758fd22eaf4453a0a9c4b1c262dfd5e16dea9b5a9c3551`. Neither the source controls nor the other interpreter qualify the failed Python 3.15 closure.
 - **Selected repair:** Preserve the documented Python floor and exact dependency pins. Use the existing reviewed local-wheel export boundary for targets without published binaries; expose that same complete offline input in `make wheel-check` for all dependency installations and both ordinary/uv worker export/bootstrap paths. Snapshot and validate before installation and retain exact input identities. No worker source build, automatic interpreter fallback or source-build fallback is added.
@@ -31917,6 +31917,7 @@ Source partial: converted framework-resource observation now includes the origin
   those skipped cases. Earlier input, image-loader and historical missing-evidence
   failures remain separate; this fresh proof does not recreate absent historical
   raw records or establish resulting-main/release acceptance.
+- **Completion (2026-11-28):** An independent integration review reopened the raw Python 3.15 and minimum-runtime evidence and accepted closure; see `verification/python-binary-closure-independent-review.json` (raw local evidence pinned by digest).
 
 ### [ ] SDLC-001 — Make existing repository delivery the primary 1.4 adoption path
 
