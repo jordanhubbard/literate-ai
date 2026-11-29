@@ -555,24 +555,26 @@ def build() -> Path:
         "document pair using one explicit active gcloud account. Authority: "
         "docs/decisions/0034-continuous-evidence-bound-release-closure.md.",
     )
-    heading(doc, 2, "Gates that remember where they stopped")
-    heading(doc, 3, "Fail-fast, checkpointed, pin-bound repair resume")
+    heading(doc, 2, "Gates that stop at the first failure")
+    heading(doc, 3, "Fail-fast checks that rerun from gate one")
     body(
         doc,
-        "A checkpointed test or gate run records only tests or gates that actually executed "
-        "and passed. A run interrupted partway resumes from that exact point on the next "
-        "invocation rather than restarting. Both paths use PinDispatchService. python-check "
-        "stores completed individual test names beneath one aggregate suite pin covering "
-        "the lifecycle-driver TCB, the ordered discovered test list and all discovered "
-        "test-class source, so any covered change invalidates reuse for the whole suite. "
-        "release-check binds each named gate to the lifecycle-driver TCB pin or the "
-        "documentation-authority pin and reuses prior passes only as the exact prefix of "
-        "the current ordered gate plan. These pins do not cover every repository path, "
-        "external dependency or worker environment, so the checkpoint is reset before "
-        "validating a different commit or worker; dependency-bound selective reuse remains "
+        "release-check and python-check are fail-fast runners, not change-aware selective "
+        "test runners. A Make recipe or Python test can read any file, environment variable, "
+        "tool or remote state, and nothing verifies those reads, so their input coverage is "
+        "unknown, and unknown means execution. Every run therefore starts at gate one or test "
+        "one and stops at the first failure. After a fix, the repair run invokes every gate "
+        "again from the beginning: progress recorded by the earlier failed run is discarded, "
+        "no passed prefix is skipped, a stored receipt never skips a gate or suite, and a "
+        "test with a known-failure annotation still runs. This describes the outer runners "
+        "only: native build caches and the selected-wheel artifact sharing in the release "
+        "sequence are kept intentionally. The lifecycle-driver TCB, documentation-authority and suite "
+        "pins identify the run; they are report coordinates and prove no coverage. Reusing "
+        "results safely needs a consumer whose reads are enforced or verified, which remains "
         "open work (TEST-CACHE-001). "
-        "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, "
-        "and docs/user/troubleshooting.md.",
+        "Authority: scripts/run_checkpointed_gates.py, scripts/run_checkpointed_unittests.py, "
+        "src/literate_ai/test_checkpointing.py, docs/user/troubleshooting.md, and "
+        "docs/roadmap/pinned-test-dispatch.md.",
     )
     body(
         doc,
@@ -584,13 +586,27 @@ def build() -> Path:
         "the release gate instead of surfacing only at export. There is no codegraph-ready "
         "gate.",
     )
-    heading(doc, 3, "Why a full clean pass is still required before evidence counts")
+    heading(doc, 3, "Why a passing run is still not release acceptance")
     body(
         doc,
-        "A checkpointed run that resumed any prior state deliberately reports a distinct "
-        "exit status from a genuine, from-scratch clean pass, and asks for one more full run "
-        "before its result counts as release evidence. A resumed pass is never silently "
-        "promoted to the same evidentiary weight as a full one.",
+        "A run that passes completely returns 0. That status is an observed outcome of a "
+        "fresh execution, not acceptance of a qualified candidate. The runners do not yet "
+        "detect inputs that change while they run, so a run can observe a mixed candidate; "
+        "for the same reason a pass never clears retained known-failure debt. One nested "
+        "limit also remains: the installed-e2e gate (scripts/installed_e2e_gate.py) still "
+        "keeps its own success sentinel and can skip its proof inside an otherwise fresh "
+        "release-check. Both are open TEST-CACHE-001 work.",
+    )
+    body(
+        doc,
+        "Historically, release-check resumed an exact prefix of passed gates and python-check "
+        "resumed passed tests under unchanged pins, and a resumed repair exited with a "
+        "distinct status 2. TEST-CACHE slice 1a removed that diagnostic resume and that "
+        "special completed-repair status from both runners; a failing gate's own exit "
+        "code, which may be 2, is still propagated. The separate sample fan-out runner "
+        "described earlier is unchanged: it still resumes provisional target checkpoints "
+        "and asks for a from-the-beginning rerun before its result serves as release "
+        "evidence.",
     )
     heading(doc, 2, "One gate, your choice of target")
     body(

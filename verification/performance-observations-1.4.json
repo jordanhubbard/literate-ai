@@ -19,7 +19,7 @@
       "result": "1 passed in 834.15s (pytest); wall 834.74 s; exit 0",
       "pytest_seconds": 834.15,
       "wall_seconds": 834.74,
-      "host": "sparky, Linux aarch64",
+      "host": "Linux aarch64 development host",
       "run_window_utc": {
         "start_approx": "2026-11-29T09:18Z",
         "end_log_mtime": "2026-11-29T09:32:06Z"
@@ -41,7 +41,7 @@
       "result": "1 passed in 558.68s (pytest); wall 560.05 s; exit 0",
       "pytest_seconds": 558.68,
       "wall_seconds": 560.05,
-      "host": "sparky, Linux aarch64",
+      "host": "Linux aarch64 development host",
       "run_window_utc": {
         "start_approx": "2026-11-29T09:08Z",
         "end_log_mtime": "2026-11-29T09:18:06Z"

@@ -44,12 +44,13 @@ Every slide carries speaker notes recording its authority and its limits.
 
 The deck also carries a second, shorter labeled sequence — release engineering —
 positioned in Consequences, after the application-DAG and fan-out claims and before the
-investment horizon. That sequence must show a real fail-fast/resume checkpoint state
-(not a hypothetical), name both dispatch targets (a private worker fleet and GitHub
-Actions) as the same gate under one command while stating that GitLab is recognized but
-fail-closed as unsupported, show real recorded per-step timing evidence, and state what
-a provenance pin protects against and what happens when it fails. It must also make the
-release evidence boundary visible: execution leaves a hierarchical, pointer-bearing
+investment horizon. That sequence must show the real fail-fast checkpoint behaviour
+(not a hypothetical: a repair invokes every gate again from gate one), name both
+dispatch targets (a private worker fleet and GitHub Actions) as the same gate under one
+command while stating that GitLab is recognized but fail-closed as unsupported, show
+real recorded per-step timing evidence, and state what a provenance pin protects
+against and what happens when it fails. It must also make the release evidence
+boundary visible: execution leaves a hierarchical, pointer-bearing
 ledger, but that ledger indexes evidence rather than authorizing or accepting a release.
 
 ## Release Policy
@@ -111,8 +112,10 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
 
 ### Release engineering (labeled technical sequence)
 
-19. Release checks resume from where they stopped, not from zero. Draw every name in
-    the current Makefile `RELEASE_GATES` list (15 as of 1.3.0).
+19. Release checks fail fast, then rerun from gate one. Draw every name in the current
+    Makefile `RELEASE_GATES` list (15 as of 1.3.0) for both the failed run and the
+    repair run, which invokes every gate again with no outer checkpoint prefix skipped;
+    pins identify a run and prove no coverage.
 20. Release Policy: writable `main`, exact-main RCs, and locked release lines. Preserve
     the one-gate target diagram while making the policy explicit: only README Release
     Engineers merge or create/publish major/minor; configured loose writers get only a
