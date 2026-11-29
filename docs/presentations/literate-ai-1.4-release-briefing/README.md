@@ -3,8 +3,9 @@
 The [editable PowerPoint deck](literate-ai-1.4-release-briefing.pptx) introduces
 Literate AI 1.4.0 in 12 slides with speaker notes:
 
-- the 1.4.0 priority, pull-request cycle time, and the measured effect of shared
-  validation and locked-authority observations;
+- the 1.4.0 priority, pull-request cycle time, and the repeated work that shared
+  validation and locked-authority observations remove (no timing is claimed;
+  measured improvements will come from fresh qualified measurements);
 - why that reuse does not weaken any check;
 - CI timing and de-duplicated qualification;
 - native adoption corrections and the explicit Cursor handoff;

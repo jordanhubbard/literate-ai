@@ -37,13 +37,18 @@ PALE = RGBColor(0xE6, 0xF0, 0xF1)
 WIDTH, HEIGHT = Emu(12192000), Emu(6858000)
 MARGIN = Inches(0.6)
 CANDIDATE = "cb9073b2c"
+OBSERVATION_SOURCES = (
+    "src/literate_ai/projects.py (project_observation_pass, added in b39a27a10) and "
+    "src/literate_ai/adapters/locked_generation_authority.py "
+    "(_locked_authority_observation_pass, added in b126dab44)"
+)
 
 # Each slide: kind, eyebrow, title, body (list of lines or table rows), notes.
 SLIDES: list[dict] = [
     {
         "kind": "cover",
         "title": "Literate AI 1.4.0",
-        "subtitle": "Faster pull requests. Dependable adoption.",
+        "subtitle": "Less repeated work. Dependable adoption.",
         "footer": f"Release briefing · reviewed against candidate {CANDIDATE} · before publication",
         "notes": (
             "This briefing introduces Literate AI 1.4.0. It was reviewed against "
@@ -58,8 +63,9 @@ SLIDES: list[dict] = [
         "eyebrow": "Summary",
         "title": "What 1.4.0 delivers",
         "body": [
-            "Shorter pull-request cycles: validation and locked reads share bounded "
-            "observations instead of recomputing them, without weakening a check.",
+            "Less repeated work in pull-request cycles: validation and locked reads "
+            "share bounded observations instead of recomputing them, without "
+            "weakening a check.",
             "CI that reports what it measured: critical-path and runner time come only "
             "from explicit records, and full qualification drops duplicate jobs.",
             "Native adoption you can trust: retained trees, Git custody, rollback and "
@@ -100,37 +106,44 @@ SLIDES: list[dict] = [
         "title": "Why pull-request time came first",
         "body": [
             "Each retained guard revalidated full project authority. One validation "
-            "pass recomputed the same manifest context and catalogs dozens of times.",
+            "pass recomputed the same manifest context and catalogs repeatedly.",
             "Native SDK work repeated locked-authority rechecks throughout a build, "
             "reparsing import provenance once per Flavor reference.",
             "The goal: remove repeated work, never the checks. Every reused value is "
             "observed again before it can affect a result.",
         ],
         "notes": (
-            "Sources: commit b39a27a10 (Share pure project observations within one "
-            "validation pass) and commit b126dab44 (Share project observations within "
-            "each locked Component read and recheck)."
+            "Sources: the source changes, not their commit messages: "
+            f"{OBSERVATION_SOURCES}."
         ),
     },
     {
         "kind": "table",
-        "eyebrow": "Measured",
-        "title": "Where the time went, before and after",
-        "header": ["Operation", "Before", "After", "Where measured"],
+        "eyebrow": "Source",
+        "title": "Where the repeated work was removed",
+        "header": ["Operation", "Before 1.4.0", "In 1.4.0"],
+        "widths": [3.0, 4.6, 4.53],
+        "row_height": 1.0,
+        "size": 16,
+        "center": [],
         "rows": [
-            ["Profiled project validation call", "0.74 s", "0.35 s", "Measuring host, b39a27a10"],
-            ["Inspector-graph native completion smoke", "834 s", "559 s", "Measuring host, b39a27a10"],
-            ["Locked-authority recheck", "22.2 s", "2.5 s", "FreeBSD worker, b126dab44"],
-            ["Locked-authority read", "59.4 s", "9.3 s", "FreeBSD worker, b126dab44"],
+            ["Project validation pass",
+             "Recomputed manifest context, catalog coordinates and skill catalog for "
+             "every retained guard",
+             "Observed once per pass, then re-observed before the pass closes"],
+            ["Locked Component read or recheck",
+             "Recomputed contained catalog coordinates for every Flavor reference",
+             "One bounded pass per call; every pinned byte is still read afresh"],
         ],
         "footnote": (
-            "Single-host observations at the commits that made each change, not a "
-            "benchmark guarantee."
+            "No timing is claimed. Measured improvements will be reported from fresh "
+            "qualified measurements."
         ),
         "notes": (
-            "The recheck went from 147 recomputations to 5, and the read from 372 to 13. "
-            "These are the numbers recorded in the commit messages of b39a27a10 and "
-            "b126dab44. Do not present them as a general speed-up factor."
+            "This slide states what the source changed, not how much time it saved. "
+            "Earlier drafts quoted timings from commit messages; none was bound to the "
+            "source that actually ran, so all were withdrawn. Do not quote a speed-up "
+            f"for this release. Sources: {OBSERVATION_SOURCES}."
         ),
     },
     {
@@ -148,7 +161,7 @@ SLIDES: list[dict] = [
         ],
         "notes": (
             "This is the answer to 'did you make it faster by checking less?'. No. "
-            "Sources: commit messages of b39a27a10 and b126dab44."
+            f"Sources: {OBSERVATION_SOURCES}."
         ),
     },
     {
@@ -344,10 +357,12 @@ def build(output: Path) -> None:
                      size=21, color=NAVY, bullet=True, spacing=12)
             elif kind == "table":
                 rows, cols = len(spec["rows"]) + 1, len(spec["header"])
+                row_h = Inches(spec.get("row_height", 0.62))
                 table = slide.shapes.add_table(
-                    rows, cols, MARGIN, top, width, Inches(0.62) * rows
+                    rows, cols, MARGIN, top, width, row_h * rows
                 ).table
-                widths = [Inches(4.9), Inches(1.6), Inches(1.6), Inches(4.03)]
+                widths = [Inches(w) for w in spec.get("widths", [4.9, 1.6, 1.6, 4.03])]
+                centered = spec.get("center", [1, 2])
                 for index, column_width in enumerate(widths):
                     table.columns[index].width = column_width
                 for r, values in enumerate([spec["header"], *spec["rows"]]):
@@ -357,11 +372,12 @@ def build(output: Path) -> None:
                         cell.fill.fore_color.rgb = NAVY if r == 0 else (WHITE if r % 2 else PALE)
                         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
                         cell.text_frame.paragraphs[0].text = ""
-                        _text(cell.text_frame, [value], size=17,
-                              color=WHITE if r == 0 else NAVY, bold=r == 0 or c in (1, 2))
-                        if c in (1, 2):
+                        _text(cell.text_frame, [value], size=spec.get("size", 17),
+                              color=WHITE if r == 0 else NAVY,
+                              bold=r == 0 or c in centered)
+                        if c in centered:
                             cell.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
-                _box(slide, MARGIN, top + Inches(0.62) * rows + Inches(0.35), width,
+                _box(slide, MARGIN, top + row_h * rows + Inches(0.35), width,
                      Inches(0.6), [spec["footnote"]], size=15, color=MUTED)
             elif kind == "grid":
                 gap = Inches(0.3)

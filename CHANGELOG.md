@@ -13,18 +13,16 @@ this one, and making existing-repository adoption dependable. The detailed
 entries, linked at the end of this summary, list changes made since 1.3.1. Entries already published in
 1.3.0 and 1.3.1 now appear under those release headings.
 
-**Faster pull-request cycles**
+**Less repeated work in pull-request cycles**
 
 - One project-validation pass shares its pure observations, such as the manifest,
   contained catalog coordinates and validated skill catalog, instead of
   recomputing them for every retained guard. Before the pass closes, it observes
-  every reused value again and refuses the pass if any value changed. On the
-  measuring host, one profiled validation call fell from 0.74 s to 0.35 s. The
-  inspector-graph native completion smoke test fell from 834 s to 559 s.
-- Locked Component reads and rechecks share the same bounded observation pass.
+  every reused value again and refuses the pass if any value changed.
+- Locked Component reads and rechecks share the same bounded observation pass
+  instead of recomputing contained catalog coordinates for every Flavor reference.
   Every pinned byte is still read afresh, and a change made during the call fails
-  closed. On a FreeBSD worker, one recheck fell from 22.2 s (147 recomputations)
-  to 2.5 s (5), and one read fell from 59.4 s to 9.3 s.
+  closed.
 - CI timing reports critical-path and runner time only when every node supplies
   explicit dependency or runner records. Parent containment is no longer counted as
   a dependency, and overlapping intervals on one runner are merged.
@@ -34,8 +32,9 @@ entries, linked at the end of this summary, list changes made since 1.3.1. Entri
 - CI profile selection now has a draft Component specification for review. The
   selection script remains the authority.
 
-These timings come from the named hosts at the commits that made each change. They
-are not benchmark guarantees.
+This release removes repeated validation and authority rechecks; it makes no
+timing claim. Measured improvements will be reported from fresh qualified
+measurements.
 
 **Existing-repository adoption**
 

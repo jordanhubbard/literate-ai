@@ -12,13 +12,13 @@
     {
       "surface": "CHANGELOG.md (1.4.0 release notes = Unreleased section)",
       "disposition": "updated",
-      "change": "Added reviewed 1.4.0 highlights (performance first), upgrade guidance and the 29 approved 1.5.0 deferrals. Moved 142 entries already published in 1.3.0/1.3.1 out of Unreleased into byte-identical 1.3.1 and 1.3.0 sections from tag v1.3.1.",
-      "evidence": "diff of inserted sections against `git show v1.3.1:CHANGELOG.md` is empty; 1.2.0-and-older tail unchanged; HTML comment requires reconciling highlights with release-goals.json before prepare"
+      "change": "Added reviewed 1.4.0 highlights (performance first), upgrade guidance and the 29 approved 1.5.0 deferrals. Moved 142 entries already published in 1.3.0/1.3.1 out of Unreleased into byte-identical 1.3.1 and 1.3.0 sections from tag v1.3.1. Correction after independent review (2026-11-29): every timing figure (0.74 s to 0.35 s, 834 s to 559 s, 22.2 s to 2.5 s, 59.4 s to 9.3 s) was removed from the highlights because each came from a commit message and none was bound to the source that ran; the section is retitled 'Less repeated work in pull-request cycles', keeps the source facts, and says measured improvements will be reported from fresh qualified measurements. release-notes/1.4.0-changes.md never carried these figures and is unchanged.",
+      "evidence": "diff of inserted sections against `git show v1.3.1:CHANGELOG.md` is empty; 1.2.0-and-older tail unchanged; HTML comment requires reconciling highlights with release-goals.json before prepare; Unreleased section 7,171 characters after the correction, under GitHub's 125,000-character release-body limit; withdrawn figures and reasons in verification/performance-observations-1.4.json"
     },
     {
       "surface": "README.md",
       "disposition": "updated",
-      "change": "1.4.0 posture and What's new section; 1.3.1 film, conference links and 1.3.1 qualification paragraph moved under a labeled History section; stakeholder pair paragraph describes the accepted 1.4 candidate edition; latest-release block intentionally unchanged (1.3.1) until post-publication step 7.",
+      "change": "1.4.0 posture and What's new section; 1.3.1 film, conference links and 1.3.1 qualification paragraph moved under a labeled History section; stakeholder pair paragraph describes the accepted 1.4 candidate edition; latest-release block intentionally unchanged (1.3.1) until post-publication step 7. Correction after independent review (2026-11-29): What's new no longer says 1.4.0 shortens pull-request time or calls the cycles faster; it names the removed repeated work and says measured improvements will come from fresh qualified measurements.",
       "evidence": "link and anchor check; latest-release block bytes unchanged"
     },
     {
@@ -42,9 +42,9 @@
     {
       "surface": "docs/presentations/literate-ai-1.4-release-briefing/",
       "disposition": "new",
-      "change": "New 12-slide editable 1.4 release briefing with speaker notes on every slide, builder, specification and validation record.",
-      "evidence": "structure check passed (12 slides, 12 notes pages, 0 findings); all 12 pages rendered via LibreOffice and visually inspected",
-      "artifact_sha256": "sha256:f64d0130e2e1966c5d2f336b2f5980726fac241d6e0d60e8030600ea093757d9"
+      "change": "New 12-slide editable 1.4 release briefing with speaker notes on every slide, builder, specification and validation record. Correction after independent review (2026-11-29): slide 5's timing table is replaced by a source table (where the repeated work was removed, before and in 1.4.0) with 'No timing is claimed'; the cover and summary drop 'faster'; slide 4 drops 'dozens of times'; notes on slides 4 to 6 cite the observation-pass source functions instead of commit messages.",
+      "evidence": "structure check passed (12 slides, 12 notes pages, 0 findings) after regeneration with the pinned doc toolchain (python-pptx 1.0.2, Python 3.12.3); all 12 pages rendered via LibreOffice with Helvetica Neue mapped to Liberation Sans (Aptos falls back to DejaVu Sans) and visually inspected; slide text and notes contain none of the withdrawn figures",
+      "artifact_sha256": "sha256:657ce3f931a1065593b6e69952b8a8f82bab882100568cdb25c6e035e5d688b1"
     },
     {
       "surface": "docs/presentations/literate-ai-manager-overview/ (terminal document pair)",
@@ -89,8 +89,8 @@
     {
       "surface": "docs/courses/, media/courses/ (Eight Hours to Make Coffee 1.3.1 film, captions, poster; 1.2 film; three 1.0-era lessons)",
       "disposition": "retained-as-history; 1.4 film authored, approved-voice recording pending",
-      "change": "Courses page now states every film and lesson is earlier-release history and routes 1.4 readers to the guide, highlights and briefing. New docs/courses/release-1.4 package: 6-chapter, 42-turn script 'Shorter Loops, Same Gates' with a claim ledger citing CHANGELOG 1.4.0 highlights, the deferral list, the commit messages of b39a27a10 and b126dab44 and this record's command_checks; it keeps the cast and Magpie voices approved for 1.3.1 and reuses the 1.3.1 compiler grammar, synthesizer, preparer and capture unchanged.",
-      "evidence": "Local espeak-ng scratch cut only (not a release recording, not linked or published): capture QA 7 checks/18 frames pass with external requests blocked; litai video verify --manifest accepted 42 captions, 292.895 s; SRT and VTT text matches all 42 script turns after undoing caption line wrapping. Approved-voice recording is blocked: the configured ~/.config/literate-ai/secrets/nvidia-inference.txt credential returns HTTP 401 from the Magpie voices endpoint, and using another NVIDIA Build key requires the user. Human listening, viewing, factual and accessibility approval of the recorded film remains required before publication (docs/user/instructional-videos.md, COURSE-004).",
+      "change": "Courses page now states every film and lesson is earlier-release history and routes 1.4 readers to the guide, highlights and briefing. New docs/courses/release-1.4 package: 6-chapter, 42-turn script 'Shorter Loops, Same Gates' with a claim ledger citing CHANGELOG 1.4.0 highlights, the deferral list, the commit messages of b39a27a10 and b126dab44 and this record's command_checks; it keeps the cast and Magpie voices approved for 1.3.1 and reuses the 1.3.1 compiler grammar, synthesizer, preparer and capture unchanged. Correction after independent review (2026-11-29): chapter 04 ('Where the repeated work went'), turns 01.02 and 05.01 and the chapter 04 panel no longer quote or imply timings; claims R8 and R9 cite the observation-pass source functions instead of the commit messages of b39a27a10 and b126dab44, and new R16 cites verification/performance-observations-1.4.json for the withdrawal only.",
+      "evidence": "Local espeak-ng scratch cut only (not a release recording, not linked or published): capture QA 7 checks/18 frames pass with external requests blocked; litai video verify --manifest accepted 42 captions, 292.895 s; SRT and VTT text matches all 42 script turns after undoing caption line wrapping. Approved-voice recording is blocked: the configured ~/.config/literate-ai/secrets/nvidia-inference.txt credential returns HTTP 401 from the Magpie voices endpoint, and using another NVIDIA Build key requires the user. Human listening, viewing, factual and accessibility approval of the recorded film remains required before publication (docs/user/instructional-videos.md, COURSE-004). After the 2026-11-29 correction the narrative (sha256 74d6a5ed612096be75109f8ef47ad5d0e0f1db66698cf8c6abae12ecdfe57fab) compiles to 6 chapters and 42 turns (chapter 04 animatic 68.066 s) and tests/critical/test_release_film_1_4_compile.py passes 4 tests. The scratch cut above predates the correction and is stale; it was not rebuilt.",
       "open": true
     },
     {
@@ -166,13 +166,14 @@
     "stale_current_release": "Front doors no longer call 1.4 a development line or 1.3.1 current; 1.3.1 statements remain only in the latest-release block (correct until publication) and labeled history.",
     "ai_unprompted": "Remaining mentions are inside labeled history (README History section, conference archive, labs replay note, conference deck README, past CHANGELOG entries).",
     "deferred_goals": "No 1.4.0 claim for any of the 29 deferred goals; current-features, CHANGELOG and the briefing list them as 1.5.0.",
-    "performance": "Timings quoted only from the commit messages of b39a27a10 and b126dab44 with host qualifiers."
+    "performance": "No timing is claimed on any release-facing surface. The validation, smoke-test and FreeBSD locked-authority figures came from commit messages and were withdrawn after independent review: the per-call validation means cover different call counts from runs that failed their deadlines, the FreeBSD figures' raw output was recovered from the subagent transcript but is not qualified and their executed subject is incomplete, and the two retained smoke-test logs ran through a shared editable venv pointing to main, so their executed subject is not bound to either revision. verification/performance-observations-1.4.json records the retained logs and the FreeBSD stdout digests as mixed-source, unqualified historical evidence and is not cited as a speed-up. Measured improvements will be reported from fresh qualified measurements."
   },
   "open_items": [
     "1.4 introductory film/captions: script, ledger and scratch render done (docs/courses/release-1.4); approved-voice recording needs a working NVIDIA Build API key, then human listening/viewing approval.",
     "CHANGELOG highlights and briefing readiness slide must be reconciled with the final goal manifest before `litai release prepare` (15 included goals open at cb9073b2c).",
     "Publish the document pair to the stable Google resources (release skill step 2) with an explicit account, then export-back verify.",
-    "After publication: README latest-release update from provider readback, website rebuild, verify-published repeat, and readback of v1.4.0 links."
+    "After publication: README latest-release update from provider readback, website rebuild, verify-published repeat, and readback of v1.4.0 links.",
+    "1.4 film scratch cut is stale after the 2026-11-29 timing-claim correction; rebuild it before any further timing or layout review."
   ],
   "result": "refresh-complete-except-film; publication steps pending"
 }

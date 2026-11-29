@@ -1,8 +1,8 @@
 # Shorter Loops, Same Gates (1.4 film, in production)
 
 The 1.4.0 introductory film. Sam and LitAI cover what 1.4.0 changes: installation
-and `litai doctor`, read-only adoption plans, measured pull-request-cycle
-improvements with their limits, the review and release gates that still apply, the
+and `litai doctor`, read-only adoption plans, the repeated work 1.4.0 removes from
+pull-request cycles (no timing is claimed), the review and release gates that still apply, the
 work deferred to 1.5.0 and the upgrade path from 1.3.1.
 
 **Status:** not yet a release artifact. The [script and animation score](NARRATIVE.md),

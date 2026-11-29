@@ -48,15 +48,16 @@ durable talent.
 
 ## What's new in 1.4.0
 
-1.4.0 shortens the time a change takes to move through a pull request in a
-Literate AI–managed repository, and makes adopting an existing repository more
-dependable:
+1.4.0 removes repeated work from the path a change takes through a pull request
+in a Literate AI–managed repository, and makes adopting an existing repository
+more dependable:
 
-- **Faster pull-request cycles.** A validation pass and each locked Component read
-  share bounded observations instead of recomputing them, and still check every
-  reused value again before the pass closes. CI timing reports critical-path and
-  runner time only from explicit records, and full qualification no longer repeats
-  duplicate platform-smoke jobs.
+- **Less repeated work in pull-request cycles.** A validation pass and each locked
+  Component read share bounded observations instead of recomputing them, and still
+  check every reused value again before the pass closes. CI timing reports
+  critical-path and runner time only from explicit records, and full qualification
+  no longer repeats duplicate platform-smoke jobs. Measured improvements will be
+  reported from fresh qualified measurements.
 - **Native adoption you can trust.** `litai onboard adopt` keeps retained trees out
   of Component discovery and planning telemetry out of the reviewed target. It
   preserves Git custody and rolls back failed lift-shift parity. An explicit
