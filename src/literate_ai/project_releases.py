@@ -6227,7 +6227,8 @@ def _release_notes_file(root: Path, content: str):
                 prefix="litai-release-notes-"
             ) as directory:
                 notes = Path(directory) / "release.md"
-                notes.write_text(content, encoding="utf-8")
+                # Exact original UTF-8 bytes; text mode would write CRLF on Windows.
+                notes.write_bytes(content.encode("utf-8"))
                 try:
                     yield notes
                 except BaseException as error:

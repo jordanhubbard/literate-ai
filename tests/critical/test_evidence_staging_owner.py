@@ -65,9 +65,12 @@ class EvidenceStagingOwnerTests(unittest.TestCase):
         source = parent / "input"
         source.mkdir()
         payload = b"actual stream\n" * 100000
-        (source / "a.bin").write_bytes(payload)
-        (source / "a.bin").chmod(0o751)
-        os.link(source / "a.bin", source / "b.bin")
+        # Windows reports execute permission from the file extension only.
+        suffix = ".bin" if os.name == "posix" else ".exe"
+        first, second = "a" + suffix, "b" + suffix
+        (source / first).write_bytes(payload)
+        (source / first).chmod(0o751)
+        os.link(source / first, source / second)
         with evidence_staging(parent, prefix="stage-") as stage:
             path = stage.path
             row = stage.write("manifest/result.json", b'{"fixture":true}')
@@ -87,14 +90,14 @@ class EvidenceStagingOwnerTests(unittest.TestCase):
             with tarfile.open(archive, "r:gz") as bundle:
                 self.assertEqual(
                     bundle.getnames(),
-                    [row.relative, "object/cache/a.bin", "object/cache/b.bin"],
+                    [row.relative, f"object/cache/{first}", f"object/cache/{second}"],
                 )
                 self.assertEqual(
-                    bundle.extractfile("object/cache/a.bin").read(), payload
+                    bundle.extractfile(f"object/cache/{first}").read(), payload
                 )
-                self.assertEqual(bundle.getmember("object/cache/a.bin").mode, 0o755)
+                self.assertEqual(bundle.getmember(f"object/cache/{first}").mode, 0o755)
         self.assertFalse(path.exists())
-        self.assertEqual((source / "a.bin").read_bytes(), payload)
+        self.assertEqual((source / first).read_bytes(), payload)
 
     def test_equal_byte_foreign_postimage_after_archive_is_preserved(self):
         journey = self.journey()
