@@ -339,6 +339,16 @@ original tracker check for teams whose policy requires it. The minimal native
 bootstrap separately passed its existing release-refusal control.
 [Commands, exact results and fixture changes](../../verification/contained-converted-release-observation.json).
 
+That observation predates contained release eligibility and was not re-run.
+Release now admits a contained generated project only with conversion authority
+naming it, or when its origin-bound initialization baseline records a fresh
+contained creation and no conversion output. A moved copy whose conversion
+authority is selected under `litai/` and names the project is therefore
+eligible. A moved copy without that authority keeps root baseline coordinates
+and is refused as `release.contained_profile_unavailable`. A native profile
+still refuses with `release.native_profile_unsupported`. Placement-aware binding
+for moved projects without conversion authority remains open here.
+
 Package A owns the placement decision and package E owns release authority.
 Use the initialization profile and the recorded placement when resolving the
 version manifest and the Component named by the gate. The same policy bytes

@@ -112,5 +112,6 @@
   "same_policy_within_each_pair": true,
   "working_files_index_and_head_preserved_during_every_probe": true,
   "native_profile_control": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_optional_legacy_owners_refuse_the_minimal_profile_before_work passed on the same source.",
-  "limits": "The paired local-policy success is experimental. The original policy still requires its configured contribution tracker. Release preparation, CI, provider writes, publication and deployment were not exercised."
+  "limits": "The paired local-policy success is experimental. The original policy still requires its configured contribution tracker. Release preparation, CI, provider writes, publication and deployment were not exercised.",
+  "current_behaviour_note": "Historical results, not re-run. Current release eligibility admits a contained generated project only with conversion authority naming it, or when its origin-bound initialization baseline records a fresh contained creation and no conversion output. A moved copy without selected conversion authority is now refused as release.contained_profile_unavailable rather than release.native_profile_unsupported; one with matching contained conversion authority is eligible."
 }

@@ -719,6 +719,40 @@ def _relative_path(value: object, path: str) -> str:
     return raw
 
 
+# Files only `litai init --convert` writes. Layout migration and later placement
+# keep these baseline rows, at root or contained coordinates.
+_CONVERSION_BASELINE_RECORDS = (
+    ".literate/harness-inventory.json",
+    ".literate/legacy-harness-baseline.json",
+    ".literate/legacy-lift-shift.json",
+    ".literate/legacy-wrapper-parity.json",
+    "litai.harness.mk",
+)
+
+
+def _records_contained_creation(baseline, framework_directory: str) -> bool:
+    """Whether the initialization baseline records a fresh contained creation.
+
+    The baseline lists the files init created, bound to the recorded origin. A
+    contained `litai init` records its manifest and origin under the framework
+    directory. Layout migration moves those files without rewriting the
+    baseline, so a migrated project still records their root coordinates.
+    """
+    recorded = {row.path for row in baseline.files}
+    prefix = framework_directory + "/"
+    created = {
+        prefix + PROJECT_FILENAME,
+        prefix + ".literate/initialization-origin.json",
+    }
+    legacy = {PROJECT_FILENAME, ".literate/initialization-origin.json"}
+    conversion = {
+        candidate
+        for relative in _CONVERSION_BASELINE_RECORDS
+        for candidate in (relative, prefix + relative)
+    }
+    return created <= recorded and not recorded & (legacy | conversion)
+
+
 def _project_root(selected: Path) -> Path:
     try:
         project = discover_project(selected.resolve(strict=True))
@@ -750,8 +784,8 @@ def _project_root(selected: Path) -> Path:
 
         unavailable = (
             "release.contained_profile_unavailable",
-            "contained release requires bound initialization authority and "
-            "matching conversion authority when present",
+            "contained release requires matching conversion authority or a "
+            "contained creation recorded by the initialization baseline",
         )
         try:
             baseline = _read_contract(
@@ -768,10 +802,6 @@ def _project_root(selected: Path) -> Path:
                 "The contained native profile keeps release execution with "
                 "native tooling",
             )
-        # A generated profile is either a new contained creation (ADR 0071: init
-        # produces the contained layout) or an explicit conversion. Both must bind
-        # the recorded initialization origin; a conversion must also name this
-        # project. Absent conversion authority is not a native marker.
         try:
             origin = _read_contract(
                 project.root,
@@ -783,9 +813,19 @@ def _project_root(selected: Path) -> Path:
             ).load_optional()
         except (ConversionAuthorityError, ProjectUpdateError, ProjectError) as exc:
             raise ProjectReleaseError(*unavailable) from exc
-        if baseline.origin_identity != origin.identity or (
-            conversion is not None
-            and conversion.project_id != project.definition.project_id
+        # The baseline and origin records must agree; this is internal
+        # consistency, not a check of which framework source was used.
+        if baseline.origin_identity != origin.identity:
+            raise ProjectReleaseError(*unavailable)
+        # Two positive signals admit a generated contained project: conversion
+        # authority naming this project, or a baseline that records init creating
+        # the contained layout (ADR 0071) and no conversion output. Absence of
+        # conversion authority alone never admits a moved or converted project.
+        if conversion is not None:
+            if conversion.project_id != project.definition.project_id:
+                raise ProjectReleaseError(*unavailable)
+        elif not _records_contained_creation(
+            baseline, project.definition.framework_directory
         ):
             raise ProjectReleaseError(*unavailable)
         selected_policy = _release_policy_path(project.root)

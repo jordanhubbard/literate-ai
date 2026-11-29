@@ -85,6 +85,12 @@ are not benchmark guarantees.
 - Policy review authority is reported truthfully. The human-only review default
   remains; an authorized-policy reviewer must be selected explicitly, and operator
   acceptance is a separate opt-in.
+- New contained projects created by `litai init` can use versioned
+  `litai release`. A contained project is eligible only with conversion authority
+  naming it, or when its initialization baseline records that contained creation
+  and no conversion output. The native adoption profile, moved projects without
+  conversion authority, and projects whose baseline and origin records disagree
+  are still refused.
 - Lifecycle lock state stays out of Git in initialized and updated projects.
 - Every minor or major release must refresh its user-facing documentation and
   collateral, recorded through a reviewed inventory.
@@ -119,10 +125,6 @@ the following work moves to 1.5.0 and is not part of 1.4.0:
   workspace compatibility and offline Rust verifier dependencies;
 - authored native graph qualification, native acceptance repair, source asset
   promotion, static source intake and the lab authority refresh.
-
-- Let new contained projects created by `litai init` use versioned `litai release`.
-  Release still refuses the native adoption profile, a baseline that does not bind
-  its recorded initialization origin, and conversion authority for another project.
 
 - Let complete authored run replay use an authenticated read-only receiving
   owner while preserving the original graph, receipt and oracle checks.
