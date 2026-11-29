@@ -496,6 +496,48 @@ class ConsumptionTimeTrustTests(unittest.TestCase):
         self.assertEqual(self.action(unclocked), DispatchAction.RUN)
 
 
+class UntrustedEvidenceMarkerTests(ConsumptionTimeTrustTests):
+    """Reviewer probe: an expired receipt plus a complete marker resumed to zero."""
+
+    def complete_marker(self, service: PinDispatchService) -> None:
+        for step in self.pin.pipeline:
+            service.record_step(self.pin, step)
+
+    def assert_full_rerun(self, service: PinDispatchService) -> None:
+        scheduled = service.evaluate((self.pin,))[0]
+        self.assertEqual(scheduled.action, DispatchAction.RUN)
+        self.assertEqual(scheduled.completed_steps, ())
+        self.assertIsNone(scheduled.receipt)
+        again = service.evaluate((self.pin,))[0]
+        self.assertEqual(
+            (again.action, again.completed_steps), (DispatchAction.RUN, ())
+        )
+
+    def test_expired_receipt_invalidates_a_complete_marker(self) -> None:
+        service = self.service()
+        self.complete_marker(service)
+        self.now[0] = _NOW + timedelta(days=2)
+        self.assert_full_rerun(service)
+
+    def test_revoked_receipt_invalidates_a_complete_marker(self) -> None:
+        service = self.service(revoked=frozenset({self.binding.uri}))
+        self.complete_marker(service)
+        self.assert_full_rerun(service)
+
+    def test_untrusted_state_records_no_new_tested_tag(self) -> None:
+        service = self.service()
+        self.complete_marker(service)
+        self.now[0] = _NOW + timedelta(days=2)
+        self.assert_full_rerun(service)
+        # Only an explicit record_tested after a real run may record evidence;
+        # dispatch decisions themselves never mint a receipt.
+        self.assertEqual(
+            service.receipts.lookup(self.pin.identity, pin_plan_identity(self.pin)),
+            _receipt(self.pin.identity),
+        )
+        self.assertEqual(self.action(service), DispatchAction.RUN)
+
+
 class CompositionClosureTests(unittest.TestCase):
     """Affected compositions are a fixed point, independent of catalog order."""
 

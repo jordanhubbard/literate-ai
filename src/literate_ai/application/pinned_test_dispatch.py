@@ -849,6 +849,15 @@ class PinDispatchService:
                 )
             if self._trusted_now(receipt, plan):
                 return ScheduledPin(pin, DispatchAction.SKIP, pin.pipeline, receipt)
+            # Evidence for this exact pin and plan exists but is not trusted now
+            # (expired, revoked, unaccepted, or no trust/clock). Earlier progress
+            # under it is not renewed qualification: invalidate it and rerun
+            # every step rather than resuming to an empty remainder.
+            self.markers.save(PinMarker(pin.identity, ()))
+            if open_inputs is not None:
+                for label in pin.declared_inputs:
+                    open_inputs.open(pin, label)
+            return ScheduledPin(pin, DispatchAction.RUN, (), None)
         marker = self.markers.load(pin.identity)
         completed = () if marker is None else marker.completed_steps
         remaining = tuple(step for step in pin.pipeline if step not in completed)
