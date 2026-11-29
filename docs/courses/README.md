@@ -1,6 +1,12 @@
 # Literate AI instructional courses
 
-## 1.3.1 continuous video play
+Every film and lesson on this page was produced for an earlier release and is kept as
+captioned history. None of them is a 1.4 recording. For 1.4.0, read the
+[getting-started guide](../user/getting-started.md), the
+[1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) and the
+[1.4 release briefing](../presentations/literate-ai-1.4-release-briefing/README.md).
+
+## 1.3.1 continuous video play (history)
 
 **[Watch or download: Eight Hours to Make Coffee.](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4)**
 
@@ -25,7 +31,7 @@ Its retained fresh evidence is a read-only adoption plan over an unchanged fixtu
 it does not claim apply, build, native execution or an eight-hour-to-minutes benchmark.
 Report timestamped feedback in the public repository's issue tracker.
 
-## Earlier cuts, retained for comparison
+## Earlier cuts, retained for comparison (history)
 
 The [animated onboarding authoring pilot](animated-onboarding/README.md)
 adds articulated Sam/LitAI characters, an offline Motion/SVG companion and recorded
@@ -83,7 +89,7 @@ lesson; supply recorded audio for portable narration or screen recordings for
 new coding demonstrations. See [video authoring](../user/instructional-videos.md)
 for supported backends, manifest fields, tools, integrity and publication boundaries.
 
-## 1.3.1 animated replacement
+## 1.3.1 animated replacement (history)
 
 [Eight Hours to Make Coffee](full-onboarding/README.md) expands the approved
 Sam/LitAI treatment into a skeptical, source-backed pre-CI argument with five

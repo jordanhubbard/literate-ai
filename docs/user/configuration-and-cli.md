@@ -3,6 +3,7 @@
 Large retained-tree projects may explicitly declare versioned
 [`scale_limits`](../architecture/large-retained-catalogs.md) in the current project
 manifest. Ordinary projects retain the default catalog and pinned-input limits.
+Downstream whole-tree qualification of these limits is deferred to 1.5.0.
 
 ## Current CLI scope
 
@@ -892,7 +893,7 @@ AI does not create them or infer result endpoints from source upload configurati
 Configured BUILD is selected automatically, shares INDEX worker capacity, and verifies
 result bytes before artifact admission. A worker advertising BUILD without explicit
 result transport is refused. Full remote provider/SDK runtime qualification remains
-unfinished in the current development line.
+unfinished in 1.4.0.
 
 Remote FINALIZE policy has exactly two fields: `profile_identity` is the reviewed
 configured worker profile's `sha256:` identity, and `verifier` is

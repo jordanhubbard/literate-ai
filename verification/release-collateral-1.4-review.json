@@ -1,0 +1,178 @@
+{
+  "schema": "literate-ai/release-collateral-review@1",
+  "goal": "RELEASE-COLLATERAL-001",
+  "release": "1.4.0",
+  "candidate_source": {
+    "revision": "cb9073b2c",
+    "branch": "collateral/1.4",
+    "note": "Collateral commits sit on top of the release-branch candidate; the review covers the candidate source plus these documentation-only commits."
+  },
+  "reviewed_head": "recorded by the commit containing this file (collateral/1.4)",
+  "inventory": [
+    {
+      "surface": "CHANGELOG.md (1.4.0 release notes = Unreleased section)",
+      "disposition": "updated",
+      "change": "Added reviewed 1.4.0 highlights (performance first), upgrade guidance and the 29 approved 1.5.0 deferrals. Moved 142 entries already published in 1.3.0/1.3.1 out of Unreleased into byte-identical 1.3.1 and 1.3.0 sections from tag v1.3.1.",
+      "evidence": "diff of inserted sections against `git show v1.3.1:CHANGELOG.md` is empty; 1.2.0-and-older tail unchanged; HTML comment requires reconciling highlights with release-goals.json before prepare"
+    },
+    {
+      "surface": "README.md",
+      "disposition": "updated",
+      "change": "1.4.0 posture and What's new section; 1.3.1 film, conference links and 1.3.1 qualification paragraph moved under a labeled History section; stakeholder pair paragraph describes the accepted 1.4 candidate edition; latest-release block intentionally unchanged (1.3.1) until post-publication step 7.",
+      "evidence": "link and anchor check; latest-release block bytes unchanged"
+    },
+    {
+      "surface": "docs/README.md",
+      "disposition": "updated",
+      "change": "1.4.0 framing, release briefing link, pair status, scale-limits deferral note, initial overview deck labeled history, courses labeled history.",
+      "evidence": "link check; site build"
+    },
+    {
+      "surface": "docs/user/README.md, getting-started.md, current-features.md, installation.md, instructional-videos.md, project-layout.md, configuration-and-cli.md",
+      "disposition": "updated",
+      "change": "1.4.0 framing; wheel asset name; --provider-delegate cursor handoff; 1.4.0 emphasis and Deferred to 1.5.0 sections; deferred-program notes.",
+      "evidence": "commands executed from the built candidate wheel (see command_checks)"
+    },
+    {
+      "surface": "docs/user/* reference pages not listed above",
+      "disposition": "reviewed-unchanged",
+      "change": "No release-framing change needed; scanned for 1.3.1/latest/development-line/AI Unprompted phrases and deferred-goal claims.",
+      "evidence": "grep scan; remaining development commands are documented as development surfaces"
+    },
+    {
+      "surface": "docs/presentations/literate-ai-1.4-release-briefing/",
+      "disposition": "new",
+      "change": "New 12-slide editable 1.4 release briefing with speaker notes on every slide, builder, specification and validation record.",
+      "evidence": "structure check passed (12 slides, 12 notes pages, 0 findings); all 12 pages rendered via LibreOffice and visually inspected",
+      "artifact_sha256": "sha256:f64d0130e2e1966c5d2f336b2f5980726fac241d6e0d60e8030600ea093757d9"
+    },
+    {
+      "surface": "docs/presentations/literate-ai-manager-overview/ (terminal document pair)",
+      "disposition": "re-verified-unchanged",
+      "change": "Pair not regenerated into the repository. README and current-deliverables now identify the checked-in members as the accepted 1.4.0 candidate edition and the Google resources as the published 1.3.0 edition.",
+      "evidence": "make doc-toolchain-bootstrap + regenerate_python.sh to scratch outputs, twice (before and after the package page edits): all 154 pptx parts and 17 docx parts identical to the checked-in members; acceptance 11 pass / 0 fail, matching verification/document-pair-1.4-candidate-acceptance.json",
+      "artifact_sha256": {
+        "pptx": "sha256:7d6f24973415c89d4a59aaaf89c830a9bfe3c463a29e0a9f76bb1d8fb8e9d684",
+        "docx": "sha256:94310949a5ecece771d44a40fa585581b8dea4550d62adb8d9d1abd2e4dd7417"
+      }
+    },
+    {
+      "surface": "docs/presentations/literate-ai-1.3.1-release-briefing/",
+      "disposition": "retained-as-history",
+      "change": "Retained as 1.3.1 history; README already states it is a pre-publication snapshot of 1.3.1.",
+      "evidence": "reviewed"
+    },
+    {
+      "surface": "docs/presentations/literate-ai-evolution-conference/",
+      "disposition": "retained-as-history",
+      "change": "Retained as AI Unprompted/1.3.1 history; README gains an explicit history label pointing to the 1.4 briefing.",
+      "evidence": "reviewed"
+    },
+    {
+      "surface": "docs/presentations/literate-ai-overview.pptx",
+      "disposition": "retained-as-history",
+      "change": "Initial public-release deck, unchanged since fcc40bc61; docs index now labels it history.",
+      "evidence": "git log"
+    },
+    {
+      "surface": "docs/conference/ (README, attendee-setup, presenter-guide)",
+      "disposition": "retained-as-history",
+      "change": "Retained as event archive; README header states it is history and links 1.4 entry points.",
+      "evidence": "reviewed"
+    },
+    {
+      "surface": "labs/README.md",
+      "disposition": "retained-as-history",
+      "change": "Already labeled as the published 1.3.1 curriculum; LAB-AUTHORITY-001 deferred to 1.5.0.",
+      "evidence": "reviewed"
+    },
+    {
+      "surface": "docs/courses/, media/courses/ (Eight Hours to Make Coffee 1.3.1 film, captions, poster; 1.2 film; three 1.0-era lessons)",
+      "disposition": "retained-as-history; 1.4 film not produced",
+      "change": "Courses page now states every film and lesson is earlier-release history and routes 1.4 readers to the guide, highlights and briefing.",
+      "evidence": "No 1.4 recording exists. The film pipeline needs user-approved script/cast and NVIDIA Magpie synthesis (docs/courses/full-onboarding/synthesize.py, an external provider requiring the user's API key); lessons need macOS `say` voices. Not faked.",
+      "open": true
+    },
+    {
+      "surface": "GitHub Pages website (scripts/build_conference_site.mjs)",
+      "disposition": "updated",
+      "change": "Home renders the documentation index; nav links 1.4 release notes, briefing and the conference archive; status derived from README latest-release block and version authority; offline kit labeled archived.",
+      "evidence": {
+        "html_pages": 1772,
+        "local_links_checked": 18111,
+        "findings": []
+      }
+    },
+    {
+      "surface": "packaging/homebrew/literate-ai.rb",
+      "disposition": "release-time",
+      "change": "Version mirror already 1.4.0; url/sha256 placeholder is filled by the release process from the published tag.",
+      "evidence": "reviewed; release-time step"
+    },
+    {
+      "surface": "docs/user/coding-cli-plugins.md and release plugin zips",
+      "disposition": "reviewed-unchanged",
+      "change": "Version-neutral instructions; plugin assets are produced by `make release-artifacts` at release time.",
+      "evidence": "reviewed"
+    }
+  ],
+  "command_checks": {
+    "wheel": {
+      "built_from": "git archive cb9073b2c with LITAI_BUILD_* provenance",
+      "file": "literate_ai-1.4.0-py3-none-any.whl",
+      "sha256": "sha256:08b74e27fbfb82738cb6659a2b476601ea32a74545a612d379e7f0781461e94f",
+      "python": "3.12.3 fresh venv, linux aarch64",
+      "note": "local candidate build, not the published asset"
+    },
+    "results": {
+      "litai --version": "litai 1.4.0 (publication unverified; git cb9073b2c...)",
+      "litai doctor": 0,
+      "litai onboard create proj (plan)": 0,
+      "litai onboard create proj --apply --acknowledge": 0,
+      "litai status": 0,
+      "litai project validate": 0,
+      "created layout": "litai/ framework directory with samples/hello-component",
+      "litai onboard adopt (plan)": 0,
+      "litai onboard adopt --apply --acknowledge --expect-plan": 0,
+      "adopt writes only": "litai/",
+      "litai status --project (adopted)": "native_delivery.handoff names `make check`, start litai/SKILL.md, framework_publication unselected, evidence qualifies_release false",
+      "--provider-delegate cursor": "plan and apply both need the flag (apply without it refuses with operator.onboard_plan_changed); installs .cursor/rules/literate-ai.mdc; status lists the delegate"
+    },
+    "not_run": [
+      "litai build/test/run of the hello sample (requires execution acknowledgement and a coding CLI; outside documentation review)"
+    ]
+  },
+  "rendering_and_links": {
+    "documentation_check": "make documentation-check: roadmap dependencies OK, 23 tooling tests pass, 181 Mermaid diagrams rendered from 1999 Markdown files",
+    "site": {
+      "html_pages": 1772,
+      "local_links_checked": 18111,
+      "findings": []
+    },
+    "relative_links": "455 relative links in changed Markdown resolve; one pre-existing anchor form (active-work.md#project-layout-001-\u2026) does not match GitHub's slug for '[ ]' headings",
+    "external_links": {
+      "checked": 68,
+      "expected_pre_publication_404": [
+        "https://github.com/jordanhubbard/literate-ai/releases/tag/v1.4.0",
+        "https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/verification/1.4.0-approved-deferrals.json"
+      ],
+      "pre_existing_404": [
+        "21 historical NVIDIA-dev/literate-ai tag README links in CHANGELOG (private or retired repository)",
+        "https://github.com/jordanhubbard/literate-ai/raw/v1.2.0/media/courses/sam-meets-literate-ai/video/sam-meets-literate-ai-settle-the-argument.mp4 (blob exists in tag; raw URL returns 404)"
+      ]
+    }
+  },
+  "claims_review": {
+    "stale_current_release": "Front doors no longer call 1.4 a development line or 1.3.1 current; 1.3.1 statements remain only in the latest-release block (correct until publication) and labeled history.",
+    "ai_unprompted": "Remaining mentions are inside labeled history (README History section, conference archive, labs replay note, conference deck README, past CHANGELOG entries).",
+    "deferred_goals": "No 1.4.0 claim for any of the 29 deferred goals; current-features, CHANGELOG and the briefing list them as 1.5.0.",
+    "performance": "Timings quoted only from the commit messages of b39a27a10 and b126dab44 with host qualifiers."
+  },
+  "open_items": [
+    "1.4 introductory film/captions: not produced; needs the user (see report).",
+    "CHANGELOG highlights and briefing readiness slide must be reconciled with the final goal manifest before `litai release prepare` (15 included goals open at cb9073b2c).",
+    "Publish the document pair to the stable Google resources (release skill step 2) with an explicit account, then export-back verify.",
+    "After publication: README latest-release update from provider readback, website rebuild, verify-published repeat, and readback of v1.4.0 links."
+  ],
+  "result": "refresh-complete-except-film; publication steps pending"
+}

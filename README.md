@@ -9,10 +9,12 @@ them, and locks and receipts record exactly what was selected and checked.
 [Current features and release posture](docs/user/current-features.md) ·
 [Visual labs](labs/README.md).
 
-The latest published release is **1.3.1**. The `main` branch develops **1.4.0**;
-its unfinished features and qualification are tracked in the
-[active work queue](docs/roadmap/active-work.md). Use the published release for
-the supported download and the development documentation to inspect upcoming work.
+This tree documents **Literate AI 1.4.0**. Read the
+[1.4.0 release highlights](CHANGELOG.md#140-highlights) for what changed, what is
+deferred to 1.5.0 and how to upgrade from 1.3.1. The *Latest release* section below
+always names the newest published, verified release and its exact assets; it changes
+only after a release has been published. Unfinished work is tracked in the
+[active work queue](docs/roadmap/active-work.md).
 
 <!-- litai-latest-release:begin -->
 ## Latest release
@@ -32,12 +34,6 @@ the supported download and the development documentation to inspect upcoming wor
 | [literate\_ai-1.3.1-py3-none-any.whl](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/literate_ai-1.3.1-py3-none-any.whl) | 3817215 | `sha256:4b075b0b7727a11785a59359ccc3fc2de327baad46ec45350faeb66ddfc14c15` |
 <!-- litai-latest-release:end -->
 
-For v1.3.1, Linux and macOS passed the complete native release gate. Its Windows
-matrix was suspended under the
-[recorded exception](verification/1.3.1-windows-qualification-exception.json);
-this is a historical qualification limit of that release.
-[Publication and fresh-download verification](verification/1.3.1-release-publication.json).
-
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Literate AI is a release-engineering and SDLC harness for specification-led
@@ -50,35 +46,30 @@ source is disposable. Writing production code from a spec is still arriving in
 waves as models improve — the harness that proves when a tree is valid is the
 durable talent.
 
-## 1.3.1 onboarding film and conference archive
+## What's new in 1.4.0
 
-The following film, slides and conference materials were produced for 1.3.1.
-They remain available as that release's history while 1.4 introductions and
-collateral are prepared. Use the [getting-started guide](docs/user/getting-started.md)
-for current commands.
+1.4.0 shortens the time a change takes to move through a pull request in a
+Literate AI–managed repository, and makes adopting an existing repository more
+dependable:
 
-**[Eight Hours to Make Coffee — watch the 12:04 animated onboarding film](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4)**
+- **Faster pull-request cycles.** A validation pass and each locked Component read
+  share bounded observations instead of recomputing them, and still check every
+  reused value again before the pass closes. CI timing reports critical-path and
+  runner time only from explicit records, and full qualification no longer repeats
+  duplicate platform-smoke jobs.
+- **Native adoption you can trust.** `litai onboard adopt` keeps retained trees out
+  of Component discovery and planning telemetry out of the reviewed target. It
+  preserves Git custody and rolls back failed lift-shift parity. An explicit
+  `--provider-delegate cursor` adds a Cursor discovery rule, and `litai status`
+  names the repository's own checks.
+- **Library and platform qualification.** Rust, JavaScript, Python, Go and
+  TypeScript library checks, native Windows retained context and CPU pressure,
+  glibc-aware worker wheelhouses and larger SDK admission limits.
 
-[![Watch Sam and LitAI in Eight Hours to Make Coffee](media/courses/eight-hours-to-make-coffee/poster.png)](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4)
-
-Sam wants an eight-hour CI run to be the first useful result because it leaves time
-for coffee, laundry and the garage. LitAI keeps the rigor while moving useful feedback
-earlier: reviewed plans, selected targets, aligned workers, independent evidence and
-required CI. Five source-backed project case studies retain their native and adoption
-limits; the eight-hour story is an anecdote, not a benchmark.
-
-[Production and source notes](docs/courses/full-onboarding/README.md)
-· [Subtitles (SRT)](media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.srt)
-· [WebVTT](media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.vtt)
-· [Approval and exact hashes](verification/onboarding-1.3.1-approval.json)
-· [Leave timestamped feedback](https://github.com/jordanhubbard/literate-ai/issues)
-
-If your browser downloads the MP4, open it in your video player.
-
-[Conference website and attendee materials](https://jordanhubbard.github.io/literate-ai/) ·
-[Browser slides](https://jordanhubbard.github.io/literate-ai/docs/presentations/literate-ai-evolution-conference/index.html) ·
-[Offline conference kit](https://jordanhubbard.github.io/literate-ai/downloads/literate-ai-conference-kit.zip) ·
-[Browsable documentation](https://jordanhubbard.github.io/literate-ai/docs/README.html)
+The [1.4 release briefing](docs/presentations/literate-ai-1.4-release-briefing/README.md)
+has slides and speaker notes. The
+[release highlights](CHANGELOG.md#140-highlights) list every area and the work that
+moves to 1.5.0.
 
 ## Why Literate AI?
 
@@ -97,18 +88,16 @@ For the version-aware product surface, read [current features and release postur
 For a playful, visual path through specifications and Component DAGs, open the
 [Literate AI labs](labs/README.md); every generated lab runs as one offline HTML file.
 
-A stakeholder-facing overview is also maintained separately. The 1.2.0 edition was
-published in place and export-back verified against its checked-in presentation and
-narrative at these stable links:
+A stakeholder-facing overview is also maintained separately. Its checked-in
+presentation and narrative are the accepted 1.4.0 candidate edition, regenerated from
+the [authoring package](docs/presentations/literate-ai-manager-overview/). The stable
 [slides](https://docs.google.com/presentation/d/1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE/edit?usp=drivesdk)
 and
-[narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk).
-The authoring package is
-[`docs/presentations/literate-ai-manager-overview/`](docs/presentations/literate-ai-manager-overview/).
-The [1.3.1 release briefing](docs/presentations/literate-ai-1.3.1-release-briefing/README.md)
-and [conference evolution deck](docs/presentations/literate-ai-evolution-conference/README.md)
-are historical presentations. The 1.4 release introduction will be linked after
-its source and rendered slides pass the release collateral review.
+[narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
+links show the last published edition until release publication updates them in place.
+The [1.4 release briefing](docs/presentations/literate-ai-1.4-release-briefing/README.md)
+introduces this release. The 1.3.1 briefing and the AI Unprompted conference deck are
+listed under [history](#history-131-film-and-ai-unprompted-archive).
 
 ## Adopt, then rebuild
 
@@ -222,7 +211,7 @@ cd my-litai-app
 litai project validate
 ```
 
-The 1.4 development initializer places framework authority under `litai/`, including
+The 1.4 initializer places framework authority under `litai/`, including
 the inheritable `litai/samples/hello-component` application. Its defaults are Python,
 GNU Make, the host OS, and pip-wheel packaging. Published 1.3.1 projects retain their
 recorded paths; inspect the [layout migration guidance](docs/user/project-layout.md#derived-project-containment-and-migration)
@@ -528,6 +517,45 @@ make validate
 
 New or modified skills additionally require the change-triggered `make skills-check`
 gate. Unchanged skills do not invoke SkillEvaluator.
+
+## History: 1.3.1 film and AI Unprompted archive
+
+The following film, slides and conference materials were produced for 1.3.1 and the
+AI Unprompted session. They are retained as history and are not 1.4 material. Use the
+[getting-started guide](docs/user/getting-started.md) for current commands.
+
+**[Eight Hours to Make Coffee — watch the 12:04 animated onboarding film](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4)**
+
+[![Watch Sam and LitAI in Eight Hours to Make Coffee](media/courses/eight-hours-to-make-coffee/poster.png)](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4)
+
+Sam wants an eight-hour CI run to be the first useful result because it leaves time
+for coffee, laundry and the garage. LitAI keeps the rigor while moving useful feedback
+earlier: reviewed plans, selected targets, aligned workers, independent evidence and
+required CI. Five source-backed project case studies retain their native and adoption
+limits; the eight-hour story is an anecdote, not a benchmark.
+
+[Production and source notes](docs/courses/full-onboarding/README.md)
+· [Subtitles (SRT)](media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.srt)
+· [WebVTT](media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.vtt)
+· [Approval and exact hashes](verification/onboarding-1.3.1-approval.json)
+· [Leave timestamped feedback](https://github.com/jordanhubbard/literate-ai/issues)
+
+If your browser downloads the MP4, open it in your video player.
+
+[Archived conference page and attendee materials](https://jordanhubbard.github.io/literate-ai/docs/conference/README.html) ·
+[Browser slides](https://jordanhubbard.github.io/literate-ai/docs/presentations/literate-ai-evolution-conference/index.html) ·
+[Offline conference kit](https://jordanhubbard.github.io/literate-ai/downloads/literate-ai-conference-kit.zip) ·
+[Browsable documentation](https://jordanhubbard.github.io/literate-ai/docs/README.html)
+
+1.3.1 qualification: Linux and macOS passed the complete native release gate. Its Windows
+matrix was suspended under the
+[recorded exception](verification/1.3.1-windows-qualification-exception.json);
+this is a historical qualification limit of that release.
+[Publication and fresh-download verification](verification/1.3.1-release-publication.json).
+
+The [1.3.1 release briefing](docs/presentations/literate-ai-1.3.1-release-briefing/README.md)
+and [conference evolution deck](docs/presentations/literate-ai-evolution-conference/README.md)
+are historical presentations.
 
 ## Release Engineers
 

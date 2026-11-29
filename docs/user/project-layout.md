@@ -27,7 +27,7 @@ project/
     └── verification/           # verifier contracts and durable passing receipts
 ```
 
-This is the 1.4 development layout. Minimal native adoption creates a smaller
+This is the 1.4 layout for new projects. Minimal native adoption creates a smaller
 contained profile and preserves native build and release tools. Optional catalogs,
 delegates and receipts appear only when their profile or owner creates them.
 Existing 1.3.1/root-layout projects retain their declared paths until migrated;
@@ -159,7 +159,7 @@ state under `litai/`. The application root remains the base for project-relative
 paths. Its source, package metadata, native build and CI, changelog and product
 documentation retain their application coordinates. The framework repository
 continues to use its own authoring layout. The accepted contract and remaining
-qualification are tracked by
+qualification, deferred to 1.5.0, are tracked by
 [PROJECT-LAYOUT-001](../roadmap/active-work.md#project-layout-001-contain-derived-project-literate-ai-files-under-litai)
 and [ADR 0071](../decisions/0071-derived-project-litai-directory.md).
 

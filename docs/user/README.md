@@ -60,9 +60,10 @@ Start with [Getting started](getting-started.md) for a runnable tour, then use
 below are task-specific follow-ons.
 
 Use [current features and release posture](current-features.md) when you need the
-version-aware answer: `main` is the 1.4.0 development line, and 1.3.1 is the latest
-published release with its own historical qualification record. The
-[visual labs](https://github.com/jordanhubbard/literate-ai/blob/main/labs) provide the shortest playful route from one Component to a
+version-aware answer. This guide describes 1.4.0; 1.3.1 keeps its own historical
+qualification record. The
+[visual labs](https://github.com/jordanhubbard/literate-ai/blob/main/labs), retained
+from the 1.3.1 curriculum, provide a playful route from one Component to a
 multimedia Component DAG.
 
 For a presentation-ready view of a project's effective repositories, Components,

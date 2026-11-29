@@ -6,19 +6,18 @@ authority and generated source as a disposable, verifiable build artifact. The s
 from an installed release wheel, checks the host, and follows one reviewed onboarding
 plan into either a new project or an adopted source tree.
 
-The checked-out `main` branch is currently developing 1.4.0, while the latest published
-wheel is 1.3.1. See
+This guide describes **Literate AI 1.4.0**. The
+[1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) summarize what changed
+since 1.3.1 and what moves to 1.5.0. If you use an older wheel, check
 [current features and release posture](current-features.md) before assuming a command
-or qualification described from `main` is already present in the published wheel.
+described here is present.
 
-Prefer to watch first? The 12:04 animated onboarding film produced for 1.3.1,
-[Eight Hours to Make Coffee](https://github.com/jordanhubbard/literate-ai/releases/download/v1.3.1/eight-hours-to-make-coffee.mp4), explains how reviewed plans, selected targets, aligned workers and independent evidence provide useful feedback before required CI. Its source-backed project case studies retain explicit native and adoption limits. The
-[instructional courses](../courses/README.md) break the same ground into short lessons:
-[your first greenfield project](../courses/01-greenfield-first-project/01-greenfield-first-project.mp4),
-[using machines you already have](../courses/02-use-your-existing-machines/02-use-your-existing-machines.mp4)
-and
-[adopting an existing project](../courses/03-adopt-an-existing-project/03-adopt-an-existing-project.mp4).
-Each has SRT and WebVTT captions.
+For a short introduction, open the
+[1.4 release briefing](../presentations/literate-ai-1.4-release-briefing/README.md)
+deck. The [1.3.1 onboarding film and earlier courses](../courses/README.md) remain
+available as captioned history. They explain the same plan, target, worker and
+evidence ideas, but they were produced for earlier releases and do not show 1.4
+commands.
 
 ## The five-minute mental model
 
@@ -78,6 +77,11 @@ python3 -m venv .venv
 python -m pip install path/to/DOWNLOADED_WHEEL.whl
 litai doctor
 ```
+
+For 1.4.0 the wheel asset is `literate_ai-1.4.0-py3-none-any.whl`, published on the
+[v1.4.0 release page](https://github.com/jordanhubbard/literate-ai/releases/tag/v1.4.0)
+with its size and SHA-256. Compare the downloaded file's digest with that page before
+installing. `litai --version` then reports `litai 1.4.0`.
 
 On Windows, activate with `.venv\Scripts\activate` and use the same `python -m pip`
 and `litai doctor` commands. Doctor reports platform-resolved configuration paths,
@@ -141,9 +145,14 @@ release occurs during bootstrap. A clean Git baseline is required; pass
 `--default-branch` when the canonical remote HEAD is unavailable.
 
 The minimal profile has no automatic agent discovery adapter. Open
-`litai/SKILL.md` explicitly. Optional provider delegates and native CI steps are
-separate integrations; an existing repository does not need every provider's
-root files. `litai update PATH` plans framework template updates and `--apply`
+`litai/SKILL.md` explicitly, or add `--provider-delegate cursor` to the plan and
+apply commands to install one reviewed Cursor rule at
+`.cursor/rules/literate-ai.mdc`. Removal deletes that rule only if it is unchanged.
+`litai status` then names the repository's own `make check`/`make test` targets
+and forge workflows, and where an operator may record native-check evidence. It
+does not run those checks, and the recorded evidence does not qualify a release.
+Other provider delegates and native CI steps are separate integrations; an
+existing repository does not need every provider's root files. `litai update PATH` plans framework template updates and `--apply`
 uses the existing three-way merger, retaining custom changes and unresolved
 conflicts. A changed policy needs renewed documentation review. Catalog import,
 parent changes and framework release execution currently refuse this minimal
@@ -620,7 +629,7 @@ litai init --convert --plan path/to/existing
 litai init --convert path/to/existing
 ```
 
-For a newly initialized 1.4 development project, continue the `dev` workflow using
+For a newly initialized 1.4 project, continue the `dev` workflow using
 its contained Component path. Published 1.3.1 and existing root-layout projects keep
 their recorded paths until a reviewed migration changes them; see
 [derived-project containment and migration](project-layout.md#derived-project-containment-and-migration).

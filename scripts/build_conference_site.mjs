@@ -15,26 +15,26 @@ const repository = 'https://github.com/jordanhubbard/literate-ai';
 const files = execFileSync('git', ['ls-files', '-z'], {cwd: root, encoding: 'utf8'})
   .split('\0').filter(Boolean);
 const roots = ['docs/', 'labs/', 'media/', 'components/', 'flavors/', 'skills/', 'samples/', 'schemas/'];
-const published = new Set(files.filter(file => roots.some(prefix => file.startsWith(prefix))
+const publishedFiles = new Set(files.filter(file => roots.some(prefix => file.startsWith(prefix))
   || ['README.md', 'PROJECT.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SKILL.md', 'LICENSE'].includes(file)));
 // New authored conference pages are part of this build before their first commit.
-for (const name of ['README.md', 'presenter-guide.md']) published.add(`docs/conference/${name}`);
+for (const name of ['README.md', 'presenter-guide.md']) publishedFiles.add(`docs/conference/${name}`);
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const webPath = file => base + file.split('/').map(encodeURIComponent).join('/').replace(/\.md$/i, '.html');
 function hrefFor(href, source) {
   if (href?.startsWith('https://jordanhubbard.github.io/literate-ai/')) return href.slice('https://jordanhubbard.github.io'.length);
   const github = href?.match(/^https:\/\/github\.com\/jordanhubbard\/literate-ai\/blob\/main\/([^?#]+)(.*)$/);
-  if (github && published.has(github[1])) return webPath(github[1]) + github[2];
+  if (github && publishedFiles.has(github[1])) return webPath(github[1]) + github[2];
   if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) return href;
   const match = href.match(/^([^?#]*)(.*)$/);
   let file;
   try { file = path.posix.normalize(path.posix.join(path.posix.dirname(source), decodeURIComponent(match[1]))); }
   catch { return href; }
-  if (published.has(file)) return webPath(file) + match[2];
+  if (publishedFiles.has(file)) return webPath(file) + match[2];
   for (const index of ['index.html', 'README.md']) {
     const candidate = path.posix.join(file, index);
-    if (published.has(candidate)) return webPath(candidate) + match[2];
+    if (publishedFiles.has(candidate)) return webPath(candidate) + match[2];
   }
   return `${repository}/blob/main/${file.split('/').map(encodeURIComponent).join('/')}${match[2]}`;
 }
@@ -72,6 +72,13 @@ input.addEventListener('keydown',e=>{if(e.key==='Escape'){results.hidden=true;in
 document.addEventListener('click',e=>{if(!e.target.closest('.search'))results.hidden=true});
 if(document.querySelector('.mermaid')){const script=document.createElement('script');script.src='${base}assets/mermaid.min.js';script.onload=()=>mermaid.initialize({startOnLoad:true,securityLevel:'strict',theme:'neutral'});document.head.append(script)}
 `;
+// Release status comes from the same sources the release process updates: the
+// README's latest-release block (rewritten only after verified publication) and
+// the version authority. Nothing here needs editing at each release.
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+const published = readme.match(/<!-- litai-latest-release:begin -->[\s\S]*?\[v(\d+\.\d+\.\d+[^\]]*)\]/)?.[1] ?? 'unknown';
+const documented = fs.readFileSync(path.join(root, 'src/literate_ai/version.py'), 'utf8').match(/DISTRIBUTION_VERSION = "([^"]+)"/)?.[1] ?? 'unknown';
+const releaseStatus = published === documented ? `Literate AI ${documented}` : `Documents ${documented} · Latest published ${published}`;
 const search = [];
 function render(source, markdown, target) {
   const renderer = new marked.Renderer();
@@ -83,7 +90,7 @@ function render(source, markdown, target) {
   let content = marked.parse(markdown, {renderer, gfm:true, mangle:false, headerIds:true});
   content = content.replace(/\b(href|src|poster)=(["'])(.*?)\2/g, (_, name, quote, href) => `${name}=${quote}${escape(hrefFor(href.replaceAll('&amp;', '&'), source))}${quote}`);
   content = content.replace('<!-- CONFERENCE_VIDEO -->', `<video controls preload="metadata" poster="${base}media/courses/eight-hours-to-make-coffee/poster.png" aria-label="Eight Hours to Make Coffee, animated onboarding film"><source src="${base}media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.mp4" type="video/mp4"><track default kind="captions" srclang="en" label="English" src="${base}media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.vtt">Your browser cannot play this video. Use the MP4 download below.</video>`);
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Literate AI conference materials and documentation: readable specifications, Components, evidence, and practical examples."><link rel="icon" href="data:,"><title>${escape(title)} · Literate AI</title><link rel="stylesheet" href="${base}assets/site.css"></head><body><a class="skip" href="#content">Skip to content</a><header><a class="brand" href="${base}">Literate AI</a><nav aria-label="Primary"><a href="${base}docs/README.html">Documentation</a><a href="${base}docs/presentations/literate-ai-evolution-conference/index.html">Slides</a><a href="${base}labs/README.html">Labs</a><a href="${repository}">GitHub</a></nav><div class="search"><label for="site-search" hidden>Search documentation</label><input id="site-search" type="search" placeholder="Find a guide…" aria-label="Search documentation" autocomplete="off"><div id="search-results" hidden></div></div></header><main id="content"><p class="eyebrow">${source.startsWith('docs/conference/') ? 'Conference materials' : 'Repository documentation'}</p>${content}<div class="page-tools"><a href="${repository}/blob/main/${source}">Read the Markdown source</a><a href="${base}">Conference home</a><span>Published 1.3.1 · Development 1.4</span></div></main><footer>Readable intent. Reviewable plans. Evidence tied to the work. <a href="${repository}/releases/latest">Latest published release</a></footer><script src="${base}assets/site.js" defer></script></body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Literate AI documentation: readable specifications, Components, evidence, and practical examples."><link rel="icon" href="data:,"><title>${escape(title)} · Literate AI</title><link rel="stylesheet" href="${base}assets/site.css"></head><body><a class="skip" href="#content">Skip to content</a><header><a class="brand" href="${base}">Literate AI</a><nav aria-label="Primary"><a href="${base}docs/README.html">Documentation</a><a href="${base}CHANGELOG.html#140-highlights">Release notes</a><a href="${base}docs/presentations/literate-ai-1.4-release-briefing/README.html">Release briefing</a><a href="${base}labs/README.html">Labs</a><a href="${base}docs/conference/README.html">Conference archive</a><a href="${repository}">GitHub</a></nav><div class="search"><label for="site-search" hidden>Search documentation</label><input id="site-search" type="search" placeholder="Find a guide…" aria-label="Search documentation" autocomplete="off"><div id="search-results" hidden></div></div></header><main id="content"><p class="eyebrow">${source.startsWith('docs/conference/') ? 'Conference archive (1.3.1, history)' : 'Repository documentation'}</p>${content}<div class="page-tools"><a href="${repository}/blob/main/${source}">Read the Markdown source</a><a href="${base}">Home</a><span>${escape(releaseStatus)}</span></div></main><footer>Readable intent. Reviewable plans. Evidence tied to the work. <a href="${repository}/releases/latest">Latest published release</a></footer><script src="${base}assets/site.js" defer></script></body></html>`;
   fs.mkdirSync(path.dirname(target), {recursive:true});
   fs.writeFileSync(target, html);
   search.push({title,href:webPath(source),headings:[...markdown.matchAll(/^#{1,4}\s+(.+)$/gm)].map(x=>x[1]).join(' ')});
@@ -93,7 +100,7 @@ fs.writeFileSync(path.join(output, 'assets/site.css'), stylesheet);
 fs.writeFileSync(path.join(output, 'assets/site.js'), searchScript);
 fs.copyFileSync(require.resolve('mermaid/dist/mermaid.min.js'), path.join(output, 'assets/mermaid.min.js'));
 let count=0;
-for (const file of published) {
+for (const file of publishedFiles) {
   const source=path.join(root,file);
   if (!fs.existsSync(source) || !fs.statSync(source).isFile()) continue;
   const target=path.join(output,file.replace(/\.md$/i,'.html'));
@@ -101,11 +108,11 @@ for (const file of published) {
   else {fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(source,target);}
   count++;
 }
-render('docs/conference/README.md',fs.readFileSync(path.join(root,'docs/conference/README.md'),'utf8'),path.join(output,'index.html'));
+render('docs/README.md',fs.readFileSync(path.join(root,'docs/README.md'),'utf8'),path.join(output,'index.html'));
 fs.writeFileSync(path.join(output,'search-index.json'),JSON.stringify(search));
 fs.writeFileSync(path.join(output,'.nojekyll'),'');
 const revision=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-fs.writeFileSync(path.join(output,'publication.json'),JSON.stringify({revision,files:count,markdown_pages:search.length,release_status:'1.3.1 published; Windows matrix temporarily suspended due to resource availability and restored next release; 1.4 development'},null,2)+'\n');
+fs.writeFileSync(path.join(output,'publication.json'),JSON.stringify({revision,files:count,markdown_pages:search.length,release_status:releaseStatus,documented_version:documented,latest_published:published},null,2)+'\n');
 const bundle=path.join(root,'_build/conference-download');
 fs.rmSync(bundle,{recursive:true,force:true});
 fs.mkdirSync(bundle,{recursive:true});
@@ -116,9 +123,9 @@ const artifacts = {
   'onboarding.vtt':'media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.vtt',
   'onboarding.srt':'media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.srt',
 };
-for(const file of published)if(file.startsWith('labs/'))artifacts[file]=file;
+for(const file of publishedFiles)if(file.startsWith('labs/'))artifacts[file]=file;
 for(const [name,file] of Object.entries(artifacts)){const target=path.join(bundle,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(path.join(root,file),target);}
-fs.writeFileSync(path.join(bundle,'START-HERE.txt'),'Literate AI conference materials\n\nWelcome aboard, Unprompted AI! Open slides.html in any modern browser. Arrow keys navigate; N opens speaker notes; browser Print produces a handout. Each labs/*/index.html is self-contained and opens offline. Complete lab projects and initial retained inputs are included: read labs/README.md, install Literate AI 1.3.1, then use litai build and litai run from a lab project directory. Progressive multi-Component curriculum work remains open. Play onboarding.mp4 with the matching captions.\n\nWebsite: https://jordanhubbard.github.io/literate-ai/\nSource and current release status: https://github.com/jordanhubbard/literate-ai\n1.3.1 is published; 1.4 is development. See the release notes for qualification scope.\n');
+fs.writeFileSync(path.join(bundle,'START-HERE.txt'),'Literate AI 1.3.1 conference kit (archived AI Unprompted session material)\n\nThis kit is history, not current release material. Open slides.html in any modern browser. Arrow keys navigate; N opens speaker notes; browser Print produces a handout. Each labs/*/index.html is self-contained and opens offline. Complete lab projects and initial retained inputs are included: read labs/README.md, install Literate AI 1.3.1, then use litai build and litai run from a lab project directory. Progressive multi-Component curriculum work remains open. Play onboarding.mp4 with the matching captions.\n\nWebsite: https://jordanhubbard.github.io/literate-ai/\nSource and current release status: https://github.com/jordanhubbard/literate-ai\nFor the current release, see the website and the repository README.\n');
 fs.mkdirSync(path.join(output,'downloads'),{recursive:true});
 execFileSync('python3',['-m','zipfile','-c',path.join(output,'downloads/literate-ai-conference-kit.zip'),'START-HERE.txt',...Object.keys(artifacts).filter(name=>!name.startsWith('labs/')),'labs'],{cwd:bundle});
 console.log(JSON.stringify({output,files:count,markdown_pages:search.length,revision}));
