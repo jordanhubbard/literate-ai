@@ -236,9 +236,30 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
         "--",
         prefix,
     )
-    if listing is None or ignored is None:
+    if ignored is None:
         return None
-    visible, deleted, staged = _split_tagged_listing(listing)
+    staged: bytes | None
+    if listing is None:
+        # Classify a failed combined walk exactly as the separate walks did:
+        # a cached/others or deleted failure selects the filesystem fallback,
+        # while a stage failure still refuses at the gitlink step below.
+        visible = _run_git(
+            top,
+            git,
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            prefix,
+        )
+        deleted = _run_git(top, git, "ls-files", "-z", "--deleted", "--", prefix)
+        if visible is None or deleted is None:
+            return None
+        staged = None
+    else:
+        visible, deleted, staged = _split_tagged_listing(listing)
     deleted_paths = set(_relative_git_paths(deleted, prefix))
     paths = {
         path
@@ -251,6 +272,10 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
         for path in _relative_git_paths(ignored, prefix)
         if path.rstrip("/")
     }
+    if staged is None:
+        staged = _run_git(top, git, "ls-files", "-z", "--stage", "--", prefix)
+        if staged is None:
+            raise ValueError("Git could not enumerate retained gitlinks")
     for gitlink in _gitlink_paths(staged, root, prefix):
         child = root.joinpath(*PurePosixPath(gitlink).parts)
         if child.is_symlink() or not child.is_dir():
