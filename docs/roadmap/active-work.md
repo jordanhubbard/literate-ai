@@ -26219,7 +26219,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   and `test_schema_catalog_check_scope`. This closes the default and opt-in
   framework evidence criterion. Complete source-catalog qualification remains open.
 
-### [ ] HTTP-CACHE-REFERENCE-001 — Provide a bounded reference HTTP shared-cache service
+### [x] HTTP-CACHE-REFERENCE-001 — Provide a bounded reference HTTP shared-cache service
 
 - **Release target:** 1.4.0
 - **GitHub issue:** [#236](https://github.com/jordanhubbard/literate-ai/issues/236)
@@ -26236,7 +26236,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   - [x] Add an explicitly started reference service using existing typed cache configuration and artifact manifests, exact byte verification and finite staging/concurrency/deadline budgets.
 - **Evidence:**
   - [x] Run actual loopback HTTP clients for cold/warm/read-only/corrupt cases, identical concurrent writers, conflicting entries, traversal and auth refusal, quotas, expiry and interrupted upload cleanup.
-  - [ ] Retain real two-FreeBSD-worker shared-cache and throughput qualification under issue 236; reference-server tests alone do not complete that issue.
+  - [x] Retain real two-FreeBSD-worker shared-cache and throughput qualification under issue 236; reference-server tests alone do not complete that issue.
 
 - **Development evidence:** Fifteen reference-server, HTTP-client and local-owner
   tests pass, including slow-header deadline, framing refusal, hardlink refusal,
@@ -26247,6 +26247,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   namespace committed quotas and separately operated TLS. These are local
   controller tests; native unit key coverage, remote publication, two-host speedups
   and exact release qualification remain open.
+- **Completion (2026-11-28):** The candidate wheel (`178421aef`, sha256 `5bd4b193…`) qualified a shared verified cache across two FreeBSD 16 workers on separate machines (msibsd physical producer, freebsd-local KVM consumer) through the reference server: 19 verified hits, 13 misses, 7 publications and 14 refusals over four real native units, warm speedups of 5.4–8.4×, read-only and reader-credential publication refusals, and tampered/forged entry refusals with local rebuilds. See `verification/http-cache-reference-freebsd-two-worker-qualification.json`. Issue 236's buildworld/buildkernel/poudriere keying and a CLI-composed reuse route remain issue scope beyond this goal.
 
 ### [ ] HOST-PROBE-ALIAS-001 — Preserve multicall executable names in host tool probes
 
