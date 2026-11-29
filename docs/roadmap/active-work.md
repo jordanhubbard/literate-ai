@@ -8808,7 +8808,7 @@ selection. [Failure, affected paths and acceptance](existing-repository-delivery
   This is consistency validation, not proof of physical cleanup by an untrusted
   worker. Automatic managed release remains a subsequent, explicitly scoped task.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Previous release targets:** 1.1.0; 0.9.0 (re-scoped 2026-09-01).
 - **Current-release ownership:** ADR 0074 / SDLC-001 brings the remaining worker
   lifecycle into 1.4 under the directing user's review implementation delegation.
@@ -16132,7 +16132,7 @@ dispatch or independent product acceptance.
 
 - **Design review:** [ADR 0046](../decisions/0046-project-scoped-worktree-lifecycle.md), Accepted 2026-09-25.
 - **Priority:** P1 (partial placement slice in 1.2; remaining migration contract deferred to 1.3)
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#7](https://github.com/jordanhubbard/literate-ai/issues/7) (migrated from NVIDIA-dev/literate-ai#483)
 - **Owner:** project worktree placement, peer survey, and evidence-preserving retirement
 - **Direction:** Define one discoverable in-repository worktree location and migrate legacy peer-directory worktrees without losing useful commits, untracked data, locks, sessions, submodule state, or qualification evidence.
@@ -22117,7 +22117,7 @@ subsequent Make-environment correction is not part of that wheel's evidence.
   missing/foreign refusal plus native observation before installation.
 
 - **GitHub issue:** [#43](https://github.com/jordanhubbard/literate-ai/issues/43)
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Historical target:** 1.3.0 (2026-10-18 reconciliation); current 1.4 integration includes all original open issues by directing-user authorization.
 
 - **Priority:** P1
@@ -23060,7 +23060,7 @@ hosted CI and canonical tree worker/live SDK integration remain open.
 
 - **GitHub issue:** [#22](https://github.com/jordanhubbard/literate-ai/issues/22)
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Priority:** P1
 - **Owner:** Retained public runtime and native SDK acquisition
 - **Native FreeBSD renewal:** Add a manually dispatched, source-bound installed-wheel qualification on an ephemeral FreeBSD 14.4 VM because no configured FreeBSD runner is available. Use the real authenticated loopback Git source fixture, actual CMake SDK acquisition and public retained CLI, authorization refusals, independent acceptance and loader-less negative control, followed by 40 installed owner controls. Record bootstrap/compiler and product-release boundaries honestly; validate all production imports remain inside the non-editable prefix, retain timeout diagnostics, and never upload fresh SSH private keys. This is development acceptance before final prepared-candidate qualification, not a substitute for it.
@@ -23413,7 +23413,7 @@ complete; final 1.3.1 candidate and broader FreeBSD qualification remain separat
 
 **GitHub issue:** [#117](https://github.com/jordanhubbard/literate-ai/issues/117).
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Priority:** P1
 - **Owner:** Installed retained SDK authorization
 - **Direction:** Reconcile open GitHub issue #117: repeated full distribution observation dominates installed FreeBSD preparation.
@@ -23537,7 +23537,7 @@ pass locally; a new exact-source full native pass is still required.
 
 - **GitHub issue:** [#123](https://github.com/jordanhubbard/literate-ai/issues/123)
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Priority:** P1
 - **Owner:** Native Windows release gate
 - **Direction:** Retain existing wheel-smoke per-operation timing spans through the full native gate without dropping checks or widening execution bounds.
@@ -23565,7 +23565,7 @@ The dependency correction passed all three unchanged self-hosting checks (0 skip
 
 **GitHub issue:** [#129](https://github.com/jordanhubbard/literate-ai/issues/129).
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Priority:** P1
 - **Owner:** HTML verification and immutable catalog observation
 - **Direction:** Use retained native timing evidence to repair the repeated Windows full-gate timeout without changing execution bounds
@@ -23688,7 +23688,7 @@ remain required before this follow-up is qualified.
 
 - **GitHub issue:** [#117](https://github.com/jordanhubbard/literate-ai/issues/117)
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Priority:** P1
 - **Owner:** Standard installed-distribution, retained runtime and native dependency observers
 - **Direction:** Make the installed public retained SDK lifecycle complete within reviewed native bounds while preserving exact authority, loader and revocation checks.
@@ -24298,7 +24298,7 @@ No software release or native success is claimed.
 - **Conclusion:** Labs are authored offline documentation examples, not locked canonical Component realizations. Correct the diagram and bundle claims, expose exact source inputs, fully specify and verify Grumpy Counter without inventing Components or receipts. Follow-up to DOCS-LABS-001 under PROJECT Goals 2 and 4.
 - **Depends on:** DOCS-LABS-001
 - **GitHub issue:** [#159](https://github.com/jordanhubbard/literate-ai/issues/159)
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Curriculum scope:** The same development curriculum scope as DOCS-LABS-001.
 - **Release-manifest reconciliation:** Preserve this existing included requirement in the 1.4 manifest. Issue #159 is open in milestone 1.4.0; the parent remains unchecked. The earlier inline target annotation did not establish a deferral or remove the canonical curriculum acceptance below.
 - **Next action:** Qualify progressively richer independently buildable Component
@@ -26250,7 +26250,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
 
 ### [ ] HOST-PROBE-ALIAS-001 — Preserve multicall executable names in host tool probes
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#214](https://github.com/jordanhubbard/literate-ai/issues/214)
 
 - **Priority:** P1
@@ -26716,7 +26716,7 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
 - **2026-11-02 nested-source qualification correction:** The exact installed SDK-currentness candidate reaches per-unit planning in the actual authenticated FreeBSD round trip, then refuses with `retained.unit.locked-package-unit-specifications-required` after 2,559.261 seconds. Native empty-subtree cleanup is verified; no PACKAGE/LINK admission or downstream unblock is claimed. Locked specification references are Component-relative, while retained source members are project-relative. Qualify references through the already selected canonical catalog at each public planning/execution boundary, preserve the explicit standalone root-reference contract, and carry the exact qualified member association into package evidence. Basename, suffix, digest-only and failed-lookup fallbacks are not acceptable. Add actual nested public-lock/retained-package coverage with an identical-byte misplaced declaration, then renew source review, complete regression, installed/native PACKAGE/LINK and required negative controls.
 
 - **Priority:** P0
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Native qualification remains incomplete:** Installed candidate
   `20e41d4632c6ead7790209f30cdc73e4dbb149f3` passed the retained negative,
   positive and zero generated cases and reached native LINK input validation,
@@ -28483,7 +28483,7 @@ independent review and the complete combined gate from test one.
 
 - **Priority:** P1
 - **Owner:** Framework core: adopted-project layout, inventory, updates, retained receipts and readmission
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#265](https://github.com/jordanhubbard/literate-ai/issues/265)
 - **Accepted design:** [ADR 0057](../decisions/0057-retained-implementation-layout-and-relocation.md) separates structural layout renewal from qualified lifecycle/package use and specifies descriptor-owned recovery. The directing user explicitly accepted this design on 2026-11-03; implementation and qualification remain open.
 - **Direction:** Issue #265 requests a supported retained implementation path outside the legacy wrapper, including a plain subdirectory or repository root and a chosen wrapper Component name. The directing user accepted newly filed issues for 1.4.
@@ -28549,7 +28549,7 @@ independent review and the complete combined gate from test one.
 
 - **Receiving development checkpoint:** Public Python v2 composition and strict original-source admission now pass a real generic native fixture: all sixteen consumer commands return zero, with fifty-nine complete input checks, five libtest targets, one measured custom target, one explicitly excluded target and four reviewed ignored cases. Five callback-boundary controls and three actual post-process input/permission/binary mutation refusals pass; all earlier failures remain preserved in [the development observations](retained-cargo-receiving-development.json). Independent closure confirms the exact source and tools unchanged and every owned test actor retired. This proves generic originally inventoried source retirement, not a downstream application import. Full maintained regression, installed non-editable and genuine cross-SDK composition remain pending; no issue completion or downstream admission is claimed.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Accepted decision:** [ADR 0054](../decisions/0054-reviewed-retained-cargo-compatibility.md); explicit directing-user acceptance on 2026-11-02.
 - **Next action:** In progress: implement operation-local retained scratch ownership and materialization, then exact patch resolution, protocol execution and streaming custody through the public CLI. Independent review has covered the initial v2 custody/gate/workspace/patch declarations, complete test classification, version-matched binding and explicit target-outcome receipt, plus the read-only loader of exact reviewed documents. Scratch ownership must join current retained project/source authority, wrapper lock/catalog and physical ancestry; ignore status or decoded passed evidence cannot establish disposability. It must independently reject foreign files and namespace additions, retain reservations, and preserve concurrent changes on rollback. A native Rust development observation verified one passing case and two ignored cases (with and without a reason), and refused unexpected ignores and reason drift; this is observer evidence only, not public CLI admission or release qualification. The prioritized SDK PACKAGE/fresh original VERIFY path has passed development qualification and downstream release permission was communicated separately. Existing v1 readers, fixed defaults, identities and refusals remain unchanged. Data contracts alone grant no execution or admission; all implementation and native acceptance below remain unchecked.
 
@@ -28580,7 +28580,7 @@ independent review and the complete combined gate from test one.
 
 - **Deadline-control acceptance:** [Resulting-main original-child cleanup record](../../verification/command-worker-deadline-main.json) binds `638845ec00272776ae4644944d6e1dec4b1c4ff6`. The corrected #420 control passes the complete review and resulting-main 27-job matrices and the current native Python 3.15 source suite. The actual original Popen owner is observed even when expiry precedes the receiver's PID-file write; caller budgets and production cleanup are unchanged, and the original failed macOS run remains preserved. This completes #420 only; the broader command-worker goal remains open.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Accepted decision:** [ADR 0055](../decisions/0055-command-addressed-worker-reachability.md); explicit directing-user acceptance on 2026-11-02.
 - **GitHub issue:** [#278](https://github.com/jordanhubbard/literate-ai/issues/278)
 - **Next action:** Repair the nested-Component demonstration lookup and failed-process evidence path in #278, then renew a fresh installed public TEST → RUN journey. Preserve remaining routing/refusal and integrated exact-head qualification requirements.
@@ -28615,7 +28615,7 @@ independent review and the complete combined gate from test one.
 - **Initial publication race-control outcome:** Six maintained controls pass with zero skips through the managed Python gate on real POSIX source, CAS and output files. An actual source recapture edit refuses without an index; equal-byte foreign index substitution before commit preserves the foreign inode/bytes, while substitution after commit refuses a valid-success result. Generation mutation after the owned move and a foreign member in the excluded namespace refuse without an index or namespace adoption. A tight output budget derived from a successful owned baseline leaves verifiable partial CAS evidence and the original owner marker without publishing an index. Only framework measurement and narrow fault-ordering boundaries are stand-ins; no installed-distribution, native SDK, browser, scale or complete-ADR admission is manufactured. Production files remain unchanged; combined-source and remaining goal qualifications stay open.
 
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#279](https://github.com/jordanhubbard/literate-ai/issues/279)
 - **Accepted decision:** [ADR 0058](../decisions/0058-hierarchical-retained-tree-information-cards.md); explicit directing-user acceptance on 2026-11-03.
 - **Next action (in progress):** Implement the versioned declaration and bounded directory/group/generation commitments on canonical retained-tree and shard owners, followed by generation publication and tree freshness. Keep existing single-view identities and limits unchanged. Per-unit joins and all installed/native/browser qualification remain open until their required evidence passes. The complete hierarchy retains atomic publication/freshness controls and the #235 prerequisite for per-unit joins.
@@ -28681,7 +28681,7 @@ independent review and the complete combined gate from test one.
 
 - **Ticket currentness refinement:** Independent source inspection and a controlled correlated-clock reproduction at PR416 head `6e42b7ef3` show that `require_current` can enter before its monotonic ticket deadline, reload current policy, and return after that deadline while the separate wall expiry is still valid. Recheck the original monotonic clock after policy validation, refuse expired/regressed observations, and preserve the original collector slot until its finally hook retires it. Add causal regression controls for slow policy reads, coalesced participant deadlines and deadline regression; this pure admission repair does not establish native transport or complete the feed.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#280](https://github.com/jordanhubbard/literate-ai/issues/280)
 - **Accepted decision:** [ADR 0059](../decisions/0059-authenticated-read-only-worker-telemetry.md); explicit directing-user acceptance on 2026-11-03.
 - **Next action:** Qualify and independently review the versioned live-owner
@@ -29011,7 +29011,7 @@ independent review and the complete combined gate from test one.
   success. Both complete packaging profiles, prospective full consumer gates,
   retirement, receipt reopening and every ADR 0061 validation remain open.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#307](https://github.com/jordanhubbard/literate-ai/issues/307)
 - **Current next action (in progress):** Join the current original stage identities to independently observed native command/tool semantics and actual complete original test coverage; matching stage IDs and a reviewed case list cannot prove those facts. Then compose current source-derived and authored provider archive reopening under read-only native custody. The internal consumer preflight, reviewed-file snapshot and original-wrapper observation grant no provider or consumer admission; package materialization and every public execution/receipt validation remain required.
 
@@ -29040,7 +29040,7 @@ independent review and the complete combined gate from test one.
   audit; requalify actual native behavior. An accepted design or successful plan
   supplies no model, provider, retirement or release grant.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#217](https://github.com/jordanhubbard/literate-ai/issues/217)
 - **Accepted design:** [ADR 0056](../decisions/0056-reviewed-rust-library-harness-dependencies.md), explicitly accepted on 2026-11-03.
 - **Next action:** Run the complete source gate and fresh noneditable installed qualification after the reviewed native six-case development gate passed; verify ordinary Rustup-shim tool selection separately. FreeBSD SDK work retains execution priority.
@@ -29132,7 +29132,7 @@ independent review and the complete combined gate from test one.
   retains exact report/source hashes and both original failures. Complete combined
   source, installed promotion, independent review and release remain required.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Release scope:** The current included dispositions on issue #295 and PR #297 govern this framework work; the consumer release number is separate.
 - **GitHub issue:** [#295](https://github.com/jordanhubbard/literate-ai/issues/295)
 - **Draft review:** [#297](https://github.com/jordanhubbard/literate-ai/pull/297)
@@ -29301,7 +29301,7 @@ implementation, policy weakening, qualification or issue closure is recorded her
   PR evidence does not qualify this join or close either accepted child goal.
 
 - **Priority:** P1
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#315](https://github.com/jordanhubbard/literate-ai/issues/315)
 - **Owner:** Native child registration and conversion authority; PROJECT Goals 1, 4 and 6
 - **Direction:** Provide a public reviewed plan/apply transaction that adds an independently qualified child while retaining the parent receipt and existing children.
@@ -29343,7 +29343,7 @@ implementation, policy weakening, qualification or issue closure is recorded her
   repair/export and upstream-outcome criteria below remain unchecked.
 
 - **Priority:** P1
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#311](https://github.com/jordanhubbard/literate-ai/issues/311)
 - **Accepted design:** [ADR 0063](../decisions/0063-continuous-upstream-shadow-qualification.md); the directing user accepted the proposed decision on 2026-11-05 ([acceptance record](https://github.com/jordanhubbard/literate-ai/pull/320#issuecomment-6665728874)).
 - **Owner:** framework core / shadow repository lifecycle
@@ -29443,7 +29443,7 @@ implementation, policy weakening, qualification or issue closure is recorded her
 
 ### [ ] QUALIFIED-CHILD-REVISION-001 — Revise a qualified native child through a recoverable public transaction
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#350](https://github.com/jordanhubbard/literate-ai/issues/350)
 - **Accepted design:** [ADR 0066](../decisions/0066-qualified-native-child-revision.md), explicitly accepted by the directing user on 2026-11-07 ("Accept both designs").
 
@@ -31087,7 +31087,7 @@ Source partial: converted framework-resource observation now includes the origin
   layout consumer. Existing update protections remain intact. This implementation
   ordering changes no release target or migration acceptance requirement.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Completion prerequisites:** none
 - **Accepted implementation direction:** [ADR 0071](../decisions/0071-derived-project-litai-directory.md) specifies the shared project context, finite root integrations and recoverable migration. [ADR 0074](../decisions/0074-existing-repository-delivery.md) records the subsequent explicit user delegation to implement the review recommendations in this release.
 - **Installed consumer repair (partial):** The existing installed-project smoke harness now resolves framework manifests, catalogs, Component selectors, lineage metadata, release staging and Git manifest selections through the actual contained project context. Application `CHANGELOG.md`, README and the required root agent delegate stay at the application root. Fixtures no longer share the outer Make runner's cache roots. The original root-scaffold oracle failed against real contained initializer output; five source regressions now cover that oracle, missing contained authority, ambiguous/root authority, application exceptions and the actual source-CLI model-scope plan. Those controls plus the existing release cohort total 22 distinct passes with zero skips/failures; lint, formatting, repository-layout and export checks pass. This is a source consumer correction, not installed-wheel or supported-platform qualification. The original seven acceptance items remain unchecked. Fresh immutable installed/public creation, adoption, migration, update/reparent, discovery and native lifecycle qualification remain required.
@@ -31547,7 +31547,7 @@ Source partial: converted framework-resource observation now includes the origin
   source; current source/installed/native, complete authored all-node runs,
   closed replay and retained consumer admission remain required.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#393](https://github.com/jordanhubbard/literate-ai/issues/393)
 
 - **Accepted design:** [ADR 0072](../decisions/0072-authored-native-graph-qualification.md) defines public authored admission, truthful versioned origin, unchanged oracle custody, complete regeneration and closed retained consumption. The directing user explicitly accepted ADR 0072 on 2026-11-10; implementation and qualification remain open.
@@ -31814,7 +31814,7 @@ Source partial: converted framework-resource observation now includes the origin
   These 179 distinct source cases do not establish an actual successful late
   replacement, cache transaction atomicity, installed qualification or release.
 
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **GitHub issue:** [#405](https://github.com/jordanhubbard/literate-ai/issues/405)
 
 - **Priority:** P1
@@ -31962,7 +31962,7 @@ Source partial: converted framework-resource observation now includes the origin
   queue parser tracked under RELEASE-CLOSURE-001 and
   [issue 486](https://github.com/jordanhubbard/literate-ai/issues/486). The current
   81 manifest obligations and dispositions remain authority.
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Detailed roadmap:** [Existing repository delivery](existing-repository-delivery.md)
 - **Decision:** [ADR 0074](../decisions/0074-existing-repository-delivery.md)
 - **Tracker reconciliation:** [Current issue/PR ownership and dispositions](existing-repository-delivery.md#current-tracker-reconciliation) maps the previously unlinked current-forge requests to existing owners; historical forge numbers remain distinct.
@@ -32404,7 +32404,7 @@ Source partial: converted framework-resource observation now includes the origin
 
 - **GitHub issue:** [#363](https://github.com/jordanhubbard/literate-ai/issues/363)
 - **ADR:** [0067](../decisions/0067-reviewed-source-assets.md), accepted before implementation.
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Current next action (in progress):** Collect the original accepted asset contract, exact source custody, public promotion and regressions onto current source without changing current policy review or native child transactions. Renew focused and complete source gates, then prove the clean installed data-backed generation/overlay/qualification route.
 
 - **Priority:** P1
@@ -32440,7 +32440,7 @@ qualification, admission and cache reuse remain open.
 
 - **GitHub issue:** [#368](https://github.com/jordanhubbard/literate-ai/issues/368)
 - **ADR:** [0068](../decisions/0068-reviewed-static-source-intake.md), accepted under directing-operator delegation before implementation.
-- **Release target:** 1.4.0
+- **Release target:** 1.5.0 (deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json)
 - **Next action:** After the focused asset collection, recover signed static-intake contracts, current source/promotion integration and the original retained-record ordering correction. Renew all controls and complete clean installed qualification and admitted consumption.
 
 
