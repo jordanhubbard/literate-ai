@@ -772,39 +772,39 @@ def build() -> Path:
         "Native build and package managers remain delegated execution engines, never specification authority.",
     ])
 
-    # 19 - RELEASE ENGINEERING 1/4 - checkpointed resume
+    # 19 - RELEASE ENGINEERING 1/4 - fail-fast checks that rerun from gate one
     s = add_slide(C["white"])
-    title(s, "Release checks resume from where they stopped, not from zero.", "Repair-resume, not selective testing: reuse needs unchanged framework pins, and final release evidence still starts at gate one.", False, 19, "RELEASE ENGINEERING · 1/4")
+    title(s, "Release checks fail fast, then rerun from gate one.", "Not selective testing: a gate can read anything, so no earlier pass, stored receipt or known-failure note lets the outer runner skip a gate or test. Pins name the run; they prove no coverage.", False, 19, "RELEASE ENGINEERING · 1/4")
     # Order is the Makefile RELEASE_GATES order.
-    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
+    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e *", "wheel", "install", "proj-e2e", "samples", "receipt"]
     gate_w = 71
     start_x = 70
     y0 = 316
     for i, g in enumerate(gates):
         x = start_x + i * (gate_w + 5)
-        state = "done" if i < 7 else ("failed" if i == 7 else "pending")
-        fill = C["green2"] if state == "done" else (C["red"] if state == "failed" else C["fog"])
-        stroke = "none" if state != "pending" else C["line"]
+        state = "passed" if i < 7 else ("failed" if i == 7 else "not-run")
+        fill = C["green2"] if state == "passed" else (C["red"] if state == "failed" else C["fog"])
+        stroke = "none" if state != "not-run" else C["line"]
         shape(s, "roundRect", x, y0, gate_w, 44, fill, radius="rounded-lg", stroke=stroke, strokeWidth=1)
-        text(s, g, x, y0 + 15, gate_w, 20, 8, C["ink"] if state != "pending" else C["steel"], True, align="center")
-    text(s, "FIRST RUN — stops at driver-review, exit status names an interrupted run", 70, 368, 900, 20, 13, C["red"], True)
-    arrow(s, 200, 412, 300, C["orange"])
-    text(s, "resume", 210, 392, 100, 18, 12, C["orange"], True)
+        text(s, g, x, y0 + 15, gate_w, 20, 8, C["ink"] if state != "not-run" else C["steel"], True, align="center")
+    text(s, "FIRST RUN — fails at driver-review; the gates after it never start", 70, 368, 900, 20, 13, C["red"], True)
+    # The repair arrow spans the seven gates that passed before: they run again.
+    arrow(s, 70, 412, 70 + 7 * (gate_w + 5) - 5, C["orange"])
+    text(s, "fix, then rerun: these seven are invoked again", 80, 390, 520, 18, 12, C["orange"], True)
     for i, g in enumerate(gates):
         x = start_x + i * (gate_w + 5)
-        state = "skipped" if i < 7 else "done"
-        fill = C["panel"] if state == "skipped" else C["green2"]
-        shape(s, "roundRect", x, 432, gate_w, 44, fill, radius="rounded-lg")
-        text(s, g, x, 432 + 15, gate_w, 20, 8, C["muted"] if state == "skipped" else C["ink"], True, align="center")
-    text(s, "SECOND RUN — pins unchanged: the first seven gates are reused; the completed repair exits 2", 70, 484, 900, 20, 13, C["green"], True)
-    shape(s, "roundRect", 70, 528, 1140, 96, C["code"], radius="rounded-lg")
-    mono(s, "python-check:  passed test names under one aggregate suite pin\n               (driver TCB + ordered test list + all test-class source)\nrelease-check: exact ordered gate prefix, each gate under its TCB or docs pin\nboth:          a resumed repair exits 2 — rerun from gate one for evidence", 92, 540, 1096, 80, 13, C["fog"])
+        shape(s, "roundRect", x, 432, gate_w, 44, C["green2"], radius="rounded-lg")
+        text(s, g, x, 432 + 15, gate_w, 20, 8, C["ink"], True, align="center")
+    text(s, "REPAIR RUN — all 15 gates are invoked again from gate one; no passed prefix is skipped", 70, 484, 900, 20, 13, C["green"], True)
+    shape(s, "roundRect", 70, 524, 1140, 116, C["code"], radius="rounded-lg")
+    mono(s, "python-check:  starts at test one; known-failure tests still run\nrelease-check: starts at gate one; a stored receipt never skips a gate\npins:          identify the run; they do not prove what it read\nfull pass:     exit 0 is an observed fresh run, not release acceptance\n* e2e:         its nested installed-e2e sentinel can still skip (open)", 92, 536, 1096, 98, 13, C["fog"])
     footer(s, 19)
     notes(s, [
-        "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, and docs/user/troubleshooting.md's checkpoint sections.",
+        "Authority: scripts/run_checkpointed_gates.py, scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, docs/user/troubleshooting.md's \"make python-check/make release-check reruns everything after a small edit\" section, and docs/roadmap/pinned-test-dispatch.md (TEST-CACHE-001 slice 1a).",
         "Gate names abbreviated for slide width; the real 15-gate list, in order, is repository-layout-check, public-export-check, lint, format-check, openspec-check, documentation-check, python-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (the Makefile's RELEASE_GATES).",
-        "Both checkpoints go through PinDispatchService. python-check stores completed individual test names beneath one aggregate suite pin covering the lifecycle-driver TCB, the ordered discovered test list and all discovered test-class source; any covered change invalidates reuse for the whole suite. release-check binds each gate to the lifecycle-driver TCB pin or the documentation-authority pin and reuses prior passes only as the exact prefix of the current ordered gate plan; when framework authority cannot be resolved it resets repair progress and uses no persisted receipts, so nothing is reused, not even within a same-revision repair.",
-        "Limits: the pins cover declared TCB and documentation authority, not every repository path, external dependency or worker environment, so reset before validating a different commit or worker. Dependency-bound selective reuse is the open TEST-CACHE-001 work, not a shipped claim. A resumed repair that completes exits with status 2 and asks for a fresh full run before it counts as release evidence.",
+        "Current behaviour (after TEST-CACHE slice 1a): a Make recipe or Python test can read any file, environment variable, tool or remote state, and nothing verifies those reads, so input coverage is unknown and unknown means execution. release-check and python-check therefore start at gate one or test one on every run, stop at the first failure, discard progress from an earlier failed run, never skip a gate or suite because a stored receipt is trusted, and execute every test that carries a known-failure annotation. The lifecycle-driver TCB, documentation-authority and suite pins identify the run; they are report coordinates, not coverage. This is outer-runner behaviour only: native build caches and the selected-wheel artifact sharing inside the release sequence are kept intentionally, so a re-invoked gate does not necessarily start cold.",
+        "Limits: a complete pass returns 0, but that is an observed outcome of a fresh run, not acceptance of a qualified candidate. Guards against inputs changing during a run are not implemented, retained known-failure debt is never cleared by a pass, and final release acceptance remains open (TEST-CACHE-001). The nested installed-e2e gate (scripts/installed_e2e_gate.py) still keeps its own success sentinel and can skip its proof inside an otherwise fresh release-check; that is open work.",
+        "Historical: earlier editions of this slide showed release-check reusing an exact gate prefix and python-check reusing passed tests under unchanged pins, with a resumed repair exiting 2. Slice 1a removed that resume and that exit status for both runners. The separate sample fan-out runner (scripts/fanout_samples.py, slide 15) is unchanged: it still resumes provisional target checkpoints and exits 2, asking for a from-the-beginning rerun before release evidence.",
     ])
 
     # 20 - RELEASE ENGINEERING 2/4 - Release Policy

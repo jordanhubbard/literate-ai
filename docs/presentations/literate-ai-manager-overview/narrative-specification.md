@@ -67,9 +67,9 @@ model-egress trust boundary — none abbreviated for time the way a deck must ab
       7.1.2. Release-line lockdown and authority
       7.1.3. Pull-request classification and safe branch collection
       7.1.4. Continuous contribution disposition and document-pair evidence
-   7.2. Gates that remember where they stopped
-      7.2.1. Fail-fast, checkpointed, content-fingerprinted resume
-      7.2.2. Why a full clean pass is still required before evidence counts
+   7.2. Gates that stop at the first failure
+      7.2.1. Fail-fast checks that rerun from gate one
+      7.2.2. Why a passing run is still not release acceptance
    7.3. One gate, your choice of target
       7.3.1. A private worker fleet
       7.3.2. GitHub Actions
