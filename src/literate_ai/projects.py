@@ -265,21 +265,33 @@ def read_only_project_manifest_metadata() -> Iterator[None]:
 class _ProjectObservationPass:
     """Pure project-authority observations reused inside one validation pass.
 
-    A frame belongs to exactly one guard's validation call on one thread. It is
-    never shared across guards or retained after the call: every reused value
-    is observed afresh when the frame closes and any difference refuses the
-    whole pass.
+    A frame belongs to exactly one validation call, or to one complete
+    currentness guard call, on one thread. It is never shared across guard calls
+    or retained after one: every reused value is observed afresh when the frame
+    closes and any difference refuses the whole pass.
     """
 
-    __slots__ = ("thread", "contexts", "snapshots", "coordinates", "skill_manifests")
+    __slots__ = (
+        "thread",
+        "guard",
+        "contexts",
+        "snapshots",
+        "coordinates",
+        "skill_manifests",
+        "guard_results",
+    )
 
-    def __init__(self) -> None:
+    def __init__(self, *, guard: bool = False) -> None:
         self.thread = threading.get_ident()
+        self.guard = guard
         self.contexts: dict[Path, ProjectContext] = {}
         self.snapshots: dict[tuple[Path, int], ProjectConfigurationSnapshot] = {}
         self.coordinates: dict[Path, dict[str, str]] = {}
         self.skill_manifests: dict[
             tuple[object, ...], tuple[LoadedProject, tuple[Path, ...]]
+        ] = {}
+        self.guard_results: dict[
+            tuple[object, ...], tuple[Callable[[], object], object]
         ] = {}
 
 
@@ -317,8 +329,68 @@ def project_observation_pass() -> Iterator[None]:
     shared. Closing recomputes each of them with no frame active, so the pass
     still refuses when any project authority location, manifest byte, recorded
     catalog coordinate or validated skill catalog changed while it ran.
+
+    Inside a ``project_guard_observation_pass`` on the same thread this pass
+    joins the guard's frame; the guard closes it before it returns.
     """
-    frame = _ProjectObservationPass()
+    enclosing = _project_observation_pass()
+    if enclosing is not None and enclosing.guard:
+        yield
+        return
+    with _observation_frame(_ProjectObservationPass()):
+        yield
+
+
+@contextmanager
+def project_guard_observation_pass(changed: str) -> Iterator[None]:
+    """Share one pass across a complete nested currentness guard call.
+
+    Guards bracket their checks and nest other guards, so one call repeats the
+    same project validation and reads many times. Every validation and pass
+    inside the call joins this one frame; nested guard passes join it as well.
+    Every pinned byte is still read afresh, and the frame closes before the
+    outermost guard returns: it re-observes each shared value with no frame
+    active and raises ``ValueError(changed)`` if any differs.
+    """
+    enclosing = _project_observation_pass()
+    if enclosing is not None and enclosing.guard:
+        yield
+        return
+    completed = False
+    try:
+        with _observation_frame(_ProjectObservationPass(guard=True)):
+            yield
+            completed = True
+    except ProjectError as exc:
+        if not completed:
+            raise
+        raise ValueError(changed) from exc
+
+
+def project_guard_result(
+    key: tuple[object, ...], compute: Callable[[], object]
+) -> object:
+    """Compute one read-only currentness result once per guard call.
+
+    Outside a ``project_guard_observation_pass`` this simply computes. Inside
+    one, the first result for ``key`` is reused by every bracketing recheck in
+    the same call, and the guard's close recomputes it with no frame active.
+    The close refuses the whole call if the result differs, and a check that
+    raises still raises there. ``compute`` must have no side effects.
+    """
+    frame = _project_observation_pass()
+    if frame is None or not frame.guard:
+        return compute()
+    entry = frame.guard_results.get(key)
+    if entry is None:
+        value = compute()
+        frame.guard_results[key] = (compute, value)
+        return value
+    return entry[1]
+
+
+@contextmanager
+def _observation_frame(frame: _ProjectObservationPass) -> Iterator[None]:
     token = _PROJECT_OBSERVATION_PASS.set(frame)
     try:
         yield
@@ -361,6 +433,12 @@ def _require_project_observation_pass_current(frame: _ProjectObservationPass) ->
             raise ProjectError(
                 "project.skill_invalid",
                 "project skill catalog changed during validation",
+            )
+    for compute, value in frame.guard_results.values():
+        if compute() != value:
+            raise ProjectError(
+                "project.authority_changed",
+                "project authority changed during a currentness guard",
             )
 
 

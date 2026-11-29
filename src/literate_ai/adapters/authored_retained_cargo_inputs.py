@@ -38,6 +38,7 @@ from literate_ai.adapters.retained_cargo_test_execution import (
 )
 from literate_ai.contracts.blobs import BlobRef
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
+from literate_ai.projects import project_guard_result
 
 _read_ports = _bind_authored_qualification_read_ports()
 del _bind_authored_qualification_read_ports
@@ -266,9 +267,17 @@ def _open_authored_retained_cargo_inputs_session(
         require_deadline()
         reviewed.require_unchanged()
         require_deadline()
-        consumer_cargo.require_unchanged()
+        # Each toolchain probe re-executes and re-hashes the tool. Inside one
+        # complete guard call it runs once here and again when the guard closes.
+        project_guard_result(
+            ("authored-consumer-cargo-current", id(consumer_cargo)),
+            consumer_cargo.require_unchanged,
+        )
         require_deadline()
-        consumer_rustc.require_unchanged()
+        project_guard_result(
+            ("authored-consumer-rustc-current", id(consumer_rustc)),
+            consumer_rustc.require_unchanged,
+        )
         require_deadline()
         if reviewed.identity != reviewed_identity:
             raise ValueError("retained.cargo.authored-reviewed-inputs-changed")

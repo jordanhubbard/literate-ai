@@ -10,7 +10,7 @@ from collections.abc import Mapping
 
 from literate_ai.adapters.retained_cargo_execution_inputs import _state
 from literate_ai.contracts.identity import canonical_identity
-from literate_ai.projects import PinnedInputClosure
+from literate_ai.projects import PinnedInputClosure, project_guard_observation_pass
 
 
 class _CargoConsumerExecutionInputMethods:
@@ -18,36 +18,44 @@ class _CargoConsumerExecutionInputMethods:
     _IDENTITY_SCHEMA = "literate-ai/retained-cargo-execution-inputs@2"
 
     def _current_identity(self, *, environment: Mapping[str, str]):
-        self.materialized.require_unchanged()
-        self.scope.require_unchanged(environment=environment)
-        for path, before in self._states:
-            if _state(path) != before:
-                raise ValueError("retained.inputs.v2-ancestor-configuration-changed")
-        self._configuration.require_unchanged()
-        # Project captured fields inside the live bookends. The closing
-        # materialization still reopens provider inputs and ends with a
-        # full scratch and wrapper check after that callback.
-        identity = canonical_identity(
-            {
-                "schema": self._IDENTITY_SCHEMA,
-                "binding": self.materialized.files.reviewed.binding.identity.uri,
-                "scope": self.scope._captured_identity().uri,
-                "configuration": self._configuration.identity,
-                "present": [str(path) for path, state in self._states if state[2]],
-                "absent": [
-                    str(path) for path, state in self._states if state[2] is None
-                ],
-            }
-        )
-        self.scope.require_unchanged(environment=environment)
-        self.materialized.require_unchanged()
-        # Ancestor configuration lies outside the complete owner trees. Close
-        # its bytes and absence again after their potentially substantial guards.
-        self._configuration.require_unchanged()
-        for path, before in self._states:
-            if _state(path) != before:
-                raise ValueError("retained.inputs.v2-ancestor-configuration-changed")
-        return identity
+        # One shared, closing observation pass for this whole bracketed check.
+        with project_guard_observation_pass(
+            "retained.cargo.v2-wrapper-authority-changed"
+        ):
+            self.materialized.require_unchanged()
+            self.scope.require_unchanged(environment=environment)
+            for path, before in self._states:
+                if _state(path) != before:
+                    raise ValueError(
+                        "retained.inputs.v2-ancestor-configuration-changed"
+                    )
+            self._configuration.require_unchanged()
+            # Project captured fields inside the live bookends. The closing
+            # materialization still reopens provider inputs and ends with a
+            # full scratch and wrapper check after that callback.
+            identity = canonical_identity(
+                {
+                    "schema": self._IDENTITY_SCHEMA,
+                    "binding": self.materialized.files.reviewed.binding.identity.uri,
+                    "scope": self.scope._captured_identity().uri,
+                    "configuration": self._configuration.identity,
+                    "present": [str(path) for path, state in self._states if state[2]],
+                    "absent": [
+                        str(path) for path, state in self._states if state[2] is None
+                    ],
+                }
+            )
+            self.scope.require_unchanged(environment=environment)
+            self.materialized.require_unchanged()
+            # Ancestor configuration lies outside the complete owner trees. Close
+            # its bytes and absence again after their potentially substantial guards.
+            self._configuration.require_unchanged()
+            for path, before in self._states:
+                if _state(path) != before:
+                    raise ValueError(
+                        "retained.inputs.v2-ancestor-configuration-changed"
+                    )
+            return identity
 
     def require_metadata_paths(self, metadata, *, environment):
         """Join bounded logical paths through the exact original captured owners."""

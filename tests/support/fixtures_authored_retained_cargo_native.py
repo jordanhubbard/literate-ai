@@ -50,8 +50,19 @@ from tests.support.fixtures_test_retained_cargo_import import blob
 
 @contextmanager
 def authored_native_receiving_fixture(
-    case, *, with_build_output=False, with_custom_input=False, setup_only=False
+    case,
+    *,
+    with_build_output=False,
+    with_custom_input=False,
+    setup_only=False,
+    observe_inputs=True,
 ):
+    """Yield materialized packages and, unless declined, their execution inputs.
+
+    ``observe_inputs=False`` yields ``None`` for the original execution inputs.
+    Reopening tests close this receiving scope at once and observe their own
+    reopened inputs, so the original complete Cargo-home capture is unused there.
+    """
     provider = planning.AuthoredQualificationPlanningTests("runTest")
     provider.setUp()
     try:
@@ -170,8 +181,12 @@ def authored_native_receiving_fixture(
                         materialized = materialize_authored_retained_cargo_packages(
                             files, scratch=scratch, current=current
                         )
-                        observed = read_authored_retained_cargo_execution_inputs(
-                            materialized, environment=native.environment
+                        observed = (
+                            read_authored_retained_cargo_execution_inputs(
+                                materialized, environment=native.environment
+                            )
+                            if observe_inputs
+                            else None
                         )
                         # Tests may close ONLY the receiving scopes while retaining
                         # their outer temporary files for original-fact checks.

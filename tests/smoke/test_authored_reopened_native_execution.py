@@ -58,7 +58,9 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
     def test_both_modes_use_fresh_same_consumer_children_and_original_completion(
         self,
     ):
-        with authored_native_receiving_fixture(self, with_build_output=True) as (
+        with authored_native_receiving_fixture(
+            self, with_build_output=True, observe_inputs=False
+        ) as (
             initial,
             _inputs,
             native,
@@ -176,7 +178,7 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
             self.assertEqual(native.environment["CARGO_TARGET_DIR"], str(parent))
 
     def test_final_live_callback_cannot_change_output_after_full_capture(self):
-        with authored_native_receiving_fixture(self) as (
+        with authored_native_receiving_fixture(self, observe_inputs=False) as (
             initial,
             _inputs,
             native,
@@ -237,7 +239,7 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
                     )
 
     def test_reviewed_output_pins_refuse_before_any_consumer_process(self):
-        with authored_native_receiving_fixture(self) as (
+        with authored_native_receiving_fixture(self, observe_inputs=False) as (
             initial,
             _inputs,
             native,
@@ -286,6 +288,9 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
                             )
                         run.assert_not_called()
                     command = current.reviewed.plan.common.gates[0]
+                    # One guarded read of the owned child; the pin checks below
+                    # are pure and the final assertion rereads it under guard.
+                    output = namespace.cargo_output
                     for pinned_command in (
                         replace(
                             command,
@@ -309,7 +314,7 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
                                 outputs._require_reopened_command_pins(
                                     pinned_command,
                                     native.cargo,
-                                    output=namespace.cargo_output,
+                                    output=output,
                                     project_root=current.reviewed.project.root,
                                 )
                     self.assertFalse(any(namespace.cargo_output.iterdir()))
@@ -355,7 +360,9 @@ class AuthoredReopenedNativeExecutionTests(unittest.TestCase):
                         )
 
                 with patch.object(NativeReceivingFixture, "setUp", new=setup):
-                    with authored_native_receiving_fixture(self) as (
+                    with authored_native_receiving_fixture(
+                        self, observe_inputs=False
+                    ) as (
                         initial,
                         _inputs,
                         native,

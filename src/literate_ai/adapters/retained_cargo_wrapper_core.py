@@ -49,6 +49,7 @@ from literate_ai.projects import (
     ProjectConfigurationStore,
     ProjectContext,
     documentation_files,
+    project_guard_observation_pass,
     source_to_specification_skill_paths,
     specification_to_source_skill_paths,
 )
@@ -360,67 +361,77 @@ class _CurrentCargoConsumerWrapper(_UnsavableConsumerWrapper):
         _require_original_wrapper_lifetime(self)
 
     def require_unchanged(self):
-        _require_original_wrapper_lifetime(self)
-        native_inputs = self._native_inputs()
-        reviewed = self.reviewed
-        reviewed.require_unchanged()
-        self._require_context()
-        self._inputs.require_unchanged()
-        if self._source_inputs is not None:
-            self._source_inputs.require_unchanged()
-        if (
-            directory_node(self.implementation) != self._implementation_node
-            or directory_node(self.workspace) != self._workspace_node
-            or ProjectConfigurationStore(reviewed.project.root).read().definition
-            != reviewed.project.definition
-            or FilesystemConversionAuthorityStore(reviewed.project.root).load_optional()
-            != self.conversion
-            or validated_project_authority_identity(
-                reviewed.project.root, synchronize_source_intelligence=False
+        # One shared, closing observation pass for this whole bracketed check.
+        with project_guard_observation_pass(
+            "retained.cargo.v2-wrapper-authority-changed"
+        ):
+            _require_original_wrapper_lifetime(self)
+            native_inputs = self._native_inputs()
+            reviewed = self.reviewed
+            reviewed.require_unchanged()
+            self._require_context()
+            self._inputs.require_unchanged()
+            if self._source_inputs is not None:
+                self._source_inputs.require_unchanged()
+            if (
+                directory_node(self.implementation) != self._implementation_node
+                or directory_node(self.workspace) != self._workspace_node
+                or ProjectConfigurationStore(reviewed.project.root).read().definition
+                != reviewed.project.definition
+                or FilesystemConversionAuthorityStore(
+                    reviewed.project.root
+                ).load_optional()
+                != self.conversion
+                or validated_project_authority_identity(
+                    reviewed.project.root, synchronize_source_intelligence=False
+                )
+                != self.revision
+            ):
+                raise ValueError("retained.cargo.v2-wrapper-authority-changed")
+            for (lock, catalog), closure in zip(
+                self.bindings, self._closures, strict=True
+            ):
+                catalog.require_unchanged()
+                ComponentLockStore(catalog.root).require_current(lock)
+                closure.require_unchanged()
+            documents = _load_retained_documents(reviewed.project)
+            _require_qualified_parity(documents)
+            current, _ = _retained_project_authority_observation(
+                reviewed.project,
+                self.revision,
+                documents=documents,
+                implementation=self.implementation,
+                **(
+                    {"input_closure": self._source_inputs}
+                    if self._source_inputs is not None
+                    else {}
+                ),
             )
-            != self.revision
-        ):
-            raise ValueError("retained.cargo.v2-wrapper-authority-changed")
-        for (lock, catalog), closure in zip(self.bindings, self._closures, strict=True):
-            catalog.require_unchanged()
-            ComponentLockStore(catalog.root).require_current(lock)
-            closure.require_unchanged()
-        documents = _load_retained_documents(reviewed.project)
-        _require_qualified_parity(documents)
-        current, _ = _retained_project_authority_observation(
-            reviewed.project,
-            self.revision,
-            documents=documents,
-            implementation=self.implementation,
-            **(
-                {"input_closure": self._source_inputs}
-                if self._source_inputs is not None
-                else {}
-            ),
-        )
-        if current != self.source_authority:
-            raise ValueError("retained.cargo.v2-wrapper-source-changed")
-        self._inputs.require_unchanged()
-        if self._source_inputs is not None:
-            self._source_inputs.require_unchanged()
-        reviewed.require_unchanged()
-        self._require_context()
-        if (
-            directory_node(self.implementation) != self._implementation_node
-            or directory_node(self.workspace) != self._workspace_node
-            or current_project_component_lock_identities(reviewed.project)
-            != tuple(lock.identity for lock, _ in self.bindings)
-        ):
-            raise ValueError("retained.cargo.v2-wrapper-ancestry-or-lock-set-changed")
+            if current != self.source_authority:
+                raise ValueError("retained.cargo.v2-wrapper-source-changed")
+            self._inputs.require_unchanged()
+            if self._source_inputs is not None:
+                self._source_inputs.require_unchanged()
+            reviewed.require_unchanged()
+            self._require_context()
+            if (
+                directory_node(self.implementation) != self._implementation_node
+                or directory_node(self.workspace) != self._workspace_node
+                or current_project_component_lock_identities(reviewed.project)
+                != tuple(lock.identity for lock, _ in self.bindings)
+            ):
+                raise ValueError(
+                    "retained.cargo.v2-wrapper-ancestry-or-lock-set-changed"
+                )
 
-        if (
-            validated_project_authority_identity(
-                reviewed.project.root, synchronize_source_intelligence=False
-            )
-            != self.revision
-        ):
-            raise ValueError("retained.cargo.v2-wrapper-authority-changed")
-        self._close_native_inputs(native_inputs)
+            if (
+                validated_project_authority_identity(
+                    reviewed.project.root, synchronize_source_intelligence=False
+                )
+                != self.revision
+            ):
+                raise ValueError("retained.cargo.v2-wrapper-authority-changed")
+            self._close_native_inputs(native_inputs)
 
     def _require_context(self):
         if (

@@ -31,6 +31,7 @@ from literate_ai.adapters.exclusive_directory import (
 )
 from literate_ai.adapters.retained_cargo_tree_v2 import capture_retained_cargo_tree_v2
 from literate_ai.adapters.retained_cargo_wrapper_v2 import RetainedCargoWrapperContextV2
+from literate_ai.projects import project_guard_observation_pass
 
 _CREATION_KEY = object()
 
@@ -127,16 +128,20 @@ class _CurrentCargoConsumerScratch(_UnsavableCargoScratch):
     def require_unchanged(self):
         if not self._lifetime.active:
             raise ValueError("retained.cargo.v2-scratch-operation-ended")
-        self.context.require_unchanged()
-        self._reservations.verify_all()
-        if any(directory_node(path) != node for path, node in self._nodes):
-            raise ValueError("retained.cargo.v2-scratch-root-changed")
-        _ignored(self.context, tuple(path for path, _ in self._nodes))
-        self.source.require_unchanged()
-        if any(directory_node(path) != node for path, node in self._nodes):
-            raise ValueError("retained.cargo.v2-scratch-root-changed")
-        self._reservations.verify_all()
-        self.context.require_unchanged()
+        # One shared, closing observation pass for this whole bracketed check.
+        with project_guard_observation_pass(
+            "retained.cargo.v2-wrapper-authority-changed"
+        ):
+            self.context.require_unchanged()
+            self._reservations.verify_all()
+            if any(directory_node(path) != node for path, node in self._nodes):
+                raise ValueError("retained.cargo.v2-scratch-root-changed")
+            _ignored(self.context, tuple(path for path, _ in self._nodes))
+            self.source.require_unchanged()
+            if any(directory_node(path) != node for path, node in self._nodes):
+                raise ValueError("retained.cargo.v2-scratch-root-changed")
+            self._reservations.verify_all()
+            self.context.require_unchanged()
 
 
 class _CargoConsumerScratchView(_UnsavableCargoScratch):

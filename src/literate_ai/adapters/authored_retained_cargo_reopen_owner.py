@@ -29,6 +29,7 @@ from literate_ai.adapters.exclusive_directory import (
     publish_directory_between_owned_parents_exclusive,
 )
 from literate_ai.adapters.retained_cargo_scratch_core import _require_absent
+from literate_ai.projects import project_guard_observation_pass
 
 _KEY = object()
 
@@ -77,14 +78,18 @@ class _CurrentAuthoredReopenedNamespace:
     def require_unchanged(self):
         if not self._lifetime.active:
             raise ValueError("retained.reopen.namespace-operation-ended")
-        self.before.current.require_unchanged()
-        self.before.wrapper.require_unchanged()
-        self._reservations.verify_all()
-        self.require_original_files()
-        self.before.current.require_unchanged()
-        self.before.wrapper.require_unchanged()
-        self._reservations.verify_all()
-        self.require_original_files()
+        # One shared, closing observation pass for this whole bracketed check.
+        with project_guard_observation_pass(
+            "retained.cargo.v2-wrapper-authority-changed"
+        ):
+            self.before.current.require_unchanged()
+            self.before.wrapper.require_unchanged()
+            self._reservations.verify_all()
+            self.require_original_files()
+            self.before.current.require_unchanged()
+            self.before.wrapper.require_unchanged()
+            self._reservations.verify_all()
+            self.require_original_files()
 
     @property
     def context(self):
