@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,64 @@ import unittest
 from pathlib import Path
 
 from scripts import installed_cache_ssh_materialization as ssh_harness
+from scripts import wheel_smoke
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class CacheContinuationGateTests(unittest.TestCase):
+    def test_make_on_any_host_selects_the_installed_continuation(self):
+        for found in ({"make"}, {"gmake"}):
+            with self.subTest(found=found):
+                self.assertIsNone(
+                    wheel_smoke.cache_continuation_gap(
+                        required=True,
+                        which=lambda name, found=found: (
+                            f"/bin/{name}" if name in found else None
+                        ),
+                    )
+                )
+
+    def test_missing_make_is_reported_or_refused_when_required(self):
+        gap = wheel_smoke.cache_continuation_gap(required=False, which=lambda _: None)
+        self.assertIsNotNone(gap)
+        self.assertFalse(gap["qualified"])
+        self.assertIn("GNU Make", gap["reason"])
+        with self.assertRaisesRegex(RuntimeError, "GNU Make is unavailable"):
+            wheel_smoke.cache_continuation_gap(required=True, which=lambda _: None)
+
+    def test_windows_cells_require_make_and_the_continuation(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        gates = workflow[
+            workflow.index("# windows-gates") : workflow.index("# windows-tests")
+        ]
+        self.assertIn('Install-WhenMissing "make.exe" "make"', gates)
+        self.assertIn('@{ Command = "make.exe"', gates)
+        self.assertIn(
+            "python scripts/wheel_smoke.py --require-cache-continuation", gates
+        )
+        gate = (ROOT / "scripts/windows_release_gate.py").read_text(encoding="utf-8")
+        self.assertIn('"--require-cache-continuation"', gate)
+        template = json.loads(
+            (ROOT / "literate.worker-template.json").read_text(encoding="utf-8")
+        )
+        names = {
+            item["name"] if isinstance(item, dict) else item
+            for item in template["platforms"]["windows"]["commands"]
+        }
+        self.assertIn("make", names)
+
+    def test_continuation_registers_every_target_and_component_scenario(self):
+        source = (ROOT / "scripts/installed_cache_continuation_smoke.py").read_text(
+            encoding="utf-8"
+        )
+        for name in (
+            '"default": (scenario, False)',
+            '"project-relative": (scenario, True)',
+            '"multi-component-default": (multi_component_scenario, False)',
+            '"multi-component-project-relative": (multi_component_scenario, True)',
+        ):
+            self.assertIn(name, source)
 
 
 class SshMaterializationOwnershipTests(unittest.TestCase):
