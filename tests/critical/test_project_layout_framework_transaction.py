@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -79,6 +80,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
                 project.root, public["plan_identity"]
             )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_real_transformed_bootstrap_and_creations_roundtrip_exact_originals(self):
         project, public, selected = self.fixture()
         bootstrap = public["owned_placements"]["scripts/bootstrap_litai.py"]
@@ -111,6 +115,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
             self.assertFalse((project.root / path).exists())
         self.assertTrue(self.recover(project, public)["rolled_back"])
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_required_helper_is_published_before_transformed_bootstrap(self):
         project, public, selected = self.fixture()
         move = transaction._move
@@ -152,6 +159,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
             transaction.journal_path(project.root, public["plan_identity"]).exists()
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_interrupt_after_each_payload_move_has_exact_recovery(self):
         # Exercise backup-without-replacement, transformed placement, resident
         # metadata edits and genuinely new creation rollback using real renames.
@@ -199,6 +209,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
                 for path in public["owned_creations"]:
                     self.assertFalse((project.root / path).exists())
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_foreign_placed_creation_is_preserved_and_blocks_recovery(self):
         project, public, selected = self.fixture()
         self.apply(project, public, selected)
@@ -208,6 +221,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
             self.recover(project, public)
         self.assertEqual(path.read_bytes(), b"foreign replacement\n")
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_foreign_content_in_created_directory_is_never_deleted(self):
         project, public, selected = self.fixture()
         self.apply(project, public, selected)
@@ -217,6 +233,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
             self.recover(project, public)
         self.assertEqual(path.read_bytes(), b"preserve unrelated payload\n")
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_rehashed_private_intent_cannot_add_or_reclassify_actions(self):
         project, public, selected = self.fixture()
         self.apply(project, public, selected)
@@ -237,6 +256,9 @@ class FrameworkAuthorityTransactionTests(unittest.TestCase):
         with self.assertRaises(ProjectLayoutPlanError):
             self.recover(project, public)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_prior_journal_schema_is_not_adopted_as_framework_actions(self):
         project, public, selected = self.fixture()
         self.apply(project, public, selected)

@@ -8,6 +8,7 @@ this does not qualify installed acquisition or complete project containment.
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import unittest
 from dataclasses import replace
@@ -175,6 +176,9 @@ class MixedComponentChannelTests(unittest.TestCase):
             )
         return project, original, native
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_catalog_then_framework_scopes_reverse_exact_original_two_component_state(
         self,
     ):

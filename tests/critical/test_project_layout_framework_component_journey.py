@@ -6,6 +6,7 @@ No installed acquisition, build, native-platform or release qualification claim.
 from __future__ import annotations
 
 import copy
+import os
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -65,6 +66,9 @@ class FrameworkComponentJourneyTests(unittest.TestCase):
         self.assertTrue(public["applicable"], public["required_owners"])
         return project, public, selected
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_actual_initialized_component_and_producer_pair_roundtrip(self):
         project, public, selected = self.fixture()
         (endpoint,) = selected.component_endpoints
@@ -86,9 +90,15 @@ class FrameworkComponentJourneyTests(unittest.TestCase):
         for path, payload in original.items():
             self.assertEqual((project.root / path).read_bytes(), payload)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_original_transition_unchanged_pair_is_current_without_write(self):
         self.normal_journey(alternate=False)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_original_transition_changed_flavor_needs_normal_renewal(self):
         self.normal_journey(alternate=True)
 

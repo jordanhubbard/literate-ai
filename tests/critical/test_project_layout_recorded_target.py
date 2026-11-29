@@ -6,6 +6,7 @@ fixture seams. These are not installed, native-build or platform attestations.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import unittest
@@ -95,6 +96,9 @@ class RecordedTargetJourneyTests(unittest.TestCase):
             {"ComponentLock", "ComponentResolutionAudit"},
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_normal_destination_selection_and_real_renewal_restore_exact_history(self):
         project, public, selected, endpoint = self.fixture()
         original = dict(selected.original_contents)

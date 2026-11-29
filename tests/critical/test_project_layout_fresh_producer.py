@@ -125,6 +125,9 @@ class FreshProducerTests(unittest.TestCase):
         )
         return flavor, spec
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_process_current_pair_preserves_placed_inodes_without_journal(self):
         helper = initialized.FrameworkProducerRenewalTests("runTest")
         self.addCleanup(helper.doCleanups)
@@ -171,6 +174,9 @@ class FreshProducerTests(unittest.TestCase):
         self.assertEqual(implementation.stat().st_ino, inode)
         self.assertEqual((flavor.read_bytes(), spec.read_bytes()), authored)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_copied_preparation_and_new_git_boundary_refuse_before_intent(self):
         helper, project, public, endpoint, original = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):

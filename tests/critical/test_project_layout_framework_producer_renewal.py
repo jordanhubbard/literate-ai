@@ -75,6 +75,9 @@ class FrameworkProducerRenewalTests(unittest.TestCase):
                 )["rolled_back"]
             )
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_real_normal_pair_renewal_has_exact_history_and_framework_recovery(self):
         project, public, endpoint, original = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):
@@ -93,6 +96,9 @@ class FrameworkProducerRenewalTests(unittest.TestCase):
                 self.renew(project, public, endpoint, prepared)
         self.recover(project, public, original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_original_current_pair_needs_no_journal_and_no_inode_change(self):
         project, public, endpoint, original = self.fixture(alternate=False)
         before = {
@@ -117,6 +123,9 @@ class FrameworkProducerRenewalTests(unittest.TestCase):
         )
         self.recover(project, public, original)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_copied_normal_preparation_cannot_create_intent(self):
         project, public, endpoint, original = self.fixture()
         with ProjectConfigurationStore.layout_lock(project.root):

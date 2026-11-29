@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 from unittest import mock
 
@@ -63,6 +64,9 @@ class CompactHistoryTests(unittest.TestCase):
             events, payloads, **self.options, expanded_limit=16 * 1024**2
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_real_three_event_journal_expands_without_writing_or_changing_source(self):
         manifest = self.manifest()
         head = self.pair(manifest)
@@ -91,6 +95,9 @@ class CompactHistoryTests(unittest.TestCase):
             self.assertEqual(tuple(writer._known.items()), roster)
             self.assertEqual(self.barrier.read_bytes(), b"pending")
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_actual_acquisition_anchors_empty_prefix_and_observation_exactly(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -116,6 +123,9 @@ class CompactHistoryTests(unittest.TestCase):
                     canonical_json_bytes(dict(recovery_identity="sha256:" + "7" * 64)),
                 )
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_receipt_added_after_durable_acquisition_cannot_reinterpret_old_prefix(
         self,
     ):
@@ -136,6 +146,9 @@ class CompactHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "durable decision|freeze exact"):
                 self.snapshot(writer)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_missing_anchor_and_changed_observation_refuse(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -147,6 +160,9 @@ class CompactHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must anchor"):
                 self.snapshot(writer)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_unpaired_physical_boundaries_and_foreign_events_refuse(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -157,6 +173,9 @@ class CompactHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "actual manifest intent"):
                 self.snapshot(writer)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_prepay_refuses_before_any_native_snapshot_callback(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -171,6 +190,9 @@ class CompactHistoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reader.read_history(writer, allowance)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_native_file_count_total_and_per_file_limits_precede_snapshot_reads(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -193,6 +215,9 @@ class CompactHistoryTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             reader.read_history(writer, allowance)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_native_read_counters_cover_both_complete_journal_passes(self):
         manifest = self.manifest()
         with self.journal() as writer:
@@ -204,6 +229,9 @@ class CompactHistoryTests(unittest.TestCase):
             self.assertEqual(allowance.files, 2 * count)
             self.assertEqual(allowance.bytes, 2 * total)
 
+    @unittest.skipUnless(
+        os.name == "posix", "layout recovery controls require direct POSIX nodes"
+    )
     def test_independent_reads_decode_again_and_fund_every_native_comparison(self):
         manifest = self.manifest()
         with self.journal() as writer:

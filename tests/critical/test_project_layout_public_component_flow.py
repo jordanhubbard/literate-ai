@@ -156,6 +156,9 @@ class PublicComponentFlowTests(unittest.TestCase):
         for path, content in helper.authored.items():
             self.assertEqual(path.read_bytes(), content)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_scope_ack_and_selection_refuse_before_normal_preparation(self):
         _helper, project, _original, _inodes, plan, frame = self.fixture()
         invoke = public.PublicProducerRenewalTests("runTest").invoke

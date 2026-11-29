@@ -74,6 +74,9 @@ class CatalogRenewalControls(unittest.TestCase):
         result = self.child(support.CHILD, project, plan)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_process_recovers_each_actual_publication_move_exit(self):
         for boundary in range(1, 5):
             with self.subTest(boundary=boundary):
@@ -92,6 +95,9 @@ class CatalogRenewalControls(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 helper.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_fresh_process_recovers_each_actual_restoration_move_exit(self):
         for boundary in range(1, 5):
             with self.subTest(boundary=boundary):
@@ -107,6 +113,9 @@ class CatalogRenewalControls(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 helper.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_equal_byte_foreign_inode_is_preserved_on_recovery_refusal(self):
         helper, project, original, inodes, plan, _journal, _intent = self.fixture()
         self.renewed(project, plan)
@@ -130,6 +139,9 @@ class CatalogRenewalControls(unittest.TestCase):
             saved.rename(target)
         helper.recover(project, original, inodes, plan)
 
+    @unittest.skipUnless(
+        os.name == "posix", "exclusive legacy migration requires POSIX custody"
+    )
     def test_changed_original_modes_restore_after_ordinary_renewal(self):
         helper, project, original, inodes, plan, _journal, _intent = self.fixture()
         helper.recover(project, original, inodes, plan)

@@ -1,5 +1,6 @@
 """Context-selection state fixtures, not SDK admission or native qualification."""
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -292,6 +293,9 @@ class NodeSDKHostSnapshotOwnerTests(unittest.TestCase):
         self.assertIsNone(skills._SCOPED_SKILL_METADATA.get())
         return events
 
+    @unittest.skipUnless(
+        os.name == "posix", "live pinned files require POSIX change timestamps"
+    )
     def test_original_invocation_closes_observation_before_live_and_finite_cuts(self):
         events = self._exercise_original_invocation_observation_scope()
         close = events.index("flavor-close")
@@ -319,6 +323,9 @@ class NodeSDKHostSnapshotOwnerTests(unittest.TestCase):
         self.assertIsNone(host._CURRENT.get())
         self.assertIsNone(catalog._READ_ONLY_FLAVOR_OBSERVATIONS.get())
 
+    @unittest.skipUnless(
+        os.name == "posix", "live pinned files require POSIX change timestamps"
+    )
     def test_original_invocation_preserves_body_failure_during_dirty_cleanup(self):
         from literate_ai.adapters import legacy_generation_catalog as catalog
 

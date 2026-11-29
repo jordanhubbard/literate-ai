@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from literate_ai._filesystem import cross_api_ctime_ns
 from literate_ai.adapters import project_layout_filesystem as io
 
 
@@ -20,7 +21,9 @@ def stamp(node):
         node.st_mode,
         node.st_size,
         node.st_mtime_ns,
-        node.st_ctime_ns,
+        # Same cross-API ctime as the production migration stamp: Windows
+        # pathname stat reports creation time while fstat reports change time.
+        cross_api_ctime_ns(node),
         node.st_nlink,
     )
 
