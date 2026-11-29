@@ -529,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             wheel_command = [
                 str(python),
                 "scripts/wheel_smoke.py",
+                "--require-cache-continuation",
                 "--timing-report",
                 str(timing_report),
             ]

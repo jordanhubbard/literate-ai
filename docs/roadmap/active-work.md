@@ -26738,6 +26738,40 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   cannot resolve this case. Current authenticated evidence or a reviewed explicit
   selector is still required; choosing an entry by recency is not a repair.
 
+- **Receiver custody and harness development evidence (source development,
+  not qualification):** A first native SSH accepted-only build of an admitted
+  default-target revision failed on the worker with
+  `source-cache.entry-not-found`: the receiver restores the transported default
+  store under its attempt build directory, but provider discovery read the
+  operator environment's default build root. Discovery now reads the bound
+  custody's store; a public regression that captures, restores and continues
+  exactly as the receiver does fails before and passes after the change. The
+  installed continuation harness adds default and declared project-relative
+  two-Component scenarios: three retained admissions (two successive revisions
+  of one Component), refused unselected project-root ambiguity, exact
+  project-root selection of either revision with six tests and no publication,
+  partial selection, exact per-Component build/run with independently compiled
+  bytes, and absent, foreign, stale (outside the current lock set), malformed
+  and missing-store refusals with unchanged receipts and historical cache bytes.
+  All four installed scenarios pass from a non-editable wheel built at
+  `faf4342b4` (distribution
+  `sha256:dbbca42d572cef68d02e3e141a3d491070f6ccb1996c87fd2b4b63dee78bec48`,
+  Linux aarch64, Python 3.15.2, `python -I`, 10m48s). The wheel smoke now
+  selects the continuation wherever GNU Make is on PATH; the hosted Windows
+  wheel cell, the Windows release gate and the Windows worker template require
+  Make and the continuation, so Windows no longer reports it unqualified by
+  design. No Windows run has happened yet. A new SSH materialization harness
+  installs the exact closure in a fresh owned child of a POSIX worker's
+  workspace, requires exact worker, planned-source and independently compiled
+  artifact bindings, a worker-side materialized tree without Git-ignored
+  operator input, and a public remote run of each exact build. An earlier
+  revision of that harness passed both targets on `ubuntu-26.04`, which was not
+  aligned (free disk below the declared minimum); that run is development
+  evidence only, and the strengthened harness has not run on any worker. No
+  evidence box changes. Hosted Windows CI, aligned-worker SSH materialization
+  and run, wheel-check on the frozen candidate and independent review remain
+  required.
+
 ### [ ] RETAINED-UNIT-PACKAGE-001 — Deliver per-unit retained tree packages and verified FreeBSD transport
 
 - **2026-11-04 observation-guard integration (in progress):** Combine the reviewed operation-local canonical guard refinement with the green SDK/tree integration source. Preserve the SDK metadata batch and original action grant lifetime, receiver startup preparation, complete tree publication/freshness work and all current-main portable fixes. The earlier isolated guard source retained its source pin through an owned-checkout origin repair; all 60 related initialization, onboarding, parent and roadmap controls passed. Its development resume then exposed the already-reviewed composed-package directory-mode defect under permissive umask. The consolidated source includes the real directory normalization and permissive/restrictive mode controls; it does not mask the failure with a worker umask change. Preserve both failures and require a fresh whole-source gate on the new source pin before a new exact wheel. Installed native source-scale PACKAGE, original-byte cold VERIFY, output hardlink/source membership and corruption/refusal controls remain open. Historical deadline diagnostics do not confer new ownership or qualify positive cleanup.

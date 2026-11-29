@@ -3359,6 +3359,24 @@ def _host_flavor(platform_name: str) -> str:
     return "linux"
 
 
+def cache_continuation_gap(
+    *, required: bool, which=shutil.which
+) -> dict[str, object] | None:
+    """Return the explicit unqualified record when GNU Make is unavailable."""
+
+    if which("make") is not None or which("gmake") is not None:
+        return None
+    if required:
+        raise RuntimeError(
+            "installed cache continuation is required but GNU Make is unavailable"
+        )
+    return {
+        "qualified": False,
+        "platform": sys.platform,
+        "reason": "public retained fixture requires GNU Make on PATH",
+    }
+
+
 def _main() -> int:
     global _TIMING_REPORT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -3389,6 +3407,12 @@ def _main() -> int:
         "--require-native-root-qualification",
         action="store_true",
         help="require both native cells; missing explicit archives is a refusal",
+    )
+    parser.add_argument(
+        "--require-cache-continuation",
+        action="store_true",
+        help="refuse instead of reporting a host without GNU Make for the "
+        "installed retained cache continuation",
     )
     parser.add_argument(
         "--node-sdk-runtime",
@@ -3771,15 +3795,13 @@ def _main() -> int:
                 cwd=root,
             ).stdout
         )
-        # This new public fixture builds with GNU Make. Native Windows wheel
-        # checks do not require Make/POSIX tooling, so retain their existing
-        # contract and report this separate acceptance gap explicitly.
-        cache_continuation = {
-            "qualified": False,
-            "platform": sys.platform,
-            "reason": "public retained fixture requires GNU Make on a POSIX host",
-        }
-        if os.name == "posix":
+        # The public retained fixture builds with GNU Make on every host,
+        # including native Windows. A host without Make reports the gap
+        # explicitly; a required cell (hosted Windows CI) refuses instead.
+        cache_continuation = cache_continuation_gap(
+            required=arguments.require_cache_continuation
+        )
+        if cache_continuation is None:
             cache_continuation = json.loads(
                 run(
                     str(python),
