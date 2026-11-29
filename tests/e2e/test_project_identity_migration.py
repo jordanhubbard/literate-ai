@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -244,6 +246,8 @@ class ProjectIdentityMigrationTests(RetainedScopeRefreshTests):
                     "st_mtime_ns",
                     "st_ctime_ns",
                     "st_nlink",
+                    "st_uid",
+                    "st_gid",
                 )
             }
             fields["st_ctime_ns"] += calls if drifting else 1
@@ -313,3 +317,89 @@ class ProjectIdentityMigrationTests(RetainedScopeRefreshTests):
         code, result = self.migrate(previous, "--apply", "--acknowledge")
         self.assertEqual(code, 2, result)
         self.assertEqual(result["error"]["code"], "project_identity.plan_required")
+
+    def history_parent_swap(self, *, metadata_root):
+        """Inject at the OS create event, shared by pathname and dir-fd writers."""
+        previous = self.renamed()
+        history = self.framework / migration.HISTORY
+        history.mkdir()
+        plan = self.migration_plan(previous)
+        expected_name = Path(plan["write_set"][0]).name
+        outside = self.base / "foreign-history"
+        outside.mkdir()
+        (outside / "foreign.txt").write_bytes(b"preserve foreign bytes")
+        if metadata_root:
+            (outside / "project-identity-migrations").mkdir()
+        foreign = {
+            p.relative_to(outside): p.read_bytes()
+            for p in outside.rglob("*")
+            if p.is_file()
+        }
+        target = self.framework / ".literate" if metadata_root else history
+        backup = target.with_name("held-original-" + target.name)
+        state_path = self.framework / ".literate/conversion-authority.json"
+        original_state = state_path.read_bytes()
+        active = True
+        observed = {"create": False, "blocked": False, "swapped": False}
+
+        def audit(event, arguments):
+            if not active or observed["create"] or event != "open":
+                return
+            name, _mode, flags = arguments
+            if (
+                not isinstance(name, str)
+                or Path(name).name != expected_name
+                or flags & (os.O_CREAT | os.O_EXCL) != (os.O_CREAT | os.O_EXCL)
+            ):
+                return
+            observed["create"] = True
+            try:
+                target.rename(backup)
+            except PermissionError:
+                # Native Windows directory handles can deny the move itself.
+                if os.name != "nt":
+                    raise
+                observed["blocked"] = True
+                return
+            try:
+                target.symlink_to(outside, target_is_directory=True)
+            except OSError:
+                backup.rename(target)
+                raise
+            observed["swapped"] = True
+
+        sys.addaudithook(audit)
+        try:
+            code, result = self.migration_apply(previous, plan)
+        finally:
+            active = False
+        self.assertTrue(observed["create"], "the real history create was not exercised")
+        if observed["blocked"]:
+            self.assertEqual(code, 0, result)
+        else:
+            self.assertTrue(observed["swapped"])
+            self.assertEqual(code, 2, result)
+            original_state_path = (
+                backup / "conversion-authority.json" if metadata_root else state_path
+            )
+            self.assertEqual(original_state_path.read_bytes(), original_state)
+        self.assertEqual(
+            {
+                p.relative_to(outside): p.read_bytes()
+                for p in outside.rglob("*")
+                if p.is_file()
+            },
+            foreign,
+        )
+        if observed["swapped"]:
+            target.unlink()
+            backup.rename(target)
+            # Original held bytes survive a failed publication; a restored
+            # namespace can retry without modifying foreign files or history.
+            self.assertEqual(self.migration_apply(previous, plan)[0], 0)
+
+    def test_history_parent_swap_cannot_write_into_a_foreign_directory(self):
+        self.history_parent_swap(metadata_root=False)
+
+    def test_metadata_ancestor_swap_cannot_redirect_history_publication(self):
+        self.history_parent_swap(metadata_root=True)
