@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from literate_ai.application.pinned_test_dispatch import (
     PinDispatchService,
     PinMarker,
     bind_gates_to_pins,
+    pin_closure_identity,
     pin_from_documentation_authority,
     pin_from_framework_tcb,
     suite_fallback_pin,
@@ -54,15 +56,172 @@ PIN_CHECKPOINT_VERSION = PYTHON_SCHEMA_VERSION
 GateRunner = Callable[..., int]
 
 
-def _run_gate(runner: GateRunner, gate: str, node: EvidenceNode | None) -> int:
-    if node is not None:
-        try:
-            parameters = inspect.signature(runner).parameters
-        except (TypeError, ValueError):
-            parameters = {}
-        if "evidence_node" in parameters:
-            return runner(gate, evidence_node=node)
-    return runner(gate)
+INPUTS_CHANGED_STATUS = 3
+CHECKPOINT_BUSY_STATUS = 4
+MAXIMUM_INFRASTRUCTURE_RETRIES = 3
+INFRASTRUCTURE_RECORD_ENVIRONMENT = "LITAI_INFRASTRUCTURE_RECORD"
+INFRASTRUCTURE_FAILURE_SCHEMA = "literate-ai/infrastructure-failure@1"
+# Only failures a producer explicitly classifies as transient infrastructure may
+# be retried. An exit status alone never proves that; assertion failures stop.
+INFRASTRUCTURE_FAILURE_CODES = frozenset(
+    {
+        "infrastructure.worker_unavailable",
+        "infrastructure.network_unavailable",
+        "infrastructure.resource_exhausted",
+        "coding_cli.generated_metadata_invalid",
+    }
+)
+_INFRASTRUCTURE_RECORD_LIMIT = 64 * 1024
+
+
+class CheckpointBusyError(RuntimeError):
+    """Another consumer holds the same checkpoint state."""
+
+
+def _checkpoint_custody(state_path: Path) -> tuple[Path, tuple[Path, ...]]:
+    """Return the consumer lock and the runner-owned paths excluded from inputs."""
+
+    lock = state_path.with_name(state_path.name + ".lock")
+    return lock, (
+        state_path,
+        lock,
+        state_path.parent / "workers",
+        state_path.with_name(state_path.name + ".attempts"),
+    )
+
+
+def _checkpoint_lock(state_path: Path):
+    from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
+
+    lock, _excluded = _checkpoint_custody(state_path)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+
+    class _Held:
+        def __enter__(self):
+            self._context = exclusive_cache_lock(lock, timeout_seconds=1.0)
+            try:
+                self._context.__enter__()
+            except CacheLockError as exc:
+                raise CheckpointBusyError(
+                    f"checkpoint state is in use by another consumer: {state_path}"
+                ) from exc
+            return self
+
+        def __exit__(self, *exc_info):
+            return self._context.__exit__(*exc_info)
+
+    return _Held()
+
+
+def _infrastructure_failure(record: Path) -> tuple[str, str] | None:
+    """Read one producer-classified transient failure; anything else is not one."""
+
+    try:
+        observed = record.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+    if (
+        not stat.S_ISREG(observed.st_mode)
+        or observed.st_size > _INFRASTRUCTURE_RECORD_LIMIT
+    ):
+        return None
+    try:
+        value = json.loads(record.read_bytes())
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"schema", "code", "message"}
+        or value["schema"] != INFRASTRUCTURE_FAILURE_SCHEMA
+        or value["code"] not in INFRASTRUCTURE_FAILURE_CODES
+        or not isinstance(value["message"], str)
+    ):
+        return None
+    return value["code"], value["message"][:512]
+
+
+def _invoke_gate(
+    runner: GateRunner,
+    gate: str,
+    node: EvidenceNode | None,
+    record: Path,
+) -> int:
+    try:
+        parameters = inspect.signature(runner).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    options: dict[str, object] = {}
+    if node is not None and "evidence_node" in parameters:
+        options["evidence_node"] = node
+    if "infrastructure_record" in parameters:
+        options["infrastructure_record"] = record
+    return runner(gate, **options)
+
+
+def _run_gate_attempts(
+    runner: GateRunner,
+    gate: str,
+    *,
+    suite: str,
+    pin: Pin,
+    state_path: Path,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+    retries: int,
+) -> tuple[int, str | None]:
+    """Run one gate, retrying only classified infrastructure failures.
+
+    Every attempt is a separate evidence node. Success requires an actual
+    attempt that exits zero; a retry never converts a failure into success.
+    """
+
+    attempts = state_path.with_name(state_path.name + ".attempts")
+    attempts.mkdir(parents=True, exist_ok=True)
+    attempt = 0
+    while True:
+        attempt += 1
+        gate_key = hashlib.sha256(gate.encode("utf-8")).hexdigest()[:16]
+        record = attempts / f"{gate_key}-{attempt}.json"
+        record.unlink(missing_ok=True)
+        node_id = None
+        failure = None
+        if evidence_run is None:
+            result = _invoke_gate(runner, gate, None, record)
+            if result != 0:
+                failure = _infrastructure_failure(record)
+        else:
+            context = evidence_run.node(
+                f"release/gate/{suite}/{gate}",
+                operation="release.gate.checkpoint",
+                parent=evidence_parent,
+                pins={"gate": gate, "pin": pin.identity.uri, "attempt": attempt},
+            )
+            with context as node:
+                result = _invoke_gate(runner, gate, node, record)
+                node_id = node.node_id
+                if result != 0:
+                    failure = _infrastructure_failure(record)
+                    if failure is not None:
+                        node.fail(f"{failure[0]}: {failure[1]}")
+        record.unlink(missing_ok=True)
+        if result == 0 or failure is None:
+            return result, node_id
+        if attempt > retries:
+            print(
+                f"checkpoint: {gate} infrastructure failure ({failure[0]}) after "
+                f"{attempt} attempt(s); retry budget exhausted",
+                file=sys.stderr,
+                flush=True,
+            )
+            return result, node_id
+        print(
+            f"checkpoint: {gate} attempt {attempt} infrastructure failure "
+            f"({failure[0]}); bounded retry {attempt} of {retries}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _atomic_write_json(state_path: Path, value: dict[str, object]) -> None:
@@ -380,7 +539,24 @@ def _store_pin_checkpoint(
     )
 
 
-def _try_framework_pins(root: Path) -> tuple[Pin, Pin] | None:
+def _framework_execution_inputs(
+    root: Path, project: object, exclude: Sequence[Path]
+) -> ContentIdentity | None:
+    """Repository tree, toolchain and policy environment a framework pin omits."""
+
+    from literate_ai.checkpoint_inputs import execution_input_identity
+
+    driver = getattr(getattr(project, "definition", None), "lifecycle_driver", None)
+    return execution_input_identity(
+        root,
+        declared_environment_keys=getattr(driver, "environment_keys", ()),
+        exclude=exclude,
+    )
+
+
+def _try_framework_pins(
+    root: Path, *, exclude: Sequence[Path] = ()
+) -> tuple[Pin, Pin] | None:
     try:
         from literate_ai.adapters.project_lifecycle_driver import (
             ProjectLifecycleDriverAdapterError,
@@ -423,6 +599,11 @@ def _try_framework_pins(root: Path) -> tuple[Pin, Pin] | None:
                 "documentation": documents,
             }
         )
+        # Runtime-read files, toolchain and policy environment are pipeline
+        # inputs too. Unknown inputs disable reuse rather than narrowing it.
+        inputs = _framework_execution_inputs(root, project, exclude)
+        if inputs is None:
+            return None
     except (
         ProjectError,
         ProjectLifecycleDriverAdapterError,
@@ -432,18 +613,40 @@ def _try_framework_pins(root: Path) -> tuple[Pin, Pin] | None:
         UnicodeError,
     ):
         return None
+    covered = ("repository-tree", "execution-environment")
+    tcb = pin_from_framework_tcb(
+        tcb_identity, declared_inputs=("lifecycle-driver-tcb", *covered)
+    )
+    docs = pin_from_documentation_authority(
+        docs_identity, declared_inputs=("documentation-authority", *covered)
+    )
     return (
-        pin_from_framework_tcb(tcb_identity, declared_inputs=("lifecycle-driver-tcb",)),
-        pin_from_documentation_authority(
-            docs_identity, declared_inputs=("documentation-authority",)
+        replace(
+            tcb,
+            identity=pin_closure_identity(
+                kind=tcb.kind,
+                coordinate=tcb.coordinate,
+                own_identity=tcb_identity,
+                dependencies=(inputs,),
+            ),
+        ),
+        replace(
+            docs,
+            identity=pin_closure_identity(
+                kind=docs.kind,
+                coordinate=docs.coordinate,
+                own_identity=docs_identity,
+                dependencies=(inputs,),
+            ),
+            own_identity=docs_identity,
         ),
     )
 
 
 def _resolve_gate_pins(
-    root: Path, suite: str, gates: Sequence[str]
+    root: Path, suite: str, gates: Sequence[str], *, exclude: Sequence[Path] = ()
 ) -> tuple[dict[str, Pin], bool]:
-    framework = _try_framework_pins(root)
+    framework = _try_framework_pins(root, exclude=exclude)
     if framework is None:
         pin = suite_fallback_pin(suite, gates)
         return {gate: pin for gate in gates}, False
@@ -494,8 +697,10 @@ def _resolve_unittest_pin(
     root: Path,
     steps: Sequence[str],
     tests: Sequence[unittest.TestCase],
+    *,
+    exclude: Sequence[Path] = (),
 ) -> tuple[Pin, bool]:
-    framework = _try_framework_pins(root)
+    framework = _try_framework_pins(root, exclude=exclude)
     if framework is None:
         base = suite_fallback_pin("python-unittest", steps)
     else:
@@ -655,6 +860,7 @@ def run_gates(
     gate_pins: Mapping[str, Pin] | None = None,
     dispatch: PinDispatchService | None = None,
     required_gates: Sequence[str] = (),
+    infrastructure_retries: int = 0,
 ) -> int:
     if not gates or len(set(gates)) != len(gates):
         raise ValueError("gates must be a non-empty sequence of unique names")
@@ -662,13 +868,57 @@ def run_gates(
         gate not in gates for gate in required_gates
     ):
         raise ValueError("required gates must be unique members of the selected plan")
+    if (
+        type(infrastructure_retries) is not int
+        or not 0 <= infrastructure_retries <= MAXIMUM_INFRASTRUCTURE_RETRIES
+    ):
+        raise ValueError(
+            "infrastructure retries must be an integer from 0 to "
+            f"{MAXIMUM_INFRASTRUCTURE_RETRIES}"
+        )
+    state_path = Path(state_path).absolute()
+    try:
+        with _checkpoint_lock(state_path):
+            return _run_gates_locked(
+                suite=suite,
+                gates=gates,
+                state_path=state_path,
+                runner=runner,
+                evidence_run=evidence_run,
+                evidence_parent=evidence_parent,
+                project_root=project_root,
+                gate_pins=gate_pins,
+                dispatch=dispatch,
+                required_gates=required_gates,
+                infrastructure_retries=infrastructure_retries,
+            )
+    except CheckpointBusyError as exc:
+        print(f"checkpoint: {exc}", file=sys.stderr, flush=True)
+        return CHECKPOINT_BUSY_STATUS
+
+
+def _run_gates_locked(
+    *,
+    suite: str,
+    gates: Sequence[str],
+    state_path: Path,
+    runner: GateRunner,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+    project_root: Path | None,
+    gate_pins: Mapping[str, Pin] | None,
+    dispatch: PinDispatchService | None,
+    required_gates: Sequence[str],
+    infrastructure_retries: int,
+) -> int:
     root = project_root or Path.cwd()
     if evidence_run is None:
         evidence_run = attach_run(root)
+    _lock, excluded = _checkpoint_custody(state_path)
     catalog, source_complete = (
         (dict(gate_pins), True)
         if gate_pins is not None
-        else _resolve_gate_pins(root, suite, gates)
+        else _resolve_gate_pins(root, suite, gates, exclude=excluded)
     )
     missing = [gate for gate in gates if gate not in catalog]
     if missing:
@@ -716,17 +966,31 @@ def run_gates(
                     node.skip(reason, evidence_node_id=markers.node_ids.get(gate))
             continue
         print(f"checkpoint: run {gate}", flush=True)
-        if evidence_run is None:
-            result = runner(gate)
-        else:
-            context = evidence_run.node(
-                f"release/gate/{suite}/{gate}",
-                operation="release.gate.checkpoint",
-                parent=evidence_parent,
-                pins={"gate": gate, "pin": pin.identity.uri},
+        result, node_id = _run_gate_attempts(
+            runner,
+            gate,
+            suite=suite,
+            pin=pin,
+            state_path=state_path,
+            evidence_run=evidence_run,
+            evidence_parent=evidence_parent,
+            retries=infrastructure_retries,
+        )
+        if result == 0 and gate_pins is None and source_complete:
+            # A gate observed one candidate only if every input it could read
+            # is unchanged after it ran; otherwise its success is mixed.
+            current, still_complete = _resolve_gate_pins(
+                root, suite, gates, exclude=excluded
             )
-            with context as node:
-                result = _run_gate(runner, gate, node)
+            if not still_complete or current[gate].identity != pin.identity:
+                print(
+                    f"checkpoint: inputs changed while {gate} ran; its result is "
+                    "not recorded and repair progress is reset",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                markers.reset_repair_progress()
+                return INPUTS_CHANGED_STATUS
         if result != 0:
             reusable = (
                 sum(len(item.completed_steps) for item in decisions.values())
@@ -749,8 +1013,8 @@ def run_gates(
             action=DispatchAction.SKIP if skip_tested else DispatchAction.RESUME,
             completed_steps=marker.completed_steps,
         )
-        if evidence_run is not None:
-            markers.node_ids[gate] = node.node_id
+        if evidence_run is not None and node_id is not None:
+            markers.node_ids[gate] = node_id
             markers.save(marker)
     markers.reset_repair_progress()
     if resumed_repair:
@@ -985,6 +1249,28 @@ def run_unittest_suite(
     suite: unittest.TestSuite,
     *,
     state_path: Path,
+    **options: object,
+) -> int:
+    """Run one checkpointed suite while holding its exclusive consumer lock."""
+
+    state_path = Path(state_path).resolve()
+    try:
+        with _checkpoint_lock(state_path):
+            return _run_unittest_suite_locked(
+                suite,
+                state_path=state_path,
+                **options,  # type: ignore[arg-type]
+            )
+    except CheckpointBusyError as exc:
+        stream = options.get("stream")
+        print(f"checkpoint: {exc}", file=stream if stream is not None else sys.stderr)
+        return CHECKPOINT_BUSY_STATUS
+
+
+def _run_unittest_suite_locked(
+    suite: unittest.TestSuite,
+    *,
+    state_path: Path,
     stream: TextIO,
     verbosity: int = 1,
     pin: Pin | None = None,
@@ -1019,8 +1305,11 @@ def run_unittest_suite(
     for test, key in zip(tests, test_keys, strict=True):
         test_key_by_object.setdefault(id(test), []).append(key)
     root = project_root or Path.cwd()
+    _lock, excluded = _checkpoint_custody(state_path)
     if pin is None:
-        bound, source_complete = _resolve_unittest_pin(root, test_keys, tests)
+        bound, source_complete = _resolve_unittest_pin(
+            root, test_keys, tests, exclude=excluded
+        )
     else:
         bound, source_complete = pin, True
     if bound.pipeline != tuple(test_keys):
@@ -1232,6 +1521,19 @@ def run_unittest_suite(
             release_evidence=release_evidence,
             now=now,
         )
+    if pin is None and source_complete:
+        current, still_complete = _resolve_unittest_pin(
+            root, test_keys, tests, exclude=excluded
+        )
+        if not still_complete or current.identity != bound.identity:
+            # Results observed across two candidates prove neither of them.
+            print(
+                "checkpoint: inputs changed while Python tests ran; results are "
+                "not recorded and repair progress is reset",
+                file=stream,
+            )
+            markers.reset_repair_progress()
+            return INPUTS_CHANGED_STATUS
     report = make_report()
     _write_known_failure_report(report_path, report)
     markers.record_report(report)
@@ -1318,6 +1620,16 @@ def _parser() -> argparse.ArgumentParser:
     gates.add_argument("--make", default=os.environ.get("MAKE", "make"))
     gates.add_argument("--reset", action="store_true")
     gates.add_argument("--require-gate", action="append", default=[])
+    gates.add_argument(
+        "--infrastructure-retries",
+        type=int,
+        default=0,
+        help=(
+            "retry a gate at most N times (0-"
+            f"{MAXIMUM_INFRASTRUCTURE_RETRIES}) only after its producer records a "
+            "classified transient infrastructure failure"
+        ),
+    )
     gates.add_argument("gates", nargs="*")
     return parser
 
@@ -1386,6 +1698,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         gate not in arguments.gates for gate in required_gates
     ):
         raise SystemExit("required gates must be unique members of the selected plan")
+    if not 0 <= arguments.infrastructure_retries <= MAXIMUM_INFRASTRUCTURE_RETRIES:
+        raise SystemExit(
+            "--infrastructure-retries must be between 0 and "
+            f"{MAXIMUM_INFRASTRUCTURE_RETRIES}"
+        )
     project_root = Path.cwd()
     evidence_run = attach_run(project_root)
     owns_evidence_run = evidence_run is None
@@ -1394,10 +1711,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if evidence_run is not None:
         report_progress(f"Release evidence root: {evidence_run.root}")
 
-    def run_make(gate: str, *, evidence_node: EvidenceNode | None = None) -> int:
+    def run_make(
+        gate: str,
+        *,
+        evidence_node: EvidenceNode | None = None,
+        infrastructure_record: Path | None = None,
+    ) -> int:
+        environment = dict(os.environ)
+        if infrastructure_record is not None:
+            # Producers may classify a transient failure here; the runner
+            # decides whether a bounded retry is permitted.
+            environment[INFRASTRUCTURE_RECORD_ENVIRONMENT] = str(infrastructure_record)
         if evidence_run is None:
             return subprocess.run(
-                [arguments.make, "--no-print-directory", gate], check=False
+                [arguments.make, "--no-print-directory", gate],
+                check=False,
+                env=environment,
             ).returncode
         completed = record_subprocess(
             [arguments.make, "--no-print-directory", gate],
@@ -1406,6 +1735,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parent=evidence_node.node_id if evidence_node is not None else None,
             path=f"release/gate/{arguments.suite}/{gate}",
             operation="release.gate",
+            environment=environment,
             node=evidence_node,
             tee=True,
         )
@@ -1427,6 +1757,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runner=run_make,
                 project_root=project_root,
                 **({"required_gates": required_gates} if required_gates else {}),
+                infrastructure_retries=arguments.infrastructure_retries,
             )
         else:
             with evidence_context as node:
@@ -1442,6 +1773,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ),
                     project_root=project_root,
                     **({"required_gates": required_gates} if required_gates else {}),
+                    infrastructure_retries=arguments.infrastructure_retries,
                 )
                 if result != 0 and isinstance(evidence_node, EvidenceNode):
                     evidence_node.fail(
