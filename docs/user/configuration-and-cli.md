@@ -704,7 +704,7 @@ root-integration acceptance still remain.
 | `project test-receipt require-current-evidence PLAN --policy POLICY --revocations REVOCATIONS --bundle-store PATH ...` | Authenticate the configured current receipt with no unsigned fallback or alternate-map override. |
 | `project test-checkpoint inspect --state PATH [--suite ID] [--project PATH]` | List the typed retained-failure annotations in one repair checkpoint. |
 | `project test-checkpoint annotate --state PATH --pin ID --test-key KEY ...` | Add or replace one operator-authored exact failure annotation with context, evidence, cause, and revalidation policy. |
-| `project test-checkpoint revalidate --state PATH --pin ID --test-key KEY` | Force the next exact repair run to execute an annotated test; a successful result clears that annotation. |
+| `project test-checkpoint revalidate --state PATH --pin ID --test-key KEY` | Mark one exact annotation for revalidation. This is a request, not a clear: the built-in runners always execute annotated tests and never clear an annotation after a run whose input coverage is unknown. |
 | `project test-checkpoint clear --state PATH --pin ID --test-key KEY` | Explicitly remove one exact retained-failure annotation. |
 | `project test-checkpoint import REPORT --state PATH [--release-evidence]` | Reconcile strict external-runner per-test events, persist typed totals, and return nonzero for ordinary or known failures. |
 | `plan COMPONENT [--target NAME] [--flavor=+NAME ...] [--model MODEL]` | Validate the current lock and inspect every generation input and lexical model binding without invoking a coding CLI. |

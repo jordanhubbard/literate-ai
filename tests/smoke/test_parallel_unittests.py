@@ -561,9 +561,9 @@ class ParallelUnittestTests(unittest.TestCase):
                 )
                 if declared:
                     self._declare_checkpoint_authority()
-                self._repair_out_of_order(declared)
+                self._repair_out_of_order()
 
-    def _repair_out_of_order(self, declared: bool) -> None:
+    def _repair_out_of_order(self) -> None:
         self.module(
             "a",
             """
@@ -599,10 +599,13 @@ class ParallelUnittestTests(unittest.TestCase):
         )
         first = self.run_suite()
         self.assertEqual(first.returncode, 1, first.stderr)
+        # "fixed" is an external precondition that no authority covers. Declared
+        # lifecycle-driver authority does not bind what the tests read, so the
+        # repair is a complete fresh execution in both projects.
         (self.root / "fixed").touch()
         repair = self.run_suite()
-        self.assertEqual(repair.returncode, 2 if declared else 0, repair.stderr)
-        executions = 1 if declared else 2
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        executions = 2
         self.assertEqual((self.root / "a.executions").read_text(), "a\n" * executions)
         self.assertEqual(json.loads(self.report.read_text())["summary"]["skipped"], 1)
         self.assertEqual((self.root / "executions").read_text(), "b\n" * executions)
@@ -802,16 +805,19 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
                 )
                 if declared:
                     self._declare_checkpoint_authority()
-                self._known_failure_semantics(declared)
+                self._known_failure_semantics()
 
-    def _known_failure_semantics(self, declared: bool) -> None:
+    def _known_failure_semantics(self) -> None:
         from literate_ai.contracts.identity import ContentIdentity, canonical_identity
         from literate_ai.contracts.known_test_failures import (
             KnownTestFailureAnnotation,
             KnownTestFailureCause,
             KnownTestFailurePolicy,
         )
-        from literate_ai.known_failure_checkpoints import annotate_known_failure
+        from literate_ai.known_failure_checkpoints import (
+            annotate_known_failure,
+            inspect_known_failures,
+        )
 
         self.module(
             "a",
@@ -850,13 +856,11 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
         )
         result = self.run_suite(extra=arguments)
         self.assertEqual(result.returncode, 1, result.stderr)
+        # Input coverage is unknown in both projects: the annotated test executes.
         self.assertEqual(
-            json.loads(self.report.read_text())["summary"]["known_failed"],
-            1 if declared else 0,
+            json.loads(self.report.read_text())["summary"]["known_failed"], 0
         )
-        self.assertEqual(
-            (self.root / "executions").read_text(), "once\n" * (1 if declared else 2)
-        )
+        self.assertEqual((self.root / "executions").read_text(), "once\n" * 2)
         result = self.run_suite(
             extra=("--context-identity", canonical_identity({"worker": "b"}).uri)
         )
@@ -868,8 +872,14 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
         result = self.run_suite(extra=(*arguments, "--release-evidence"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.report.read_text())["summary"]["passed"], 1)
+        self.assertEqual((self.root / "executions").read_text(), "once\n" * 4)
+        # A success under unknown coverage never clears retained debt.
         self.assertEqual(
-            (self.root / "executions").read_text(), "once\n" * (3 if declared else 4)
+            [
+                item.test_key
+                for item in inspect_known_failures(self.state, "python-unittest")
+            ],
+            [report["outcomes"][0]["test_key"]],
         )
 
     def test_windows_gate_exposes_parallel_fail_fast_and_serial_debugging(self) -> None:

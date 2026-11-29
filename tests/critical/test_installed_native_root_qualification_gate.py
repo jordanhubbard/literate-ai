@@ -184,17 +184,19 @@ class InstalledNativeRequiredGateTests(unittest.TestCase):
     def test_explicit_required_wheel_gate_runs_despite_existing_tested_dispatch(self):
         code, calls = self._attempt(required=("wheel-check",))
         self.assertEqual(code, 0)
-        self.assertEqual(calls, ["wheel-check"])
+        self.assertEqual(calls, ["wheel-check", "final"])
 
     def test_required_failure_remains_failure_despite_existing_tested_dispatch(self):
         code, calls = self._attempt(required=("wheel-check",), code=17)
         self.assertEqual(code, 17)
         self.assertEqual(calls, ["wheel-check"])
 
-    def test_absent_selection_preserves_existing_tested_skip(self):
+    def test_raw_pin_with_trusted_receipt_still_executes_every_gate(self):
+        # A caller-supplied pin is a coordinate, not input coverage. A receipt
+        # trusted at decision time therefore cannot skip a generic Make gate.
         code, calls = self._attempt()
         self.assertEqual(code, 0)
-        self.assertEqual(calls, [])
+        self.assertEqual(calls, ["wheel-check", "final"])
 
     def test_required_gate_must_belong_to_selected_plan_before_runner(self):
         for required in (("not-a-selected-gate",), ("wheel-check", "wheel-check")):
@@ -234,7 +236,7 @@ class InstalledNativeRequiredGateTests(unittest.TestCase):
                 required_gates=("wheel-check",),
                 runner=lambda gate: calls.append(gate) or 0,
             ),
-            2,
+            0,
         )
         self.assertEqual(calls, ["wheel-check", "final"])
 

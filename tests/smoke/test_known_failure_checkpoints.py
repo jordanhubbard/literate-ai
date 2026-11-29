@@ -1,4 +1,4 @@
-"""Known failures remain visible debt while exact repair runs avoid repetition."""
+"""Known failures remain visible debt; unknown-coverage runs never reuse or clear it."""
 
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ from literate_ai.contracts.known_test_failures import (
 )
 from literate_ai.known_failure_checkpoints import (
     annotate_known_failure,
+    clear_known_failure,
     inspect_known_failures,
+    request_known_failure_revalidation,
 )
-from literate_ai.test_checkpointing import run_unittest_suite
+from literate_ai.test_checkpointing import CheckpointMarkerStore, run_unittest_suite
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -71,10 +73,79 @@ def bound_pin(keys: tuple[str, ...]) -> Pin:
     )
 
 
-class KnownFailurePythonRunnerTests(unittest.TestCase):
-    def test_matching_annotation_suppresses_only_exact_test_and_remains_nonpassing(
+class KnownFailureStoreTests(unittest.TestCase):
+    """The retained annotation owner matches only one exact current annotation."""
+
+    def test_matching_annotation_is_exact_current_and_not_under_revalidation(
         self,
     ) -> None:
+        pin = identity("source-pin")
+        other_pin = identity("other-pin")
+        key = "fixture.Cases.test_a"
+        worker = identity("worker")
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / "checkpoint.json"
+            exact = annotation(pin, key, context=worker)
+            annotate_known_failure(state, "python-unittest", exact)
+            store = CheckpointMarkerStore(state, "python-unittest")
+            self.assertEqual(store.matching_annotation(pin, key, worker), exact)
+            self.assertIsNone(store.matching_annotation(other_pin, key, worker))
+            self.assertIsNone(store.matching_annotation(pin, key + "x", worker))
+            self.assertIsNone(store.matching_annotation(pin, key, identity("worker-b")))
+            self.assertIsNone(store.matching_annotation(pin, key, None))
+            request_known_failure_revalidation(state, "python-unittest", pin, key)
+            store = CheckpointMarkerStore(state, "python-unittest")
+            self.assertIsNone(store.matching_annotation(pin, key, worker))
+            # A revalidation request is a request, not a clear operation.
+            self.assertEqual(inspect_known_failures(state, "python-unittest"), (exact,))
+
+            universal = annotation(pin, key, universal=True)
+            annotate_known_failure(state, "python-unittest", universal)
+            store = CheckpointMarkerStore(state, "python-unittest")
+            self.assertEqual(
+                store.matching_annotation(pin, key, identity("any")), universal
+            )
+            expired = (
+                (datetime.now(UTC) - timedelta(seconds=1))
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            annotate_known_failure(
+                state, "python-unittest", annotation(pin, key, expires_at=expired)
+            )
+            store = CheckpointMarkerStore(state, "python-unittest")
+            self.assertIsNone(store.matching_annotation(pin, key, worker))
+
+    def test_replacing_annotation_under_revalidation_keeps_retained_debt(
+        self,
+    ) -> None:
+        pin = identity("source-pin")
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / "checkpoint.json"
+            other = annotate_known_failure(
+                state, "python-unittest", annotation(pin, "fixture.Cases.test_other")
+            )
+            annotate_known_failure(
+                state, "python-unittest", annotation(pin, "fixture.Cases.test_a")
+            )
+            request_known_failure_revalidation(
+                state, "python-unittest", pin, "fixture.Cases.test_a"
+            )
+            replacement = annotate_known_failure(
+                state,
+                "python-unittest",
+                annotation(pin, "fixture.Cases.test_a", reason="Replaced reason"),
+            )
+            self.assertEqual(
+                set(inspect_known_failures(state, "python-unittest")),
+                {other, replacement},
+            )
+
+
+class KnownFailurePythonRunnerTests(unittest.TestCase):
+    """Python-suite input coverage is unknown: annotations are debt, not reuse."""
+
+    def test_matching_raw_pin_annotation_executes_and_remains_debt(self) -> None:
         executions: list[str] = []
 
         class Cases(unittest.TestCase):
@@ -93,7 +164,7 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
             root = Path(temporary)
             state = root / "checkpoint.json"
             report_path = root / "report.json"
-            annotate_known_failure(
+            retained = annotate_known_failure(
                 state, "python-unittest", annotation(pin.identity, keys[0])
             )
             result = run_unittest_suite(
@@ -108,14 +179,17 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
                 json.loads(report_path.read_text(encoding="utf-8"))
             )
             checkpoint = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(
+                inspect_known_failures(state, "python-unittest"), (retained,)
+            )
         self.assertEqual(result, 1)
-        self.assertEqual(executions, ["b"])
-        self.assertEqual(report.summary.known_failed, 1)
-        self.assertEqual(report.summary.passed, 1)
+        self.assertEqual(executions, ["a"])
+        self.assertEqual(report.summary.known_failed, 0)
+        self.assertEqual(report.summary.failed, 1)
         self.assertFalse(report.passing)
         self.assertEqual(checkpoint["last_report"], report.to_dict())
 
-    def test_changed_context_expiry_and_release_run_execute_normally(self) -> None:
+    def test_unknown_successes_retain_debt_until_explicit_clear(self) -> None:
         executions: list[str] = []
 
         class Cases(unittest.TestCase):
@@ -124,65 +198,105 @@ class KnownFailurePythonRunnerTests(unittest.TestCase):
 
         key = next(iter(unittest.defaultTestLoader.loadTestsFromTestCase(Cases))).id()
         pin = bound_pin((key,))
+
+        def attempt(state: Path, **options: object) -> int:
+            return run_unittest_suite(
+                unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
+                state_path=state,
+                stream=io.StringIO(),
+                pin=pin,
+                **options,
+            )
+
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary) / "checkpoint.json"
-            annotate_known_failure(
+            retained = annotate_known_failure(
                 state,
                 "python-unittest",
                 annotation(pin.identity, key, context=identity("worker-a")),
             )
-            self.assertEqual(
-                run_unittest_suite(
-                    unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
-                    state_path=state,
-                    stream=io.StringIO(),
-                    pin=pin,
-                    context_identity=identity("worker-b"),
-                ),
-                0,
-            )
-            self.assertEqual(executions, ["case"])
-
-            expired = (
-                (datetime.now(UTC) - timedelta(seconds=1))
-                .isoformat()
-                .replace("+00:00", "Z")
-            )
-            annotate_known_failure(
-                state,
-                "python-unittest",
-                annotation(pin.identity, key, expires_at=expired),
+            for options in (
+                {"context_identity": identity("worker-b")},
+                {"context_identity": identity("worker-a")},
+                {"context_identity": identity("worker-a"), "release_evidence": True},
+            ):
+                with self.subTest(
+                    **{name: str(value) for name, value in options.items()}
+                ):
+                    executions.clear()
+                    self.assertEqual(attempt(state, **options), 0)
+                    self.assertEqual(executions, ["case"])
+                    self.assertEqual(
+                        inspect_known_failures(state, "python-unittest"), (retained,)
+                    )
+            request_known_failure_revalidation(
+                state, "python-unittest", pin.identity, key
             )
             executions.clear()
             self.assertEqual(
-                run_unittest_suite(
-                    unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
-                    state_path=state,
-                    stream=io.StringIO(),
-                    pin=pin,
-                    context_identity=identity("worker"),
+                attempt(
+                    state, context_identity=identity("worker-a"), release_evidence=True
                 ),
                 0,
             )
             self.assertEqual(executions, ["case"])
-
-            annotate_known_failure(
-                state, "python-unittest", annotation(pin.identity, key)
-            )
-            executions.clear()
             self.assertEqual(
-                run_unittest_suite(
-                    unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
-                    state_path=state,
-                    stream=io.StringIO(),
-                    pin=pin,
-                    context_identity=identity("worker"),
-                    release_evidence=True,
-                ),
-                0,
+                inspect_known_failures(state, "python-unittest"), (retained,)
             )
-            self.assertEqual(executions, ["case"])
+            self.assertTrue(
+                clear_known_failure(state, "python-unittest", pin.identity, key)
+            )
             self.assertEqual(inspect_known_failures(state, "python-unittest"), ())
+
+    def test_mixed_input_run_retains_debt(self) -> None:
+        """Debt survives a run whose input changed mid-run, whatever its outcome.
+
+        Only retention is required. The run's status and report are observed
+        outcomes, not accepted candidate evidence: a future mutation/concurrency
+        guard (row 6, still open) may refuse or abort such a run, and this
+        control must hold either way.
+        """
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dependency = root / "input.txt"
+            dependency.write_text("v1", encoding="utf-8")
+            observed: list[str] = []
+
+            class Cases(unittest.TestCase):
+                def test_a_reads_then_changes_input(self) -> None:
+                    observed.append(dependency.read_text(encoding="utf-8"))
+                    dependency.write_text("v2", encoding="utf-8")
+
+                def test_b_annotated_reads_changed_input(self) -> None:
+                    observed.append(dependency.read_text(encoding="utf-8"))
+
+            keys = tuple(
+                test.id()
+                for test in unittest.defaultTestLoader.loadTestsFromTestCase(Cases)
+            )
+            pin = bound_pin(keys)
+            state = root / "checkpoint.json"
+            retained = annotate_known_failure(
+                state, "python-unittest", annotation(pin.identity, keys[1])
+            )
+            try:
+                run_unittest_suite(
+                    unittest.defaultTestLoader.loadTestsFromTestCase(Cases),
+                    state_path=state,
+                    stream=io.StringIO(),
+                    pin=pin,
+                    project_root=root,
+                    context_identity=identity("worker"),
+                )
+            except Exception:  # A refusal or abort is acceptable here.
+                pass
+            # The input genuinely changed during this run.
+            self.assertEqual(observed[0], "v1")
+            self.assertEqual(dependency.read_text(encoding="utf-8"), "v2")
+            self.assertEqual(
+                inspect_known_failures(state, "python-unittest"), (retained,)
+            )
 
 
 class KnownFailureCliTests(unittest.TestCase):

@@ -82,7 +82,9 @@ class CheckpointedUnittestTests(unittest.TestCase):
             dependency.write_text("correct")
             self.assertEqual(attempt(), 0)
 
-    def test_failure_resume_and_required_from_zero_pass(self) -> None:
+    def test_repair_after_failure_reruns_every_test_from_test_one(self) -> None:
+        # The working directory may declare a lifecycle driver; that does not bind
+        # what Python tests read, so earlier passing tests are never reused.
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary) / "python-tests.json"
             executions: list[str] = []
@@ -109,9 +111,9 @@ class CheckpointedUnittestTests(unittest.TestCase):
             failing = False
             executions.clear()
             self.assertEqual(
-                run_suite(suite(), state_path=state, stream=io.StringIO()), 2
+                run_suite(suite(), state_path=state, stream=io.StringIO()), 0
             )
-            self.assertEqual(executions, ["b"])
+            self.assertEqual(executions, ["a", "b"])
             self.assertFalse(state.exists())
 
             executions.clear()

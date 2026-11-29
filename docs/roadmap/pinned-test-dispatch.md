@@ -7,18 +7,20 @@
 
 ## Current behavior and observed gaps
 
-`test_checkpointing.run_gates` and `run_unittest_suite` already use
-`PinDispatchService`. `_try_framework_pins` binds the framework TCB and documentation
-authority, and `_resolve_unittest_pin` includes selected test-source bytes. This
-supersedes the historical description of both paths as purely name/file based.
+`test_checkpointing.run_gates` and `run_unittest_suite` identify each run with
+pins: `_try_framework_pins` binds the framework TCB and documentation authority,
+and `_resolve_unittest_pin` includes selected test-source bytes. Those pins are
+report coordinates. They do not cover what a gate or test reads, so neither runner
+reuses earlier progress, receipts or known-failure annotations. This supersedes
+the historical description of both paths as purely name/file based.
 The [historical design and queue record](../history/roadmap/pinned-test-dispatch-before-sdlc.md)
 remain available; their present-tense implementation claims are not current guidance.
 
 A controlled unmanaged native fixture did expose a narrower fallback defect:
 without resolved project authority, a failed run's retry skipped a previously
-passing native test after its input changed. The branch now reruns checks when
-that authority is unavailable. It preserves diagnostic progress without treating
-a suite name or unchanged test module as a complete dependency identity.
+passing native test after its input changed. Checks now always rerun: neither
+project authority, a suite name nor an unchanged test module is a complete
+dependency identity.
 
 A real `make -n release-check` also invoked the recursive checkpoint wrapper and
 recorded unexecuted subcommands as passing. The branch refuses to record or clear
@@ -63,10 +65,11 @@ release sequence. It does not eliminate dependency setup, installed checks, live
 inference or platform runs, and its wall-clock saving has not yet been measured
 on a clean full framework candidate. It does not enable pre-CI result reuse.
 
-Repair resumes remain diagnostic. Preserve the required clean complete release
-pass until the result-reuse contract below is qualified and integrated with the
-release authority owner. Do not optimize a no-op resume by relabeling it as a
-fresh release or bypassing final currentness checks.
+Generic gate plans and Python suites no longer resume a repair, because their
+input coverage is unknown. Preserve the required clean complete release pass
+until the result-reuse contract below is qualified and integrated with the
+release authority owner. Do not reintroduce a no-op resume or relabel a resume as
+a fresh release, and do not bypass final currentness checks.
 
 ## Remaining acceptance and historical requirement mapping
 
@@ -116,22 +119,33 @@ above. Independent review rejected the first attempt (`80f768b0c`): a generic
 all-files tracker cannot prove coverage of arbitrary runtime inputs. That code and
 its bounded-retry runner are withdrawn. All nine rows stay open.
 
-- **Dependency coverage (open).** Gate and Python-suite resume still binds only
-  the lifecycle-driver TCB and the documentation authority. It is diagnostic
-  repair progress, not dependency-bound reuse; a resumed run returns 2 and
-  requires a fresh run from gate one.
-  - `tests/smoke/test_checkpoint_inputs.py` keeps the reviewer's probes as
-    expected failures. Each shows a resumed gate reused after a real input
-    change: tracked bytes hidden by `assume-unchanged`, an ignored runtime input,
-    an ignored declared accepted-source cache, native tool bytes at the same
-    inode/size/mtime, an undeclared environment variable, and an external
-    symlink referent.
-  - Next step: bind each real reusable pipeline to its existing authorities, for
-    example `projects.PinnedInputClosure` for declared inputs and
-    `PythonToolchain.identity` (or another existing toolchain identity owner) for
-    tools. Anything outside that closure, and any tool without a content owner,
-    is unknown and reruns. Each probe should then lose its expected-failure
-    marker.
+- **Dependency coverage (open).** Slice 1a makes generic gate plans and Python
+  suites honest. A Make recipe or Python test can read any file, environment
+  variable, tool or symlink referent, and nothing enforces or verifies those
+  reads, so their input coverage is unknown, and unknown means execution.
+  `run_gates` and `run_unittest_suite` therefore always start at gate or test one.
+  They never resume earlier progress, never skip on a stored receipt (even one
+  trusted at decision time), and never reuse a known-failure annotation. A pin,
+  whether resolved or supplied by the caller, is a report coordinate, not
+  coverage.
+  - Retained known-failure debt survives every such run, whatever its outcome. A
+    success observed under unknown coverage, including a release-evidence run or
+    a run whose inputs changed while it ran, never clears an annotation; a
+    revalidation request is not a clear. Such outcomes are observations, not
+    acceptance of a qualified candidate. Mutation and concurrency protection
+    (row 6) is not implemented and remains open; the mixed-input control
+    requires only debt retention, so it holds if a future guard refuses the run.
+  - The reviewer's six probes in `tests/smoke/test_checkpoint_inputs.py` now pass
+    as ordinary tests. The separate `fixed` precondition in the parallel-unittest
+    fixture reruns in both declared and unmanaged projects.
+  - Cost: diagnostic repair resume is gone for `python-check` and `release-check`.
+    Every repair reruns from the start, which lengthens PR cycles.
+  - This closes nothing. Reuse needs a real bounded consumer whose reads are
+    enforced or verified through existing owners (`projects.PinnedInputClosure`,
+    the builder toolchain owners), with its own controls. No such consumer exists.
+  - `scripts/installed_e2e_gate.py` still skips on its own source-only sentinel
+    inside an executed `installed-e2e` gate. That nested reuse is open work for
+    this row and for rows 3, 8 and 9.
 - **Composed pipelines (contract only).** `pin_from_composition` binds every
   participant. `schedule()` computes the affected set as a fixed point over
   composition membership. Permutation controls cover nested, deep and diamond
@@ -158,7 +172,7 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   diagnostic marker resume unchanged; that resume is not qualification.
 - **Mutation and concurrency (open).** No consumer lock and no closing input
   check remain. Without a coverage contract, a mixed candidate cannot be
-  detected.
+  detected; the generic runners therefore never reuse results or clear debt.
 - **Infrastructure retry (open).** There is no retry. A retry needs an owning
   producer, plus a record bound to the job, the attempt, a runner nonce and the
   producer identity.
