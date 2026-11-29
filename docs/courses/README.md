@@ -3,7 +3,7 @@
 Every film and lesson on this page was produced for an earlier release and is kept as
 captioned history. None of them is a 1.4 recording. For 1.4.0, read the
 [getting-started guide](../user/getting-started.md), the
-[1.4.0 release highlights](../../CHANGELOG.md#140-highlights) and the
+[1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) and the
 [1.4 release briefing](../presentations/literate-ai-1.4-release-briefing/README.md).
 
 ## 1.3.1 continuous video play (history)

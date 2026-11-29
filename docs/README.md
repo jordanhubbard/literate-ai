@@ -2,7 +2,7 @@
 
 **[Browse the documentation website](https://jordanhubbard.github.io/literate-ai/docs/README.html)**
 or [get started](user/getting-started.md). This documentation describes
-**Literate AI 1.4.0**; the [1.4.0 release highlights](../CHANGELOG.md#140-highlights)
+**Literate AI 1.4.0**; the [1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights)
 summarize the release and the work deferred to 1.5.0. The root README's *Latest
 release* section names the newest published release. Check
 [current features and release posture](user/current-features.md) before using a

@@ -7,7 +7,7 @@ from an installed release wheel, checks the host, and follows one reviewed onboa
 plan into either a new project or an adopted source tree.
 
 This guide describes **Literate AI 1.4.0**. The
-[1.4.0 release highlights](../../CHANGELOG.md#140-highlights) summarize what changed
+[1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) summarize what changed
 since 1.3.1 and what moves to 1.5.0. If you use an older wheel, check
 [current features and release posture](current-features.md) before assuming a command
 described here is present.

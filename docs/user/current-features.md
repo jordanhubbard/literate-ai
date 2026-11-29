@@ -1,7 +1,7 @@
 # Current features and release posture
 
 This page is the version-aware map of Literate AI's operator-visible features. It
-describes **1.4.0**. The [1.4.0 release highlights](../../CHANGELOG.md#140-highlights)
+describes **1.4.0**. The [1.4.0 release highlights](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights)
 list what changed since 1.3.1. A feature described here may be newer than an older
 wheel you have installed. Use the
 [release page](https://github.com/jordanhubbard/literate-ai/releases/latest) for
