@@ -207,18 +207,23 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
     except (UnicodeError, ValueError):
         return None
     prefix = prefix_path.as_posix() if prefix_path.parts else "."
-    visible = _run_git(
+    # One tagged index walk replaces separate cached+others, deleted and stage
+    # listings. Ignored entries still need their own walk: ``--ignored``
+    # filters every listing in the invocation that carries it.
+    listing = _run_git(
         top,
         git,
         "ls-files",
         "-z",
+        "-t",
+        "--stage",
         "--cached",
+        "--deleted",
         "--others",
         "--exclude-standard",
         "--",
         prefix,
     )
-    deleted = _run_git(top, git, "ls-files", "-z", "--deleted", "--", prefix)
     ignored = _run_git(
         top,
         git,
@@ -231,8 +236,9 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
         "--",
         prefix,
     )
-    if visible is None or deleted is None or ignored is None:
+    if listing is None or ignored is None:
         return None
+    visible, deleted, staged = _split_tagged_listing(listing)
     deleted_paths = set(_relative_git_paths(deleted, prefix))
     paths = {
         path
@@ -245,7 +251,7 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
         for path in _relative_git_paths(ignored, prefix)
         if path.rstrip("/")
     }
-    for gitlink in _gitlink_paths(top, root, prefix, git):
+    for gitlink in _gitlink_paths(staged, root, prefix):
         child = root.joinpath(*PurePosixPath(gitlink).parts)
         if child.is_symlink() or not child.is_dir():
             continue
@@ -268,12 +274,47 @@ def _git_visible_scope(root: Path) -> tuple[set[str], set[str]] | None:
     return paths, _minimal_roots(excluded)
 
 
-def _gitlink_paths(top: Path, root: Path, prefix: str, git: str) -> tuple[str, ...]:
+_CACHED_TAGS = frozenset({b"H", b"S", b"M"})
+
+
+def _split_tagged_listing(listing: bytes) -> tuple[bytes, bytes, bytes]:
+    """Split one ``ls-files -z -t --stage`` walk into its untagged listings.
+
+    The results are the NUL-joined records that ``--cached --others``,
+    ``--deleted`` and ``--stage`` would each print alone, in Git's order.
+    """
+
+    visible: list[bytes] = []
+    deleted: list[bytes] = []
+    staged: list[bytes] = []
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        tag, separator, body = record.partition(b" ")
+        if not separator or not body:
+            raise ValueError("Git reported an unreadable retained-source listing")
+        if tag == b"?":
+            visible.append(body)
+            continue
+        metadata, separator, raw_path = body.partition(b"\t")
+        if not separator:
+            raise ValueError("Git reported an unreadable retained-source listing")
+        if tag == b"R":
+            deleted.append(raw_path)
+        elif tag in _CACHED_TAGS:
+            visible.append(raw_path)
+            staged.append(body)
+        else:
+            raise ValueError("Git reported an unexpected retained-source listing")
+    return tuple(
+        b"".join(item + b"\0" for item in records)
+        for records in (visible, deleted, staged)
+    )
+
+
+def _gitlink_paths(staged: bytes, root: Path, prefix: str) -> tuple[str, ...]:
     """Return initialized-or-not gitlink paths beneath this capture root."""
 
-    staged = _run_git(top, git, "ls-files", "-z", "--stage", "--", prefix)
-    if staged is None:
-        raise ValueError("Git could not enumerate retained gitlinks")
     marker = "" if prefix == "." else f"{prefix}/"
     result = []
     for record in staged.split(b"\0"):
