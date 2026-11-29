@@ -208,12 +208,15 @@ class SelectedHarnessSource:
     def identity(self):
         return canonical_identity(
             {
-                "schema": "literate-ai/selected-harness-source-observation@1",
+                "schema": "literate-ai/selected-harness-source-observation@2",
                 "project_root": str(self.project_root),
                 "layout_identity": self.layout.layout_identity,
                 "namespace_identity": self.namespace.identity,
                 "tree_identity": self.tree.identity,
                 "metadata_frames": self.metadata_frames,
+                "runtime_origin_identity": self.runtime_origin.identity
+                if self.runtime_origin is not None
+                else None,
             }
         ).uri
 
@@ -268,6 +271,9 @@ def capture_selected_harness_source(project_root, *, runtime_origin=None):
             raise ValueError("Selected harness source requires a declared layout")
         limits = initial.limits
         if layout.implementation_directory == ".":
+            from .retained_runtime_origin import compose_runtime_origin
+
+            runtime_origin = compose_runtime_origin(root, runtime_origin)
             primary = project_lifecycle_lock_path(root)
             if runtime_origin is None and any(
                 os.path.lexists(path)
@@ -278,10 +284,23 @@ def capture_selected_harness_source(project_root, *, runtime_origin=None):
                 )
             # The observer sees both partitions; source bounds remain unchanged
             # after projecting out finite authored/runtime metadata.
+            runtime_paths = (
+                runtime_origin.current_paths(root) if runtime_origin is not None else ()
+            )
+            runtime_entries = set(runtime_paths)
+            for name in runtime_paths:
+                runtime_entries.update(
+                    str(parent) for parent in Path(name).parents if str(parent) != "."
+                )
             limits = RetainedProjectLimits(
-                limits.max_entries + _PAYLOAD_LIMITS.max_entries + 4,
+                limits.max_entries
+                + _PAYLOAD_LIMITS.max_entries
+                + len(runtime_entries)
+                + 4,
                 max(limits.max_file_bytes, _PAYLOAD_LIMITS.max_file_bytes),
-                limits.max_total_bytes + _PAYLOAD_LIMITS.max_total_bytes + 65536,
+                limits.max_total_bytes
+                + _PAYLOAD_LIMITS.max_total_bytes
+                + max(1, len(runtime_paths)) * 65536,
             )
         namespace = observe_retained_layout_namespace(
             root, layout, limits, runtime_origin=runtime_origin

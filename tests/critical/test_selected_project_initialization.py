@@ -67,6 +67,11 @@ class SelectedInitializationTests(unittest.TestCase):
         self.root, self.store = self.base / "project", self.base / "recovery"
         self.root.mkdir()
         self.store.mkdir(mode=0o700)
+        environment = patch.dict(
+            os.environ, {"LITAI_STATE_DIR": str(self.base / "host-state")}
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
         (self.root / "Makefile").write_text(
             "build test package:\n\t@touch MUST-NOT-RUN\n", encoding="utf-8"
         )

@@ -148,8 +148,11 @@ class CompleteHarnessSourceTests(unittest.TestCase):
         self,
     ):
         case, source, _ = self.fixture()
-        with self.assertRaisesRegex(ValueError, "runtime provenance"):
-            capture_selected_harness_source(case.root)
+        with patch.dict(
+            os.environ, {"LITAI_STATE_DIR": str(case.base / "unproven-host")}
+        ):
+            with self.assertRaisesRegex(ValueError, "runtime provenance"):
+                capture_selected_harness_source(case.root)
         (case.root / ".literate/not-a-framework-file").write_bytes(b"new source")
         current = capture_selected_harness_source(
             case.root, runtime_origin=source.runtime_origin

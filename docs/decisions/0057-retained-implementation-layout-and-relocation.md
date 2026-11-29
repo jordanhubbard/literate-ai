@@ -101,6 +101,35 @@ all Component directories nor the entire root may be excluded by convention.
 An ancestor directory shared by the two partitions is not itself exclusive
 ownership. Nested independent projects keep their own declared authority.
 
+### Host runtime provenance
+
+Canonical mutex files are host state, separate from authored metadata. For a root
+layout with the complete selected source contract, actual lifecycle and Component
+operation/lock/audit owners record native creation under their held OS locks.
+Initial placement may persist its actual live new-primary handoff after the
+authored files are published. A supported fresh host may establish provenance
+when it creates a previously absent primary. Existing unproven files are never
+registered from their name, NUL content, PID or timestamps; an existing empty
+file must remain unchanged even when it appears during native acquisition.
+
+The central user-state root holds bounded, immutable private records outside
+source. Each record binds its own birth node, the actual root and mutex nodes,
+and current bytes. Ordinary callbacks synchronize mutex bindings and records
+before their application effects. Initial metadata effects already have the
+native publication journal; its host provenance transfers under the still-live
+creation owner. Records are revalidated at source-capture boundaries.
+Source observations bind the provenance hashes;
+they confer no lease, mutation or recovery authority. Only an actual current
+owner supplies a transient diagnostic observation. Foreign or abandoned hints,
+partial records, unknown entries and replaced nodes remain intact and refuse
+automatic reuse. Explicit recovery and retirement need their own supported
+owners; recording provenance does not implement those transitions.
+
+Do not copy canonical mutex files into portable initial metadata or hide derived
+lock/audit outputs by filename. Those outputs need their actual finite authoring
+and qualification owners. Projects without this selected root contract retain
+their existing mutex/source behavior.
+
 ### Reviewed relocation transaction
 
 Add public `litai project relocate-implementation` plan and apply operations.

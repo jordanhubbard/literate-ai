@@ -126,6 +126,9 @@ def _execute_phases(root, original, plan, metadata, recovery, check_review):
             ) as action:
                 check_review()
                 action.publish_all()
+                from .runtime_mutex_origins import record_created_lifecycle_primary
+
+                record_created_lifecycle_primary(custody)
         # The exact published diagnostic retires normally. The source phase
         # reacquires the permanent primary and rechecks the whole namespace.
         phase = "source-placement"

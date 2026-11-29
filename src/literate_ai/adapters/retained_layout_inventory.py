@@ -305,8 +305,9 @@ def observe_retained_root_namespace(
     runtime_paths = frozenset()
     if runtime_origin is not None:
         from .retained_layout_runtime_origin import InitialRuntimeOrigin
+        from .retained_runtime_origin import RetainedRuntimeOrigin
 
-        if type(runtime_origin) is not InitialRuntimeOrigin:
+        if type(runtime_origin) not in (InitialRuntimeOrigin, RetainedRuntimeOrigin):
             raise TypeError("Typed runtime provenance required")
         runtime_paths = runtime_origin.current_paths(root)
     observed = _observe_namespace(

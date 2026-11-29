@@ -32,6 +32,7 @@ import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,6 +80,21 @@ class LifecycleLockHolder:
             "hostname": self.hostname,
             "started_at": self.started_at,
         }
+
+
+_ACTIVE_CUSTODIES: ContextVar[tuple] = ContextVar(
+    "active_lifecycle_custodies", default=()
+)
+
+
+def current_lifecycle_custody(project_root):
+    """Return only an actual current owner in this execution context."""
+    root = Path(project_root).absolute()
+    for custody in reversed(_ACTIVE_CUSTODIES.get()):
+        if custody.root == root and custody.active and custody.pid == os.getpid():
+            custody.snapshot(root)
+            return custody
+    return None
 
 
 def project_lifecycle_lock_path(project_root: Path) -> Path:
@@ -584,12 +600,25 @@ def _project_lifecycle_custody(
 
     lock_path = project_lifecycle_lock_path(project_root)
     owner_path = _owner_path(lock_path)
+    from .runtime_mutex_origins import runtime_mutex_creation_callback
+
+    tracking = runtime_mutex_creation_callback(Path(project_root), lock_path)
+    if (
+        tracking is not None
+        and os.path.lexists(lock_path)
+        and lock_path.lstat().st_size == 0
+    ):
+        raise ProjectLifecycleLockError(
+            "lifecycle.primary_origin_unproven", "Existing empty primary remains source"
+        )
 
     owner = _OwnedDiagnostic(owner_path)
     custody = None
 
     def _publish_owner(_descriptor: int, primary_created: bool) -> None:
         nonlocal custody
+        if tracking is not None:
+            tracking(_descriptor, primary_created)
         content = json.dumps(
             {
                 **LifecycleLockHolder(
@@ -626,10 +655,15 @@ def _project_lifecycle_custody(
             timeout_seconds=timeout_seconds,
             _on_locked_creation=_publish_owner,
             _require_new=_require_new_primary,
+            _preserve_existing_empty=tracking is not None,
         ):
             try:
                 assert custody is not None
-                yield custody
+                token = _ACTIVE_CUSTODIES.set((*_ACTIVE_CUSTODIES.get(), custody))
+                try:
+                    yield custody
+                finally:
+                    _ACTIVE_CUSTODIES.reset(token)
             finally:
                 custody.active = False
                 owner.close()

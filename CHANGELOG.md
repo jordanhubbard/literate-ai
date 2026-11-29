@@ -16,6 +16,10 @@
   hash-bound marker files, matching ordinary initialization and clean-clone needs.
   Shared catalog discovery now separates selected retained source from framework
   authority, including taxonomy-shaped source and documentation/MCP checks.
+  Actual lifecycle and Component mutex creation now records host provenance
+  outside retained source. Fresh-process source capture revalidates those records;
+  foreign or interrupted state refuses, and generated lock/audit metadata remains
+  visible until its own ownership is established.
   Public selected-layout application, relocation and renewed
   cross-platform qualification remain unfinished (#265).
 

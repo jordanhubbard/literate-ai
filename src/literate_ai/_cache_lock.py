@@ -93,6 +93,7 @@ def exclusive_cache_lock(
     on_locked: Callable[[int], None] | None = None,
     _on_locked_creation: Callable[[int, bool], None] | None = None,
     _require_new: bool = False,
+    _preserve_existing_empty: bool = False,
 ) -> Iterator[None]:
     """Hold one same-host advisory lock until the publication decision is complete.
 
@@ -107,10 +108,15 @@ def exclusive_cache_lock(
     lock; an existing file is never reported as newly created. New-only callers
     refuse existing files before placeholder initialization. Neither observation
     is serialized ownership or execution authority.
+
+    New provenance-aware owners preserve an existing empty file before any byte
+    initialization, including when that file appears during the native open.
     """
 
     if type(_require_new) is not bool:
         raise TypeError("Lock creation requirement must be boolean")
+    if type(_preserve_existing_empty) is not bool:
+        raise TypeError("Existing empty-file preservation must be boolean")
     lock_path = Path(path).absolute()
     try:
         ensure_safe_directory(lock_path.parent)
@@ -129,7 +135,11 @@ def exclusive_cache_lock(
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        if _on_locked_creation is None and not _require_new:
+        if (
+            _on_locked_creation is None
+            and not _require_new
+            and not _preserve_existing_empty
+        ):
             descriptor = _open_lock_with_retry(lock_path, flags)
             created = False
         else:
@@ -159,6 +169,8 @@ def exclusive_cache_lock(
         # exact race only after the descriptor proves the byte now exists, then
         # let ``_acquire`` wait for the peer's byte-range lock normally.
         if descriptor_metadata.st_size == 0:
+            if _preserve_existing_empty and not created:
+                raise CacheLockError("Existing empty lock file remains unmodified")
             try:
                 os.write(descriptor, b"\0")
             except PermissionError:
