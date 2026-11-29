@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import time
 import tomllib
 import weakref
@@ -64,6 +66,127 @@ from .standard_python import StandardPythonTarget
 _CARGO_EVIDENCE_MANIFEST = ".literate/cargo/evidence-manifest.json"
 _MAX_CARGO_EVIDENCE_BYTES = 16 * 1024 * 1024
 _CARGO_METADATA_ID = re.compile(r"^[^\s\r\n]+(?:\s+[^\r\n]+)?$")
+# link.exe is not long-path aware: it reports LNK1104 for an output path of
+# 260 characters or more. Cargo appends `debug/build/<package>/<16>/out/...`
+# and `debug/deps/<crate>-<16>.exe` below CARGO_TARGET_DIR, so every directory
+# this adapter adds above it is kept short:
+#
+#   <object_root>/cw/<prefix>/objects/t
+#
+# `<prefix>` is the first 16 hex characters of the 64-character workspace
+# identity. It is only a name: `<prefix>.key` beside it records the complete
+# identity, and is claimed under a lock keyed by the prefix itself, so two
+# identities that share a prefix can never be handed the same directory. The
+# second identity falls back to a 32-character prefix, then to the complete
+# identity (see `claim_cargo_workspace`).
+CARGO_WORKSPACE_DIRECTORY = "cw"
+CARGO_WORKSPACE_PREFIX_LENGTHS = (16, 32)
+CARGO_STAGING_DIRECTORY = "objects"
+CARGO_TARGET_DIRECTORY = "t"
+_CARGO_LOCK_DIRECTORY = ".cargo-locks"
+_CARGO_WORKSPACE_IDENTITY = re.compile(r"[0-9a-f]{64}")
+_CARGO_CLAIM_READ_BYTES = 128
+
+
+def _cargo_claim_lock(object_root: Path, name: str) -> Path:
+    # Distinct from the complete-identity build locks, which are bare digests.
+    return object_root / _CARGO_LOCK_DIRECTORY / f"cw-{name}"
+
+
+def _read_cargo_claim(key: Path) -> str | None:
+    """Return the identity a published claim records, or None when unclaimed."""
+
+    try:
+        metadata = key.lstat()
+    except FileNotFoundError:
+        return None
+    if path_is_link_or_reparse(key) or not stat.S_ISREG(metadata.st_mode):
+        raise LocalStandardLifecycleError("Cargo workspace claim is unsafe")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(key, flags)
+    try:
+        content = os.read(descriptor, _CARGO_CLAIM_READ_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    try:
+        recorded = content.decode("ascii")
+    except UnicodeDecodeError:
+        recorded = ""
+    if _CARGO_WORKSPACE_IDENTITY.fullmatch(recorded) is None:
+        raise LocalStandardLifecycleError("Cargo workspace claim is invalid")
+    return recorded
+
+
+def _publish_cargo_claim(parent: Path, name: str, digest: str) -> None:
+    """Write the complete identity privately, then rename it into place.
+
+    The caller holds the prefix lock and has seen no claim, so the rename never
+    replaces another identity. A reader therefore sees no claim or a complete
+    one, and an interrupted writer leaves only an unreferenced temporary file.
+    """
+
+    staging = parent / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    descriptor = os.open(staging, flags, 0o600)
+    try:
+        try:
+            payload = memoryview(digest.encode("ascii"))
+            while payload:
+                payload = payload[os.write(descriptor, payload) :]
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        os.replace(staging, parent / f"{name}.key")
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+
+
+def claim_cargo_workspace(object_root: Path, digest: str) -> Path:
+    """Return the workspace directory owned by one complete Cargo identity.
+
+    Each candidate name is examined and claimed while holding a lock keyed by
+    that name, so the check and the claim are one atomic step for every
+    process and thread that uses this function. An existing claim is reused
+    only when it records exactly ``digest``. A claim for another identity is a
+    prefix collision: try the next, longer prefix, ending with the complete
+    identity, whose name cannot be shared. Claims are never released; a failed
+    build removes its directory but keeps the name reserved for its identity.
+    Repeated calls for one identity return the same directory.
+    """
+
+    if (
+        not isinstance(digest, str)
+        or _CARGO_WORKSPACE_IDENTITY.fullmatch(digest) is None
+    ):
+        raise LocalStandardLifecycleError("Cargo workspace identity is invalid")
+    parent = object_root / CARGO_WORKSPACE_DIRECTORY
+    parent.mkdir(parents=True, exist_ok=True)
+    require_safe_directory(parent)
+    for width in (*CARGO_WORKSPACE_PREFIX_LENGTHS, len(digest)):
+        name = digest[:width]
+        with exclusive_cache_lock(_cargo_claim_lock(object_root, name)):
+            recorded = _read_cargo_claim(parent / f"{name}.key")
+            if recorded == digest:
+                return parent / name
+            if recorded is not None:
+                continue
+            # Directories are created only after a claim is published, so an
+            # unclaimed name with content was not made by this protocol.
+            for leftover in (parent / name, parent / f"{name}.seal"):
+                if leftover.exists() or leftover.is_symlink():
+                    raise LocalStandardLifecycleError(
+                        "Cargo workspace exists without a claim"
+                    )
+            _publish_cargo_claim(parent, name, digest)
+            return parent / name
+    raise LocalStandardLifecycleError("Cargo workspace identity collided")
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,9 +525,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
             root_manifest=original,
             root_manifest_path=target.manifest,
             sources=sources,
-            projection_root=self.object_root
-            / "cargo-work"
-            / workspace.digest
+            projection_root=claim_cargo_workspace(self.object_root, workspace.digest)
             / "projection"
             / (
                 target.component_revision.digest
@@ -711,9 +832,9 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
             plan, provider_artifacts, contract, native
         )
         with exclusive_cache_lock(
-            self.object_root / ".cargo-locks" / workspace_key.digest
+            self.object_root / _CARGO_LOCK_DIRECTORY / workspace_key.digest
         ):
-            stable = self.object_root / "cargo-work" / workspace_key.digest
+            stable = claim_cargo_workspace(self.object_root, workspace_key.digest)
             seal = stable.with_suffix(".seal")
             require_safe_directory(stable, allow_missing=True)
             if path_is_link_or_reparse(seal):
@@ -861,7 +982,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
         shared = target.package_layout == "shared-siblings"
         forest = staging / "projection"
         projection = forest / target.component_revision.digest if shared else forest
-        object_workspace = staging / "objects"
+        object_workspace = staging / CARGO_STAGING_DIRECTORY
         artifact_workspace = staging / "artifact"
         try:
             sync_projection(source, projection)
@@ -923,7 +1044,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
                 (
                     (
                         "CARGO_TARGET_DIR",
-                        str((object_workspace / "cargo-target").resolve()),
+                        str((object_workspace / CARGO_TARGET_DIRECTORY).resolve()),
                     ),
                     ("RUSTC", target.rustc_command[0]),
                 ),
@@ -1120,7 +1241,7 @@ class StandardCargoLifecyclePorts(LocalStandardLifecyclePorts):
                 suffix = ".exe" if os.name == "nt" else ""
                 produced = (
                     object_workspace
-                    / "cargo-target"
+                    / CARGO_TARGET_DIRECTORY
                     / "debug"
                     / (target.binary + suffix)
                 )

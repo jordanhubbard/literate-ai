@@ -6,8 +6,10 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from literate_ai.adapters.lifecycle.cargo_workspace import sync_projection
@@ -294,7 +296,7 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             root = Path(temporary)
             ports, plan, _ = self._system(root)
             ports.build(plan, ())
-            workspace = next((ports.object_root / "cargo-work").glob("*/projection"))
+            workspace = next((ports.object_root / "cw").glob("*/projection"))
             (workspace / "source/src/main.rs").write_text("tampered")
             with self.assertRaisesRegex(
                 LocalStandardLifecycleError, "workspace changed"
@@ -313,7 +315,12 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(RuntimeError, "failed build"):
                     ports.build(plan, ())
-            self.assertEqual(list((ports.object_root / "cargo-work").iterdir()), [])
+            # The build tree and seal are gone. Only the name claim remains, and
+            # it still records the complete identity of the failed workspace.
+            remaining = list((ports.object_root / "cw").iterdir())
+            self.assertEqual(len(remaining), 1, remaining)
+            self.assertEqual(remaining[0].suffix, ".key")
+            self.assertTrue(remaining[0].read_text().startswith(remaining[0].stem))
             ports.build(plan, ())
 
     def test_workspace_link_is_refused_without_touching_its_destination(self) -> None:
@@ -321,7 +328,7 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             root = Path(temporary)
             ports, plan, _ = self._system(root)
             ports.build(plan, ())
-            workspace = next((ports.object_root / "cargo-work").glob("*/objects"))
+            workspace = next((ports.object_root / "cw").glob("*/objects"))
             outside = root / "outside"
             outside.write_text("preserve me")
             try:
@@ -338,7 +345,7 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             ports, plan, _ = self._system(root)
             built = ports.build(plan, ())
             shutil.rmtree(ports.artifact_path(built.exports[0]).parent)
-            workspace = next((ports.object_root / "cargo-work").glob("*/objects"))
+            workspace = next((ports.object_root / "cw").glob("*/objects"))
             (workspace / "partial-output").write_text("unfinished")
             workspace.parent.with_suffix(".seal").unlink()
             ports.build(plan, ())
@@ -351,9 +358,68 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             ports.build(plan, ())
             ports, plan, _ = self._system(root, platform="another-target")
             ports.build(plan, ())
-            self.assertEqual(
-                len(list((ports.object_root / "cargo-work").glob("*/objects"))), 2
-            )
+            self.assertEqual(len(list((ports.object_root / "cw").glob("*/objects"))), 2)
+
+    def test_concurrent_builds_with_one_name_prefix_keep_separate_workspaces(self):
+        """Two real builds whose workspace identities share their short name.
+
+        Both start together under different complete-identity locks. Each must
+        claim its own directory, seal it, and later reuse only that directory.
+        """
+
+        original = StandardCargoLifecyclePorts._cargo_workspace_identity
+        prefix = "c" * 16
+
+        def sharing_prefix(ports, *arguments):
+            identity = original(ports, *arguments)
+            forced = prefix + identity.digest[16:]
+            return SimpleNamespace(digest=forced, uri="sha256:" + forced)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Both systems share the source and object roots, as on one host.
+            systems = [
+                self._system(root, platform=name)
+                for name in ("first-target", "second-target")
+            ]
+            barrier = threading.Barrier(len(systems))
+            errors = []
+
+            def build(ports, plan):
+                try:
+                    barrier.wait(timeout=30)
+                    ports.build(plan, ())
+                except BaseException as exc:  # reported on the main thread
+                    errors.append(exc)
+
+            shared_root = root / "objects"
+            with patch.object(
+                StandardCargoLifecyclePorts,
+                "_cargo_workspace_identity",
+                sharing_prefix,
+            ):
+                threads = [
+                    threading.Thread(target=build, args=(ports, plan))
+                    for ports, plan, _candidate in systems
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(120)
+                self.assertFalse(any(thread.is_alive() for thread in threads))
+                self.assertEqual(errors, [])
+                keys = sorted((shared_root / "cw").glob("*.key"))
+                self.assertEqual(sorted(len(key.stem) for key in keys), [16, 32], keys)
+                digests = {key.read_text() for key in keys}
+                self.assertEqual(len(digests), 2)
+                for key in keys:
+                    self.assertTrue(key.read_text().startswith(key.stem))
+                    self.assertTrue(key.with_suffix(".seal").is_file())
+                    self.assertTrue(key.with_suffix("").joinpath("objects").is_dir())
+                # Rebuilding each target reuses its sealed workspace unchanged.
+                for ports, plan, _candidate in systems:
+                    ports.build(plan, ())
+                self.assertEqual(sorted((shared_root / "cw").glob("*.key")), keys)
 
     def test_projection_sync_removes_stale_inputs_and_preserves_unchanged_files(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -387,9 +453,7 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             root = Path(temporary)
             ports, plan, _ = self._system(root, native=True)
             built = ports.build(plan, ())
-            target = next(
-                (ports.object_root / "cargo-work").glob("*/objects/cargo-target")
-            )
+            target = next((ports.object_root / "cw").glob("*/objects/t"))
             executable = (
                 target
                 / "debug"
@@ -419,7 +483,7 @@ class StandardCargoLifecycleTests(unittest.TestCase):
             )
             ports.build(plan, ())
             self.assertEqual(
-                list((ports.object_root / "cargo-work").glob("*/objects/cargo-target")),
+                list((ports.object_root / "cw").glob("*/objects/t")),
                 [target],
             )
             self.assertNotEqual(executable.read_bytes(), original_bytes)
