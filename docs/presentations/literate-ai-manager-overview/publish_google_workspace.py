@@ -191,16 +191,51 @@ def _permissions(token: str, file_id: str) -> list[dict[str, object]]:
         "?fields=permissions(id,type,domain,role,allowFileDiscovery)"
         "&supportsAllDrives=true",
     )
-    return [
-        {
-            "type": item.get("type"),
-            "domain": item.get("domain"),
-            "role": item.get("role"),
-            "allowFileDiscovery": item.get("allowFileDiscovery"),
-        }
-        for item in (listed.get("permissions") or [])
-        if isinstance(item, dict)
-    ]
+    return sorted(
+        (
+            {
+                "id": item.get("id"),
+                "type": item.get("type"),
+                "domain": item.get("domain"),
+                "role": item.get("role"),
+                "allowFileDiscovery": item.get("allowFileDiscovery"),
+            }
+            for item in (listed.get("permissions") or [])
+            if isinstance(item, dict)
+        ),
+        key=lambda item: json.dumps(item, sort_keys=True),
+    )
+
+
+def require_access_unchanged(
+    member: str,
+    before: list[dict[str, object]],
+    after: list[dict[str, object]],
+    *,
+    added_org_reader: bool,
+) -> None:
+    """Refuse any sharing drift, including a same-role principal replacement.
+
+    Permission ids are stable per principal, so replacing one reader with another
+    of the same type and role still changes the snapshot. The only tolerated
+    change is the organization reader this publisher itself added.
+    """
+
+    expected = sorted(before, key=lambda item: json.dumps(item, sort_keys=True))
+    observed = sorted(after, key=lambda item: json.dumps(item, sort_keys=True))
+    if added_org_reader:
+        observed = [
+            item
+            for item in observed
+            if not (
+                item.get("type") == "domain"
+                and item.get("domain") == "nvidia.com"
+                and item.get("role") == "reader"
+                and item not in expected
+            )
+        ]
+    if observed != expected:
+        raise RuntimeError(f"{member} sharing changed during publication")
 
 
 def _resource_preflight(
@@ -237,10 +272,7 @@ def _resource_preflight(
         if item.get("role") in {"reader", "commenter"}
         and (
             item.get("type") == "anyone"
-            or (
-                item.get("type") == "domain"
-                and item.get("domain") != "nvidia.com"
-            )
+            or (item.get("type") == "domain" and item.get("domain") != "nvidia.com")
         )
     ]
     if broad_readers:
@@ -447,6 +479,144 @@ def _load_resumable_receipt(
     return None
 
 
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_NOTES_REL = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+)
+
+
+def _normalized(value: str) -> str:
+    import unicodedata
+
+    value = unicodedata.normalize("NFC", value).replace("\u00a0", " ")
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _part_relationships(
+    archive: zipfile.ZipFile, part: str
+) -> dict[str, tuple[str, str]]:
+    import posixpath
+
+    directory, name = posixpath.split(part)
+    rels = posixpath.join(directory, "_rels", name + ".rels")
+    if rels not in archive.namelist():
+        return {}
+    root = ElementTree.fromstring(archive.read(rels))
+    return {
+        str(item.get("Id")): (
+            str(item.get("Type")),
+            posixpath.normpath(posixpath.join(directory, str(item.get("Target")))),
+        )
+        for item in root.iter(f"{_REL}Relationship")
+    }
+
+
+def _shape_paragraphs(root: ElementTree.Element, skip: frozenset[str]) -> list[str]:
+    shapes = []
+    for shape in root.iter(f"{_P}sp"):
+        placeholder = shape.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph")
+        if placeholder is not None and placeholder.get("type") in skip:
+            continue
+        paragraphs = [
+            _normalized("".join(run.text or "" for run in paragraph.iter(f"{_A}t")))
+            for paragraph in shape.iter(f"{_A}p")
+        ]
+        paragraphs = [item for item in paragraphs if item]
+        if paragraphs:
+            shapes.append(" / ".join(paragraphs))
+    return shapes
+
+
+def pptx_content(path: Path) -> list[dict[str, object]]:
+    """Ordered per-slide visible text and speaker notes, normalized for export.
+
+    Slide-number, date and footer placeholders are excluded because Google
+    re-materializes them on export; every authored text box and note is kept.
+    """
+
+    with zipfile.ZipFile(path) as archive:
+        presentation = ElementTree.fromstring(archive.read("ppt/presentation.xml"))
+        relationships = _part_relationships(archive, "ppt/presentation.xml")
+        slides = []
+        for slide_id in presentation.iter(f"{_P}sldId"):
+            part = relationships[str(slide_id.get(f"{_R}id"))][1]
+            body = sorted(
+                _shape_paragraphs(
+                    ElementTree.fromstring(archive.read(part)),
+                    frozenset({"sldNum", "dt", "ftr"}),
+                )
+            )
+            notes_part = next(
+                (
+                    target
+                    for kind, target in _part_relationships(archive, part).values()
+                    if kind == _NOTES_REL
+                ),
+                None,
+            )
+            notes = (
+                _shape_paragraphs(
+                    ElementTree.fromstring(archive.read(notes_part)),
+                    frozenset({"sldNum", "sldImg", "dt", "ftr", "hdr"}),
+                )
+                if notes_part
+                else []
+            )
+            slides.append({"text": body, "notes": " ".join(notes)})
+    return slides
+
+
+def docx_content(path: Path) -> dict[str, list[str]]:
+    """Normalized non-empty paragraphs and heading paragraphs, in order."""
+
+    with zipfile.ZipFile(path) as archive:
+        root = ElementTree.fromstring(archive.read("word/document.xml"))
+    paragraphs: list[str] = []
+    headings: list[str] = []
+    for paragraph in root.iter(f"{_W}p"):
+        value = _normalized("".join(run.text or "" for run in paragraph.iter(f"{_W}t")))
+        if not value:
+            continue
+        paragraphs.append(value)
+        style = paragraph.find(f"{_W}pPr/{_W}pStyle")
+        if style is not None and style.attrib.get(f"{_W}val", "").lower().startswith(
+            "heading"
+        ):
+            headings.append(value)
+    return {"paragraphs": paragraphs, "headings": headings}
+
+
+def require_matching_exports(
+    *, pptx: Path, exported_pptx: Path, docx: Path, exported_docx: Path
+) -> dict[str, object]:
+    """Refuse an export whose authored content differs from the local members."""
+
+    slides, exported_slides = pptx_content(pptx), pptx_content(exported_pptx)
+    if slides != exported_slides:
+        differing = [
+            index + 1
+            for index, (want, got) in enumerate(
+                zip(slides, exported_slides, strict=False)
+            )
+            if want != got
+        ]
+        raise RuntimeError(
+            "exported Slides content differs from the local PPTX: "
+            f"{len(exported_slides)}/{len(slides)} slides, differing {differing}"
+        )
+    narrative, exported_narrative = docx_content(docx), docx_content(exported_docx)
+    if narrative != exported_narrative:
+        raise RuntimeError("exported Google Doc content differs from the local DOCX")
+    return {
+        "presentation": canonical_identity({"slides": slides}).uri,
+        "narrative": canonical_identity(narrative).uri,
+    }
+
+
 def publish_document_pair(
     *,
     token: str,
@@ -514,7 +684,22 @@ def publish_document_pair(
                     "mime_type": updated.get("mimeType"),
                 }
                 _atomic_json(receipt_path, receipt)
-            members[member]["access"] = _ensure_org_reader(token, file_id)
+            resources = preflight.get("resources")
+            prior_resource = (
+                resources.get(member) if isinstance(resources, dict) else None
+            )
+            if not isinstance(prior_resource, dict) or not isinstance(
+                prior_resource.get("access"), list
+            ):
+                raise RuntimeError(f"{member} preflight sharing snapshot is missing")
+            access = _ensure_org_reader(token, file_id)
+            require_access_unchanged(
+                member,
+                prior_resource["access"],
+                access,
+                added_org_reader=not prior_resource.get("organization_reader_present"),
+            )
+            members[member]["access"] = access
             _atomic_json(receipt_path, receipt)
 
         title = (
@@ -542,6 +727,12 @@ def publish_document_pair(
             )
         if exported_headings < 1:
             raise RuntimeError("exported Google Doc has no headings")
+        receipt["content_identity"] = require_matching_exports(
+            pptx=pptx,
+            exported_pptx=exported_pptx,
+            docx=docx,
+            exported_docx=exported_docx,
+        )
         receipt["exports"] = {
             "presentation": {
                 "path": str(exported_pptx),

@@ -303,7 +303,7 @@ class EvidenceStage:
         else:
             observed = {
                 parts: (tuple(native), signature if is_file else signature[:3])
-                for parts, signature, native, is_file in rows
+                for parts, signature, native, is_file, _executable in rows
             }
             if observed != state.nodes:
                 _fail("archive source differs from actual created postimages")

@@ -97,6 +97,23 @@ def _write_repo_man_fixture(target: Path) -> None:
     nested = '#!/bin/sh\nset -eu\necho "$(basename "$(pwd)") ${1:-}"\nexit 0\n'
     _write_executable(target / "kit" / "repo.sh", nested)
     _write_executable(target / "rendering" / "repo.sh", nested)
+    if os.name == "nt":
+        # repo_man trees ship repo.bat beside repo.sh; cmd.exe runs only the
+        # batch driver, which the Windows inventory therefore selects.
+        (target / "repo.bat").write_text(
+            "@echo off\n"
+            'if not "%~1"=="build" (\n'
+            "  echo unknown command: %~1 1>&2\n"
+            "  exit /b 2\n"
+            ")\n"
+            "call kit\\repo.bat build || exit /b 1\n"
+            "call rendering\\repo.bat build || exit /b 1\n"
+            "echo built> build.sentinel\n",
+            encoding="utf-8",
+        )
+        nested_batch = '@echo off\nfor %%I in ("%CD%") do echo %%~nxI %~1\n'
+        for child in ("kit", "rendering"):
+            (target / child / "repo.bat").write_text(nested_batch, encoding="utf-8")
     (target / "kit" / "repo.toml").write_text('name = "kit"\n', encoding="utf-8")
     (target / "rendering" / "repo.toml").write_text(
         'name = "rendering"\n', encoding="utf-8"
@@ -693,17 +710,18 @@ class RepoManConvertSliceTests(unittest.TestCase):
                 else "'$(subst ','\"'\"',$(LITAI_LEGACY))'"
             )
             closing_quote = '"' if os.name == "nt" else ""
+            driver = ".\\repo.bat" if os.name == "nt" else "./repo.sh"
             self.assertIn(
-                f"cd {quoted_root}/kit{closing_quote} && ./repo.sh build --release",
+                f"cd {quoted_root}/kit{closing_quote} && {driver} build --release",
                 wrapper,
             )
             self.assertIn(
                 f"cd {quoted_root}/rendering{closing_quote}"
-                " && ./repo.sh build --release",
+                f" && {driver} build --release",
                 wrapper,
             )
             self.assertIn(
-                f"cd {quoted_root}{closing_quote} && ./repo.sh build --release", wrapper
+                f"cd {quoted_root}{closing_quote} && {driver} build --release", wrapper
             )
             inventory = json.loads(
                 _framework(target, ".literate/harness-inventory.json").read_text(

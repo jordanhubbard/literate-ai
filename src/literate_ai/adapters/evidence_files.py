@@ -12,6 +12,7 @@ from pathlib import Path
 
 from literate_ai._filesystem import (
     cross_api_ctime_ns,
+    cross_api_mode,
     ensure_safe_directory,
     stat_is_link_or_reparse,
 )
@@ -34,7 +35,7 @@ def _key(node):
 
 def _signature(node):
     return (
-        node.st_mode,
+        cross_api_mode(node),
         node.st_uid,
         node.st_gid,
         node.st_size,
@@ -262,10 +263,12 @@ def _census(access, selected, max_files):
                 if alias in aliases:
                     raise EvidenceFileError("evidence entries have portable aliases")
                 aliases.add(alias)
-            rows.append((parts, _signature(node), native, False))
+            rows.append((parts, _signature(node), native, False, False))
             pending.extend(parts + (name,) for name in sorted(names, reverse=True))
         elif stat.S_ISREG(node.st_mode):
-            rows.append((parts, _signature(node), native, True))
+            # Pathname stat alone carries Windows execute status (by name).
+            executable = bool(node.st_mode & 0o111)
+            rows.append((parts, _signature(node), native, True, executable))
             file_count += 1
             if file_count > max_files:
                 raise EvidenceFileLimit("evidence contains too many files")
@@ -322,7 +325,7 @@ def copy_evidence_files(
             require_staging_output(_output_owner, destination, target_access)
         original_directories = {row[0]: row[2] for row in before if not row[3]}
         result, total = [], 0
-        for parts, signature, expected, is_file in before:
+        for parts, signature, expected, is_file, executable in before:
             if not is_file:
                 continue
             access.current(parts[:-1])
@@ -385,7 +388,6 @@ def copy_evidence_files(
                         if count <= 0:
                             raise EvidenceFileError("evidence write made no progress")
                         remaining = remaining[count:]
-                executable = bool(opened.st_mode & 0o111)
                 if executable:
                     if os.name == "nt":
                         target.chmod(target.stat().st_mode | 0o111)
@@ -501,8 +503,8 @@ def visit_evidence_files(
             raise EvidenceFileLimit("evidence exceeds byte budget")
         files = tuple(row for row in before if row[3])
         metadata = {
-            "/".join(parts): (signature[3], bool(signature[0] & 0o111))
-            for parts, signature, _native, _ in files
+            "/".join(parts): (signature[3], executable)
+            for parts, signature, _native, _, executable in files
         }
         if expected is not None and (
             set(metadata) != set(expected)
@@ -510,7 +512,7 @@ def visit_evidence_files(
         ):
             raise EvidenceFileError("evidence archive differs from captured ledger")
         directories = {row[0]: row[2] for row in before if not row[3]}
-        for parts, signature, expected_native, _ in files:
+        for parts, signature, expected_native, _, executable in files:
             access.current(parts[:-1])
             for depth in range(len(parts)):
                 ancestor = parts[:depth]
@@ -535,7 +537,7 @@ def visit_evidence_files(
                     raise EvidenceFileError("evidence changed during native open")
                 stream = _EvidenceStream(descriptor, opened.st_size)
                 name = "/".join(parts)
-                visitor(name, opened.st_size, bool(opened.st_mode & 0o111), stream)
+                visitor(name, opened.st_size, executable, stream)
                 if stream.count != opened.st_size or stream.read(1):
                     raise EvidenceFileError(
                         "evidence consumer did not close exact bytes"

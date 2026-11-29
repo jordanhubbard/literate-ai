@@ -98,6 +98,11 @@ def _px(v: float) -> Emu:
     return Emu(round(v * PX))
 
 
+def _font(size_px: float) -> Pt:
+    """Type sizes are authored in canvas px (96dpi), like every coordinate."""
+    return Pt(size_px * 72 / 96)
+
+
 def _set_alpha(fill, opacity: float) -> None:
     solid_fill = fill.fore_color._xFill
     srgb = solid_fill.find(qn("a:srgbClr"))
@@ -147,7 +152,7 @@ def text(slide, value, x, y, w, h, size=28, color=C["ink"], bold=False, **opts):
             para.alignment = align
         for run in para.runs:
             run.font.name = font_name
-            run.font.size = Pt(size)
+            run.font.size = _font(size)
             run.font.bold = bold
             run.font.italic = italic
             run.font.color.rgb = _rgb(color)
@@ -195,10 +200,10 @@ def labeled_card(slide, x, y, w, h, fill, heading, body, heading_color, body_col
         para.alignment = PP_ALIGN.CENTER
         para.text = line
         if i == 0:
-            para.space_after = Pt(10)
+            para.space_after = _font(10)
         for run in para.runs:
             run.font.name = FONT
-            run.font.size = Pt(heading_size if i == 0 else body_size)
+            run.font.size = _font(heading_size if i == 0 else body_size)
             run.font.bold = True
             run.font.color.rgb = _rgb(heading_color if i == 0 else body_color)
     tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -410,7 +415,7 @@ def build() -> Path:
     add_image_cover(s, "application-foundry")
     wash(s, 0, 0, 610, H, 0.36)
     pill(s, "THE NEXT STEP", 70, 50, 150, C["white"], C["ink"])
-    text(s, "The goal is not better\ncode generation.", 70, 126, 490, 105, 45, C["white"], True)
+    text(s, "The goal is not better\ncode generation.", 70, 126, 490, 105, 38, C["white"], True)
     text(s, "It is the governed creation of complete applications: interfaces, services, resources, tests, packages, releases, and runtime projections.", 72, 278, 440, 126, 21, C["fog"])
     text(s, "An application foundry.", 72, 486, 400, 38, 28, C["orange2"], True)
     footer(s, 6, True)
@@ -654,7 +659,7 @@ def build() -> Path:
     add_image_cover(s, "one-many")
     wash(s, 0, 0, 585, H, 0.30)
     pill(s, "COMPOUNDING REUSE", 70, 48, 202, C["white"], C["ink"])
-    text(s, "One application intent\ncan serve many products\nand runtimes.", 70, 122, 455, 158, 44, C["white"], True)
+    text(s, "One application intent\ncan serve many products\nand runtimes.", 70, 122, 500, 158, 36, C["white"], True)
     text(s, "Flavors make language, OS, build, packaging, deployment, and hardware variation explicit—without forking behavior.", 72, 336, 430, 112, 20, C["fog"])
     shape(s, "roundRect", 72, 462, 440, 58, C["panel"], radius="rounded-lg")
     text(s, "Packaging composes too: pip + Conan can serve different\ncommunities from the same exact Component authority.", 92, 474, 410, 36, 13, C["fog"])
@@ -699,7 +704,7 @@ def build() -> Path:
     add_image_cover(s, "manager-section")
     wash(s, 0, 0, 620, H, 0.40)
     pill(s, "ONE OPERATING MODEL", 70, 50, 205, C["white"], C["ink"])
-    text(s, "One authority connects\nroadmap to operations.", 70, 136, 500, 96, 39, C["white"], True)
+    text(s, "One authority connects\nroadmap to operations.", 70, 136, 500, 96, 34, C["white"], True)
     text(s, "Product intent, engineering execution, program dependencies, and operational evidence become different views of the same content-identified system.", 72, 286, 460, 118, 19, C["fog"])
     for i, label in enumerate(["ROADMAP", "ENGINEERING", "RELEASE", "OPERATIONS"]):
         pill(s, label, 620 + i * 150, 620, 132, C["green2"] if i == 3 else C["panel"], C["white"])
@@ -714,7 +719,7 @@ def build() -> Path:
     add_image_cover(s, "legacy-transform")
     shape(s, "rect", 0, 0, 660, H, C["ink"])
     pill(s, "MODERNIZATION", 70, 50, 155, C["white"], C["ink"])
-    text(s, "Existing systems become\nstarting knowledge.", 70, 124, 540, 96, 40, C["white"], True)
+    text(s, "Existing systems become\nstarting knowledge.", 70, 124, 540, 96, 35, C["white"], True)
     steps = [
         ("INDEX", "inert mirror", "01"),
         ("DRAFT", "reviewable specs", "02"),
@@ -769,7 +774,7 @@ def build() -> Path:
 
     # 19 - RELEASE ENGINEERING 1/4 - checkpointed resume
     s = add_slide(C["white"])
-    title(s, "Release checks resume from where they stopped, not from zero.", "A checkpoint is keyed by content, not by intent to skip work — so a resumed pass is always safe to trust, and is never silently promoted to a full pass.", False, 19, "RELEASE ENGINEERING · 1/4")
+    title(s, "Release checks resume from where they stopped, not from zero.", "python-check resumes from content-keyed checkpoints; release-check resumes by gate name and needs a reset after the checkout changes.", False, 19, "RELEASE ENGINEERING · 1/4")
     gates = ["layout", "export", "python", "lint", "format", "openspec", "doc-check", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
     gate_w = 71
     start_x = 70
@@ -792,7 +797,7 @@ def build() -> Path:
         text(s, g, x, 432 + 15, gate_w, 20, 8, C["muted"] if state == "skipped" else C["ink"], True, align="center")
     text(s, "SECOND RUN — the first seven gates are not rerun; only driver-review onward executes", 70, 484, 900, 20, 13, C["green"], True)
     shape(s, "roundRect", 70, 528, 1140, 96, C["code"], radius="rounded-lg")
-    mono(s, "python-check: content-hash per test module — always safe to trust a resume\nrelease-check: gate-name list only, no content fingerprint — reset explicitly\n                before re-validating a checkout against a different commit", 92, 546, 1096, 64, 13, C["fog"])
+    mono(s, "python-check: content-hash per test module — a resume reruns any changed module\nrelease-check: gate-name list only, no content fingerprint — reset explicitly\n                before re-validating a checkout against a different commit", 92, 546, 1096, 64, 13, C["fog"])
     footer(s, 19)
     notes(s, [
         "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, and docs/user/troubleshooting.md's checkpoint sections.",
@@ -834,27 +839,38 @@ def build() -> Path:
 
     # 21 - RELEASE ENGINEERING 3/4 - every step times itself
     s = add_slide(C["white"])
-    title(s, "Every step times itself.", "Generation, build, test, and release each record one structured span — diagnostic, never authority.", False, 21, "RELEASE ENGINEERING · 3/4")
-    stages21 = ["resolve", "generate", "build", "test", "run", "accept"]
-    widths = [70, 190, 130, 150, 90, 160]
+    title(s, "Every step times itself.", "Every litai command records one structured span — diagnostic, never authority.", False, 21, "RELEASE ENGINEERING · 3/4")
+    # Verbatim recorded spans: one real working session, 2026-11-10T17:36-17:38Z
+    # (verification/manager-overview-recorded-spans.json).
+    session21 = [
+        ("project.tracker", 47),
+        ("project.tracker", 24),
+        ("work", 64),
+        ("project.validate", 2708),
+        ("project.guidance", 67),
+        ("project.guidance", 63),
+    ]
+    box_w = 182
+    longest = max(ms for _label, ms in session21)
     x = 70
-    for label, w in zip(stages21, widths, strict=True):
-        shape(s, "roundRect", x, 316, w, 56, C["panel"], radius="rounded-lg")
-        text(s, label, x, 336, w, 20, 12, C["white"], True, align="center")
-        bar_w = max(10, w - 20)
+    for label, ms in session21:
+        shape(s, "roundRect", x, 316, box_w, 56, C["panel"], radius="rounded-lg")
+        text(s, label, x, 336, box_w, 20, 12, C["white"], True, align="center")
+        bar_w = max(4, round((box_w - 20) * ms / longest))
         shape(s, "rect", x + 10, 388, bar_w, 10, C["orange"])
-        x += w + 8
-    text(s, "relative recorded duration per stage, one real run", 70, 410, 500, 20, 12, C["steel"])
+        text(s, f"{ms:,} ms", x + 10, 400, box_w - 20, 16, 10, C["steel"])
+        x += box_w + 8
+    text(s, "recorded duration_ms per command, one real working session (2026-11-10)", 70, 418, 700, 20, 12, C["steel"])
     shape(s, "roundRect", 70, 440, 1140, 188, C["code"], radius="rounded-lg")
-    text(s, "one structured JSON-Lines span per command", 92, 454, 500, 18, 11, C["orange2"], True)
-    mono(s, '{"stage": "build", "target": {"kind": "local", "id": "worker-a"},\n "coding_cli": "claude", "model": "claude-sonnet-5",\n "start": "2026-08-19T18:41:02Z", "end": "2026-08-19T18:44:11Z",\n "duration_seconds": 189.4, "outcome": "pass"}', 92, 480, 1096, 132, 13, C["fog"])
+    text(s, "one recorded JSON-Lines span (verbatim)", 92, 454, 500, 18, 11, C["orange2"], True)
+    mono(s, '{"coding_cli": null, "duration_ms": 2708,\n "ended_at": "2026-11-10T17:37:56.525444+00:00", "error_code": null,\n "extra": {}, "model": null, "ok": true, "run_id": "1386172621bc4bc485ae23e221e6a27e",\n "schema": "urn:literate-ai:schema:v1:performance-span", "stage": "cli.project.validate",\n "started_at": "2026-11-10T17:37:53.817220+00:00", "target_id": "project.validate",\n "target_kind": "command"}', 92, 478, 1096, 140, 12, C["fog"])
     caption_bar(s, "Diagnostic, never authority: a read-only or missing build root never fails the command it observes.", 648)
     footer(s, 21)
     notes(s, [
         "Authority: src/literate_ai/perf.py and src/literate_ai/cli/perf.py.",
-        "Every top-level litai command, and every worker dispatched during a --target local fan-out, records this span shape: stage, target kind and id, coding CLI, model, start/end timestamps, duration, and pass/fail outcome.",
+        "Every top-level litai command, and every worker dispatched during a --target local fan-out, records one span: stage, target kind and id, coding CLI, model, start/end timestamps, duration_ms, ok and error code.",
         "litai perf show / litai perf chart --dir PATH can report on an archived copy of that telemetry directly, so it survives past the disposable build directory being cleaned.",
-        "The field values shown are a representative shape, not a claim about any specific historical run's exact numbers.",
+        "The six bars and the JSON span are verbatim recorded telemetry from one real working session on 2026-11-10 (17:36-17:38 UTC); bar lengths are proportional to the recorded duration_ms. The spans are retained in verification/manager-overview-recorded-spans.json.",
     ])
 
     # 22 - RELEASE ENGINEERING 4/4 - provenance pin
@@ -916,7 +932,7 @@ def build() -> Path:
     add_image_cover(s, "living-portfolio")
     wash(s, 0, 0, 575, H, 0.35)
     pill(s, "THE END STATE", 70, 50, 145, C["white"], C["ink"])
-    text(s, "A living portfolio\nof intent.", 70, 136, 430, 104, 48, C["white"], True)
+    text(s, "A living portfolio\nof intent.", 70, 136, 430, 104, 42, C["white"], True)
     text(s, "Shared capabilities evolve once. Products compose them independently. Every change carries its dependency path and proof forward.", 72, 294, 420, 118, 21, C["fog"])
     text(s, "Software becomes a regeneratable knowledge system.", 72, 506, 440, 64, 25, C["orange2"], True)
     footer(s, 24, True)
