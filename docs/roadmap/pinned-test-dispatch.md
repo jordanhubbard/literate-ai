@@ -146,8 +146,9 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   - Two reviewed foundations exist and bind nothing. Roadmap queue selection
     reads through an application port (`validate_project_roadmap`) with exact
     parity to the previous adapter. `PinnedInputClosure.pin_absent` records an
-    absence only for ENOENT below direct, unchanged directories, refuses
-    permission errors, links, non-directory ancestors and present paths, and
+    absence only for ENOENT below direct, unchanged directories. ENOTDIR and
+    other non-directory ancestors, permission errors, links, non-regular and
+    present paths each refuse with a distinct code, never as absence, and it
     revalidates every absence in `require_unchanged`. No gate, dispatch decision
     or result consumes either, and no coverage is bound.
   - `scripts/installed_e2e_gate.py` still skips on its own source-only sentinel

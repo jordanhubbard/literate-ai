@@ -1581,6 +1581,11 @@ class PinnedInputClosure:
         and the first missing component must be a direct directory; a link,
         reparse point, non-directory ancestor, present path, permission error
         or other observation failure raises instead of recording an absence.
+        Codes stay distinct: ``closure_symlink`` (link or reparse point),
+        ``closure_absence_unsupported`` (non-directory ancestor, including
+        ENOTDIR), ``closure_permission_denied`` (EACCES/EPERM),
+        ``closure_not_regular`` and ``closure_absence_present`` (the path
+        exists) and ``closure_unavailable`` (any other failure).
         """
 
         if not label or len(label.encode("utf-8")) > 1024:
@@ -1608,10 +1613,7 @@ class PinnedInputClosure:
                 f"absent generation authority ancestry has no stable identity: {label}",
             ) from error
         except OSError as error:
-            raise PinnedInputClosureError(
-                "inputs.closure_unavailable",
-                f"absent generation authority cannot be observed: {label}",
-            ) from error
+            raise _absence_observation_error(error, label) from error
         absence = _PinnedAbsence(target, resolved_boundary, missing, (label,))
         _require_absence_current(absence, ancestry)
         self._admit_absence(absence, ancestry)
@@ -2366,6 +2368,29 @@ def _read_pinned_descriptor(descriptor, maximum):
     return b"".join(parts)
 
 
+def _absence_observation_error(error: OSError, labels: str) -> PinnedInputClosureError:
+    """Classify a non-ENOENT observation failure; none of them is an absence.
+
+    ENOTDIR names a non-directory ancestor, never a missing one (that is
+    ENOENT). Permission errors and every other failure stay distinct.
+    """
+    if error.errno == errno.ENOTDIR:
+        return PinnedInputClosureError(
+            "inputs.closure_absence_unsupported",
+            f"absent generation authority has a non-directory ancestor: {labels}",
+        )
+    if isinstance(error, PermissionError) or error.errno in {errno.EACCES, errno.EPERM}:
+        return PinnedInputClosureError(
+            "inputs.closure_permission_denied",
+            f"absent generation authority cannot be observed without permission: "
+            f"{labels}",
+        )
+    return PinnedInputClosureError(
+        "inputs.closure_unavailable",
+        f"absent generation authority cannot be observed: {labels}",
+    )
+
+
 def _first_missing_component(target: Path, boundary: Path, label: str) -> Path:
     """Walk below ``boundary`` without following links; return the first ENOENT."""
     current = boundary
@@ -2376,10 +2401,7 @@ def _first_missing_component(target: Path, boundary: Path, label: str) -> Path:
         except OSError as error:
             if error.errno == errno.ENOENT:
                 return current
-            raise PinnedInputClosureError(
-                "inputs.closure_unavailable",
-                f"absent generation authority cannot be observed: {label}",
-            ) from error
+            raise _absence_observation_error(error, label) from error
         if stat_is_link_or_reparse(value):
             raise PinnedInputClosureError(
                 "inputs.closure_symlink",
@@ -2421,20 +2443,14 @@ def _require_absence_current(
                 f"absent generation authority ancestry changed: {labels}",
             ) from error
         except OSError as error:
-            raise PinnedInputClosureError(
-                "inputs.closure_unavailable",
-                f"absent generation authority cannot be observed: {labels}",
-            ) from error
+            raise _absence_observation_error(error, labels) from error
 
     ancestry_current()
     try:
         os.lstat(absence.missing)
     except OSError as error:
         if error.errno != errno.ENOENT:
-            raise PinnedInputClosureError(
-                "inputs.closure_unavailable",
-                f"absent generation authority cannot be observed: {labels}",
-            ) from error
+            raise _absence_observation_error(error, labels) from error
     else:
         raise PinnedInputClosureError(
             "inputs.closure_changed",

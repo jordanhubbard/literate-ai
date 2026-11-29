@@ -422,7 +422,7 @@ class PinnedAbsenceTests(unittest.TestCase):
         locked.chmod(0)
         closure = PinnedInputClosure()
         self.refuses(
-            "inputs.closure_unavailable",
+            "inputs.closure_permission_denied",
             closure.pin_absent,
             locked / "absent.json",
             boundary=self.root,
@@ -451,7 +451,7 @@ class PinnedAbsenceTests(unittest.TestCase):
             return original(path, *arguments, **keywords)
 
         with patch("os.lstat", side_effect=denied):
-            self.refuses("inputs.closure_unavailable", deeper.require_unchanged)
+            self.refuses("inputs.closure_permission_denied", deeper.require_unchanged)
 
     def test_only_enoent_is_absence(self):
         target = self.root / "absent.json"
@@ -475,6 +475,57 @@ class PinnedAbsenceTests(unittest.TestCase):
         closure.pin_absent(target, boundary=self.root, label="a")
         with patch("os.lstat", side_effect=failing):
             self.refuses("inputs.closure_unavailable", closure.require_unchanged)
+
+    def test_each_errno_keeps_its_own_refusal(self):
+        target = self.root / "parent" / "absent.json"
+        (self.root / "parent").mkdir()
+        original = os.lstat
+        cases = (
+            (errno.ENOTDIR, NotADirectoryError, "inputs.closure_absence_unsupported"),
+            (errno.EACCES, PermissionError, "inputs.closure_permission_denied"),
+            (errno.EPERM, PermissionError, "inputs.closure_permission_denied"),
+            (errno.ELOOP, OSError, "inputs.closure_unavailable"),
+            (errno.EIO, OSError, "inputs.closure_unavailable"),
+        )
+        for number, kind, code in cases:
+            with self.subTest(errno=errno.errorcode[number]):
+
+                def failing(path, *arguments, number=number, kind=kind, **keywords):
+                    if Path(path) == target:
+                        raise kind(number, os.strerror(number), str(path))
+                    return original(path, *arguments, **keywords)
+
+                closure = PinnedInputClosure()
+                with patch("os.lstat", side_effect=failing):
+                    self.refuses(
+                        code,
+                        closure.pin_absent,
+                        target,
+                        boundary=self.root,
+                        label="a",
+                    )
+                self.assertEqual(closure.absence_count, 0)
+                closure.pin_absent(target, boundary=self.root, label="a")
+                with patch("os.lstat", side_effect=failing):
+                    self.refuses(code, closure.require_unchanged)
+
+    def test_missing_parent_is_enoent_and_file_ancestor_is_not(self):
+        closure = PinnedInputClosure()
+        closure.pin_absent(
+            self.root / "missing" / "absent.json", boundary=self.root, label="m"
+        )
+        self.assertEqual(closure.to_dict()["absences"][0]["missing_components"], 2)
+        (self.root / "file").write_bytes(b"x")
+        self.refuses(
+            "inputs.closure_absence_unsupported",
+            closure.pin_absent,
+            self.root / "file" / "absent.json",
+            boundary=self.root,
+            label="f",
+        )
+        # A recorded missing parent later replaced by a file is a change.
+        (self.root / "missing").write_bytes(b"x")
+        self.refuses("inputs.closure_changed", closure.require_unchanged)
 
     def test_identity_binds_absences_and_keeps_the_original_document(self):
         authority = self.root / "skill.json"
