@@ -11,15 +11,19 @@ changed or removed. Any existing path at the owned location is a refusal.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import uuid
-from pathlib import Path
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
 
 import literate_ai
 from literate_ai.adapters.execution_dispatch import load_execution_worker_catalog
@@ -266,6 +270,152 @@ def derived_catalog(selected, *, workspace: str, launcher: str, path: Path) -> P
     return path
 
 
+def _uri(identity: object) -> str:
+    """Render one serialized content identity as its URI, refusing other shapes."""
+
+    if (
+        not isinstance(identity, dict)
+        or identity.get("algorithm") != "sha256"
+        or not isinstance(identity.get("digest"), str)
+        or len(identity["digest"]) != 64
+    ):
+        raise RuntimeError(f"dispatch identity is malformed: {identity!r}")
+    return f"sha256:{identity['digest']}"
+
+
+def require_remote_dispatch(
+    result: dict,
+    *,
+    action: str,
+    worker_id: str,
+    worker_identity: str,
+) -> dict:
+    """Require one passed dispatch on exactly this worker; return its manifest.
+
+    Nothing defaults: a missing or different worker, status, exit status,
+    request binding, outcome or artifact binding refuses.
+    """
+
+    selected = result.get("execution_worker")
+    if not isinstance(selected, dict) or (
+        selected.get("worker_id"),
+        selected.get("worker_identity"),
+    ) != (worker_id, worker_identity):
+        raise RuntimeError(f"{action} did not run on worker {worker_id!r}")
+    dispatch = result.get("dispatch")
+    if not isinstance(dispatch, dict):
+        raise RuntimeError(f"{action} omitted its worker dispatch")
+    manifest = dispatch.get("evidence_manifest")
+    if (
+        dispatch.get("status") != "passed"
+        or dispatch.get("exit_status") != 0
+        or _uri(dispatch.get("worker_identity")) != worker_identity
+        or not isinstance(manifest, dict)
+        or manifest.get("action") != action
+        or manifest.get("outcome") != "passed"
+        or _uri(manifest.get("worker_identity")) != worker_identity
+        or _uri(manifest.get("request_identity"))
+        != _uri(dispatch.get("request_identity"))
+    ):
+        raise RuntimeError(f"{action} dispatch is not one passed worker result")
+    _uri(manifest.get("source_identity"))
+    if action == "build" and (
+        _uri(manifest.get("artifact_identity")) != result.get("artifact_identity")
+    ):
+        raise RuntimeError("worker evidence binds a different artifact")
+    return manifest
+
+
+def expected_run_output(source: Path, payload: str) -> object:
+    """Independently run the retained program on the controller interpreter."""
+
+    completed = subprocess.run(
+        (sys.executable, "-I", "main.py", payload),
+        cwd=source,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def evidence_blob(object_root: Path, identity: str) -> bytes:
+    """Read imported artifact bytes and verify their digest independently."""
+
+    digest = identity.removeprefix("sha256:")
+    path = object_root / "remote-evidence-cas/blobs/sha256" / digest[:2] / digest
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise RuntimeError("imported worker artifact bytes differ from identity")
+    return content
+
+
+WORKER_COMPILE = (
+    "import hashlib,py_compile,sys;"
+    "py_compile.compile(sys.argv[1],cfile=sys.argv[2],dfile='main.py',doraise=True,"
+    "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH);"
+    "print(hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest())"
+)
+WORKER_MATERIALIZE = (
+    "import json,os,sys;from pathlib import Path;"
+    "from literate_ai.remote_source_guard import extract_source_archive;"
+    "d=Path(sys.argv[2]);i=extract_source_archive(Path(sys.argv[1]),d,sys.argv[3]);"
+    "print(json.dumps({'identity':i,'paths':sorted(p.relative_to(d).as_posix() "
+    "for p in d.rglob('*') if p.is_file())}))"
+)
+
+
+def worker_compiled_digest(worker, owned: str, source: Path, label: str) -> str:
+    """Compile one retained revision on the worker with its receiver PATH."""
+
+    remote = f"{owned}/oracle-{label}"
+    worker.run("oracle-directory", f"mkdir -- {shell_path(remote)}")
+    worker.upload(f"oracle-{label}", source / "main.py", f"{remote}/main.py")
+    return worker.run(
+        f"oracle-compile-{label}",
+        "; ".join(
+            (
+                "set -eu",
+                'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"',
+                f"cd {shell_path(remote)}",
+                f"python3 -I -c {shlex.quote(WORKER_COMPILE)} main.py expected.pyc",
+            )
+        ),
+    ).strip()
+
+
+def worker_materialized_tree(
+    worker, owned: str, runtime_python: str, project: Path, label: str
+) -> dict:
+    """Materialize the accepted-only projection on the worker and list it."""
+
+    from literate_ai.adapters.source_materialization import capture_source_archive
+    from literate_ai.contracts import LifecycleDispatchAction
+    from tests.support.fixtures_test_remote_execution import request
+
+    with tempfile.TemporaryDirectory(prefix="materialize-") as staging:
+        captured = capture_source_archive(
+            project,
+            replace(request(LifecycleDispatchAction.BUILD), accepted_source_only=True),
+            directory=Path(staging),
+        )
+        expected = captured.materialization.source_tree_identity.uri
+        remote = f"{owned}/materialized-{label}"
+        worker.upload(f"materialize-{label}", captured.path, f"{remote}.tar.gz")
+    observed = json.loads(
+        worker.run(
+            f"materialize-{label}",
+            f"{shlex.quote(runtime_python)} -I -c {shlex.quote(WORKER_MATERIALIZE)} "
+            f"{shell_path(remote + '.tar.gz')} {shell_path(remote)} "
+            f"{shlex.quote(expected)}",
+        ).strip()
+    )
+    if observed["identity"] != expected:
+        raise RuntimeError("worker materialized a different source tree")
+    return observed
+
+
 def scenario(
     root: Path,
     *,
@@ -273,9 +423,15 @@ def scenario(
     helpers: dict,
     author_fixture,
     worker_id: str,
+    worker_identity: str,
     catalog: Path,
+    worker,
+    owned: str,
+    runtime_python: str,
 ) -> dict:
-    """Admit locally, then build each exact revision on the SSH worker."""
+    """Admit locally, then build and run each exact revision on the SSH worker."""
+
+    from literate_ai.adapters.artifact_exports import load_artifact_export
 
     invoke, inventory = helpers["invoke"], helpers["inventory"]
     project, store, context, cache = helpers["initialize"](root, declared=declared)
@@ -284,11 +440,11 @@ def scenario(
         .relative_to(context.root)
         .as_posix()
     )
+    ignored = context.framework_path(helpers["DECLARED_CACHE"])
     if declared:
         # Git ignores the declared cache and an unrelated operator directory;
         # only the declared cache may cross the authenticated projection.
         subprocess.run(("git", "init", "-q", str(project)), check=True)
-        ignored = context.framework_path(helpers["DECLARED_CACHE"])
         (project / ".gitignore").write_text(
             f"{ignored.relative_to(project).as_posix()}/\nprivate-ignored/\n",
             encoding="utf-8",
@@ -299,11 +455,15 @@ def scenario(
     source = root / "retained"
     author_fixture(project, source, component_path=component)
     identities: list[str] = []
+    revisions: list[Path] = []
     previous: dict[str, str] = {}
     for revision in range(2):
         if revision:
             with (source / "main.py").open("a", encoding="utf-8") as stream:
                 stream.write("\n# independently admitted second retained revision\n")
+        snapshot = root / f"revision-{revision}"
+        shutil.copytree(source, snapshot)
+        revisions.append(snapshot)
         published = helpers["admit"](project, component, source)
         if published[0] in identities:
             raise RuntimeError("admission repeated a publication")
@@ -337,7 +497,25 @@ def scenario(
     }
     if receipt.read_bytes() != committed:
         raise RuntimeError("refused SSH continuation changed the receipt")
+    # The worker extracts the same accepted-only projection with the installed
+    # receiver guard; its tree must hold the declared store and omit the
+    # unrelated Git-ignored operator input.
+    tree = worker_materialized_tree(
+        worker, owned, runtime_python, project, "declared" if declared else "default"
+    )
+    prefix = "literate-ai/"
+    if declared and (
+        not any(
+            path.startswith(prefix + ignored.relative_to(project).as_posix() + "/")
+            for path in tree["paths"]
+        )
+        or any("private-ignored" in path for path in tree["paths"])
+    ):
+        raise RuntimeError("worker tree does not match the declared projection")
+    payload = helpers["run_payload"](project, component)
     builds = []
+    source_identities = set()
+    object_root = Path(os.environ["OBJ_DIR"])
     for index in (1, 0):
         built = invoke(
             project,
@@ -348,27 +526,59 @@ def scenario(
             identities[index],
             *remote,
         )["result"]
-        dispatch = built.get("dispatch") or {}
-        if (
-            not built["passed"]
-            or built.get("worker", {}).get("worker_id", worker_id) != worker_id
-            or not dispatch
-        ):
+        if built.get("passed") is not True:
             raise RuntimeError(f"SSH accepted-source build failed: {built}")
+        manifest = require_remote_dispatch(
+            built, action="build", worker_id=worker_id, worker_identity=worker_identity
+        )
+        source_identities.add(_uri(manifest["source_identity"]))
+        export = load_artifact_export(project, component)
+        if (
+            tuple(item.uri for item in export.source_cache_entry_identities)
+            != (identities[index],)
+            or not export.accepted_source_only
+            or export.worker_id != worker_id
+        ):
+            raise RuntimeError("remote export does not bind the exact cache entry")
+        artifact = evidence_blob(object_root, built["artifact_identity"])
+        oracle = worker_compiled_digest(
+            worker,
+            owned,
+            revisions[index],
+            f"{'declared' if declared else 'default'}-{index}",
+        )
+        if hashlib.sha256(artifact).hexdigest() != oracle:
+            raise RuntimeError("worker artifact differs from independent compile")
+        ran = invoke(project, "run", component, payload, *remote)["result"]
+        require_remote_dispatch(
+            ran, action="run", worker_id=worker_id, worker_identity=worker_identity
+        )
+        expected = expected_run_output(revisions[index], payload)
+        if ran.get("exit_status") != 0 or json.loads(ran["stdout"]) != expected:
+            raise RuntimeError("remote public run differs from independent output")
         builds.append(
             {
                 "entry": identities[index],
                 "artifact_identity": built["artifact_identity"],
-                "dispatch_status": dispatch.get("status"),
+                "worker_compiled_sha256": oracle,
+                "source_identity": _uri(manifest["source_identity"]),
+                "run_output": expected,
             }
         )
         if inventory(cache) != previous:
             raise RuntimeError("SSH materialization changed controller cache bytes")
+    if len(source_identities) != 1:
+        raise RuntimeError("exact builds of one project reported different sources")
     if declared and not (project / "private-ignored/operator.txt").is_file():
         raise RuntimeError("SSH materialization changed unrelated operator files")
     return {
         "admissions": len(identities),
         "remote_builds": builds,
+        "worker_tree": {
+            "identity": tree["identity"],
+            "files": len(tree["paths"]),
+            "ignored_input_absent": True,
+        },
         "refusals": refusals,
         "controller_cache_unchanged": True,
     }
@@ -449,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
             launcher=launcher,
             path=root / "workers.json",
         )
+        bound = load_execution_worker_catalog(catalog).worker(selected.worker_id)
         for scenario_name in args.scenario or ("default", "project-relative"):
             results[scenario_name] = scenario(
                 root / scenario_name,
@@ -456,7 +667,11 @@ def main(argv: list[str] | None = None) -> int:
                 helpers=helpers,
                 author_fixture=author_retained_native_fixture,
                 worker_id=selected.worker_id,
+                worker_identity=bound.identity.uri,
                 catalog=catalog,
+                worker=worker,
+                owned=physical,
+                runtime_python=str(PurePosixPath(launcher).with_name("python")),
             )
     finally:
         if claimed and not args.keep_remote:

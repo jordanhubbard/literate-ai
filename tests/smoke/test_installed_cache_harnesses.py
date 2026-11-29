@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import py_compile
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,6 +165,182 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.assertEqual(released.returncode, 0, released.stderr)
         self.assertFalse(self.owned.exists())
         self.assertTrue(sibling.is_dir())
+
+
+def _identity(value: str) -> dict:
+    return {
+        "algorithm": "sha256",
+        "digest": value * 64,
+        "schema": "urn:literate-ai:schema:v1:content-identity",
+    }
+
+
+class RemoteDispatchOracleTests(unittest.TestCase):
+    """Simulated worker results; no worker is contacted."""
+
+    def result(self, *, action="build"):
+        manifest = {
+            "action": action,
+            "outcome": "passed",
+            "worker_identity": _identity("a"),
+            "request_identity": _identity("b"),
+            "source_identity": _identity("c"),
+            "artifact_identity": _identity("d"),
+        }
+        return {
+            "execution_worker": {
+                "worker_id": "linux-worker",
+                "worker_identity": "sha256:" + "a" * 64,
+            },
+            "artifact_identity": "sha256:" + "d" * 64,
+            "dispatch": {
+                "status": "passed",
+                "exit_status": 0,
+                "worker_identity": _identity("a"),
+                "request_identity": _identity("b"),
+                "evidence_manifest": manifest,
+            },
+        }
+
+    def require(self, result, action="build"):
+        return ssh_harness.require_remote_dispatch(
+            result,
+            action=action,
+            worker_id="linux-worker",
+            worker_identity="sha256:" + "a" * 64,
+        )
+
+    def test_exact_passed_dispatch_returns_its_manifest(self):
+        self.assertEqual(self.require(self.result())["outcome"], "passed")
+        self.assertEqual(
+            self.require(self.result(action="run"), "run")["action"], "run"
+        )
+
+    def test_every_missing_or_different_binding_refuses(self):
+        mutations = {
+            "missing worker id": lambda r: r["execution_worker"].pop("worker_id"),
+            "other worker id": lambda r: r["execution_worker"].update(
+                worker_id="other"
+            ),
+            "missing selection": lambda r: r.pop("execution_worker"),
+            "dispatch worker": lambda r: r["dispatch"].update(
+                worker_identity=_identity("e")
+            ),
+            "failed status": lambda r: r["dispatch"].update(status="failed"),
+            "exit status": lambda r: r["dispatch"].update(exit_status=1),
+            "missing manifest": lambda r: r["dispatch"].pop("evidence_manifest"),
+            "manifest worker": lambda r: r["dispatch"]["evidence_manifest"].update(
+                worker_identity=_identity("e")
+            ),
+            "manifest request": lambda r: r["dispatch"]["evidence_manifest"].update(
+                request_identity=_identity("e")
+            ),
+            "manifest outcome": lambda r: r["dispatch"]["evidence_manifest"].update(
+                outcome="failed"
+            ),
+            "manifest action": lambda r: r["dispatch"]["evidence_manifest"].update(
+                action="run"
+            ),
+            "missing source": lambda r: r["dispatch"]["evidence_manifest"].pop(
+                "source_identity"
+            ),
+            "artifact": lambda r: r["dispatch"]["evidence_manifest"].update(
+                artifact_identity=_identity("e")
+            ),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label), self.assertRaises(RuntimeError):
+                result = self.result()
+                mutate(result)
+                self.require(result)
+
+    def test_imported_artifact_bytes_are_hashed_not_trusted(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        content = b"artifact bytes"
+        digest = hashlib.sha256(content).hexdigest()
+        blob = root / "remote-evidence-cas/blobs/sha256" / digest[:2] / digest
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(content)
+        self.assertEqual(ssh_harness.evidence_blob(root, "sha256:" + digest), content)
+        blob.write_bytes(b"substituted")
+        with self.assertRaisesRegex(RuntimeError, "differ"):
+            ssh_harness.evidence_blob(root, "sha256:" + digest)
+
+    def test_worker_compile_oracle_matches_an_independent_checked_hash(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text("print('retained')\n", encoding="utf-8")
+        reported = subprocess.run(
+            (
+                sys.executable,
+                "-I",
+                "-c",
+                ssh_harness.WORKER_COMPILE,
+                "main.py",
+                "oracle.pyc",
+            ),
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        py_compile.compile(
+            str(root / "main.py"),
+            cfile=str(root / "independent.pyc"),
+            dfile="main.py",
+            doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+        )
+        self.assertEqual(
+            reported,
+            hashlib.sha256((root / "independent.pyc").read_bytes()).hexdigest(),
+        )
+
+    def test_worker_materialization_probe_lists_the_authenticated_tree(self):
+        from literate_ai.adapters.source_materialization import _archive_bytes
+        from literate_ai.remote_source_guard import source_paths_identity
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        project = root / "project"
+        (project / "cache").mkdir(parents=True)
+        (project / "private-ignored").mkdir()
+        (project / "cache/member.json").write_text("{}", encoding="utf-8")
+        (project / "component.md").write_text("intent", encoding="utf-8")
+        (project / "private-ignored/operator.txt").write_text("x", encoding="utf-8")
+        paths = ("cache/member.json", "component.md")
+        (root / "source.tar.gz").write_bytes(_archive_bytes(project, paths))
+        expected = source_paths_identity(project, paths)
+        observed = json.loads(
+            subprocess.run(
+                (
+                    sys.executable,
+                    "-c",
+                    ssh_harness.WORKER_MATERIALIZE,
+                    str(root / "source.tar.gz"),
+                    str(root / "materialized"),
+                    expected,
+                ),
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            ).stdout
+        )
+        self.assertEqual(observed["identity"], expected)
+        self.assertEqual(
+            observed["paths"],
+            ["literate-ai/cache/member.json", "literate-ai/component.md"],
+        )
+
+    def test_independent_run_oracle_executes_the_retained_program(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "main.py").write_text(
+            "import json,sys\nprint(json.dumps(json.loads(sys.argv[1])[0]))\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            ssh_harness.expected_run_output(root, json.dumps([{"name": "Ada"}])),
+            {"name": "Ada"},
+        )
 
 
 if __name__ == "__main__":
