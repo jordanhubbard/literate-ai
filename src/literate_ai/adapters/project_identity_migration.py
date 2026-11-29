@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 import stat
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.conversion_authority import (
     CONVERSION_AUTHORITY_FILE,
     FilesystemConversionAuthorityStore,
@@ -31,6 +33,7 @@ from literate_ai.adapters.retained_harness_receipts import (
     _load_retained_documents,
     _require_qualified_parity,
 )
+from literate_ai.adapters.retained_project_inputs import _DirectoryAccess
 from literate_ai.adapters.retained_scope_refresh import (
     _members,
     _metadata_coordinate,
@@ -67,6 +70,153 @@ def _history_path(root: Path, identity: ContentIdentity) -> Path:
     return _safe_path(
         root, _metadata_coordinate(root, f"{HISTORY}/{identity.digest}.json")
     )
+
+
+@contextmanager
+def _held_history_directory(root: Path, *, create: bool):
+    """Keep original directory owners through bounded history reads and writes.
+
+    The placed history directory and every ancestor up to the filesystem anchor
+    are held by their original identities. History IO is anchored to the held
+    directory, so a substituted history parent or metadata ancestor can neither
+    redirect a write outside the project nor pass the closing identity check.
+    """
+    placed = _safe_path(root, _metadata_coordinate(root, HISTORY))
+    history_parts = placed.relative_to(root).parts
+    directory = root.joinpath(*history_parts)
+    if not history_parts or len(directory.parts) > 1024:
+        _fail("history_invalid", "identity history ancestor closure exceeds its bound")
+    if os.name == "nt":
+        from literate_ai._cache_lock import _Kernel32Windows
+
+        kernel = _Kernel32Windows()
+        with ExitStack() as stack:
+            held = []
+            current = Path(directory.anchor)
+            for name in (None, *directory.parts[1:]):
+                current = current if name is None else current / name
+                if create and current == directory:
+                    current.mkdir(exist_ok=True)
+                metadata = current.lstat()
+                if stat_is_link_or_reparse(metadata) or not stat.S_ISDIR(
+                    metadata.st_mode
+                ):
+                    _fail("history_invalid", "identity history ancestor is indirect")
+                probe = kernel.open_reparse_aware(str(current))
+                try:
+                    expected = kernel.file_identity(probe)
+                    handle = kernel.open_reparse_aware(
+                        str(current), share_delete=False, share_write=False
+                    )
+                    stack.callback(kernel.close, handle)
+                    if kernel.file_identity(handle) != expected:
+                        _fail("history_invalid", "identity history ancestor changed")
+                finally:
+                    kernel.close(probe)
+                if stat_is_link_or_reparse(current.lstat()):
+                    _fail("history_invalid", "identity history ancestor is indirect")
+                held.append((current, handle, expected))
+
+            def require_current_windows():
+                for path, handle, expected in held:
+                    if stat_is_link_or_reparse(path.lstat()):
+                        _fail("history_invalid", "identity history ancestor changed")
+                    probe = kernel.open_reparse_aware(str(path))
+                    try:
+                        if (
+                            kernel.file_identity(handle) != expected
+                            or kernel.file_identity(probe) != expected
+                        ):
+                            _fail(
+                                "history_invalid", "identity history ancestor changed"
+                            )
+                    finally:
+                        kernel.close(probe)
+
+            require_current_windows()
+            yield None, require_current_windows, kernel
+        return
+    if os.name != "posix":
+        _fail("history_invalid", "native identity history custody is unavailable")
+    import resource
+
+    budget = len(root.parts) + len(history_parts) + 1
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and budget > max(0, soft - 16):
+        _fail("history_invalid", "identity history descriptor budget is unavailable")
+    access = _DirectoryAccess(root, budget)
+    try:
+        metadata_fd, _ = access.directory(history_parts[:-1])
+        if create:
+            try:
+                os.mkdir(history_parts[-1], 0o700, dir_fd=metadata_fd)
+                os.fsync(metadata_fd)
+            except FileExistsError:
+                pass
+        descriptor, _ = access.directory(history_parts)
+        original = os.fstat(descriptor)
+        expected = (original.st_dev, original.st_ino, original.st_mode)
+
+        def require_current():
+            access.require_current()
+            current = os.fstat(descriptor)
+            if (current.st_dev, current.st_ino, current.st_mode) != expected:
+                _fail("history_invalid", "held identity history directory changed")
+
+        require_current()
+        yield descriptor, require_current, None
+    finally:
+        access.close()
+
+
+def _publish_history(root: Path, identity: ContentIdentity, record: dict[str, Any]):
+    try:
+        _publish_history_owned(root, identity, record)
+    except ProjectIdentityMigrationError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise ProjectIdentityMigrationError(
+            "history_invalid", "identity history storage is missing, unsafe or changed"
+        ) from exc
+
+
+def _publish_history_owned(
+    root: Path, identity: ContentIdentity, record: dict[str, Any]
+):
+    path = _history_path(root, identity)
+    content = canonical_json_bytes(record) + b"\n"
+    if not 0 < len(content) <= 262144:
+        _fail("history_invalid", "identity history record exceeds its bound")
+    with _held_history_directory(root, create=True) as (parent, current, _kernel):
+        current()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        try:
+            descriptor = os.open(
+                path if parent is None else path.name,
+                flags,
+                0o600,
+                **({} if parent is None else {"dir_fd": parent}),
+            )
+        except FileExistsError:
+            # An existing record is accepted only after the closing custody
+            # check; the caller's bounded reader then binds its exact identity.
+            current()
+            return
+        try:
+            remaining = memoryview(content)
+            while remaining:
+                count = os.write(descriptor, remaining)
+                if count <= 0:
+                    raise OSError("identity history write made no progress")
+                remaining = remaining[count:]
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        if parent is not None:
+            os.fsync(parent)
+        current()
 
 
 def _read_record(root: Path, identity: ContentIdentity) -> dict[str, Any]:
@@ -301,15 +451,7 @@ def apply_project_identity_migration(
             )
         identity = ContentIdentity.parse_uri(plan["record_identity"])
         history = _history_path(project.root, identity)
-        history.parent.mkdir(parents=True, exist_ok=True)
-        if not history.exists():
-            try:
-                with history.open("xb") as stream:
-                    stream.write(canonical_json_bytes(plan["record"]) + b"\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            except FileExistsError:
-                pass
+        _publish_history(project.root, identity, plan["record"])
         _read_record(project.root, identity)
         # Recheck the full input closure after history publication, before the
         # one state mutation. Interrupted history-only attempts earn no authority.
