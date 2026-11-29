@@ -1,6 +1,6 @@
 # Design traceability
 
-<!-- literate-ai:authority-reviewed sha256:e7dbc46c5204606fee5d5ad6bd060a4991acdb8d6f421d8fd89b463b05c48db4 -->
+<!-- literate-ai:authority-reviewed sha256:f29cc6f20f70a6b54990430cfc9e830b323b59969cba4ad2be13060791085dd7 -->
 
 This matrix is the short map from product concepts to code and proof. Start here; read a
 deeper document only for the row being changed.
@@ -10,7 +10,9 @@ The newest explicit boundaries are the
 [executable-Component decision](../decisions/0005-executable-component-semantics.md),
 and the [production containment threat model](production-containment-threat-model.md).
 They deliberately distinguish implemented contracts from later planner and backend
-delivery.
+delivery. The
+[CI profile selection draft](ci-profile-selection-component.md) is an unaccepted
+observation of `scripts/select_ci_profile.py`. It does not replace that source.
 
 | Concern | Constraint class | Authority | Enforcement seam | End-to-end proof |
 | --- | --- | --- | --- | --- |
