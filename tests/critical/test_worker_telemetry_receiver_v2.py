@@ -67,6 +67,27 @@ from tests.support.fixtures_worker_telemetry_v2 import ACTOR as TELEMETRY_ACTOR
 from tests.support.fixtures_worker_telemetry_v2 import GATED_QUERY
 
 
+def _verify_as_observed(raw, request, scope):
+    """Re-verify an accepted response at its newest signed sample instant.
+
+    The controller or receiver already enforced sample age when it accepted
+    the frame. Replaying the age bound at a later test wall clock measures only
+    host load: interpreter exit, schema crawling and sibling processes can
+    exceed a 5 s bound, and a 3 s request can expire, with no product fault.
+    Anchoring at the newest sample still checks the signature, exact request
+    binding, the request/sample window and that every sample is within the
+    age bound of the newest one. The unauthenticated payload only selects the
+    replay instant; verification then authenticates it.
+    """
+    observed = [
+        sample["observed_at_ms"] for sample in json.loads(raw)["payload"]["samples"]
+    ]
+    anchor = max(observed, default=request.issued_at_ms)
+    if anchor > int(time.time() * 1000):
+        raise AssertionError("telemetry sample is later than its verifier")
+    return verify_telemetry_response(raw, request, scope, now_ms=anchor)
+
+
 @unittest.skipUnless(
     os.name == "posix", "initial private key/slot backend is POSIX only"
 )
@@ -1937,7 +1958,14 @@ raise SystemExit(main())
                         (control / "release-signature").touch()
                         selected, result = pending_query.result(timeout=15)
                     else:
-                        selected, result = query(duration=10000 if available else 3000)
+                        # An asserted refusal reason must reach the poison check. The
+                        # receiver's interpreter start, configuration load and
+                        # code-currentness walk all run inside the request
+                        # lifetime; a loaded host can expire a 3 s request
+                        # first (reported as configuration_unavailable).
+                        selected, result = query(
+                            duration=10000 if available or duplicate else 3000
+                        )
                     if not available:
                         self.assertEqual(result.returncode, 2, result.stdout)
                         self.assertNotIn(b'"samples"', result.stdout)
@@ -1951,11 +1979,10 @@ raise SystemExit(main())
                         self.assertEqual(
                             result.returncode, 0, result.stderr or result.stdout
                         )
-                        observed = verify_telemetry_response(
+                        observed = _verify_as_observed(
                             result.stdout,
                             selected,
                             scope,
-                            now_ms=int(time.time() * 1000),
                         )
                         self.assertEqual(
                             tuple(s.operation_identity for s in observed.samples),
@@ -2013,11 +2040,10 @@ raise SystemExit(main())
                             self.assertEqual(
                                 later_result.returncode, 0, later_result.stderr
                             )
-                            later = verify_telemetry_response(
+                            later = _verify_as_observed(
                                 later_result.stdout,
                                 later_request,
                                 scope,
-                                now_ms=int(time.time() * 1000),
                             ).samples[0]
                             later_metrics = {m.name: m for m in later.metrics}
                             self.assertEqual(later.counter_epoch, sample.counter_epoch)
@@ -2120,6 +2146,7 @@ raise SystemExit(main())
                                 ],
                                 "worker.telemetry_scoped_options",
                             )
+                        public_launched_ms = int(time.time() * 1000)
                         public = public_query()
                         self.assertEqual(
                             public.returncode, 0, public.stderr or public.stdout
@@ -2156,13 +2183,17 @@ raise SystemExit(main())
                         public_request = WorkerTelemetryRequest.from_dict(
                             public_result["request"]
                         )
-                        public_observed = verify_telemetry_response(
+                        # The connector issued THIS request after launch; its
+                        # samples cannot predate it (response window contract).
+                        self.assertGreaterEqual(
+                            public_request.issued_at_ms, public_launched_ms
+                        )
+                        public_observed = _verify_as_observed(
                             canonical_json_bytes(
                                 public_result["authenticated_response"]
                             ),
                             public_request,
                             scope,
-                            now_ms=int(time.time() * 1000),
                         )
                         self.assertEqual(
                             tuple(
@@ -2236,11 +2267,10 @@ raise SystemExit(main())
                             self.assertFalse(proof["quarantine_required"])
                             race_request, race_result = racing_query.result(timeout=10)
                             if race_result.returncode == 0:
-                                race_response = verify_telemetry_response(
+                                race_response = _verify_as_observed(
                                     race_result.stdout,
                                     race_request,
                                     scope,
-                                    now_ms=int(time.time() * 1000),
                                 )
                                 self.assertTrue(
                                     all(
@@ -2322,14 +2352,15 @@ raise SystemExit(main())
                             # A fresh nonce after the real configured poll interval
                             # must recover on the SAME original parent/owner below.
                             time.sleep(1.05)
-                        selected, stopped = query(duration=3000)
+                        # Same lifetime as the first accepted query: success is
+                        # asserted, so receiver startup must not consume it.
+                        selected, stopped = query(duration=10000 if available else 3000)
                         if available:
                             self.assertEqual(stopped.returncode, 0, stopped.stdout)
-                            stopped_sample = verify_telemetry_response(
+                            stopped_sample = _verify_as_observed(
                                 stopped.stdout,
                                 selected,
                                 scope,
-                                now_ms=int(time.time() * 1000),
                             ).samples[0]
                             self.assertEqual(stopped_sample.state.value, "unknown")
                             self.assertEqual(

@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from literate_ai.contracts.identity import canonical_json_bytes
 
-from .action_dispatch_wire import ActionDispatchDeadline
+from .action_dispatch_wire import ActionDispatchDeadline, ActionWireError
 from .worker_telemetry_authentication_v2 import verify_telemetry_request
 from .worker_telemetry_configuration import CurrentWorkerTelemetryConfiguration
 from .worker_telemetry_namespace import (
@@ -240,7 +240,17 @@ def consume_worker_telemetry_request(
     deadline = ActionDispatchDeadline(
         datetime.fromtimestamp(request.expires_at_ms / 1000, UTC)
     )
-    configuration.require_current(deadline=deadline)
+    try:
+        configuration.require_current(deadline=deadline)
+    except WorkerTelemetryWireError:
+        # The currentness walk wraps a deadline crossing as configuration
+        # unavailability. Report THIS request's absolute expiry instead; an
+        # unexpired configuration failure is rethrown unchanged.
+        try:
+            deadline.remaining()
+        except ActionWireError as exc:
+            raise WorkerTelemetryWireError("worker_telemetry.query_expired") from exc
+        raise
     try:
         with open_worker_telemetry_namespace(configuration) as (
             directory,
