@@ -19294,6 +19294,13 @@ does not establish those boundaries; public retained execution remains closed.
 
 ### [ ] PACKAGE-ZIP-001 — Expose deterministic ZIP packaging through the standard lifecycle
 
+- **Native Cargo qualification dependency:** **GitHub issue:** [#515](https://github.com/jordanhubbard/literate-ai/issues/515)
+  reports valid test artifacts outside the assumed `debug/deps` layout on an
+  affected current compiler. Preserve original Cargo JSON, complete targets,
+  native custody and numeric/time limits; qualify affected actual tools and
+  coordinate implementation ownership with packaging work. The 1.4.0 dependency
+  remains open; earlier source ZIP controls do not establish that compatibility.
+
 Upstream: [issue #17](https://github.com/jordanhubbard/literate-ai/issues/17).
 
 - **Priority:** P0
@@ -31136,6 +31143,66 @@ Source partial: converted framework-resource observation now includes the origin
   - [ ] Reproduce the nine-execution/three-raw-case diamond and qualify capture/replay, missing or failed provider refusal, per-suite duplicate refusal, installed/native and integrated gates.
 
 ### [ ] AUTHORED-GRAPH-QUALIFICATION-001 — Admit genuinely authored native graphs to public qualification
+
+- **Managed Python provider import intent (source partial):** **GitHub issue:** [#516](https://github.com/jordanhubbard/literate-ai/issues/516).
+  Canonical source aliases now derive only from selected typed capability modules
+  and bind the original direct managed provider revisions. Resolved metadata
+  preserves those exact declarations. Alias-bearing portable validation has an
+  explicit third schema; no-alias first/second schema preimages remain unchanged.
+  Thirty-five source controls pass without skips, including original installed
+  Python payload refusal fixtures. Four additional actual worker source controls
+  pass, preserving exact custody, bytes, original action digest and fetch-time
+  revocation; the original legacy revocation control also passes after canonical
+  fixture projection. Independent source review found no remaining finding.
+  Actual nonempty native helper, accepted-provider reopening and installed release
+  qualification remain open; this repair is still in the isolated worktree.
+
+- **Native Python provider materialization:** **GitHub issue:** [#517](https://github.com/jordanhubbard/literate-ai/issues/517).
+  The initial full-publication fixture passed managed BOM admission, then
+  could not import its provider. Source review separated an underdeclared fixture
+  from the native implementation defect: generation/public-interface authority
+  does not supply a build artifact. The fixture now declares both edge kinds
+  before planning, retaining its original oracle, assertions and deadlines.
+  Independently, the Python import hook missed the canonical Python Make route;
+  the isolated repair now selects the original typed Python contract instead.
+  Materialize exact held provider artifacts from current typed consumer bindings
+  through generated tests, import execution, independent acceptance and replay;
+  retain isolated startup, target/interface/blob custody, relocation and original
+  receipts. This is separate from retained Python bridge and wheel-dependency
+  work. The [bounded development record](../../verification/python-library-materialization-development.json)
+  now binds a passing original publication/archive-reopening exercise: two clean
+  two-library runs, four generated nodes and coding-fixture children, native
+  lifecycle and private oracles, publication and canonical scratch retirement.
+  The coding child and distribution observation are explicit fixture data; this
+  does not qualify genuine models, SDK or installed consumers, all platforms or
+  the release. Preserve earlier failed attempts. Combined pip closures, file
+  companions, Windows path budgets, proof-record capacity and complete integrated
+  acceptance remain open; the repair is still in the isolated worktree.
+
+- **Shared public-context defect:** **GitHub issue:** [#514](https://github.com/jordanhubbard/literate-ai/issues/514).
+  Original node preparation rejects an admitted graph when its local public
+  interface bytes equal a direct provider's interface. The new coherent source
+  control fails at the unchanged manifest uniqueness guard before generation.
+  Validate every selected role, byte identity, source and completeness condition,
+  then present these shared public bytes once using the direct representative so
+  dependency visibility and direct-interface budgets remain charged. Keep the
+  complete plan and all edges, same-role/unselected/drift refusals, original
+  journal guard and all numeric limits. The [narrow source correction](../../verification/shared-public-context-development.json)
+  now passes 17 controls without skips, including the unchanged physical
+  preparation assertion that originally failed and 12 maintained shared-interface,
+  scaling and scheduling cases. The original failed report is preserved; no
+  fixture contract or manifest uniqueness guard was weakened. Broader shared-provider journal
+  qualification, complete run records/archive and receiving acceptance stay open.
+
+- **Coherent receiving replay fixture (in progress):** Build both clean Standard
+  runs against the same physical graph, locked plan, recipes, commands and private
+  oracles before issuing the independently reviewed receiving owner. Start from
+  the actual comparison fixture and original node preparation, not the publication
+  fixture that substitutes a different graph. Keep generation and host fixture
+  ports explicit; retain original projection, all-run replay and comparison
+  guards. Full records, complete publication/archive, real Cargo consumer,
+  genuine SDK and installed acceptance remain required. Work is isolated in a
+  separate checkout while the integration checkout's compatibility run is frozen.
 
 - **Model-free receiving (implementation in progress):** Accepted ADR 0072 and
   issues #345/#393 require ordinary authored Cargo receiving without a coding

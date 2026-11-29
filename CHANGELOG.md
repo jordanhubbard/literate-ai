@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Keep Python library dependencies in directory exports and verify their
+  original build inputs during qualification and worker-transfer replay.
+
+- Present identical local and direct public-interface bytes once after validating
+  both selected roles, preserving direct visibility, budgets and complete plan
+  provenance during Component preparation.
+
 - Refuse authored read-input checks whose original scope retires during a review
   callback, while preserving the callback’s primary failure.
 
