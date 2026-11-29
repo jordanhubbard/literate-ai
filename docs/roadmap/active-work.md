@@ -22402,7 +22402,34 @@ suite and native execution before exposing it to the operator workstation.
 - **Owner:** Original-source adoption contracts, project command and conversion authority store
 - **Direction:** Preserve conventional native source trees while adopting explicit retained project authority through the framework.
 - **Conclusion:** Add an independent original initial authority stage and read-only Git/project-bound plan with acknowledged apply. Preserve original files and hierarchy, forbid transitions into legacy conversion stages, and leave retained execution, SDK, receipt and release gates unchanged.
-- **Depends on:** RETAINED-PROJECT-001
+- **Depends on:** the read-only retained planning foundation (the already implemented slice of RETAINED-PROJECT-001; scope below), not RETAINED-PROJECT-001's open execution, package, release or installed acceptance
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  RETAINED-PROJECT-001 cannot close for 1.4.0: its contract, execution,
+  package/release custody (including PR #513) and both evidence boxes remain
+  open, and it is in no release manifest. This goal deliberately leaves
+  retained execution, SDK, receipt and release gates unchanged, so it uses
+  only the read-only part. Original adoption imports only the conversion
+  authority store and project validation
+  (`src/literate_ai/adapters/original_project_adoption.py:8-17,108-113`);
+  the original stage is written at
+  `src/literate_ai/adapters/conversion_authority.py:376`. Ordinary rebuild
+  refuses that stage and points to retained planning
+  (`src/literate_ai/cli/rebuild.py:1837-1843`). The retained planning
+  foundation accepts the original stage only as a read-only plan with a
+  distinct identity, `admitted: false` and `release_authority:
+  original-source`
+  (`src/literate_ai/adapters/retained_project_planning.py:105-111,160-170`).
+  On clean `f6d82907c` the managed `make python-check` runner passes, with no
+  failures: `test_original_project_adoption` 12/12,
+  `test_current_component_locks` 8/8 (including the original-stage planning
+  identity and non-admission at lines 272-287) and
+  `test_retained_receiver_planning` 8 of 9 selected. That last module
+  includes `test_original_plan_callbacks_refuse_copy_and_foreign_process`;
+  its one skip is the host-dependent
+  `test_public_receiver_plan_composes_with_actual_host_and_fresh_source`.
+  RETAINED-PROJECT-001 keeps every requirement. This goal's two open boxes
+  still need the full source gate, installed renewal and exact-head CI on the
+  frozen candidate.
 - **Implementation:**
   - [x] Define original initial authority semantics without changing existing wrapped/retained/drafted/qualified wire identities.
   - [x] Expose a reviewed in-place original-source plan/apply command over an already-authored canonical project; bind project authority and clean Git commit/tree without executing its build.
