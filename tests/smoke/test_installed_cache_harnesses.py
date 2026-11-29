@@ -196,56 +196,129 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.assertEqual(json.loads(completed.stdout)["state"], "emptied-retained")
         self.retained_marker_only(self.owned)
 
-    def test_substitution_after_the_held_open_never_enters_the_replacement(self):
+    def test_substitution_after_the_held_open_refuses_and_reports_identity(self):
         foreign = self.claim_with_foreign_sibling()
         aside = self.workspace / "aside"
         original = self.owned.stat()
+        helper = self.helper()
 
         def substitute():
             self.owned.rename(aside)
             foreign.rename(self.owned)
 
-        residue = self.helper()["release"](
-            str(self.workspace), self.owned.name, "token", after_open=substitute
-        )
+        with self.assertRaisesRegex(helper["Refused"], "substituted") as refused:
+            helper["release"](
+                str(self.workspace), self.owned.name, "token", after_open=substitute
+            )
+        # The replacement is never entered; the held original was emptied
+        # through its descriptor, never by path, and is reported by identity.
         self.assertEqual(self.foreign_bytes(), [f"{self.owned.name}/preserve.txt"])
-        # The held original was emptied through its descriptor, never by path,
-        # and is reported by identity because its name may have moved.
         self.retained_marker_only(aside)
+        report = refused.exception.report
+        self.assertEqual(report["state"], "refused-substituted")
         self.assertEqual(
-            (residue["device"], residue["inode"]), (original.st_dev, original.st_ino)
+            (report["device"], report["inode"]), (original.st_dev, original.st_ino)
         )
-        self.assertEqual(residue["state"], "emptied-retained")
+        replacement = self.owned.stat()
+        self.assertEqual(
+            report["observed_identity"], [replacement.st_dev, replacement.st_ino]
+        )
 
-    def test_empty_replacement_at_the_final_boundary_survives_and_is_reported(self):
+    def test_closing_identity_check_refuses_an_empty_replacement(self):
         """Reviewer control: swap an empty replacement in after emptying."""
 
         self.claim_with_foreign_sibling()
         aside = self.workspace / "aside"
         original = self.owned.stat()
+        helper = self.helper()
+
+        def substitute():
+            self.owned.rename(aside)
+            self.owned.mkdir()
+
+        with self.assertRaisesRegex(helper["Refused"], "substituted") as refused:
+            helper["release"](
+                str(self.workspace), self.owned.name, "token", after_empty=substitute
+            )
+        # Nothing is removed: the replacement and the emptied original remain.
+        self.assertTrue(self.owned.is_dir())
+        self.assertEqual(list(self.owned.iterdir()), [])
+        self.retained_marker_only(aside)
+        report = refused.exception.report
+        self.assertEqual(report["state"], "refused-substituted")
+        self.assertEqual(
+            (report["device"], report["inode"]), (original.st_dev, original.st_ino)
+        )
+
+    def test_closing_refusal_exits_nonzero_with_its_report(self):
+        self.claim_with_foreign_sibling()
+        script = self.root / "swap_after_empty.py"
+        aside = self.workspace / "aside"
+        # Drive the actual command-line helper with a swap after emptying.
+        script.write_text(
+            ssh_harness.RELEASE_HELPER.replace(
+                "print(json.dumps(release(*sys.argv[1:4]), sort_keys=True))",
+                "print(json.dumps(release(*sys.argv[1:4], after_empty=lambda: ("
+                f"os.rename({str(self.owned)!r}, {str(aside)!r}), "
+                f"os.mkdir({str(self.owned)!r}))), sort_keys=True))",
+            )
+        )
+        completed = subprocess.run(
+            (
+                sys.executable,
+                "-I",
+                str(script),
+                str(self.workspace),
+                self.owned.name,
+                "token",
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 5, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout)["state"], "refused-substituted")
+        self.assertTrue(self.owned.is_dir())
+        self.retained_marker_only(aside)
+
+    def test_swap_after_the_closing_check_survives_and_fails_residue_identity(self):
+        """Former rmdir boundary: nothing is removed; verification catches it."""
+
+        self.claim_with_foreign_sibling()
+        aside = self.workspace / "aside"
 
         def substitute():
             self.owned.rename(aside)
             self.owned.mkdir()
 
         residue = self.helper()["release"](
-            str(self.workspace), self.owned.name, "token", after_empty=substitute
+            str(self.workspace), self.owned.name, "token", after_check=substitute
         )
-        # The unowned workspace entry is never removed; the emptied ownership
-        # container and its marker remain and the result names them.
+        self.assertEqual(residue["state"], "emptied-retained")
+        self.assertEqual(residue["remaining"], [".litai-harness-owner"])
         self.assertTrue(self.owned.is_dir())
-        self.assertEqual(list(self.owned.iterdir()), [])
         self.retained_marker_only(aside)
+        verified = self.sh(
+            ssh_harness.residue_identity_command(residue, python=sys.executable)
+        )
+        self.assertEqual(verified.returncode, 6, verified.stderr)
+
+    def test_residue_identity_verifies_the_retained_container(self):
+        self.claim_with_foreign_sibling()
+        completed = self.sh(self.release("token"))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        residue = json.loads(completed.stdout)
+        verified = self.sh(
+            ssh_harness.residue_identity_command(residue, python=sys.executable)
+        )
+        self.assertEqual(verified.returncode, 0, verified.stderr)
         self.assertEqual(
-            residue,
-            {
-                "device": original.st_dev,
-                "inode": original.st_ino,
-                "owned_path": str(self.workspace) + "/" + self.owned.name,
-                "remaining": [".litai-harness-owner"],
-                "state": "emptied-retained",
-                "token": "token",
-            },
+            self.sh(
+                ssh_harness.residue_identity_command(
+                    {**residue, "inode": residue["inode"] + 1}, python=sys.executable
+                )
+            ).returncode,
+            6,
         )
 
     def test_foreign_tree_at_the_owned_path_refuses_and_survives(self):

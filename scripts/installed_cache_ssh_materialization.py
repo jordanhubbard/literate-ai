@@ -95,10 +95,14 @@ def claim_command(workspace: str, owned: str, token: str) -> str:
 # workspace and then the owned child once (no symlink following), verifies the
 # owner token through that held descriptor, and empties the tree only relative
 # to held descriptors (openat/unlinkat/rmdir with dir_fd and O_NOFOLLOW), so a
-# path substituted after the open is never entered. It never removes the
-# workspace entry itself: no atomic owner binds that shared-namespace name to
-# the held inode, so the emptied container and its owner marker are retained
-# and reported (path, token, device/inode) for a later reviewed cleanup.
+# path substituted after the open is never entered. After emptying, a closing
+# identity check requires the workspace name to still identify the held inode;
+# otherwise release refuses (status 5, state "refused-substituted") and
+# reports both identities, preserving the emptied original and every
+# replacement file. It never removes the workspace entry itself: no atomic
+# owner binds that shared-namespace name to the held inode, so the emptied
+# container and its owner marker are retained and reported (path, token,
+# device/inode) for a later reviewed cleanup.
 RELEASE_HELPER = r"""
 import json, os, stat, sys
 
@@ -107,7 +111,9 @@ FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 
 
 
 class Refused(Exception):
-    pass
+    def __init__(self, message, report=None):
+        super().__init__(message)
+        self.report = report
 
 
 def _empty(fd, keep=()):
@@ -128,7 +134,9 @@ def _empty(fd, keep=()):
             os.unlink(name, dir_fd=fd)
 
 
-def release(workspace, name, token, after_open=None, after_empty=None):
+def release(
+    workspace, name, token, after_open=None, after_empty=None, after_check=None
+):
     location = workspace.rstrip("/") + "/" + name
     parent = os.open(os.path.expanduser(workspace), os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -157,27 +165,69 @@ def release(workspace, name, token, after_open=None, after_empty=None):
                 after_empty()
             with os.scandir(held) as entries:
                 remaining = sorted(entry.name for entry in entries)
+            report = {
+                "device": identity.st_dev,
+                "inode": identity.st_ino,
+                "owned_path": location,
+                "remaining": remaining,
+                "state": "emptied-retained",
+                "token": token,
+            }
+            # Closing identity check: the shared name must still identify the
+            # held inode. Nothing is removed either way.
+            try:
+                current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                observed = [current.st_dev, current.st_ino]
+            except FileNotFoundError:
+                observed = None
+            if observed != [identity.st_dev, identity.st_ino]:
+                report.update(state="refused-substituted", observed_identity=observed)
+                raise Refused("owned path was substituted; original emptied", report)
+            if after_check is not None:
+                after_check()
         finally:
             os.close(held)
     finally:
         os.close(parent)
-    return {
-        "device": identity.st_dev,
-        "inode": identity.st_ino,
-        "owned_path": location,
-        "remaining": remaining,
-        "state": "emptied-retained",
-        "token": token,
-    }
+    return report
 
 
 if __name__ == "__main__":
     try:
         print(json.dumps(release(*sys.argv[1:4]), sort_keys=True))
     except (Refused, FileNotFoundError) as exc:
+        report = getattr(exc, "report", None)
+        if report is not None:
+            print(json.dumps(report, sort_keys=True))
         print(exc, file=sys.stderr)
         raise SystemExit(5)
 """
+
+
+# Worker-side check that a reported residue path still identifies the reported
+# device/inode (no link following); exit 6 on any difference.
+RESIDUE_IDENTITY_CHECK = (
+    "import os,sys;"
+    "s=os.lstat(os.path.expanduser(sys.argv[1]));"
+    "raise SystemExit(0 if [s.st_dev,s.st_ino]==[int(sys.argv[2]),int(sys.argv[3])]"
+    " else 6)"
+)
+
+
+def residue_identity_command(residue: dict, *, python: str = "python3") -> str:
+    """Verify the retained container identity at its reported path."""
+
+    return " ".join(
+        (
+            shlex.quote(python),
+            "-I",
+            "-c",
+            shlex.quote(RESIDUE_IDENTITY_CHECK),
+            shlex.quote(str(residue["owned_path"])),
+            shlex.quote(str(int(residue["device"]))),
+            shlex.quote(str(int(residue["inode"]))),
+        )
+    )
 
 
 def release_command(owned: str, token: str, *, python: str = "python3") -> str:
@@ -821,6 +871,8 @@ def main(argv: list[str] | None = None) -> int:
                 "remaining"
             ) != [".litai-harness-owner"]:
                 raise RuntimeError(f"owned worker container was not emptied: {residue}")
+            # Verify, do not merely record, the reported residue identity.
+            worker.run("residue-identity", residue_identity_command(residue))
     if observe_installed_framework_distribution().identity != observed.identity:
         raise RuntimeError("SSH materialization changed the framework distribution")
     print(
@@ -830,8 +882,13 @@ def main(argv: list[str] | None = None) -> int:
                 "worker_id": selected.worker_id,
                 "os_family": family,
                 "owned_directory": owned,
-                "remote_retained": bool(args.keep_remote),
-                # The emptied ownership container stays for reviewed cleanup.
+                # remote_tree_retained: --keep-remote skipped release, so the
+                # whole owned tree (runtime, wheelhouse, workspace) remains.
+                "remote_tree_retained": bool(args.keep_remote),
+                # remote_residue: after release, the emptied marker-only
+                # ownership container (path, token, verified device/inode)
+                # that a later reviewed cleanup removes; null when the tree
+                # was retained.
                 "remote_residue": residue,
                 "bootstrap": bootstrap,
                 "scenarios": results,
