@@ -5,16 +5,19 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from literate_ai import test_checkpointing as checkpoint
 from literate_ai.application.pinned_test_dispatch import (
+    ExplicitTestedEvidenceTrust,
     MemoryTestedTagStore,
     PinDispatchService,
     pin_from_framework_tcb,
     pin_plan_identity,
+    tested_pin_binding_identity,
 )
 from literate_ai.contracts import canonical_identity
 from literate_ai.projects import PinnedInputClosureError
@@ -158,7 +161,21 @@ class InstalledNativeRequiredGateTests(unittest.TestCase):
             state_path=self.root / "checkpoint.json",
             project_root=self.root,
             gate_pins={gate: pin for gate in gates},
-            dispatch=PinDispatchService(receipts=receipts),
+            dispatch=PinDispatchService(
+                receipts=receipts,
+                trust=ExplicitTestedEvidenceTrust(
+                    {
+                        tested_pin_binding_identity(
+                            dispatch_fixtures._receipt(pin.identity),
+                            pin_plan_identity(pin),
+                        ).uri: (
+                            datetime(2026, 1, 1, tzinfo=UTC),
+                            datetime(2100, 1, 1, tzinfo=UTC),
+                        )
+                    }
+                ),
+                clock=lambda: datetime(2026, 11, 29, tzinfo=UTC),
+            ),
             required_gates=required,
             runner=lambda gate: calls.append(gate) or code,
         )

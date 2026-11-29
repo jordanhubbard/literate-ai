@@ -7819,7 +7819,25 @@ the reported failure.
   their own environments. Do not replace the existing receipt/dispatch owners or
   silently retry assertion failures.
 - **Detailed plan:** [Pinned test dispatch](pinned-test-dispatch.md)
-- **Depends on:** GRAPH-001, CACHE-007, REBUILD-RECEIPT-001
+- **Depends on:** REBUILD-RECEIPT-001; from GRAPH-001 and CACHE-007 only their already implemented identities (scope below)
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  The dispatch owner consumes GRAPH-001's solved authority inventory. Component
+  pins are the entry's `input_closure` identity
+  (`src/literate_ai/application/pinned_test_dispatch.py:337-358,427-447`;
+  `src/literate_ai/application/project_authority.py:43`). That identity
+  rests on GRAPH-001's checked graph contract, solver and lock catalog
+  identity `@2`. TEST-CACHE-001 does not need GRAPH-001's open rebalance
+  advisor, the remaining lifecycle-preparation walk consolidation or
+  cross-platform export portability. From CACHE-007 it needs only the typed
+  source-admission event as the generation trigger
+  (`pinned_test_dispatch.py:177`, `schedule` at line 720), which is implemented
+  under CACHE-007's checked admission boxes. It does not need the 13-cell
+  macOS, 12-node installed Linux or Linux/Windows transport qualification
+  that keeps CACHE-007 open. Both goals keep every requirement. Feeding
+  real admission evidence into `AdmissionEvent` remains this goal's own
+  Standard-lifecycle integration work. Source development progress, including
+  the withdrawn first attempt and the open rows, is recorded in
+  [Pinned test dispatch](pinned-test-dispatch.md#source-development-progress-2026-11-29).
 - **Implementation:**
   - [x] Gate and Python checkpoint runners consult `PinDispatchService`; this is
         existing source behavior, not a new implementation claim.
@@ -11345,7 +11363,36 @@ slice here before implementation so this file always names the resumable frontie
 - **Owner:** CLI compatibility surface, ORIGINAL-ADOPT-001 and PROJECT-LAYOUT-001
 - **Direction:** Provide one obvious public entry point for adopting an existing repository.
 - **Conclusion:** The earlier proposal to make `litai adopt` a synonym for relocating `init --convert` is obsolete. Reuse `onboard adopt` and original-source admission for a contained, in-place native bootstrap. Preserve explicit conversion as an optional compatible operation; do not add a second converter or deprecate working tooling merely to change vocabulary.
-- **Depends on:** ORIGINAL-ADOPT-001, PROJECT-LAYOUT-001
+- **Depends on:** ORIGINAL-ADOPT-001; from PROJECT-LAYOUT-001 only its already implemented contained placement for the minimal native profile and for explicit conversion (scope below)
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  The two open boxes exercise native adoption, repeat, failure, upgrade,
+  removal and explicit conversion. They use only these PROJECT-LAYOUT-001
+  slices, all already in source: the minimal native profile is created under
+  `litai/` (`src/literate_ai/adapters/native_project_bootstrap.py:54-166`,
+  routed by `src/literate_ai/cli/operator.py:441-525`); its upgrade uses the
+  contained native template policy, which requires `framework_directory`
+  `litai`, baseline paths under `litai/` and no catalog imports
+  (`src/literate_ai/adapters/project_updates.py:421-424,752-770`); removal is
+  `src/literate_ai/adapters/native_project_removal.py:869,993`; explicit
+  conversion initializes the contained scaffold by default
+  (`src/literate_ai/adapters/project_initialization.py:2908-2940`). The
+  boxes do not need the deferred layout work: legacy-project migration
+  (PROJECT-LAYOUT-001 implementation box 3), reparent (native profiles are
+  refused at `src/literate_ai/adapters/project_reparenting.py:127`),
+  generated-profile parent-chain updates, collateral (box 4), the retained
+  wrapper fixture marked expected-failure in
+  `tests/critical/test_project_layout_ingress_callback_custody.py:181`, or
+  PROJECT-LAYOUT-001's supported-platform qualification of creation,
+  migration and reparent. On clean `f6d82907c` the managed `make
+  python-check` runner passes, with no failures or skips:
+  `test_native_template_update` 9/9 (two successive template upgrades keep
+  the local overlay and are then removed), `test_native_project_removal`
+  32/32, `test_native_project_bootstrap` 10/10,
+  `test_native_bootstrap_publication` 3/3, `test_onboard_plan_readonly` 9/9,
+  `test_project_layout_root_updates` 7/7 and `test_conversion_tracked_ignored`
+  16/16. PROJECT-LAYOUT-001 itself stays deferred to 1.5.0 with all of its
+  requirements. Both open boxes below still need the changed-version
+  installed pilot and the conversion/skills checks on the frozen candidate.
 - **Implementation:**
   - [x] Route the primary public adoption plan/apply path through native bootstrap and show every external integration file before acknowledgement.
   - [x] Preserve explicit legacy conversion and document its source-layout effects.
@@ -22362,7 +22409,34 @@ suite and native execution before exposing it to the operator workstation.
 - **Owner:** Original-source adoption contracts, project command and conversion authority store
 - **Direction:** Preserve conventional native source trees while adopting explicit retained project authority through the framework.
 - **Conclusion:** Add an independent original initial authority stage and read-only Git/project-bound plan with acknowledged apply. Preserve original files and hierarchy, forbid transitions into legacy conversion stages, and leave retained execution, SDK, receipt and release gates unchanged.
-- **Depends on:** RETAINED-PROJECT-001
+- **Depends on:** the read-only retained planning foundation (the already implemented slice of RETAINED-PROJECT-001; scope below), not RETAINED-PROJECT-001's open execution, package, release or installed acceptance
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  RETAINED-PROJECT-001 cannot close for 1.4.0: its contract, execution,
+  package/release custody (including PR #513) and both evidence boxes remain
+  open, and it is in no release manifest. This goal deliberately leaves
+  retained execution, SDK, receipt and release gates unchanged, so it uses
+  only the read-only part. Original adoption imports only the conversion
+  authority store and project validation
+  (`src/literate_ai/adapters/original_project_adoption.py:8-17,108-113`);
+  the original stage is written at
+  `src/literate_ai/adapters/conversion_authority.py:376`. Ordinary rebuild
+  refuses that stage and points to retained planning
+  (`src/literate_ai/cli/rebuild.py:1837-1843`). The retained planning
+  foundation accepts the original stage only as a read-only plan with a
+  distinct identity, `admitted: false` and `release_authority:
+  original-source`
+  (`src/literate_ai/adapters/retained_project_planning.py:105-111,160-170`).
+  On clean `f6d82907c` the managed `make python-check` runner passes, with no
+  failures: `test_original_project_adoption` 12/12,
+  `test_current_component_locks` 8/8 (including the original-stage planning
+  identity and non-admission at lines 272-287) and
+  `test_retained_receiver_planning` 8 of 9 selected. That last module
+  includes `test_original_plan_callbacks_refuse_copy_and_foreign_process`;
+  its one skip is the host-dependent
+  `test_public_receiver_plan_composes_with_actual_host_and_fresh_source`.
+  RETAINED-PROJECT-001 keeps every requirement. This goal's two open boxes
+  still need the full source gate, installed renewal and exact-head CI on the
+  frozen candidate.
 - **Implementation:**
   - [x] Define original initial authority semantics without changing existing wrapped/retained/drafted/qualified wire identities.
   - [x] Expose a reviewed in-place original-source plan/apply command over an already-authored canonical project; bind project authority and clean Git commit/tree without executing its build.

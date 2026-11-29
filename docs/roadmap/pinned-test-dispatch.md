@@ -107,3 +107,60 @@ receipt propagation, shared entrypoint, no-op cost, completeness, composition,
 concurrent-writer and infrastructure-retry requirements. The no-input-read and
 no-op goals are conditional on complete admitted inputs and current trust; they
 cannot authorize skipping required currentness or clean release checks.
+
+## Source development progress (2026-11-29)
+
+This is source development evidence from focused managed runs. It is not
+installed, worker, platform or CI evidence, and it closes none of the nine rows
+above. Independent review rejected the first attempt (`80f768b0c`): a generic
+all-files tracker cannot prove coverage of arbitrary runtime inputs. That code and
+its bounded-retry runner are withdrawn. All nine rows stay open.
+
+- **Dependency coverage (open).** Gate and Python-suite resume still binds only
+  the lifecycle-driver TCB and the documentation authority. It is diagnostic
+  repair progress, not dependency-bound reuse; a resumed run returns 2 and
+  requires a fresh run from gate one.
+  - `tests/smoke/test_checkpoint_inputs.py` keeps the reviewer's probes as
+    expected failures. Each shows a resumed gate reused after a real input
+    change: tracked bytes hidden by `assume-unchanged`, an ignored runtime input,
+    an ignored declared accepted-source cache, native tool bytes at the same
+    inode/size/mtime, an undeclared environment variable, and an external
+    symlink referent.
+  - Next step: bind each real reusable pipeline to its existing authorities, for
+    example `projects.PinnedInputClosure` for declared inputs and
+    `PythonToolchain.identity` (or another existing toolchain identity owner) for
+    tools. Anything outside that closure, and any tool without a content owner,
+    is unknown and reruns. Each probe should then lose its expected-failure
+    marker.
+- **Composed pipelines (contract only).** `pin_from_composition` binds every
+  participant. `schedule()` computes the affected set as a fixed point over
+  composition membership. Permutation controls cover nested, deep and diamond
+  compositions, including the reviewer's outer-first probe. No real lifecycle
+  consumer builds composition pins yet.
+- **Native, Standard and CI adoption (open).** Only the gate and Python runners
+  consult the dispatch service.
+- **Generation trigger (contract only).** Only admitted pins and the compositions
+  that transitively contain them are scheduled. Real CACHE-007 admission
+  evidence is not yet fed into `AdmissionEvent`.
+- **Receipt and SBOM provenance (contract only).** Trust covers
+  `tested_pin_binding_identity`: the receipt's canonical identity, recomputed
+  from every field, plus the ordered plan. A trusted result digest no longer
+  admits a different binding. Controls refuse subject, project, revision,
+  suite, plan, artifact and SBOM substitution at an unchanged result identity,
+  including the reviewer's probe. No package or release consumer calls the
+  admission helper yet.
+- **Trust at decision time (contract only).** `PinDispatchService._decide` skips
+  on a stored receipt only when its binding is trusted at decision time. When a
+  receipt exists for the exact pin and plan but is not trusted now (expired,
+  revoked, unaccepted, or no trust or clock), dispatch invalidates that pin's
+  progress marker and schedules every step. It never resumes to an empty
+  remainder and never mints a receipt. A receipt that is absent leaves ordinary
+  diagnostic marker resume unchanged; that resume is not qualification.
+- **Mutation and concurrency (open).** No consumer lock and no closing input
+  check remain. Without a coverage contract, a mixed candidate cannot be
+  detected.
+- **Infrastructure retry (open).** There is no retry. A retry needs an owning
+  producer, plus a record bound to the job, the attempt, a runner nonce and the
+  producer identity.
+- **Installed/native qualification and measurement (open).** These need the
+  frozen candidate.
