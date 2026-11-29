@@ -129,12 +129,13 @@ litai spec derive path/to/source \
 litai spec coverage bundle.json
 ```
 
-Live semantic translation through a coding agent is currently unavailable.
-Selecting `--translator coding-cli` refuses with
-`model_translation.source_intelligence_disabled`; model-egress, model-selection
-and evidence-budget flags do not enable that route. Use the static translator
-shown above. This refusal does not establish model-backed inverse qualification
-or a working bidirectional generation cycle.
+`--translator coding-cli` is not a working recipe. `litai spec derive` and
+`litai spec audit` reject it before any model call and return
+`model_translation.source_intelligence_disabled`: model-backed source translation is
+unavailable; use the static translator. The command does not read `CODING_CLI`, does
+not select `codex`, `claude`, `cursor-agent`, or `opencode`, and does not apply
+`--model` or `--model-evidence-byte-budget`. `--allow-model-egress` does not enable
+that translator.
 
 The inert source inventory recognizes JavaScript files with `.js`, `.mjs`, `.cjs`
 and `.jsx` extensions, and TypeScript files with `.ts`, `.mts`, `.cts` and `.tsx`
@@ -143,20 +144,13 @@ Sensitive, binary and generated files remain excluded; `.test` and `.spec` names
 remain tests, and `.min` names remain minified inputs. Inventory and static
 derivation never execute these files.
 
-The bundle includes the exact source inventory, attributed observations, provider-valid
-draft artifacts, a coverage map, an uncertainty ledger, skill-stage provenance, proposed
-Flavor drafts, and security metadata. Historical model-derived bundles additionally retain runtime,
-executable and frozen-database identities, exact counts and queries, plus the complete
-coding-CLI command, prompt, response, stdout/stderr, isolation claims, selected skills,
-model, egress policy, batch plan, and exact batch membership for every language call.
-These retained records do not make the current model-backed inverse route available.
-Where a promotion includes that versioned translation record, acceptance keeps it in a content-addressed
-`provenance/source-promotion/` directory; it does not keep generated application source.
-For semantic promotion it also retains a compact inverse-custody document containing
-the exact source inventory, behavioral inventory, path dispositions, and byte-bounded
-batch plan. Before writing it, acceptance re-hashes every transcript field,
-replays strict evidence/skill admission, re-derives the Flavor proposals, and verifies
-that the journal call IDs reproduce the reviewed draft request identity.
+The static bundle includes the exact source inventory, attributed observations,
+provider-valid draft artifacts, a coverage map, an uncertainty ledger, skill-stage
+provenance, proposed Flavor drafts, and security metadata. It does not record a
+coding-CLI command, prompt, response, model, or egress journal, because that
+translator is refused. Acceptance of a reviewed static promotion keeps source
+authority with the original tree until the owner selects a transfer. It does not
+keep generated application source.
 
 Run `litai spec audit --baseline accepted.json path/to/source` when comparing the
 derived result with a prior accepted baseline. Run `litai spec diff left.json
