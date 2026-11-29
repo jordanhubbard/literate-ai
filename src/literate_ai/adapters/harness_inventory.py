@@ -1178,6 +1178,13 @@ def _materialize_disposable_git_identity(observed_root: Path) -> None:
     root, with no host credentials, global config, or hooks, and one
     deterministic commit so ``git rev-parse HEAD`` always resolves to a
     valid revision.
+
+    Automatic maintenance stays off, both for these producer commands and in
+    the root's local config. ``git commit`` otherwise starts ``git maintenance
+    run --auto --detach``, which takes ``objects/maintenance.lock`` and then
+    leaves the process group in a new session. That daemon outlives the
+    original producer and removes the lock later, so a closing custody
+    snapshot taken when the producer returns can observe it as foreign state.
     """
 
     if (observed_root / ".git").exists():
@@ -1186,6 +1193,10 @@ def _materialize_disposable_git_identity(observed_root: Path) -> None:
     common_arguments = (
         "-c",
         f"core.hooksPath={os.devnull}",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
         "-C",
         str(observed_root),
     )
@@ -1196,30 +1207,18 @@ def _materialize_disposable_git_identity(observed_root: Path) -> None:
             check=True,
             capture_output=True,
         )
-        subprocess.run(
-            (
-                "git",
-                *common_arguments,
-                "config",
-                "user.name",
-                _DISPOSABLE_GIT_IDENTITY_NAME,
-            ),
-            env=git_environment,
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            (
-                "git",
-                *common_arguments,
-                "config",
-                "user.email",
-                _DISPOSABLE_GIT_IDENTITY_EMAIL,
-            ),
-            env=git_environment,
-            check=True,
-            capture_output=True,
-        )
+        for key, value in (
+            ("user.name", _DISPOSABLE_GIT_IDENTITY_NAME),
+            ("user.email", _DISPOSABLE_GIT_IDENTITY_EMAIL),
+            ("maintenance.auto", "false"),
+            ("gc.auto", "0"),
+        ):
+            subprocess.run(
+                ("git", *common_arguments, "config", key, value),
+                env=git_environment,
+                check=True,
+                capture_output=True,
+            )
         subprocess.run(
             ("git", *common_arguments, "add", "--all"),
             env=git_environment,
