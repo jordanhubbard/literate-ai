@@ -12,7 +12,7 @@ const panels = {
   scope: ['LITERATE AI 1.4.0', 'Shorter pull-request cycles. Dependable adoption.', ['PULL REQUESTS', 'ADOPTION', 'CHECKS STILL RUN'], 'Earlier films are labelled 1.3.1 history.'],
   install: ['INSTALL, THEN ASK THE HOST', 'The published wheel in a fresh virtual environment.', ['PYTHON 3.11+ · GIT', 'pip install WHEEL', 'litai doctor'], 'Generation also needs an authenticated coding CLI.'],
   adopt: ['ADOPT WITHOUT MOVING IN', 'Read-only plan first; apply only that exact plan.', ['onboard adopt', 'apply --acknowledge', 'litai status'], 'Writes the contained litai/ folder; native tools stay in charge.'],
-  measured: ['MEASURED, WITH SCOPE', 'Validation 0.74 → 0.35 s · smoke 834 → 559 s', ['FreeBSD RECHECK', '22.2 → 2.5 s', 'READ 59.4 → 9.3 s'], 'Named hosts at the changing commits; not benchmark guarantees.'],
+  measured: ['REPEATED WORK, REMOVED', 'One bounded observation pass per call.', ['VALIDATION PASS', 'LOCKED READ', 'CHECKS STILL RUN'], 'No timing claimed until fresh qualified measurements exist.'],
   gates: ['GATES STILL HOLD', 'Human-only review default. Release checks on the prepared candidate.', ['REVIEW', 'RELEASE CHECK', 'COLLATERAL', '1.5.0 DEFERRALS'], 'Deferred work is listed in the release notes.'],
   upgrade: ['UPGRADE FROM 1.3.1', 'Fresh environment, then doctor. Recorded paths are kept.', ['litai doctor', 'REBIND PLAN', 'REBIND APPLY'], 'Never hand-edit a Standard distribution pin.'],
 };

@@ -3,8 +3,8 @@
 Every factual line in the [narrative](NARRATIVE.md) cites one of the claims below.
 The sources are in this repository at the 1.4 collateral candidate (`cb9073b2c` plus
 documentation-only collateral commits). The film makes no adoption-rate,
-market-share or controlled benchmark claim. Measured timings are quoted only as
-their commit messages report them, with their host qualifiers.
+market-share, benchmark or timing claim. Product claims never come from commit
+messages; performance lines cite the source that changed.
 
 ## Release scope
 
@@ -22,11 +22,12 @@ their commit messages report them, with their host qualifiers.
 - **R6** [Collateral review record](../../../verification/release-collateral-1.4-review.json), `command_checks`: on a wheel built from `cb9073b2c`, adopt plan and apply exited 0, apply wrote only `litai/`, and `litai status --project` named `make check` as the native handoff with framework publication unselected. `--provider-delegate cursor` was required on both plan and apply and installed `.cursor/rules/literate-ai.mdc`. This is one candidate fixture, not a qualification of every repository.
 - **R7** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Existing-repository adoption": Cargo workspaces detected ahead of incidental helper languages; retained dependency trees kept out of Component discovery; bounded failure diagnostics kept; one explicit Cursor discovery rule; status names the repository's own checks and where to record native evidence.
 
-## Measured performance
+## Repeated work removed
 
-- **R8** Commit `b39a27a10` message and [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): on the measuring host a profiled validation call fell from 0.74 s to 0.35 s; the inspector-graph native completion smoke test fell from 834 s to 559 s, unprofiled.
-- **R9** Commit `b126dab44` message and [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): on a FreeBSD worker one locked recheck fell from 22.2 s (147 recomputations) to 2.5 s (5), and one read from 59.4 s to 9.3 s. Every pinned byte is still read afresh.
-- **R10** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): CI timing reports critical-path and runner time only from explicit dependency or runner records; full qualification no longer repeats platform-smoke modules that the Windows test shards and macOS qualification already run. The timings come from named hosts at the commits that made each change and are not benchmark guarantees.
+- **R8** [`src/literate_ai/projects.py`](../../../src/literate_ai/projects.py) `project_observation_pass` and `_require_project_observation_pass_current` (added in `b39a27a10`): one validation pass shares pure observations (manifest context and read, contained catalog coordinates, validated skill catalog); atomic writers and bounded role captures bypass it; on close each reused value is observed again with no pass active and any difference refuses the pass.
+- **R9** [`src/literate_ai/adapters/locked_generation_authority.py`](../../../src/literate_ai/adapters/locked_generation_authority.py) `_locked_authority_observation_pass` (added in `b126dab44`): each locked Component catalog load, lock read and `require_unchanged` recheck runs inside its own observation pass instead of recomputing contained catalog coordinates for every Flavor reference; every pinned byte is still read afresh, and a project change during the call fails closed as `component_lock.project_changed`.
+- **R10** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): CI timing reports critical-path and runner time only from explicit dependency or runner records; full qualification no longer repeats platform-smoke modules that the Windows test shards and macOS qualification already run.
+- **R16** [Performance observations record](../../../verification/performance-observations-1.4.json) and [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): the speed-up figures earlier drafts quoted from commit messages were withdrawn because none was bound to the source that ran; 1.4.0 makes no timing claim, and measured improvements will be reported from fresh qualified measurements. The record's retained logs are mixed-source, unqualified historical evidence, not a speed-up.
 
 ## Gates and deferrals
 

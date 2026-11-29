@@ -9,7 +9,8 @@ requirements are in [PRODUCTION.md](PRODUCTION.md).
 
 Audience: engineers who saw an earlier Literate AI release, or none, and want to
 know what 1.4.0 changes before installing it. Sam stays skeptical and practical.
-LitAI answers with measured results and their limits rather than adjectives.
+LitAI answers with source facts and their limits rather than adjectives, and quotes
+no timing that is not bound to the source that ran.
 
 **Performance notation.** Each numbered turn gives the exact speech, then the
 speaker's action, the listener's response and the audience focus or hold. Phrase cues
@@ -19,7 +20,7 @@ labels; the soundtrack never reads flags aloud.
 
 **Visual spine.** The shared workbench and the existing-source folder from the
 1.3.1 film, a single coffee mug as a callback, and one panel per chapter. Panels
-show commands and measured numbers with their scope labels. They are illustrations,
+show commands and source facts with their scope labels. They are illustrations,
 not terminal recordings.
 
 ## 01 — Same gates, shorter loops
@@ -32,7 +33,7 @@ not terminal recordings.
 *Play:* Sam lifts the mug as evidence of the earlier argument. *Listen:* LitAI waits
 until he sets it down. *Focus/hold:* The mug beside the workbench.
 
-**01.02 · LitAI:** “Mostly the waiting. One point four concentrates on two things: shorter pull-request cycles, and existing-repository adoption you can depend on.”
+**01.02 · LitAI:** “Mostly repeated work. One point four concentrates on two things: shorter pull-request cycles, and existing-repository adoption you can depend on.”
 
 *Play:* On “two things” she reveals the two halves of the panel. *Listen:* Sam reads
 both labels. *Focus/hold:* PULL REQUESTS and ADOPTION.
@@ -146,40 +147,40 @@ checks both. *Focus/hold:* The delegate on plan and apply.
 *Play:* She lists three short notes on the panel. *Listen:* Sam reads each.
 *Focus/hold:* Three adoption repairs.
 
-## 04 — Where the minutes went
+## 04 — Where the repeated work went
 
-**Teaching job:** Give the measured performance results with their scope.
-**Evidence:** [R8, R9, R10](RESEARCH.md#measured-performance).
+**Teaching job:** Show what the source removed, and why no timing is claimed yet.
+**Evidence:** [R8, R9, R10, R16](RESEARCH.md#repeated-work-removed).
 
 **04.01 · Sam:** “You said shorter cycles. Show me numbers, not adjectives.”
 
 *Play:* He clears space on the panel. *Listen:* LitAI accepts the challenge.
 *Focus/hold:* Empty panel.
 
-**04.02 · LitAI:** “On the measuring host, one profiled validation call fell from 0.74 seconds to 0.35. The inspector-graph native completion smoke test fell from 834 seconds to 559.”
+**04.02 · LitAI:** “Not yet. The earlier figures were not bound to the source that actually ran, so we withdrew them. Measured improvements will come from fresh qualified measurements.”
 
-*Play:* She places two before-and-after cards. *Listen:* Sam reads the numbers.
-*Focus/hold:* Both pairs of numbers with the host label.
+*Play:* She sets the scope label on the empty panel. *Listen:* Sam blinks.
+*Focus/hold:* “No timing claimed.”
 
-**04.03 · Sam:** “One host. One test. That's an anecdote with decimals.”
+**04.03 · Sam:** “A release video that refuses to brag. That's new.”
 
-*Play:* He taps the host label. *Listen:* LitAI agrees before answering.
-*Focus/hold:* The host label.
+*Play:* He taps the scope label. *Listen:* LitAI agrees before answering.
+*Focus/hold:* The scope label.
 
-**04.04 · LitAI:** “Which is why we say so. These are measurements from named hosts at the commits that made each change. They are not benchmark guarantees.”
+**04.04 · LitAI:** “What I can show is the source. One validation pass now shares its pure observations instead of recomputing them for every retained guard, and observes each one again before the pass closes.”
 
-*Play:* She enlarges the scope label. *Listen:* Sam approves of the caveat.
-*Focus/hold:* “Not benchmark guarantees.”
+*Play:* She places the validation-pass card. *Listen:* Sam reads it.
+*Focus/hold:* VALIDATION PASS.
 
-**04.05 · Sam:** “Anything bigger than a rounding error?”
+**04.05 · Sam:** “And the locked reads during a native build?”
 
-*Play:* He leans in. *Listen:* LitAI turns to the FreeBSD card.
-*Focus/hold:* FreeBSD worker.
+*Play:* He leans in. *Listen:* LitAI turns to the locked-read card.
+*Focus/hold:* LOCKED READ.
 
-**04.06 · LitAI:** “On a FreeBSD worker, one locked recheck fell from 22.2 seconds to 2.5, and one read from 59.4 seconds to 9.3. Every pinned byte is still read afresh.”
+**04.06 · LitAI:** “Each locked Component read and recheck runs in its own bounded pass instead of recomputing catalog coordinates for every Flavor reference. Every pinned byte is still read afresh.”
 
-*Play:* She places the two FreeBSD pairs. *Listen:* Sam raises his eyebrows.
-*Focus/hold:* Both FreeBSD pairs.
+*Play:* She places the locked-read card. *Listen:* Sam raises his eyebrows.
+*Focus/hold:* LOCKED READ beside CHECKS STILL RUN.
 
 **04.07 · Sam:** “And CI? It always says the critical path is someone else's fault.”
 
@@ -196,7 +197,7 @@ checks both. *Focus/hold:* The delegate on plan and apply.
 **Teaching job:** Preserve review and release gates, and name what moves to 1.5.0.
 **Evidence:** [R11, R12, R13](RESEARCH.md#gates-and-deferrals).
 
-**05.01 · Sam:** “So with everything faster, I can finally approve my own pull requests.”
+**05.01 · Sam:** “So with all that repeated work gone, I can finally approve my own pull requests.”
 
 *Play:* He reaches for an APPROVE card. *Listen:* LitAI moves it out of reach.
 *Focus/hold:* APPROVE card.

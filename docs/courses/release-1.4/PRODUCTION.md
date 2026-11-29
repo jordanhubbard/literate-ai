@@ -3,7 +3,9 @@
 **State:** script, claim ledger, compiler, player and scratch path authored. The
 release recording with the approved cast, the release render and the human
 listening, viewing, factual and accessibility approval are all pending. No 1.4 film
-is published.
+is published. The local espeak-ng scratch cut predates the 2026-11-29 correction that
+removed every timing figure (turns 01.02, 04.02–04.06 and 05.01, and the chapter 04
+panel) and is stale; rebuild it before any timing or layout review.
 
 ## Cast and voices
 
@@ -20,8 +22,9 @@ track below exists only to check timing, captions and layout before recording.
 ## Claims
 
 Every factual line cites the [claim ledger](RESEARCH.md). Commands appear as panel
-labels and are illustrations, not terminal recordings. Measured timings keep their
-host qualifiers and are never presented as benchmark guarantees. Deferred 1.5.0
+labels and are illustrations, not terminal recordings. The film quotes no timing:
+any future figure must come from a fresh qualified measurement bound to the source
+that ran, never from a commit message. Deferred 1.5.0
 work is named as deferred. If the 1.4.0 highlights change when they are reconciled
 with the release goal manifest, update the narrative and re-record only the
 affected turns.
