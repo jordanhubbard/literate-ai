@@ -33513,20 +33513,29 @@ independent review and the complete combined gate from test one.
 
 ### [ ] RETAINED-RECEIPT-PROMOTE-001 — Promote a verified retained-project run into the project test receipt
 
-- **Release target:** none assigned; requested by Daemonarchy 1.5.1
+- **Release target:** 1.4.0, per the current included dispositions on issue #295 and PR #297. The consumer release number is separate.
 - **GitHub issue:** [#295](https://github.com/jordanhubbard/literate-ai/issues/295)
-- **Proposed decision:** [ADR 0060](../decisions/0060-retained-project-receipt-promotion.md); **accepted** by the directing user on 2026-11-04.
-- **Next action:** Merge the reviewed implementation, then qualify against a real retained run.
-
+- **Draft review:** [#297](https://github.com/jordanhubbard/literate-ai/pull/297)
+- **Accepted decision:** [ADR 0060](../decisions/0060-retained-project-receipt-promotion.md); the directing user accepted the corrected design on 2026-11-04 ([acceptance](https://github.com/jordanhubbard/literate-ai/pull/297#issuecomment-6636036548)). Draft implementation and qualification remain open.
+- **Next action:** In progress: implement complete retained verification and genuine evidence capture, semantic runner binding and exact output oracles in an isolated correction branch, then obtain independent source review and real public/installed qualification.
 - **Priority:** P1
 - **Owner:** Retained-project lifecycle and project test receipts
-- **Direction:** Provide a supported, verified path from a passed retained-project run to `project test-receipt update` under a custom retained-suite policy without weakening any policy check.
-- **Conclusion:** `project test-receipt promote-retained` re-verifies custody, plan, policies, evidence and counts and emits a finalized candidate.
+- **Direction:** Satisfy a custom original-source retained-suite project receipt policy from complete verified retained evidence without weakening runner, suite, inventory, output oracles, evidence semantics or existing receipt-update checks.
+- **Conclusion:** Implement a nonexecuting promotion into the existing finalized candidate boundary. Complete bounded historical reopening is required; hashes alone cannot stand in for admission. Missing historical facts may require a fresh explicitly authorized retained run with genuine live-owner evidence capture.
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [x] Draft `promote-retained` command and verification owner with refusal tests (provisional on ADR acceptance).
-  - [x] ADR 0060 accepted by the directing user.
+  - [x] Historical draft command and verifier authored in PR #297 at `421ce0f70b8da21e2f0b34eb655d3766269ba67d`; provisional and known incomplete, not an implementation-acceptance claim.
+  - [x] Directing user explicitly accepted the corrected design before correction implementation ([acceptance](https://github.com/jordanhubbard/literate-ai/pull/297#issuecomment-6636036548)).
+  - [ ] Reuse complete retained completion/export/dependency verification and compare exact acceptance stdout, stderr, exit and filesystem expectations.
+  - [ ] Bind the semantic test-policy inventory and reports in the runner identity, omitting only the actual circular policy reference.
+  - [ ] Verify real historical admission evidence; capture missing facts only under the genuine live admission owner, or refuse unsupported requirements. Keep cache not-applicable bookkeeping distinct from operational cache evidence.
+  - [ ] Preserve bounded currentness/custody, dry-run no-write behavior, candidate collision safety and unchanged receipt-update policy checks.
 - **Evidence:**
-  - [x] Critical tests cover stale plan, changed inputs/policy, wrong runner, wrong suite, missing evidence kind, tampered custody and below-minimum count.
-  - [ ] Qualification against a real retained run (Daemonarchy plan `sha256:2bbd12ac...f607`) is open: its custody store was not retained on the build worker.
+  - [ ] Real public promotion/update/currentness journey plus causal rehashed incorrect-output, inventory, missing/fabricated admission, resolved-output/dependency, cache-semantic, stale-policy and finite-resource refusals.
+  - [ ] Canonical independent source review and supported driver/document records, required full-source gate, exact clean installed distribution and relevant native controls.
+  - [ ] Genuine requesting-consumer retained-evidence policy qualification. The historical requested run's unavailable custody store is not proof; retain a complete fresh run if required.
+
+The draft's earlier critical-test claims cover its earlier subset only. They do not
+resolve the three confirmed findings or qualify the accepted design. No completed
+implementation, policy weakening, qualification or issue closure is recorded here.
