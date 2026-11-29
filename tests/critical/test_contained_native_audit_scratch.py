@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import unittest
 from pathlib import Path
@@ -65,7 +66,12 @@ class ContainedNativeAuditScratchTests(unittest.TestCase):
         self.assertTrue(self.views[0].is_relative_to(f.framework / "_build"))
         self.assertFalse(self.views[0].parent.exists())
         self.assertEqual(snapshot(f.child), before)
-        self.assertEqual(stat.S_IMODE((f.child / "tool").stat().st_mode), 0o755)
+        # Windows exposes only the read-only attribute, so chmod(0o755) reads
+        # back as 0o666; the snapshot above still binds the original state.
+        self.assertEqual(
+            stat.S_IMODE((f.child / "tool").stat().st_mode),
+            0o755 if os.name == "posix" else 0o666,
+        )
         self.assertEqual(stat.S_IMODE((f.child / "readonly").stat().st_mode), 0o444)
 
     def test_each_actual_recorded_historical_candidate_gets_a_fresh_owned_view(self):
@@ -186,6 +192,11 @@ class ContainedNativeAuditScratchTests(unittest.TestCase):
         self.assertEqual(self.views, [])
         self.assertEqual(list(private.iterdir()), [])
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows refuses renaming the framework directory while audit custody "
+        "holds handles in it, so the replacement cannot be staged",
+    )
     def test_framework_replacement_during_verification_keeps_original_error(self):
         import shutil
 
@@ -211,8 +222,10 @@ class ContainedNativeAuditScratchTests(unittest.TestCase):
 
         def verify(view, projection):
             self.observe(view, projection)
-            self.assertEqual(stat.S_IMODE((view / "tool").stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE((view / "empty").stat().st_mode), 0o700)
+            if os.name == "posix":
+                # Owner-only modes are POSIX bits; Windows has no equivalent.
+                self.assertEqual(stat.S_IMODE((view / "tool").stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE((view / "empty").stat().st_mode), 0o700)
             self.assertEqual(
                 (view / "readonly").read_bytes(), (f.child / "readonly").read_bytes()
             )

@@ -43,7 +43,7 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
             .relative_to(project)
             .as_posix()
         )
-        policy_path.write_text(json.dumps(policy))
+        policy_path.write_text(json.dumps(policy), encoding="utf-8", newline="\n")
         queue = framework / "docs/roadmap/active-work.md"
         queue.parent.mkdir(parents=True, exist_ok=True)
         queue.write_text(
@@ -63,7 +63,9 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
             "  - [~] Reopen the two-node archive\n"
             "    using its declared reference.\n"
             "### [x] DONE-002 — Historical approval\n"
-            "- **Release target:** 1.4.0\n"
+            "- **Release target:** 1.4.0\n",
+            encoding="utf-8",
+            newline="\n",
         )
         manifest = queue.parent / "release-goals.json"
         manifest.write_text(
@@ -80,7 +82,9 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
                         "1.3.0": [],
                     },
                 }
-            )
+            ),
+            encoding="utf-8",
+            newline="\n",
         )
         command = [
             sys.executable,
@@ -126,7 +130,10 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
 
     def test_execution_view_refuses_stale_and_duplicate_authority(self):
         queue, manifest, command = self.execution_fixture()
-        content, ledger = queue.read_text(), manifest.read_text()
+        content, ledger = (
+            queue.read_text(encoding="utf-8"),
+            manifest.read_text(encoding="utf-8"),
+        )
         for source, authority, expected in (
             (
                 content,
@@ -158,8 +165,8 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
             ),
         ):
             with self.subTest(expected=expected):
-                queue.write_text(source)
-                manifest.write_text(authority)
+                queue.write_text(source, encoding="utf-8", newline="\n")
+                manifest.write_text(authority, encoding="utf-8", newline="\n")
                 result = subprocess.run(
                     command, capture_output=True, text=True, timeout=25
                 )
@@ -174,7 +181,11 @@ class ReleaseRoadmapSummaryTests(unittest.TestCase):
         project = queue.parents[3]
         shadow = project / "docs/roadmap/active-work.md"
         shadow.parent.mkdir(parents=True, exist_ok=True)
-        shadow.write_text("### [ ] BAD-001 — application-owned queue\n" * 2)
+        shadow.write_text(
+            "### [ ] BAD-001 — application-owned queue\n" * 2,
+            encoding="utf-8",
+            newline="\n",
+        )
 
         def snapshot():
             return {

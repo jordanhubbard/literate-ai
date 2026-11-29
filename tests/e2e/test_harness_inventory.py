@@ -686,8 +686,9 @@ class RepoManConvertSliceTests(unittest.TestCase):
             self.assertIn(f"LITAI_LEGACY := {implementation_dir}", wrapper)
             self.assertIn("build.kit:", wrapper)
             self.assertIn("build.rendering:", wrapper)
+            # cmd.exe needs /d to change drive along with directory.
             quoted_root = (
-                '"$(LITAI_LEGACY)'
+                '/d "$(LITAI_LEGACY)'
                 if os.name == "nt"
                 else "'$(subst ','\"'\"',$(LITAI_LEGACY))'"
             )

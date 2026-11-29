@@ -143,6 +143,10 @@ class RetainedLayoutPartitionTests(unittest.TestCase):
             with self.assertRaises(RetainedLayoutError):
                 self.capture()
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "retained capture refuses symbolic links on Windows: POSIX symlink custody",
+    )
     def test_aliases_preserve_source_topology_and_refuse_framework_or_shared_targets(
         self,
     ):
@@ -158,6 +162,10 @@ class RetainedLayoutPartitionTests(unittest.TestCase):
         with self.assertRaises(RetainedLayoutError):
             self.capture(("mixed/framework",))
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "retained capture refuses symbolic links on Windows: POSIX symlink custody",
+    )
     def test_alias_traversal_through_another_partition_refuses_even_same_final_role(
         self,
     ):

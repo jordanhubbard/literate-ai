@@ -27,7 +27,9 @@ assert not any(n == 'literate_ai' or n.startswith('literate_ai.') for n in sys.m
 bootstrap = runpy.run_path(sys.argv[1], run_name='_standalone_bootstrap_probe')
 helper = bootstrap['_process_owner']()
 result = helper.run_with_tree_kill(
-    [sys.executable, '-I', '-S', '-B', '-c', "print('standalone original runner')"],
+    # Binary stdout keeps LF exact; Windows text-mode print writes CRLF.
+    [sys.executable, '-I', '-S', '-B', '-c',
+     "import sys; sys.stdout.buffer.write(b'standalone original runner\\n')"],
     timeout=5, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
 )
 assert result.stdout == b'standalone original runner\n'

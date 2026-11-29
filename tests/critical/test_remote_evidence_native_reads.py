@@ -80,7 +80,9 @@ class EvidenceNativeReadTests(unittest.TestCase):
 
     def test_regular_large_stream_and_single_file_preserve_bytes_and_modes(self):
         content = b"x" * (2 * 1024 * 1024 + 17)
-        file = self.source / "program.bin"
+        # Windows reports execute permission from the file extension only.
+        name = "program.bin" if os.name == "posix" else "program.exe"
+        file = self.source / name
         file.write_bytes(content)
         file.chmod(0o751)
         self.copy(file)
@@ -90,9 +92,7 @@ class EvidenceNativeReadTests(unittest.TestCase):
         self.assertEqual(
             self.files[0].identity.uri, "sha256:" + hashlib.sha256(content).hexdigest()
         )
-        self.assertEqual(
-            (self.output / "object/cache/program.bin").read_bytes(), content
-        )
+        self.assertEqual((self.output / "object/cache" / name).read_bytes(), content)
         self.assertEqual(file.read_bytes(), content)
 
     def test_budget_refuses_before_any_payload_read(self):
@@ -137,6 +137,11 @@ class EvidenceNativeReadTests(unittest.TestCase):
         self.assertEqual(self.files, [])
         self.assertEqual(outside.read_bytes(), b"never read substituted fixture\n")
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows evidence readers deny delete sharing, so the source cannot be "
+        "renamed and replaced while it is streaming",
+    )
     def test_source_replacement_during_streaming_is_preserved(self):
         source = self.source / "payload.bin"
         source.write_bytes(b"original bytes\n")

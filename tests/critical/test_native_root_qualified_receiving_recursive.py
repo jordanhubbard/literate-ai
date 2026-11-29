@@ -18,6 +18,8 @@ from literate_ai.adapters.native_root_qualified_receiving_config import (
 )
 from tests.critical import test_native_root_qualified_receiving_public as public_fixture
 
+_DRIVE = public_fixture._DRIVE
+
 
 class ExplicitRecursiveReceiverConfigurationTests(unittest.TestCase):
     def test_missing_nested_coordinate_remains_none_without_discovery(self):
@@ -29,10 +31,12 @@ class ExplicitRecursiveReceiverConfigurationTests(unittest.TestCase):
     def test_explicit_absolute_nested_coordinate_is_preserved(self):
         data = public_fixture.configuration()
         data["receivers"][0]["provider_receivers"] = (
-            "/local/operator/provider-inputs.json"
+            _DRIVE + "/local/operator/provider-inputs.json"
         )
         row = QualifiedReceiverConfiguration.from_dict(data).receivers[0]
-        self.assertEqual(row.provider_receivers, "/local/operator/provider-inputs.json")
+        self.assertEqual(
+            row.provider_receivers, _DRIVE + "/local/operator/provider-inputs.json"
+        )
         data["receivers"][0]["provider_receivers"] = "implicit/discovery.json"
         with self.assertRaises(ValueError):
             QualifiedReceiverConfiguration.from_dict(data)
@@ -40,14 +44,14 @@ class ExplicitRecursiveReceiverConfigurationTests(unittest.TestCase):
     def test_shared_nested_writer_requires_one_grouped_receiver(self):
         data = public_fixture.configuration()
         first = data["receivers"][0]
-        first["provider_receivers"] = "/local/operator/provider-inputs.json"
+        first["provider_receivers"] = _DRIVE + "/local/operator/provider-inputs.json"
         second = copy.deepcopy(first)
         second["selection_ids"] = ["other"]
-        second["importer_project"] = "/local/importer2"
+        second["importer_project"] = _DRIVE + "/local/importer2"
         data["receivers"].append(second)
         with self.assertRaisesRegex(ValueError, "group shared provider"):
             QualifiedReceiverConfiguration.from_dict(data).require_distinct_projects(
-                Path("/local/consumer")
+                Path(_DRIVE + "/local/consumer")
             )
 
 
@@ -76,57 +80,59 @@ class RecursiveReceivingScopeBoundaryTests(unittest.TestCase):
 
     def open(self, root):
         return receiving.configured_qualified_library_receivers(
-            SimpleNamespace(root=Path(root)), Path("/local/explicit.json")
+            SimpleNamespace(root=Path(root)), Path(_DRIVE + "/local/explicit.json")
         )
 
     def test_original_nested_frames_remain_until_child_cleanup_and_then_unwind(self):
-        with self.open("/local/consumer"):
-            with self.open("/local/provider"):
+        with self.open(_DRIVE + "/local/consumer"):
+            with self.open(_DRIVE + "/local/provider"):
                 self.assertEqual(len(receiving._ACTIVE_RECEIVING_SCOPES.get()), 2)
             self.assertEqual(len(receiving._ACTIVE_RECEIVING_SCOPES.get()), 1)
         self.assertEqual(receiving._ACTIVE_RECEIVING_SCOPES.get(), ())
         self.assertEqual([len(frames) for _, frames in self.closed], [2, 1])
 
     def test_ancestor_cycle_refuses_before_reading_child_config(self):
-        with self.open("/local/consumer"):
+        with self.open(_DRIVE + "/local/consumer"):
             with self.assertRaisesRegex(ValueError, "receiving_cycle_or_scope_limit"):
-                with self.open("/LOCAL/CONSUMER/child"):
+                with self.open(_DRIVE + "/LOCAL/CONSUMER/child"):
                     self.fail("must not enter")
         self.assertEqual(self.scope.call_count, 1)
         self.assertEqual(receiving._ACTIVE_RECEIVING_SCOPES.get(), ())
 
     def test_child_importer_cannot_overlap_ancestor_mutating_root(self):
-        self.rows[Path("/local/provider")] = (
+        self.rows[Path(_DRIVE + "/local/provider")] = (
             SimpleNamespace(
-                importer_project="/local/consumer", provider_project="/local/upstream"
+                importer_project=_DRIVE + "/local/consumer",
+                provider_project=_DRIVE + "/local/upstream",
             ),
         )
-        with self.open("/local/consumer"):
+        with self.open(_DRIVE + "/local/consumer"):
             with self.assertRaisesRegex(ValueError, "receiving_active_project_overlap"):
-                with self.open("/local/provider"):
+                with self.open(_DRIVE + "/local/provider"):
                     self.fail("must not enter")
         self.assertEqual(receiving._ACTIVE_RECEIVING_SCOPES.get(), ())
 
     def test_child_provider_cannot_read_ancestor_mutating_root(self):
-        self.rows[Path("/local/provider")] = (
+        self.rows[Path(_DRIVE + "/local/provider")] = (
             SimpleNamespace(
-                importer_project="/local/importer", provider_project="/local/consumer"
+                importer_project=_DRIVE + "/local/importer",
+                provider_project=_DRIVE + "/local/consumer",
             ),
         )
-        with self.open("/local/consumer"):
+        with self.open(_DRIVE + "/local/consumer"):
             with self.assertRaisesRegex(
                 ValueError, "receiving_active_provider_overlap"
             ):
-                with self.open("/local/provider"):
+                with self.open(_DRIVE + "/local/provider"):
                     self.fail("must not enter")
         self.assertEqual(receiving._ACTIVE_RECEIVING_SCOPES.get(), ())
 
     def test_scope_capacity_refuses_before_config_read(self):
-        frames = tuple((Path(f"/local/root{index}"),) for index in range(64))
+        frames = tuple((Path(_DRIVE + f"/local/root{index}"),) for index in range(64))
         token = receiving._ACTIVE_RECEIVING_SCOPES.set(frames)
         try:
             with self.assertRaisesRegex(ValueError, "receiving_cycle_or_scope_limit"):
-                with self.open("/local/fresh"):
+                with self.open(_DRIVE + "/local/fresh"):
                     self.fail("must not enter")
             self.scope.assert_not_called()
             self.assertIs(receiving._ACTIVE_RECEIVING_SCOPES.get(), frames)
@@ -136,8 +142,8 @@ class RecursiveReceivingScopeBoundaryTests(unittest.TestCase):
     def test_primary_body_error_is_unchanged_after_recursive_cleanup(self):
         original = RuntimeError("original provider currentness refused")
         with self.assertRaises(RuntimeError) as caught:
-            with self.open("/local/consumer"):
-                with self.open("/local/provider"):
+            with self.open(_DRIVE + "/local/consumer"):
+                with self.open(_DRIVE + "/local/provider"):
                     raise original
         self.assertIs(caught.exception, original)
         self.assertEqual(receiving._ACTIVE_RECEIVING_SCOPES.get(), ())
@@ -150,11 +156,11 @@ class OriginalProviderInputsJoinTests(unittest.TestCase):
         self.operation._configuration_guard = mock.Mock()
         self.operation._stack = self.enterContext(ExitStack())
         data = public_fixture.configuration()["receivers"][0]
-        data["provider_receivers"] = "/local/operator/upstream.json"
+        data["provider_receivers"] = _DRIVE + "/local/operator/upstream.json"
         self.locator = QualifiedReceiverLocator.from_dict(data)
         self.project = SimpleNamespace(
             root=Path(self.locator.provider_project),
-            roots=mock.Mock(return_value=(Path("/local/flavors"),)),
+            roots=mock.Mock(return_value=(Path(_DRIVE + "/local/flavors"),)),
         )
         self.owner = object()
         self.snapshot = object()
@@ -208,7 +214,7 @@ class OriginalProviderInputsJoinTests(unittest.TestCase):
             self.project.root / self.locator.provider_component,
             target_name=self.locator.provider_target,
             flavor_selectors=self.locator.provider_flavors,
-            flavor_roots=(Path("/local/flavors"),),
+            flavor_roots=(Path(_DRIVE + "/local/flavors"),),
         )
         self.assertEqual(self.events, ["provider-lock", "nested-receiving"])
         self.operation._stack.close()
