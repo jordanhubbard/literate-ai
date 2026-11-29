@@ -1,0 +1,176 @@
+{
+  "schema": "literate-ai/native-worker-qualification-observation@1",
+  "goal": "SDK-ADMISSION-LIMITS-001",
+  "open_evidence_item": "Install the exact new wheel and renew native source admission and SSH PACKAGE/LINK qualification; no failed setup is passing evidence.",
+  "observed": "2026-11-28/29",
+  "verdict": "not-qualified",
+  "verdict_summary": "The SDK source-admission regression (144 MiB resource) and 52 installed SSH/package/return controls pass from the exact installed wheel on native FreeBSD freebsd.local with zero skips. The maintained canonical installed public-SDK cell (run_cell.py) fails twice at authorized execution: the SDK build grant expires (security.authorization_expired) before the post-build recheck. That cell is not passing evidence, and this record does not close the evidence item.",
+  "candidate": {
+    "revision": "178421aefa565da6dfb3b08eebb21c23a524b109",
+    "wheel": "literate_ai-1.4.0-py3-none-any.whl",
+    "wheel_sha256": "56a48e3fc811545071920bbc41654196e386bee51707936a2fe8ee1297024eb9",
+    "wheel_distribution_origin_git_revision": "178421aefa565da6dfb3b08eebb21c23a524b109",
+    "installed_distribution_identity": "sha256:4c251c7c0134efd8082b872bda2e147f0d7a67137015f9bb9057d4098f6924ba",
+    "test_source_archive": "git archive --format=tar 178421aefa565da6dfb3b08eebb21c23a524b109",
+    "test_source_sha256": "fdd6a6437467e3958707df3914465fdf6c24bfbabc7e2b78107d59508eb9b651",
+    "qualification_harness": ".github/qualifications/native_sdk/ at the candidate revision",
+    "framework_parent_repository": "bare repository containing refs/heads/main=178421aef and tag v1.3.0 (6e0960e8835b3765dba17ad75dbb53d9e45e42e7)",
+    "build_command": "python -m pip wheel --no-deps --wheel-dir <dir> <clean worktree at candidate>",
+    "build_host": "Linux controller (sparky), session Python /home/jkh/Src/literate-ai/_build/python-envs/make-2694836/bin/python"
+  },
+  "workers": {
+    "freebsd-local": {
+      "endpoint_alias": "freebsd-local (ssh)",
+      "system": "FreeBSD",
+      "release": "16.0-CURRENT main-n289479-a6deeaa2fb3b (GENERIC with WITNESS, WITNESS_SKIPSPIN, INVARIANTS)",
+      "machine": "amd64",
+      "cpus": 8,
+      "physical_memory_bytes": 8541151232,
+      "python": "3.12.14",
+      "workspace": "~/litai/q-sdkadm (created by this run; ~/litai did not exist beforehand)",
+      "install": "fresh python3.12 venv; pip install of the exact wheel; dependencies resolved from PyPI and source-built locally (cffi, cryptography, pyyaml, rpds-py)",
+      "acl_workspace": "Matches the native-sdk-qualification workflow: private sparse 16 GiB vnode-backed UFS mounted with -o acls under the workspace (root mdconfig/newfs/mount through sudo), root ACL preflight, then unprivileged execution as the worker account (no separate qualification account was created). Unmounted, detached and deleted after the run."
+    },
+    "msibsd-local": {
+      "endpoint_alias": "msibsd-local (ssh)",
+      "system": "FreeBSD",
+      "release": "16.0-CURRENT n290239-cb38d6498a24",
+      "machine": "amd64",
+      "cpus": 24,
+      "physical_memory_bytes": 33708634112,
+      "python": "3.12.15",
+      "workspace": "~/litai/q-sdkadm (created by this run; existing sibling ~/litai/qual-http-cache-20261128 belongs to another session and was not touched)",
+      "install": "fresh python3.12 venv; exact wheel plus an offline dependency wheelhouse built on freebsd-local (--no-index)",
+      "limits": "No cmake, no non-interactive sudo (so no UFS/POSIX.1e ACL workspace). The canonical cell and SDK build regression cannot run here."
+    }
+  },
+  "runs": [
+    {
+      "id": "canonical-installed-public-sdk-cell-1",
+      "worker": "freebsd-local",
+      "route": "Maintained native-sdk-qualification route: run_cell.py acl-preflight (root), then run_cell.py (unprivileged)",
+      "commands": [
+        "sudo venv/bin/python -I work/harness/run_cell.py acl-preflight --parent work --uid <uid> --output work/result",
+        "env TMPDIR=work/tmp venv/bin/python -I work/harness/run_cell.py --wheel-dir work/wheel --framework work/framework.git --fixture work/test-source/tests/fixtures/native_sdk --test-source work/test-source --output work/result"
+      ],
+      "concurrent_load": "The supplementary installed controls below ran concurrently on the same host from about 23:23 local time",
+      "stages": {
+        "acl_preflight": {"exit_code": 0, "seconds": 0.174},
+        "publication_preflight": {"selected": 5, "failures": 0, "errors": 0, "skipped": 0, "seconds": 1.207},
+        "initialize": {"exit_code": 0, "seconds": 182.927},
+        "canonical_sdk": {"exit_code": 1, "timed_out": false, "seconds": 3549.702},
+        "reached_progress_stage": "authorized-execution",
+        "passed_public_negative_controls": [
+          "missing-authorization -> rebuild.host_execution_not_acknowledged",
+          "missing-retained-authorization -> retained_project.admission_invalid"
+        ],
+        "authorized_execution_build_span_ms": 1944738,
+        "authorized_execution_error": {
+          "code": "retained_project.execution_failed",
+          "message": "locked SDK acquisition did not complete: repository source dependency could not be admitted"
+        },
+        "transport": {
+          "resolved_commit": "dc49eb8f989f39cfa3c369ccc17485c6d46c99a3",
+          "files": 9,
+          "source_snapshot": "sha256:fa7ec5dc05a8a0952d752f84244e270b7886a49cab230924e5c95f7ee81d3748",
+          "source_tree": "sha256:44e7c1953174b99720d706381d96f696836bba0606981edfe704764b4a2041ae",
+          "owned_server_terminal": 0,
+          "canonical_installed_cli_qualified": false
+        },
+        "installed_owner_controls": "not reached (run_cell stops at the canonical stage)"
+      },
+      "passed": false
+    },
+    {
+      "id": "canonical-installed-public-sdk-cell-2-diagnostic",
+      "worker": "freebsd-local",
+      "route": "Same commands with a separate venv built from the same wheel plus a diagnostic sitecustomize.py. The hook records the handled exception when RepositorySourceResolutionError is constructed; it does not change product behavior. The supplementary controls had finished, so the host had no concurrent load from this run.",
+      "stages": {
+        "acl_preflight": {"exit_code": 0, "seconds": 0.225},
+        "publication_preflight": {"selected": 5, "failures": 0, "errors": 0, "skipped": 0},
+        "initialize": {"exit_code": 0, "seconds": 178.627},
+        "canonical_sdk": {"exit_code": 1, "timed_out": false, "seconds": 3527.746},
+        "reached_progress_stage": "authorized-execution",
+        "sdk_acquisition_cache_created_local_time": "00:35:35",
+        "failure_local_time": "00:51:42",
+        "captured_cause": "native_sdk_build.verify -> require_authorized() after build -> security/policy.py require_valid -> AuthorizationError('security.authorization_expired')",
+        "cause_log_sha256": "a16a3fd05a101ec98ed157c545223dba7bacda0954acdb7e433c9f8df9725d2d"
+      },
+      "passed": false,
+      "diagnostic_only": true
+    },
+    {
+      "id": "installed-sdk-source-admission-regression",
+      "worker": "freebsd-local",
+      "route": "Installed-wheel unittest run in the same way as run_cell's owner-control step: test-source supplies tests/ only, and every imported literate_ai module must resolve inside the venv site-packages",
+      "modules": ["tests.e2e.test_native_sdk_source_build", "tests.e2e.test_native_sdk_build"],
+      "cases": [
+        "NativeSdkSourceBuildTests.test_real_policy_build_cache_and_relocated_native_execution",
+        "NativeSdkSourceBuildTests.test_real_sdk_build_respects_explicit_deadline_without_extending_defaults",
+        "NativeSdkSourceBuildTests.test_source_changed_after_configure_stops_compile_and_admission",
+        "NativeSdkBuildTests.test_real_repository_pipeline_retains_native_sdk_for_relocation",
+        "NativeSdkBuildTests.test_revocation_after_configuration_prevents_compilation"
+      ],
+      "source_payload_bytes": 150994944,
+      "selected": 5, "failures": 0, "errors": 0, "skipped": 0,
+      "seconds": 290.453,
+      "production_modules_verified_in_installed_prefix": 609,
+      "escaped_imports": 0,
+      "passed": true
+    },
+    {
+      "id": "installed-ssh-package-return-controls",
+      "worker": "freebsd-local",
+      "modules": [
+        "tests.critical.test_action_ssh_transport",
+        "tests.critical.test_action_package_worker",
+        "tests.critical.test_retained_project_package",
+        "tests.critical.test_retained_project_freebsd_package",
+        "tests.critical.test_freebsd_tree_packaging",
+        "tests.critical.test_retained_return_blob"
+      ],
+      "selected": 52, "failures": 0, "errors": 0, "skipped": 0,
+      "seconds": 2157.214,
+      "production_modules_verified_in_installed_prefix": 706,
+      "escaped_imports": 0,
+      "includes_native": "actual pkg-static retained package construction and reopening; native FreeBSD receiver shell with exact request bytes; native return-blob receiver",
+      "passed": true
+    },
+    {
+      "id": "installed-ssh-package-return-controls",
+      "worker": "msibsd-local",
+      "modules": "same six modules",
+      "selected": 52, "passed": 29, "failures": 1, "errors": 22, "skipped": 0,
+      "seconds": 60.484,
+      "production_modules_verified_in_installed_prefix": 667,
+      "escaped_imports": 0,
+      "failure_cause": "All 23 failures are the fail-closed FreeBSD loader observation 'Conflicting library maps are not qualified' (retained.dependencies.observation-rejected). The host's /usr/local/etc/libmap.d has mesa.conf and nvidia.conf, which map libGLX_indirect.so.0 to different targets (libGLX_mesa.so.0 and libGLX_nvidia.so.0). The cause is host configuration, not the candidate.",
+      "passed": false
+    }
+  ],
+  "diagnosis": {
+    "canonical_cell_blocker": "With no receiver context, the retained local SDK acquisition (src/literate_ai/adapters/retained_project_sdk_runtime.py acquire: deadline=None) builds NativeSdkSourceBuildService without authorization_deadline. PolicyBuildAuthorizer therefore applies its default 10-minute authorization_lifetime (src/literate_ai/adapters/lifecycle/local.py:253). native_sdk_build.verify rechecks the grant after build and runtime observation. On freebsd-local, more than 10 minutes pass between grant issue and that recheck, so the grant expires and the generic repository-source wrapper hides the cause. The receiver path already raises its SDK acquisition lifetime to 3 hours, and command grants to 1 hour ('slow qualification guests run single SDK commands for well over five minutes'). The local acquisition grant was not raised.",
+    "host_speed_evidence": "Same pure-Python JSON microbenchmark (300000 round trips): freebsd-local 4.079 s (python3.12, debug -CURRENT kernel with WITNESS/INVARIANTS), msibsd-local 1.534 s (python3.12), Linux controller 1.204 s (python3.15). The CI VM cell (run 44968092203 at aa191c4f) passed within the same limits.",
+    "not_fixed_reason": "Changing the lifetime of a build authorization is a security-policy change. Project practice requires independent review and no relaxation of finite deadlines without explicit direction, so this is reported rather than patched here.",
+    "candidate_fix_for_review": "Give the local retained SDK acquisition an explicit finite lifetime equal to the policy maximum (1 hour) or the retained-run deadline. Alternatively, reduce Python cost between grant issue and the post-build recheck. Both need a slow-host or expired-grant control."
+  },
+  "ci_run_41412564494": {
+    "head_sha": "9213b250eceaa1eaaba03ceb8da3978391078413",
+    "conclusion": "failure",
+    "failed_job": "Windows / Python 3.12 / tests (1 of 3): 1 failed, 807 passed, 161 skipped",
+    "failed_case": "tests/critical/test_action_package_worker.py::RetainedPackageReceiverScopeTests::test_private_package_receiver_rejects_other_actions_before_generic_dispatch",
+    "cause": "Test fixture defect: an SSH ExecutionWorker received a Windows temporary path as its POSIX remote workspace, and ExecutionWorker.workspace correctly rejected it. Unrelated to SDK admission bounds.",
+    "status_at_candidate": "Fixed before 178421aef: the fixture now uses the POSIX descriptor workspace '/retained-workspace'. The candidate's copy of this test passes in the freebsd-local run above.",
+    "relevance": "The run is still not passing evidence for exact main 9213b250e. It does not show an SDK-admission defect."
+  },
+  "scope_limits": [
+    "The canonical installed public-CLI SDK cell did not pass on any authorized worker, so the open evidence item stays open.",
+    "Installed owner controls may use protocol fixtures; they are not a complete authenticated controller-to-worker PACKAGE/LINK round trip.",
+    "The five-unit retained PACKAGE/LINK scale acceptance belongs to RETAINED-UNIT-PACKAGE-001, which is deferred to 1.5.0 (verification/1.4.0-approved-deferrals.json).",
+    "Compiler SDK admission, product receipt and release acceptance are not claimed."
+  ],
+  "worker_state_after_run": {
+    "freebsd-local": "UFS vnode unmounted, md device detached, root-owned backing image deleted. ~/litai/q-sdkadm keeps its venvs, wheelhouse and logs (~508 MiB) for reruns.",
+    "msibsd-local": "~/litai/q-sdkadm keeps its venv, inputs and logs."
+  }
+}
