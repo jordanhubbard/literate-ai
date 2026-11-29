@@ -1,0 +1,82 @@
+{
+  "schema": "literate-ai/verification-record@1",
+  "goal": "PROJECT-ID-001",
+  "issue": 361,
+  "scope": "Development repair for immutable identity-history custody; no final native or release qualification",
+  "source_sha256": {
+    "src/literate_ai/adapters/project_identity_migration.py": "72740b2a6085737bd3c6d8c252943b91b97b1d0ac13c1e9bca161ef77f1e6a71",
+    "tests/e2e/test_project_identity_migration.py": "70b9227530d912fb54e83afaf8f15dd9b41e1ee0271d6440c365b74240d9bda2"
+  },
+  "predecessor": {
+    "revision": "98bb737a1b8748b58f058f6bee9ca281fdc29a32",
+    "source_sha256": "097e350a4e1f9ffd730eaf91a64dbd7a80b3582b81746c5fa316b69edde7877b",
+    "canonical_gate_root_exit": 2,
+    "summary": {
+      "executed": 10,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 9,
+      "selected": 18,
+      "skipped": 0
+    },
+    "failed_case_keys": [
+      "tests.e2e.test_project_identity_migration.ProjectIdentityMigrationTests.test_history_parent_swap_cannot_write_into_a_foreign_directory"
+    ],
+    "log_sha256": "cfdecfb46c8c5450d9ea877a9304dcda66de7e93c03c06c85b9695e12c7f1b89",
+    "failure": "Actual OS create follows the substituted history parent and creates a canonical record in the foreign directory before returning a refusal",
+    "remaining_selected_cases_executed": false
+  },
+  "repaired_controls": {
+    "summary": {
+      "executed": 18,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 18,
+      "selected": 18,
+      "skipped": 0
+    },
+    "report_sha256": "7229faf31cdd3d1065fade24694980fc9bd84ff7da0964fb51cc787e88fd0917",
+    "method": "Maintained public CLI migration fixture; race injection at the real OS exclusive-file-create audit event; actual rename/symlink/open/write and authority checks remain native",
+    "controls": [
+      "History-parent substitution leaves foreign bytes unchanged",
+      "Metadata-ancestor substitution leaves foreign bytes unchanged",
+      "Original conversion authority survives a refused publication",
+      "Restored original namespace permits retry using original held bytes",
+      "Existing stale-source/state, collision, historical byte, interruption, receipt and per-observer-time controls remain intact"
+    ],
+    "native_platform": "Linux ARM64; actual Windows execution remains pending"
+  },
+  "implementation": "Original POSIX directory descriptors and native Windows ancestor handles; bounded record read/write; canonical exclusive history publication and unchanged state CAS owner",
+  "full_source_gate": {
+    "root_exit_code": 0,
+    "summary": {
+      "executed": 2657,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 2657,
+      "selected": 2776,
+      "skipped": 119
+    },
+    "worker_groups": 597,
+    "all_groups_done": true,
+    "event_totals": {
+      "start": 2747,
+      "success": 2657,
+      "done": 597,
+      "skip": 90,
+      "fixture_skip": 8
+    },
+    "case_event_report_join": "unique global discovery index; duplicate raw IDs receive canonical occurrence suffixes in discovery order",
+    "duplicate_raw_test_ids": {
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_failed_policy_update_rolls_back_inventory_and_preserves_source": 2,
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_git_tracked_additions_are_captured_but_ignored_files_are_not": 2,
+      "tests.e2e.test_retained_scope_refresh.RetainedScopeRefreshTests.test_refresh_is_read_only_until_acknowledged_and_invalidates_old_receipt": 2
+    },
+    "report_sha256": "6bdc685b79db64034350dcad73a3bf2fad45eb0053c524beaeb26dc4cd4af234",
+    "log_sha256": "3fcd16e5c356dc56f7d4643262a9dc3773a5004de786d2cffcba814cdae47732",
+    "classification": "development source gate; independent review and native/installed qualification remain open"
+  },
+  "independent_review_pending": true,
+  "driver_pin_advanced": false,
+  "release_attestation": false
+}
