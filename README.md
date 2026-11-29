@@ -211,7 +211,7 @@ cd my-litai-app
 litai project validate
 ```
 
-The 1.4 development initializer places framework authority under `litai/`, including
+The 1.4 initializer places framework authority under `litai/`, including
 the inheritable `litai/samples/hello-component` application. Its defaults are Python,
 GNU Make, the host OS, and pip-wheel packaging. Published 1.3.1 projects retain their
 recorded paths; inspect the [layout migration guidance](docs/user/project-layout.md#derived-project-containment-and-migration)

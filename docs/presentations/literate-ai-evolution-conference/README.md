@@ -1,5 +1,9 @@
 # Literate AI: from readable intent to executable evidence
 
+**History:** this deck was prepared for the 1.3.1 release and the AI Unprompted
+session. Its "development line" statements describe 1.4 before release. For 1.4.0,
+use the [1.4 release briefing](../literate-ai-1.4-release-briefing/README.md).
+
 This browser-native conference deck tells the product and engineering story of Literate AI:
 why readable authority matters, how the evidence model evolved, what is present on the
 1.4.0 development line, and which boundaries remain deliberately open.

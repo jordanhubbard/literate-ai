@@ -629,7 +629,7 @@ litai init --convert --plan path/to/existing
 litai init --convert path/to/existing
 ```
 
-For a newly initialized 1.4 development project, continue the `dev` workflow using
+For a newly initialized 1.4 project, continue the `dev` workflow using
 its contained Component path. Published 1.3.1 and existing root-layout projects keep
 their recorded paths until a reviewed migration changes them; see
 [derived-project containment and migration](project-layout.md#derived-project-containment-and-migration).

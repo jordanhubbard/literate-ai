@@ -21,7 +21,7 @@ their downstream whole-tree qualification is deferred to 1.5.0.
 - [Current features and release posture](user/current-features.md)
 - [Progressive visual labs](https://github.com/jordanhubbard/literate-ai/blob/main/labs/README.md)
 - [Rebuildable instructional videos](user/instructional-videos.md)
-- [Watch the introductory courses](courses/README.md)
+- [Earlier-release films and courses (history)](courses/README.md)
 - [Native gRPC oracle declarations and qualification boundary](user/native-grpc-oracles.md)
 - [Independent child repository lifecycle commands](user/repository-lifecycle.md)
 
