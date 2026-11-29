@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
@@ -30,6 +31,7 @@ from literate_ai.contracts.testing import ProjectTestReceipt
 PIN_DISPATCH_SCHEMA = "literate-ai/pin-dispatch@1"
 PIN_CLOSURE_SCHEMA = "literate-ai/pin-closure@1"
 PIN_PLAN_SCHEMA = "literate-ai/pin-plan@1"
+PIN_COMPOSITION_SCHEMA = "literate-ai/pin-composition@1"
 TESTED_AT_PIN_PROPERTY = "literate-ai:tested-at-pin"
 COMPONENT_PIPELINE = ("generated-tests", "acceptance")
 FRAMEWORK_TCB_GATES = frozenset(
@@ -57,6 +59,7 @@ class PinKind(StrEnum):
     SKILL = "skill"
     FRAMEWORK_TCB = "framework-tcb"
     DOCUMENTATION_AUTHORITY = "documentation-authority"
+    COMPOSITION = "composition"
 
 
 class DispatchAction(StrEnum):
@@ -103,9 +106,19 @@ class Pin:
     pipeline: tuple[str, ...]
     declared_inputs: tuple[str, ...]
     own_identity: ContentIdentity | None = None
+    participants: tuple[ContentIdentity, ...] = ()
 
     def __post_init__(self) -> None:
         _identity(self.identity, "Pin.identity")
+        if not isinstance(self.participants, tuple):
+            raise TypeError("Pin.participants must be a tuple")
+        for index, item in enumerate(self.participants):
+            _identity(item, f"Pin.participants[{index}]")
+        if (self.kind is PinKind.COMPOSITION) != bool(self.participants):
+            raise PinDispatchError(
+                "pin_dispatch.composition_invalid",
+                "exactly composition pins name their participant pins",
+            )
         if not isinstance(self.kind, PinKind):
             raise TypeError("Pin.kind must be a PinKind")
         if not self.coordinate or not isinstance(self.coordinate, str):
@@ -435,6 +448,65 @@ def pins_from_authority_inventory(
     return tuple(pins)
 
 
+def pin_from_composition(
+    coordinate: str,
+    participants: Sequence[Pin],
+    *,
+    pipeline: tuple[str, ...],
+    declared_inputs: tuple[str, ...] | None = None,
+) -> Pin:
+    """Bind an integration pipeline to every pin it exercises.
+
+    The identity folds each participant's complete closure identity and the
+    composition's own ordered pipeline, so a change to any participant (or a
+    changed participant set) is a new composition pin. Sibling pins keep their
+    own identities and receipts.
+    """
+
+    members = tuple(participants)
+    if len(members) < 2 or any(not isinstance(item, Pin) for item in members):
+        raise PinDispatchError(
+            "pin_dispatch.composition_invalid",
+            "a composition needs at least two participant pins",
+        )
+    if len({item.identity.uri for item in members}) != len(members):
+        raise PinDispatchError(
+            "pin_dispatch.composition_invalid", "composition participants repeat"
+        )
+    if not pipeline:
+        raise PinDispatchError(
+            "pin_dispatch.pipeline_invalid", "a composition must own a pipeline"
+        )
+    ordered = tuple(sorted((item.identity for item in members), key=lambda i: i.uri))
+    own = canonical_identity(
+        {
+            "schema": PIN_COMPOSITION_SCHEMA,
+            "coordinate": coordinate,
+            "participants": [
+                [item.kind.value, item.coordinate]
+                for item in sorted(members, key=lambda pin: pin.coordinate)
+            ],
+        }
+    )
+    return Pin(
+        identity=pin_closure_identity(
+            kind=PinKind.COMPOSITION,
+            coordinate=coordinate,
+            own_identity=own,
+            dependencies=ordered,
+        ),
+        kind=PinKind.COMPOSITION,
+        coordinate=coordinate,
+        pipeline=pipeline,
+        declared_inputs=declared_inputs
+        or tuple(
+            item.coordinate for item in sorted(members, key=lambda p: p.coordinate)
+        ),
+        own_identity=own,
+        participants=ordered,
+    )
+
+
 def bind_gates_to_pins(gates: Sequence[str], *, tcb: Pin, docs: Pin) -> dict[str, Pin]:
     """Assign release-check gates to the TCB or documentation-authority pin."""
 
@@ -519,6 +591,115 @@ def tested_pin_from_sbom_properties(
     return _parse_identity(matches[0], "tested-at-pin")
 
 
+class TestedEvidenceTrust(Protocol):
+    def require_current(self, receipt: ProjectTestReceipt, *, at: datetime) -> None:
+        """Raise :class:`PinDispatchError` unless the receipt is trusted at ``at``."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitTestedEvidenceTrust:
+    """Operator-accepted receipt results with validity windows and revocation.
+
+    Trust is re-evaluated at every consumption: acceptance once recorded is not
+    permanent. Keys are receipt ``result_identity`` URIs; each window is
+    ``(not_before, not_after)`` as timezone-aware datetimes.
+    """
+
+    accepted: Mapping[str, tuple[datetime, datetime]]
+    revoked: frozenset[str] = frozenset()
+
+    def require_current(self, receipt: ProjectTestReceipt, *, at: datetime) -> None:
+        if at.tzinfo is None:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_time_invalid",
+                "evidence currentness needs a timezone-aware time",
+            )
+        uri = receipt.result_identity.uri
+        if uri in self.revoked:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_revoked", "tested-pin evidence was revoked"
+            )
+        window = self.accepted.get(uri)
+        if window is None:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_untrusted", "tested-pin evidence is not trusted"
+            )
+        not_before, not_after = window
+        if not not_before <= at < not_after:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_expired",
+                "tested-pin evidence is outside its validity period",
+            )
+
+
+def _single_evidence(receipt: ProjectTestReceipt, kind: str) -> ContentIdentity:
+    matches = [item.identity for item in receipt.evidence if item.kind == kind]
+    if len(matches) != 1:
+        raise PinDispatchError(
+            "pin_dispatch.evidence_incomplete",
+            f"tested-pin receipt must name exactly one {kind} evidence identity",
+        )
+    return matches[0]
+
+
+def admit_tested_pin_evidence(
+    pin: Pin,
+    receipt: ProjectTestReceipt,
+    *,
+    recorded_plan_identity: ContentIdentity,
+    sbom_properties: Sequence[Mapping[str, object]],
+    artifact_identity: ContentIdentity,
+    sbom_identity: ContentIdentity,
+    trust: TestedEvidenceTrust,
+    at: datetime,
+) -> TestedTag:
+    """Admit a committed receipt plus packaged provenance as exact pin evidence.
+
+    The SBOM property is a cross-check, never proof on its own: the receipt must
+    be keyed by this pin and its current plan, name the observed package and
+    resolved-SBOM bytes, and be trusted at the time of use.
+    """
+
+    if not isinstance(pin, Pin) or not isinstance(receipt, ProjectTestReceipt):
+        raise TypeError("pin and receipt are required")
+    _identity(recorded_plan_identity, "recorded_plan_identity")
+    _identity(artifact_identity, "artifact_identity")
+    _identity(sbom_identity, "sbom_identity")
+    if receipt.subject_identity != pin.identity:
+        raise PinDispatchError(
+            "pin_dispatch.receipt_not_keyed_by_pin",
+            "tested tag must be the project receipt keyed by this pin hash",
+        )
+    if recorded_plan_identity != pin_plan_identity(pin):
+        raise PinDispatchError(
+            "pin_dispatch.plan_changed",
+            "the receipt attests a different ordered pipeline than the current plan",
+        )
+    provenance = tested_pin_from_sbom_properties(sbom_properties)
+    if provenance is None:
+        raise PinDispatchError(
+            "pin_dispatch.provenance_missing",
+            "packaged SBOM provenance does not name a tested-at-pin identity",
+        )
+    if provenance != pin.identity:
+        raise PinDispatchError(
+            "pin_dispatch.provenance_mismatch",
+            "packaged SBOM provenance names a different pin",
+        )
+    if _single_evidence(receipt, "package-result") != artifact_identity:
+        raise PinDispatchError(
+            "pin_dispatch.artifact_substituted",
+            "the observed package is not the artifact the receipt tested",
+        )
+    if _single_evidence(receipt, "resolved-sbom") != sbom_identity:
+        raise PinDispatchError(
+            "pin_dispatch.artifact_substituted",
+            "the observed SBOM is not the one the receipt recorded",
+        )
+    trust.require_current(receipt, at=at)
+    return TestedTag(pin.identity, recorded_plan_identity, receipt)
+
+
 @dataclass(slots=True)
 class PinDispatchService:
     """Shared skip/resume/run service consulted by every checkpointed workflow."""
@@ -566,6 +747,16 @@ class PinDispatchService:
                     "admission names a pin that is not in the current catalog",
                 )
             scheduled.append(self._decide(pin, open_inputs=open_inputs))
+        # A composition is re-derived exactly when one of its participants was
+        # admitted this run; compositions of untouched participants stay idle.
+        for pin in pins:
+            if (
+                pin.kind is PinKind.COMPOSITION
+                and pin.identity.uri not in seen
+                and any(item.uri in seen for item in pin.participants)
+            ):
+                seen.add(pin.identity.uri)
+                scheduled.append(self._decide(pin, open_inputs=open_inputs))
         return tuple(scheduled)
 
     def record_step(self, pin: Pin, step: str) -> PinMarker:
@@ -614,6 +805,7 @@ class PinDispatchService:
 
 __all__ = [
     "COMPONENT_PIPELINE",
+    "PIN_COMPOSITION_SCHEMA",
     "FRAMEWORK_DOCS_GATES",
     "FRAMEWORK_TCB_GATES",
     "PIN_CLOSURE_SCHEMA",
@@ -622,6 +814,7 @@ __all__ = [
     "TESTED_AT_PIN_PROPERTY",
     "AdmissionEvent",
     "DispatchAction",
+    "ExplicitTestedEvidenceTrust",
     "MarkerStore",
     "MemoryMarkerStore",
     "MemoryTestedTagStore",
@@ -632,10 +825,13 @@ __all__ = [
     "PinKind",
     "PinMarker",
     "ScheduledPin",
+    "TestedEvidenceTrust",
     "TestedTag",
     "TestedTagStore",
+    "admit_tested_pin_evidence",
     "bind_gates_to_pins",
     "pin_closure_identity",
+    "pin_from_composition",
     "pin_from_component_entry",
     "pin_from_documentation_authority",
     "pin_from_flavor_entry",
