@@ -2,6 +2,124 @@
 
 ## Unreleased
 
+### 1.4.0 highlights
+
+<!-- RELEASE-COLLATERAL-001: reviewed against candidate cb9073b2c. Reconcile this
+summary with docs/roadmap/release-goals.json before `litai release prepare`. -->
+
+Literate AI 1.4.0 concentrates on two things: shortening the time a change takes
+to travel through a pull request in a Literate AI–managed repository, including
+this one, and making existing-repository adoption dependable. The detailed entries
+after this summary list changes made since 1.3.1. Entries already published in
+1.3.0 and 1.3.1 now appear under those release headings.
+
+**Faster pull-request cycles**
+
+- One project-validation pass shares its pure observations, such as the manifest,
+  contained catalog coordinates and validated skill catalog, instead of
+  recomputing them for every retained guard. Before the pass closes, it observes
+  every reused value again and refuses the pass if any value changed. On the
+  measuring host, one profiled validation call fell from 0.74 s to 0.35 s. The
+  inspector-graph native completion smoke test fell from 834 s to 559 s.
+- Locked Component reads and rechecks share the same bounded observation pass.
+  Every pinned byte is still read afresh, and a change made during the call fails
+  closed. On a FreeBSD worker, one recheck fell from 22.2 s (147 recomputations)
+  to 2.5 s (5), and one read fell from 59.4 s to 9.3 s.
+- CI timing reports critical-path and runner time only when every node supplies
+  explicit dependency or runner records. Parent containment is no longer counted as
+  a dependency, and overlapping intervals on one runner are merged.
+- Full qualification no longer repeats platform-smoke modules that the Windows
+  test shards and macOS qualification already run. Ordinary pull requests keep
+  them.
+- CI profile selection now has a draft Component specification for review. The
+  selection script remains the authority.
+
+These timings come from the named hosts at the commits that made each change. They
+are not benchmark guarantees.
+
+**Existing-repository adoption**
+
+- `litai onboard adopt` keeps retained dependency trees out of Component
+  discovery and keeps planning telemetry out of the reviewed target. Git custody of
+  tracked-but-ignored files and relative aliases is preserved across conversion
+  moves. A failed lift-shift parity run restores the original custody.
+- Adoption selects reviewed baseline commands for a single root. It detects Cargo
+  workspaces ahead of incidental helper languages, keeps retained wrapper locks on
+  their delegation Flavor, and keeps bounded failure diagnostics and the recovery
+  outcome.
+- `litai onboard adopt --provider-delegate cursor` installs one explicit Cursor
+  discovery rule. `litai status` names the repository's own checks and where to
+  record native evidence. Framework publication stays unselected by default.
+- Adopted projects resolve host tools through their selected Flavors. The bounded
+  C++ toolchain discovery deadline is now five minutes.
+
+**Libraries, languages and qualification**
+
+- Rust libraries can expose one symbol through several capabilities. JavaScript
+  export maps are compared independently of key order. Generic Python library
+  imports are isolated from ambient `PYTHONPATH` while standard-library imports
+  keep working. Complete import authority fits within the bounded verifier
+  command.
+- Inert conversion recognizes `.mjs`, `.cjs`, `.jsx`, `.mts`, `.cts` and `.tsx`
+  as source. Go runtime tests are compiled into the native artifact again.
+  Identical content at several paths no longer produces duplicate scan findings.
+- Typed native acceptance failures keep their codes in the qualification CLI.
+  Standalone source promotion accepts an explicit root parent. The binary
+  framework dependency closure is qualified for each supported Python runtime.
+
+**Workers, Windows and hosts**
+
+- Native Windows retained execution binds its system context and captures complete
+  fixture executable inputs. Native Windows CPU pressure is measured in bounded
+  form.
+- Worker wheelhouse export resolves compatible glibc floors. NVIDIA memory reports
+  that contain permission text are qualified. Remote evidence transport preserves
+  inherited file-size ceilings.
+- SDK admission limits now cover modern SDK source sizes. A bounded reference HTTP
+  shared-cache service is documented and qualified across two FreeBSD workers.
+
+**Releases and review**
+
+- Published-release verification checks the remote default-branch README. The
+  README update order and the provenance of asset digests are documented.
+- Policy review authority is reported truthfully. The human-only review default
+  remains; an authorized-policy reviewer must be selected explicitly, and operator
+  acceptance is a separate opt-in.
+- Lifecycle lock state stays out of Git in initialized and updated projects.
+- Every minor or major release must refresh its user-facing documentation and
+  collateral, recorded through a reviewed inventory.
+
+**Upgrading from 1.3.1**
+
+Install the 1.4.0 wheel into a fresh Python 3.11-or-newer virtual environment
+and run `litai doctor`. Existing 1.3.1 root-layout projects keep their recorded
+paths. New projects created with `litai onboard create` use the contained `litai/`
+framework directory. After intentionally upgrading a non-editable framework wheel,
+use the reviewed `litai project lifecycle rebind-standard` plan and apply before
+rebuilding. Never hand-edit a Standard distribution pin.
+
+**Deferred to 1.5.0**
+
+With recorded user approval
+([approval record](https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/verification/1.4.0-approved-deferrals.json)),
+the following work moves to 1.5.0 and is not part of 1.4.0:
+
+- complete derived-project `litai/` containment and migration qualification;
+- existing-repository delivery as the primary adoption path (SDLC-001);
+- declared execution-worker routing, command-worker reachability and worker
+  telemetry;
+- bounded cost for repeated SDK, retained, HTML and native observations, and
+  native Windows wheel timing;
+- large retained catalogs and input closures, relocated retained layouts, per-unit
+  retained packages and FreeBSD transport, and hierarchical retained-tree cards;
+- qualified native child addition and revision, retained Python bridges, retained
+  receipt promotion and public retained SDK producers;
+- shadow-repository qualification, project-scoped worktree placement, native
+  Windows ARM64 host installation, multicall host-probe aliases, reviewed Cargo
+  workspace compatibility and offline Rust verifier dependencies;
+- authored native graph qualification, native acceptance repair, source asset
+  promotion, static source intake and the lab authority refresh.
+
 - Let complete authored run replay use an authenticated read-only receiving
   owner while preserving the original graph, receipt and oracle checks.
   Fresh installed receiving qualification remains open.
@@ -1534,7 +1652,6 @@ Project layout: expose acknowledged catalog producer renewal and scoped source f
   execution or regenerative qualification. Complete source/wheel, installed policy-only
   console and exact review/resulting-main CI now qualify this CLI boundary (#358).
 
-
 - Generated projects receive the same release-project collateral checklist as the
   framework: current READMEs, release notes, introductions, videos, captions,
   slides and linked assets must be refreshed and reviewed with the release source
@@ -1860,7 +1977,6 @@ Project layout: expose acknowledged catalog producer renewal and scoped source f
   unchanged source timestamps and verifying retained workspace integrity. Keep
   toolchain/target isolation, fresh dependency evidence and failed-build cleanup.
 
-
 - Support both OpenCode v1 and v2 coding CLIs. Preserve v1 pure-mode generation;
   detect v2 capabilities and use a private server with native deny-by-default
   permissions, owned configuration verification, and captured server diagnostics.
@@ -1902,6 +2018,78 @@ Project layout: expose acknowledged catalog producer renewal and scoped source f
 - Welcome Unprompted AI attendees with a from-zero setup guide, emailed OpenRouter key instructions and accurate assistant choices. Record the published 1.3.1 downloads and the temporary resource-driven Windows matrix suspension, with restoration required next release.
 - Scope conference website scripts and the two 1.3.1 publication records to documentation feedback; preserve broader qualification for product source, lab implementations and unknown records.
 
+- Add explicit non-POSIX ACL-brand refusal and handle-cleanup regression coverage;
+  retain source-bound native, parallel-package and installed-wheel proof for the
+  completed ACL-preflight and changed-ancestor diagnostics goals.
+
+- Apply documentation-only CI selection to exact default-branch pushes as well as
+  pull requests. Keep full qualification for product changes, unknown diffs, manual
+  runs, release branches and tags; documentation publication remains independent.
+
+- Publish a browsable conference documentation website with the HTML deck, approved
+  onboarding film and captions, truthful interactive lab material, a two-hour presenter
+  guide, search and a downloadable offline attendee kit. Deploy the website independently
+  of product CI so conference documentation can reach attendees promptly.
+
+- Correct the visual labs' illustrative-role diagrams and authored-source provenance;
+  expand Grumpy Counter's UI/animation/acceptance specification, label its modulus
+  control and neutral integer 1, and expose complete bundled sources plus a separate
+  color-keyed surrounding-harness panel. Canonical progressive lab conversion remains
+  in progress; these documentation checks are not lifecycle admission.
+
+- Restore proportional PR feedback for Elixir/Mix: ordinary changes retain one
+  Ubuntu native smoke cell, Elixir-scoped changes run all six OS/version cells, and
+  main and release qualification remain exhaustive. Treat `PROJECT.md` and
+  `CONTRIBUTING.md` as documentation-only inputs so prose changes do not rebuild the
+  product matrix.
+- Add a version-aware current-feature map, synchronize the main documentation entry
+  points with the 1.4.0 development line and separate 1.3.1 patch program, and add a
+  reproducible conference evolution deck. Its primary artifact is now a self-contained,
+  offline HTML5 presentation with keyboard, touch, notes, fullscreen, deep-link, reduced
+  motion, and print support; PowerPoint remains an editable compatibility export.
+- Add six progressive, cheeky, free-standing visual labs that expose their Component
+  specifications and interactive DAGs while spanning math, physics, audio, music, 3D,
+  and video.
+
+- Qualify the real Windows admitted-receiver dependency closure in a dedicated
+  non-xdist CI step so hosted-runner contention cannot consume its unchanged
+  per-observation production deadline; retain the same live profile and native
+  dependency checks and fail the Windows job if the isolated proof fails.
+
+- Add explicit current-request semantic payload re-admission and separately
+  policy-controlled prior signed release binary input adoption. Both retain
+  immutable prior evidence and require fresh signed native qualification and
+  single-use authorization; neither adapter activates native dispatch or asserts
+  source-build equivalence for binaries with unknown original compiler facts.
+
+- Bound optional action-DAG reservations across CPU, memory, disk and network,
+  serialize named mutable authorities within one coordinator, and coalesce
+  immutable payload production while separately admitting each current request.
+  Opt-in command BUILD integration reopens exact verified payload custody, keeps
+  original build and fresh admission evidence separate, and retains failed command
+  diagnostics. Declared safe BUILD/TEST actions support bounded identity-bound
+  retries with retained attempts; mutable package/signing actions cannot retry.
+
+- Command action adapters (generation, test, acceptance, link, package,
+  authorization, execution, build intent, plan finalization, build and
+  finalize) now hold a worker as unknown ownership after any receiver
+  `failure_code` response or post-actuation transport failure. The hold covers
+  all of that worker's slots for the life of the indexer's slots, and the next
+  acquisition fails with `action_slots.ownership_unknown` when no other eligible
+  worker remains. Only trusted owner evidence passed to
+  `CommandActionSlots.resolve_ownership` (owned-terminal exit or an admitted
+  fenced lease) releases it. The one built-in self-resolution is a pre-staging
+  FINALIZE `grant_unavailable` on a held grant-wait reservation; a grant lost
+  later is reported as `action_finalize.grant_lost`. Known follow-ups: opt-in
+  coalesced BUILD production has no production caller of `resolve_production`,
+  so an unknown producer failure keeps that input key blocked for the builder's
+  life. The unactivated semantic/binary adapters still spend their single-use
+  grant before the final policy/plan re-check.
+
+## 1.3.1 - 2026-10-29
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.3.1/README.md)
+
 - Record the release owner’s explicit 1.3.1-only Windows qualification exception.
   Linux and macOS, current lifecycle evidence, artifact custody and publication
   verification remain required; Windows qualification is not claimed.
@@ -1936,81 +2124,10 @@ Project layout: expose acknowledged catalog producer renewal and scoped source f
   imports and during documentation, project and release validation. Report cycle
   paths through work items and release phases without removing release goals.
 
-- Match the native Windows gate to hosted CI's dependency-observation isolation:
-  run the live admitted-receiver case serially, then run the remaining suite once
-  with normal parallelism. Retain separate JUnit reports and unchanged live deadlines.
-
-- Add explicit non-POSIX ACL-brand refusal and handle-cleanup regression coverage;
-  retain source-bound native, parallel-package and installed-wheel proof for the
-  completed ACL-preflight and changed-ancestor diagnostics goals.
-
-- Apply documentation-only CI selection to exact default-branch pushes as well as
-  pull requests. Keep full qualification for product changes, unknown diffs, manual
-  runs, release branches and tags; documentation publication remains independent.
-
-- Publish a browsable conference documentation website with the HTML deck, approved
-  onboarding film and captions, truthful interactive lab material, a two-hour presenter
-  guide, search and a downloadable offline attendee kit. Deploy the website independently
-  of product CI so conference documentation can reach attendees promptly.
-
-- Correct the visual labs' illustrative-role diagrams and authored-source provenance;
-  expand Grumpy Counter's UI/animation/acceptance specification, label its modulus
-  control and neutral integer 1, and expose complete bundled sources plus a separate
-  color-keyed surrounding-harness panel. Canonical progressive lab conversion remains
-  in progress; these documentation checks are not lifecycle admission.
-
-- Restore proportional PR feedback for Elixir/Mix: ordinary changes retain one
-  Ubuntu native smoke cell, Elixir-scoped changes run all six OS/version cells, and
-  main and release qualification remain exhaustive. Treat `PROJECT.md` and
-  `CONTRIBUTING.md` as documentation-only inputs so prose changes do not rebuild the
-  product matrix.
-- Add a version-aware current-feature map, synchronize the main documentation entry
-  points with the 1.4.0 development line and separate 1.3.1 patch program, and add a
-  reproducible conference evolution deck. Its primary artifact is now a self-contained,
-  offline HTML5 presentation with keyboard, touch, notes, fullscreen, deep-link, reduced
-  motion, and print support; PowerPoint remains an editable compatibility export.
-- Add six progressive, cheeky, free-standing visual labs that expose their Component
-  specifications and interactive DAGs while spanning math, physics, audio, music, 3D,
-  and video.
-- Preflight the selected FreeBSD POSIX ACL backend inside the authorized retained
-  workspace before input capture. Apply, read back and exactly restore a real
-  named-user access/default ACL probe, remove its private directory, and report an
-  actionable POSIX.1e mount-option diagnostic when the filesystem refuses ACLs.
-- Preserve fail-closed retained-root verification while reporting the exact
-  missing, redirected or identity-replaced ancestor, lineage depth and
-  expected/current filesystem identities. Add deterministic concurrent ancestor
-  replacement coverage so a byte-identical replacement remains a refusal with
-  actionable evidence.
-
-- Always load an existing release policy during contribution sweeps, including
-  when callers supply both version and current milestone explicitly, so those
-  convenience arguments cannot bypass the policy-bound roadmap goal manifest.
-  Explicit-version standalone sweeps remain available only when the policy file
-  is genuinely absent; malformed policy still fails closed.
-
-- Qualify the real Windows admitted-receiver dependency closure in a dedicated
-  non-xdist CI step so hosted-runner contention cannot consume its unchanged
-  per-observation production deadline; retain the same live profile and native
-  dependency checks and fail the Windows job if the isolated proof fails.
-
 - Publish the user-approved 1.3.1 animated onboarding film, *Eight Hours to Make
   Coffee*, with 86 recorded NVIDIA Magpie voice turns, complete SRT/WebVTT captions,
   poster, rebuildable authoring sources, exact review provenance and independently
   verified media hashes. Retain the previous film and its historical evidence.
-
-- Add explicit current-request semantic payload re-admission and separately
-  policy-controlled prior signed release binary input adoption. Both retain
-  immutable prior evidence and require fresh signed native qualification and
-  single-use authorization; neither adapter activates native dispatch or asserts
-  source-build equivalence for binaries with unknown original compiler facts.
-
-- Bound optional action-DAG reservations across CPU, memory, disk and network,
-  serialize named mutable authorities within one coordinator, and coalesce
-  immutable payload production while separately admitting each current request.
-  Opt-in command BUILD integration reopens exact verified payload custody, keeps
-  original build and fresh admission evidence separate, and retains failed command
-  diagnostics. Declared safe BUILD/TEST actions support bounded identity-bound
-  retries with retained attempts; mutable package/signing actions cannot retry.
 
 - Add an optional animated onboarding authoring pilot with articulated SVG
   characters, recorded NVIDIA Magpie voice auditions, an offline Motion companion
@@ -2021,31 +2138,43 @@ Project layout: expose acknowledged catalog producer renewal and scoped source f
   five real project integrations, with recorded-result and native-scope limits.
   Add a paced, restart-safe full-episode speech and rendering pipeline; the resulting
   12:04.896 local candidate passes deterministic chapter QA and independent media
-  verification. The user subsequently approved the complete film, which is now
-  published with 1.3.1; the pilot-stage pending status is superseded by the
-  approved-film publication entry above.
+  verification. Complete listening/playback approval and publication remain pending.
   Video and presentation skills require explicit visual direction and separate
   motion-quality review before publication.
 
-- Command action adapters (generation, test, acceptance, link, package,
-  authorization, execution, build intent, plan finalization, build and
-  finalize) now hold a worker as unknown ownership after any receiver
-  `failure_code` response or post-actuation transport failure. The hold covers
-  all of that worker's slots for the life of the indexer's slots, and the next
-  acquisition fails with `action_slots.ownership_unknown` when no other eligible
-  worker remains. Only trusted owner evidence passed to
-  `CommandActionSlots.resolve_ownership` (owned-terminal exit or an admitted
-  fenced lease) releases it. The one built-in self-resolution is a pre-staging
-  FINALIZE `grant_unavailable` on a held grant-wait reservation; a grant lost
-  later is reported as `action_finalize.grant_lost`. Known follow-ups: opt-in
-  coalesced BUILD production has no production caller of `resolve_production`,
-  so an unknown producer failure keeps that input key blocked for the builder's
-  life. The unactivated semantic/binary adapters still spend their single-use
-  grant before the final policy/plan re-check.
+- Match the native Windows gate to hosted CI's dependency-observation isolation:
+  run the live admitted-receiver case serially, then run the remaining suite once
+  with normal parallelism. Retain separate JUnit reports and unchanged live deadlines.
+
+- Preserve fail-closed retained-root verification while reporting the exact
+  missing, redirected or identity-replaced ancestor, lineage depth and
+  expected/current filesystem identities. Add deterministic concurrent ancestor
+  replacement coverage so a byte-identical replacement remains a refusal with
+  actionable evidence.
+
+- Preflight the selected FreeBSD POSIX ACL backend inside the authorized retained
+  workspace before input capture. Apply, read back and exactly restore a real
+  named-user access/default ACL probe, remove its private directory, and report an
+  actionable POSIX.1e mount-option diagnostic when the filesystem refuses ACLs.
+
+- Scope documentation-only default-branch pushes and pull requests to documentation
+  checks, retaining full qualification for product changes and release refs. Run
+  the Windows admitted-receiver proof separately from parallel test contention.
+
+- Always load an existing release policy during contribution sweeps, including
+  when callers supply both version and current milestone explicitly, so those
+  convenience arguments cannot bypass the policy-bound roadmap goal manifest.
+  Explicit-version standalone sweeps remain available only when the policy file
+  is genuinely absent; malformed policy still fails closed.
 
 - Require every release goal to be explicit in the roadmap and complete before
   publication. Preserve deferred goals in a machine-checked release ledger and allow
   a move only with recorded user approval and a named future release.
+
+## 1.3.0 - 2026-10-25
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.3.0/README.md)
+
 - Fail document-pair publication preflight when a stable Google Workspace resource
   has an anonymous or foreign-domain reader grant, preserving the declared
   organization-restricted audience.
