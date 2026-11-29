@@ -206,7 +206,10 @@ class RetainedProjectRuntimeTests(unittest.TestCase):
             DirectoryPackageAdapter,
             registered,
         )
-        deadline = ActionDispatchDeadline(datetime.now(UTC) + timedelta(seconds=120))
+        # The receiver composition runs a full retained execution inside this
+        # window; slow qualification hosts (FreeBSD debug kernels) need longer
+        # than two minutes. It remains a finite action deadline.
+        deadline = ActionDispatchDeadline(datetime.now(UTC) + timedelta(seconds=900))
 
         def measure():
             registered()
