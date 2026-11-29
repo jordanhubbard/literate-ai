@@ -27047,7 +27047,7 @@ reviewed source; exact main `75e50c041cb6c139e303cacd04f652bc5eb9a3b1`
 passes all 27 jobs. Issue #249 is closed for this scanner defect only; native
 PACKAGE/LINK and release qualification retain their separate acceptance gates.
 
-### [ ] DIAGNOSTIC-CACHE-CUSTODY-001 — Coordinate diagnostic output with canonical object-cache ownership
+### [x] DIAGNOSTIC-CACHE-CUSTODY-001 — Coordinate diagnostic output with canonical object-cache ownership
 
 - **Release target:** 1.4.0
 - **GitHub issue:** [#250](https://github.com/jordanhubbard/literate-ai/issues/250)
@@ -27061,7 +27061,7 @@ PACKAGE/LINK and release qualification retain their separate acceptance gates.
 - **Implementation:**
   - [x] Resolve telemetry roots with explicit request precedence and use an operator-state sink without mutating observed projects or caches.
 - **Evidence:**
-  - [ ] A public plan followed by first execution reuses a fresh custom object root; unrelated unmarked roots, symlink redirection and read-only source drift controls still refuse; independent review and full gates pass.
+  - [x] A public plan followed by first execution reuses a fresh custom object root; unrelated unmarked roots, symlink redirection and read-only source drift controls still refuse; independent review and full gates pass.
 
 Current diagnosis: diagnostic-only directory creation precedes the canonical
 object-cache marker and makes custom roots nonempty. Calling the existing
@@ -27094,6 +27094,7 @@ root's parent once while retaining and rejecting redirected state-root leaves.
 Keep canonical overlap checks and all safe-directory/append guards. Add a real
 ancestor-alias positive control plus explicit leaf-alias refusal, then renew
 independent review and the complete combined gate from test one.
+- **Completion (2026-11-28):** Issue #250 closed with PR #251 (`75e50c041`); exact-main CI run 41436786502 passed all 27 jobs, and the independent review covered the installed public plan then first execution on a fresh custom object root. The later macOS `/var` ancestor-alias repair (`16b2fa22b`, `tests/critical/test_build_cache_directories.py`) is contained in the 1.4.0 candidate.
 
 ### [x] CPP-DISCOVERY-BUDGET-001 — Allow five minutes for bounded C++ toolchain discovery
 
