@@ -1,0 +1,107 @@
+{
+  "schema": "literate-ai/native-worker-qualification-observation@1",
+  "goal": "SDK-ADMISSION-LIMITS-001",
+  "open_evidence_item": "Install the exact new wheel and renew native source admission and SSH PACKAGE/LINK qualification; no failed setup is passing evidence.",
+  "observed": "2026-11-29",
+  "verdict": "not-qualified",
+  "verdict_summary": "On a2faec026, the earlier blocker (security.authorization_expired at the post-build SDK grant recheck) does not recur. Native SDK acquisition now completes, and the retained build produces outputs/app and the SDK libraries. The canonical cell still fails: on freebsd-local the authorized-execution build CLI exceeds the qualification harness's fixed 3600-second limit (subprocess.TimeoutExpired in qualify_public_sdk.py). The cell is not passing evidence. As directed, the 144 MiB SDK regression and the 52 installed controls were not rerun, and msibsd-local was skipped.",
+  "candidate": {
+    "revision": "a2faec026ade26357b1fd3988e9578df5af2efeb",
+    "branch": "work/puck-takeover",
+    "includes": [
+      "0579052ef: local retained SDK acquisition grants are bounded at the policy hour",
+      "b39a27a10: per-pass project validation reuse",
+      "a2faec026: skill-root prefix filter uses Python 3.11 APIs"
+    ],
+    "wheel": "literate_ai-1.4.0-py3-none-any.whl",
+    "wheel_sha256": "45533abc18c59bc1e5e4055d66668bbbf99113fba055e66e11c642b0937dd863",
+    "wheel_distribution_origin_git_revision": "a2faec026ade26357b1fd3988e9578df5af2efeb",
+    "test_source_sha256": "a245cfaca97694abd0203df76365c1f0655bf7a9dfbde38e22f8d01a328838ca",
+    "build_command": "python -m pip wheel --no-deps --wheel-dir <dir> <clean worktree at candidate>",
+    "framework_parent_repository": "bare repository containing refs/heads/main=a2faec026 and tag v1.3.0"
+  },
+  "worker": {
+    "alias": "freebsd-local (ssh)",
+    "system": "FreeBSD",
+    "release": "16.0-CURRENT main-n289479-a6deeaa2fb3b (GENERIC with WITNESS, WITNESS_SKIPSPIN, INVARIANTS)",
+    "machine": "amd64",
+    "cpus": 8,
+    "physical_memory_bytes": 8541151232,
+    "python": "3.12.14",
+    "install": "fresh python3.12 venv with the exact wheel; dependency wheels came from the worker-local wheelhouse built in the earlier run",
+    "acl_workspace": "Private sparse 16 GiB vnode-backed UFS mounted with -o acls under ~/litai/q-sdkadm/r2/work; root ACL preflight passed; run_cell.py ran unprivileged. Afterwards the volume was unmounted, the md device detached and the root-owned /var/tmp image deleted."
+  },
+  "commands": [
+    "sudo venv-a2f/bin/python -I work/a2f/harness/run_cell.py acl-preflight --parent work/a2f --uid <uid> --output work/a2f/result",
+    "env TMPDIR=work/a2f/tmp venv-a2f/bin/python -I work/a2f/harness/run_cell.py --wheel-dir work/a2f/wheel --framework work/a2f/framework.git --fixture work/a2f/test-source/tests/fixtures/native_sdk --test-source work/a2f/test-source --output work/a2f/result"
+  ],
+  "canonical_cell": {
+    "started_utc": "2026-11-29T10:34:28Z",
+    "finished_utc": "2026-11-29T11:49:42Z",
+    "acl_preflight": {"exit_code": 0, "seconds": 0.176},
+    "publication_preflight": {"selected": 5, "failures": 0, "errors": 0, "skipped": 0, "seconds": 1.352},
+    "initialize": {"exit_code": 0, "seconds": 37.152},
+    "canonical_sdk": {"exit_code": 1, "timed_out": false, "seconds": 4471.546},
+    "passed_stages": [
+      "documentation-review", "component-lock", "observing-selected-sdk",
+      "final-documentation-review", "final-validate", "original-plan", "original-apply",
+      "retained-plan",
+      "missing-authorization -> rebuild.host_execution_not_acknowledged",
+      "missing-retained-authorization -> retained_project.admission_invalid"
+    ],
+    "authorized_execution": {
+      "started_local": "02:49:41",
+      "native_sdk_cache_created_local": "02:54:13",
+      "retained_run_snapshot_with_vendor_sdk_local": "03:04:20",
+      "outputs_app_and_sdk_libraries_local": "03:25:58",
+      "last_cas_write_local": "03:29:57",
+      "terminated_local": "03:49:41",
+      "result": "subprocess.TimeoutExpired after 3599.9998 s: harness cli(..., timeout=3600) in .github/qualifications/native_sdk/qualify_public_sdk.py",
+      "sdk_grant_expiry_observed": false
+    },
+    "transport": {
+      "resolved_commit": "b19fbc44429a1a492e95aacac33dd657c67aeace",
+      "files": 9,
+      "source_snapshot": "sha256:e0c85adbdde54d3b6e57cb6a2808cd85b0eb44ee18163f8d7e45e8731c80bf11",
+      "source_tree": "sha256:44e7c1953174b99720d706381d96f696836bba0606981edfe704764b4a2041ae",
+      "owned_server_terminal": 0,
+      "canonical_installed_cli_qualified": false
+    },
+    "installed_owner_controls": "not reached",
+    "passed": false
+  },
+  "comparison_with_178421aef": {
+    "initialize_seconds": {"178421aef": 182.927, "a2faec026": 37.152},
+    "build_start_to_sdk_acquisition": {"178421aef": "about 15 min", "a2faec026": "4.5 min"},
+    "authorized_execution_outcome": {
+      "178421aef": "security.authorization_expired after about 32 min, before outputs",
+      "a2faec026": "app and SDK libraries built at about 36 min; still running at the 60-minute harness limit"
+    }
+  },
+  "superseded_attempts_on_this_worker": [
+    {
+      "revision": "edcebeb79738de66e2526c4a88ec3c935eb07e02",
+      "wheel_sha256": "40823f88affd7bbcaa2c09fac293ea6777ec00d11ec7900177bacab22d6d74fe",
+      "result": "initialize exited 1 after 30.4 s with AttributeError: 'PosixPath' object has no attribute 'parser' in projects._is_relative_to (Python 3.12). a2faec026 fixes this."
+    },
+    {
+      "revision": "a585a5f7e5490d3f5a13907a9b189f09bb93dc67",
+      "note": "Local, unpushed equivalent of the a2faec026 fix with a regression test (tests/critical/test_project_skill_prefix_filter.py); on Python 3.12 the test fails with 7 errors before the fix and passes after it. Its cell passed initialize (38.9 s) and was stopped during authorized execution when the coordinator switched the candidate to a2faec026. It is not on qual/sdk-admission-limits."
+    }
+  ],
+  "diagnosis": {
+    "remaining_blocker": "The harness limit of 3600 s for one authorized retained build is too short for this host. After the SDK grant fix, the build gets past acquisition, compilation and linking, then spends over 20 minutes in post-build steps before the harness kills it. The CLI child was CPU-bound (about 99% of one core) throughout.",
+    "host_factor": "freebsd-local is a -CURRENT debug kernel. A pure-Python microbenchmark ran about 2.7x slower here than on msibsd-local (4.079 s vs 1.534 s).",
+    "options_for_decision": [
+      "Qualify on a non-debug FreeBSD host that has cmake and sudo, or on the hosted native-sdk-qualification.yml VM.",
+      "Further reduce per-guard validation cost in the retained build path.",
+      "Change the harness timeout only with explicit direction; it is a finite qualification bound."
+    ]
+  },
+  "ci_run_41412564494": "See verification/sdk-admission-limits-freebsd-workers-178421ae.json: a Windows-only test-fixture path defect, fixed before 178421aef.",
+  "scope_limits": [
+    "The canonical installed public-CLI SDK cell did not pass, so the open evidence item stays open.",
+    "Supplementary controls were not rerun on this candidate (gated on a passing canonical cell).",
+    "msibsd-local was skipped pending a user decision on its libmap conflict."
+  ]
+}
