@@ -11,7 +11,7 @@ creation trigger that enqueues an artifact pin.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
@@ -591,35 +591,62 @@ def tested_pin_from_sbom_properties(
     return _parse_identity(matches[0], "tested-at-pin")
 
 
+TESTED_PIN_BINDING_SCHEMA = "literate-ai/tested-pin-binding@1"
+
+
+def tested_pin_binding_identity(
+    receipt: ProjectTestReceipt, plan_identity: ContentIdentity
+) -> ContentIdentity:
+    """The immutable binding a trust decision covers, recomputed from content.
+
+    It folds the receipt's canonical contract identity, recomputed from every
+    receipt field (subject pin, project, revision, suite, outcome, summary, result
+    and the complete evidence set, including package and resolved-SBOM digests),
+    and the ordered plan the receipt attests. A separately supplied result digest
+    can never stand in for it: changing any bound field is a different binding.
+    """
+
+    if not isinstance(receipt, ProjectTestReceipt):
+        raise TypeError("receipt must be a ProjectTestReceipt")
+    _identity(plan_identity, "plan_identity")
+    return canonical_identity(
+        {
+            "schema": TESTED_PIN_BINDING_SCHEMA,
+            "receipt": receipt.identity.uri,
+            "plan": plan_identity.uri,
+        }
+    )
+
+
 class TestedEvidenceTrust(Protocol):
-    def require_current(self, receipt: ProjectTestReceipt, *, at: datetime) -> None:
-        """Raise :class:`PinDispatchError` unless the receipt is trusted at ``at``."""
+    def require_current(self, binding: ContentIdentity, *, at: datetime) -> None:
+        """Raise :class:`PinDispatchError` unless ``binding`` is trusted at ``at``."""
 
 
 @dataclass(frozen=True, slots=True)
 class ExplicitTestedEvidenceTrust:
-    """Operator-accepted receipt results with validity windows and revocation.
+    """Operator-accepted tested-pin bindings with validity windows and revocation.
 
-    Trust is re-evaluated at every consumption: acceptance once recorded is not
-    permanent. Keys are receipt ``result_identity`` URIs; each window is
-    ``(not_before, not_after)`` as timezone-aware datetimes.
+    Keys are :func:`tested_pin_binding_identity` URIs; each window is
+    ``(not_before, not_after)`` as timezone-aware datetimes. Trust is evaluated
+    again at every consumption, including dispatch decisions.
     """
 
     accepted: Mapping[str, tuple[datetime, datetime]]
     revoked: frozenset[str] = frozenset()
 
-    def require_current(self, receipt: ProjectTestReceipt, *, at: datetime) -> None:
-        if at.tzinfo is None:
+    def require_current(self, binding: ContentIdentity, *, at: datetime) -> None:
+        _identity(binding, "binding")
+        if not isinstance(at, datetime) or at.tzinfo is None:
             raise PinDispatchError(
                 "pin_dispatch.evidence_time_invalid",
                 "evidence currentness needs a timezone-aware time",
             )
-        uri = receipt.result_identity.uri
-        if uri in self.revoked:
+        if binding.uri in self.revoked:
             raise PinDispatchError(
                 "pin_dispatch.evidence_revoked", "tested-pin evidence was revoked"
             )
-        window = self.accepted.get(uri)
+        window = self.accepted.get(binding.uri)
         if window is None:
             raise PinDispatchError(
                 "pin_dispatch.evidence_untrusted", "tested-pin evidence is not trusted"
@@ -657,7 +684,8 @@ def admit_tested_pin_evidence(
 
     The SBOM property is a cross-check, never proof on its own: the receipt must
     be keyed by this pin and its current plan, name the observed package and
-    resolved-SBOM bytes, and be trusted at the time of use.
+    resolved-SBOM bytes, and its complete binding (recomputed from the receipt's
+    content and the plan) must be trusted at the time of use.
     """
 
     if not isinstance(pin, Pin) or not isinstance(receipt, ProjectTestReceipt):
@@ -696,7 +724,9 @@ def admit_tested_pin_evidence(
             "pin_dispatch.artifact_substituted",
             "the observed SBOM is not the one the receipt recorded",
         )
-    trust.require_current(receipt, at=at)
+    trust.require_current(
+        tested_pin_binding_identity(receipt, recorded_plan_identity), at=at
+    )
     return TestedTag(pin.identity, recorded_plan_identity, receipt)
 
 
@@ -706,6 +736,10 @@ class PinDispatchService:
 
     markers: MarkerStore = field(default_factory=MemoryMarkerStore)
     receipts: TestedTagStore = field(default_factory=MemoryTestedTagStore)
+    # A stored receipt skips work only when its complete binding is trusted at
+    # decision time. Without trust and a clock, no receipt is consumed.
+    trust: TestedEvidenceTrust | None = None
+    clock: Callable[[], datetime] | None = None
 
     def evaluate(
         self,
@@ -747,14 +781,25 @@ class PinDispatchService:
                     "admission names a pin that is not in the current catalog",
                 )
             scheduled.append(self._decide(pin, open_inputs=open_inputs))
-        # A composition is re-derived exactly when one of its participants was
-        # admitted this run; compositions of untouched participants stay idle.
+        # A composition is re-derived exactly when any participant, directly or
+        # through nested compositions, was admitted this run. Compute the
+        # fixed point first so catalog order cannot change the result.
+        affected = set(seen)
+        compositions = sorted(
+            (pin for pin in pins if pin.kind is PinKind.COMPOSITION),
+            key=lambda item: item.identity.uri,
+        )
+        changed = True
+        while changed:
+            changed = False
+            for pin in compositions:
+                if pin.identity.uri not in affected and any(
+                    item.uri in affected for item in pin.participants
+                ):
+                    affected.add(pin.identity.uri)
+                    changed = True
         for pin in pins:
-            if (
-                pin.kind is PinKind.COMPOSITION
-                and pin.identity.uri not in seen
-                and any(item.uri in seen for item in pin.participants)
-            ):
+            if pin.identity.uri in affected and pin.identity.uri not in seen:
                 seen.add(pin.identity.uri)
                 scheduled.append(self._decide(pin, open_inputs=open_inputs))
         return tuple(scheduled)
@@ -780,17 +825,30 @@ class PinDispatchService:
         self.receipts.record(tag.pin_identity, tag.plan_identity, tag.receipt)
         return tag
 
+    def _trusted_now(self, receipt: ProjectTestReceipt, plan: ContentIdentity) -> bool:
+        if self.trust is None or self.clock is None:
+            return False
+        try:
+            self.trust.require_current(
+                tested_pin_binding_identity(receipt, plan), at=self.clock()
+            )
+        except PinDispatchError:
+            return False
+        return True
+
     def _decide(self, pin: Pin, *, open_inputs: PinInputOpener | None) -> ScheduledPin:
         if not pin.owns_pipeline:
             return ScheduledPin(pin, DispatchAction.SKIP, ())
-        receipt = self.receipts.lookup(pin.identity, pin_plan_identity(pin))
+        plan = pin_plan_identity(pin)
+        receipt = self.receipts.lookup(pin.identity, plan)
         if receipt is not None:
             if receipt.subject_identity != pin.identity:
                 raise PinDispatchError(
                     "pin_dispatch.receipt_not_keyed_by_pin",
                     "tested tag must be the project receipt keyed by this pin hash",
                 )
-            return ScheduledPin(pin, DispatchAction.SKIP, pin.pipeline, receipt)
+            if self._trusted_now(receipt, plan):
+                return ScheduledPin(pin, DispatchAction.SKIP, pin.pipeline, receipt)
         marker = self.markers.load(pin.identity)
         completed = () if marker is None else marker.completed_steps
         remaining = tuple(step for step in pin.pipeline if step not in completed)
@@ -825,6 +883,7 @@ __all__ = [
     "PinKind",
     "PinMarker",
     "ScheduledPin",
+    "TESTED_PIN_BINDING_SCHEMA",
     "TestedEvidenceTrust",
     "TestedTag",
     "TestedTagStore",
@@ -843,5 +902,6 @@ __all__ = [
     "sbom_properties_for_tested_pin",
     "suite_fallback_pin",
     "tested_pin_from_sbom_properties",
+    "tested_pin_binding_identity",
     "tested_tag_for_pin",
 ]

@@ -684,7 +684,13 @@ def run_gates(
     receipts = dispatch.receipts if dispatch is not None else _optional_receipts(root)
     if not source_complete:
         receipts = MemoryTestedTagStore()
-    service = PinDispatchService(markers=markers, receipts=receipts)
+    service = PinDispatchService(
+        markers=markers,
+        receipts=receipts,
+        # A stored receipt skips only when its binding is trusted at decision time.
+        trust=None if dispatch is None else dispatch.trust,
+        clock=None if dispatch is None else dispatch.clock,
+    )
     unique_pins: dict[str, Pin] = {}
     for gate in gates:
         pin = catalog[gate]
@@ -1031,7 +1037,13 @@ def run_unittest_suite(
     receipts = dispatch.receipts if dispatch is not None else _optional_receipts(root)
     if not source_complete:
         receipts = MemoryTestedTagStore()
-    service = PinDispatchService(markers=markers, receipts=receipts)
+    service = PinDispatchService(
+        markers=markers,
+        receipts=receipts,
+        # A stored receipt skips only when its binding is trusted at decision time.
+        trust=None if dispatch is None else dispatch.trust,
+        clock=None if dispatch is None else dispatch.clock,
+    )
     scheduled = service.evaluate((bound,))[0]
     if scheduled.action is DispatchAction.SKIP and not release_evidence:
         print(
