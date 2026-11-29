@@ -601,10 +601,12 @@ def build() -> Path:
         doc,
         "Historically, release-check resumed an exact prefix of passed gates and python-check "
         "resumed passed tests under unchanged pins, and a resumed repair exited with a "
-        "distinct status 2. TEST-CACHE slice 1a removed that resume and that status for both "
-        "runners. The separate sample fan-out runner described earlier is unchanged: it "
-        "still resumes provisional target checkpoints and asks for a from-the-beginning "
-        "rerun before its result serves as release evidence.",
+        "distinct status 2. TEST-CACHE slice 1a removed that diagnostic resume and that "
+        "special completed-repair status from both runners; a failing gate's own exit "
+        "code, which may be 2, is still propagated. The separate sample fan-out runner "
+        "described earlier is unchanged: it still resumes provisional target checkpoints "
+        "and asks for a from-the-beginning rerun before its result serves as release "
+        "evidence.",
     )
     heading(doc, 2, "One gate, your choice of target")
     body(

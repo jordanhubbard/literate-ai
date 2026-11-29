@@ -796,8 +796,9 @@ users, not only this ledger.
   trusted, and executes every test that carries a known-failure annotation; annotations
   are retained debt, never reused as permission to skip. The lifecycle-driver TCB,
   documentation-authority and suite pins identify a run; they are report coordinates and
-  prove no coverage. There is no diagnostic resume and no exit status 2 for these
-  runners. A complete pass returns 0, which is an observed outcome of a fresh run, not
+  prove no coverage. There is no diagnostic resume; the special exit status 2 for a
+  completed resumed repair is removed (a failing gate's own exit code, which may be 2,
+  is still propagated). A complete pass returns 0, which is an observed outcome of a fresh run, not
   acceptance of a qualified candidate: guards against inputs changing during a run are
   not implemented, a pass never clears retained debt, and final release acceptance
   remains open (TEST-CACHE-001). The nested `installed-e2e` gate
