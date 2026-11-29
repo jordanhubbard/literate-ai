@@ -521,36 +521,6 @@ class ParallelUnittestTests(unittest.TestCase):
             "description: Exercise parallel checkpoints.\n---\n"
         )
         (self.root / "docs").mkdir()
-        # Complete checkpoint inputs include the repository tree. Runner custody
-        # and the fixtures' runtime logs are ignored outputs; the "fixed" repair
-        # marker models an ignored external precondition, so these controls keep
-        # exercising resume. Tracked and untracked source edits rerun instead
-        # (tests.smoke.test_checkpoint_inputs).
-        (self.root / ".gitignore").write_text(
-            "\n".join(
-                (
-                    "/state.json*",
-                    "/report.json",
-                    "/workers/",
-                    "__pycache__/",
-                    "/executions",
-                    "/*.executions",
-                    "/*.sequence",
-                    "/starts",
-                    "/b.finished",
-                    "/heartbeat",
-                    "/fixed",
-                    "/fail-before-crash",
-                    "",
-                )
-            )
-        )
-        subprocess.run(
-            ("git", "init", "-q", str(self.root)),
-            check=True,
-            capture_output=True,
-            timeout=60,
-        )
         driver = replace(source.lifecycle_driver, implementation_paths=("driver.py",))
         definition = replace(
             source,
