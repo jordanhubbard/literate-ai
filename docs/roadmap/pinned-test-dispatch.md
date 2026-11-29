@@ -143,6 +143,13 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   - This closes nothing. Reuse needs a real bounded consumer whose reads are
     enforced or verified through existing owners (`projects.PinnedInputClosure`,
     the builder toolchain owners), with its own controls. No such consumer exists.
+  - Two reviewed foundations exist and bind nothing. Roadmap queue selection
+    reads through an application port (`validate_project_roadmap`) with exact
+    parity to the previous adapter. `PinnedInputClosure.pin_absent` records an
+    absence only for ENOENT below direct, unchanged directories, refuses
+    permission errors, links, non-directory ancestors and present paths, and
+    revalidates every absence in `require_unchanged`. No gate, dispatch decision
+    or result consumes either, and no coverage is bound.
   - `scripts/installed_e2e_gate.py` still skips on its own source-only sentinel
     inside an executed `installed-e2e` gate. That nested reuse is open work for
     this row and for rows 3, 8 and 9.
