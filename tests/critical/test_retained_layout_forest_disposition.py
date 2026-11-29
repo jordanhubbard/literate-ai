@@ -379,6 +379,16 @@ class ForestDispositionTests(unittest.TestCase):
             self.assertEqual(reached, [True])
 
     def test_observed_case_alias_refuses_before_disposition_intent(self):
+        # A control case alias needs a case-insensitive fixture filesystem.
+        # Probe it before the costly restore so case-sensitive hosts skip fast.
+        probe = self.state / f"Case-Probe-{os.getpid()}"
+        probe.write_bytes(b"")
+        try:
+            insensitive = probe.with_name(probe.name.swapcase()).exists()
+        finally:
+            probe.unlink()
+        if not insensitive:
+            self.skipTest("filesystem has no actual control case alias")
         self.restore()
         retirement = self.state / "forest-disposition"
         retirement.mkdir(mode=0o700)
