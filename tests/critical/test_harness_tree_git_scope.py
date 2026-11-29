@@ -347,6 +347,121 @@ class GitVisibleScopeEquivalenceTests(unittest.TestCase):
                 _outcome(harness_tree._git_visible_scope, root)[0], "error"
             )
 
+    def plain_repository(self) -> Path:
+        root = self.parent / "plain"
+        _init(root)
+        _write(root, "a.txt")
+        _write(root, "gone.txt")
+        _write(root, ".gitignore", b"*.log\n")
+        _git(root, "add", ".")
+        _commit(root)
+        (root / "gone.txt").unlink()
+        _write(root, "new.txt")
+        _write(root, "x.log")
+        return root
+
+    def test_injected_git_failures_match(self):
+        roots = (self.build_every_case(), self.plain_repository())
+        real_run = subprocess.run
+        selectors = {
+            "rev-parse": lambda argv, cwd: "rev-parse" in argv,
+            "stage": lambda argv, cwd: "--stage" in argv,
+            "deleted": lambda argv, cwd: "--deleted" in argv,
+            "ignored": lambda argv, cwd: "--ignored" in argv,
+            "cached": lambda argv, cwd: "--cached" in argv,
+            "every-ls-files": lambda argv, cwd: "ls-files" in argv,
+            "gitlink-child-stage": lambda argv, cwd: (
+                "--stage" in argv and Path(cwd).name == "module"
+            ),
+            "gitlink-child-rev-parse": lambda argv, cwd: (
+                "rev-parse" in argv and Path(cwd).name == "module"
+            ),
+        }
+
+        def failure(selector, mode):
+            def run(argv, *arguments, **keywords):
+                if selector(tuple(argv), keywords.get("cwd", ".")):
+                    if mode == "timeout":
+                        raise subprocess.TimeoutExpired(argv, 30)
+                    if mode == "oserror":
+                        raise OSError("injected launch failure")
+                    return subprocess.CompletedProcess(argv, 128, b"", b"")
+                return real_run(argv, *arguments, **keywords)
+
+            return mock.patch.object(harness_tree.subprocess, "run", run)
+
+        for root in roots:
+            for name, selector in selectors.items():
+                for mode in ("timeout", "exit", "oserror"):
+                    with self.subTest(root=root.name, selector=name, mode=mode):
+                        with failure(selector, mode):
+                            expected = _outcome(oracle_git_visible_scope, root)
+                            actual = _outcome(harness_tree._git_visible_scope, root)
+                        self.assertEqual(actual, expected)
+                        if name == "stage":
+                            self.assertEqual(
+                                actual,
+                                (
+                                    "error",
+                                    ValueError,
+                                    "Git could not enumerate retained gitlinks",
+                                ),
+                            )
+
+    def test_corrupt_index_matches(self):
+        root = self.plain_repository()
+        (root / ".git" / "index").write_bytes(b"DIRC corrupt index fixture")
+        self.assertIsNone(oracle_git_visible_scope(root))
+        self.assert_equivalent(root)
+
+    def test_malformed_reported_paths_match(self):
+        root = self.plain_repository()
+        real_run = subprocess.run
+        oid = b"0" * 40
+        malformed = [b"../escape", b"/absolute", b"a//b", b"./dot", b"trailing/"]
+        if _POSIX_NAMES:
+            malformed += [b"back\\slash", b"bad-\xff"]
+        kinds = ("untracked", "cached", "gitlink", "deleted", "ignored")
+
+        def inject(path, kind):
+            mode = b"160000" if kind == "gitlink" else b"100644"
+            stage = mode + b" " + oid + b" 0\t" + path
+            cached = kind in {"cached", "gitlink", "deleted"}
+
+            def extra(argv):
+                if "--ignored" in argv:
+                    return path + b"\0" if kind == "ignored" else b""
+                if "-t" in argv:
+                    if kind == "untracked":
+                        return b"? " + path + b"\0"
+                    records = b"H " + stage + b"\0" if cached else b""
+                    if kind == "deleted":
+                        records += b"R " + stage + b"\0"
+                    return records
+                if "--cached" in argv:
+                    return path + b"\0" if kind == "untracked" or cached else b""
+                if "--deleted" in argv:
+                    return path + b"\0" if kind == "deleted" else b""
+                if "--stage" in argv:
+                    return stage + b"\0" if cached else b""
+                return b""
+
+            def run(argv, *arguments, **keywords):
+                completed = real_run(argv, *arguments, **keywords)
+                if "ls-files" in argv and completed.returncode == 0:
+                    completed.stdout += extra(tuple(argv))
+                return completed
+
+            return mock.patch.object(harness_tree.subprocess, "run", run)
+
+        for path in malformed:
+            for kind in kinds:
+                with self.subTest(path=path, kind=kind):
+                    with inject(path, kind):
+                        expected = _outcome(oracle_git_visible_scope, root)
+                        actual = _outcome(harness_tree._git_visible_scope, root)
+                    self.assertEqual(actual, expected)
+
     def test_capture_spawns_three_git_walks_without_gitlinks(self):
         root = self.parent / "spawns"
         _init(root)
