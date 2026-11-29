@@ -34148,3 +34148,21 @@ implementation, policy weakening, qualification or issue closure is recorded her
   - [ ] Expose the existing review authority choice with an explicit actor and independently acknowledged policy acceptance; preserve all signed intent, graph, uncertainty, source and lifecycle bindings.
 - **Evidence:**
   - [ ] Qualify public CLI serialization and signing, unchanged human defaults, refusal without operator opt-in, explicit opt-in success and tampered-authority refusal; require independent review, installed/native and exact integration gates.
+
+### [ ] REMOTE-FILE-CEILING-001 — Preserve inherited file-size ceilings in remote evidence transport
+
+- **Release target:** 1.4.0
+- **GitHub issue:** [#372](https://github.com/jordanhubbard/literate-ai/issues/372)
+
+- **Priority:** P1
+- **Owner:** Framework core remote transport and native resource boundary
+- **Direction:** Fix issue #372, which blocks existing included Cargo qualification #347: a larger evidence allowance must never raise a caller file-size ceiling.
+- **Conclusion:** Clamp requested RLIMIT_FSIZE bounds independently against the inherited finite soft and hard limits, preserve infinity semantics, and execute the existing connector without relaxing byte, digest, inode, timeout or cleanup custody.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Repair only the trusted POSIX limiter while keeping its fresh-process and existing connector contract.
+- **Evidence:**
+  - [ ] Actual native subprocess controls must prove inherited soft/hard preservation and smaller requested bounds, plus the existing complete command-route custody control under a finite parent ceiling. Require causal predecessor failure, focused and full source gates, independent review, installed/integration evidence before closure.
+
+- **Development evidence:** The managed predecessor regression fails on the real kernel under a 64 KiB soft / 128 KiB hard ceiling before connector execution, with `ValueError: not allowed to raise maximum limit`. The repaired limiter passes both new native controls with zero skips, covering independently stricter soft/hard limits, smaller requested limits, zero ceilings and inherited infinity where the host permits it. The unchanged complete command-route custody test also passes under a finite 512 MiB-or-stricter parent ceiling; all six original transport controls pass separately. Controller limits remain unchanged. Ruff lint and format checks pass. The first system-interpreter attempt failed before case execution and is retained separately. Full source qualification, independent review, driver repin and clean installed/integration gates remain open; no release or Cargo-provider acceptance is claimed.
