@@ -735,8 +735,9 @@ def _records_contained_creation(baseline, framework_directory: str) -> bool:
 
     The baseline lists the files init created, bound to the recorded origin. A
     contained `litai init` records its manifest and origin under the framework
-    directory. Layout migration moves those files without rewriting the
-    baseline, so a migrated project still records their root coordinates.
+    directory. Layout migration relocates baseline rows only for framework
+    template and catalog-import files, never the manifest and origin rows, so a
+    migrated project still records their root coordinates.
     """
     recorded = {row.path for row in baseline.files}
     prefix = framework_directory + "/"

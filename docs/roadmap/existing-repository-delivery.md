@@ -343,8 +343,10 @@ That observation predates contained release eligibility and was not re-run.
 Release now admits a contained generated project only with conversion authority
 naming it, or when its origin-bound initialization baseline records a fresh
 contained creation and no conversion output. A moved copy whose conversion
-authority is selected under `litai/` and names the project is therefore
-eligible. A moved copy without that authority keeps root baseline coordinates
+authority is selected under `litai/` and names the project passes this
+eligibility check; release still requires its release policy at
+`litai/literate.release.json` (a policy left only at the root refuses as
+`release.policy_ambiguous` or `release.policy_unavailable`). A moved copy without that authority keeps root baseline coordinates
 and is refused as `release.contained_profile_unavailable`. A native profile
 still refuses with `release.native_profile_unsupported`. Placement-aware binding
 for moved projects without conversion authority remains open here.
