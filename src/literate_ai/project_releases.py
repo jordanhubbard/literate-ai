@@ -737,37 +737,57 @@ def _project_root(selected: Path) -> Path:
         )
         from literate_ai.adapters.project_initialization import (
             INITIALIZATION_BASELINE_FILE,
+            INITIALIZATION_ORIGIN_FILE,
         )
         from literate_ai.adapters.project_updates import (
             ProjectUpdateError,
             _read_contract,
         )
-        from literate_ai.contracts import ProjectInitializationBaseline
+        from literate_ai.contracts import (
+            ProjectInitializationBaseline,
+            ProjectInitializationOrigin,
+        )
 
+        unavailable = (
+            "release.contained_profile_unavailable",
+            "contained release requires bound initialization authority and "
+            "matching conversion authority when present",
+        )
         try:
             baseline = _read_contract(
                 project.root,
                 INITIALIZATION_BASELINE_FILE,
                 ProjectInitializationBaseline,
             )
-            conversion = FilesystemConversionAuthorityStore(
-                project.root
-            ).load_optional()
-        except (ConversionAuthorityError, ProjectUpdateError, ProjectError) as exc:
-            raise ProjectReleaseError(
-                "release.contained_profile_unavailable",
-                "contained release requires initialization and conversion authority",
-            ) from exc
-        if (
-            baseline.profile != "generated"
-            or conversion is None
-            or conversion.project_id != project.definition.project_id
-        ):
+        except (ProjectUpdateError, ProjectError) as exc:
+            raise ProjectReleaseError(*unavailable) from exc
+        # The native bootstrap keeps release execution with the host's own tools.
+        if baseline.profile != "generated":
             raise ProjectReleaseError(
                 "release.native_profile_unsupported",
                 "The contained native profile keeps release execution with "
                 "native tooling",
             )
+        # A generated profile is either a new contained creation (ADR 0071: init
+        # produces the contained layout) or an explicit conversion. Both must bind
+        # the recorded initialization origin; a conversion must also name this
+        # project. Absent conversion authority is not a native marker.
+        try:
+            origin = _read_contract(
+                project.root,
+                INITIALIZATION_ORIGIN_FILE,
+                ProjectInitializationOrigin,
+            )
+            conversion = FilesystemConversionAuthorityStore(
+                project.root
+            ).load_optional()
+        except (ConversionAuthorityError, ProjectUpdateError, ProjectError) as exc:
+            raise ProjectReleaseError(*unavailable) from exc
+        if baseline.origin_identity != origin.identity or (
+            conversion is not None
+            and conversion.project_id != project.definition.project_id
+        ):
+            raise ProjectReleaseError(*unavailable)
         selected_policy = _release_policy_path(project.root)
         if selected_policy.is_symlink() or not selected_policy.is_file():
             raise ProjectReleaseError(

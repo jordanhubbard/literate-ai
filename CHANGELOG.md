@@ -120,6 +120,10 @@ the following work moves to 1.5.0 and is not part of 1.4.0:
 - authored native graph qualification, native acceptance repair, source asset
   promotion, static source intake and the lab authority refresh.
 
+- Let new contained projects created by `litai init` use versioned `litai release`.
+  Release still refuses the native adoption profile, a baseline that does not bind
+  its recorded initialization origin, and conversion authority for another project.
+
 - Let complete authored run replay use an authenticated read-only receiving
   owner while preserving the original graph, receipt and oracle checks.
   Fresh installed receiving qualification remains open.
