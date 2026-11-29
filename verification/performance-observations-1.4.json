@@ -53,6 +53,50 @@
         "byte_count": 131,
         "content": ".                                                                        [100%]\n1 passed in 558.68s (0:09:18)\nwall 560.05 s\nexit 0\n"
       }
+    },
+    {
+      "id": "freebsd-locked-authority-before",
+      "host": "FreeBSD worker (not an aligned worker)",
+      "evidence": "raw output was recovered from the subagent transcript; not qualified; executed subject incomplete",
+      "stdout": {
+        "sha256": "bc24b06a61ea81f1c862449e2f1a0136c2ec6030f30c68f483b8685294ff9857",
+        "byte_count": 4547
+      },
+      "figures": {
+        "read_seconds": 59.4,
+        "read_coordinate_recomputations": 372,
+        "require_unchanged_bare_seconds": 22.2,
+        "require_unchanged_bare_recomputations": 147,
+        "require_unchanged_in_pass_seconds": 2.9,
+        "require_unchanged_in_pass_recomputations": 5
+      },
+      "context": "Ran with the worker's existing virtual environment.",
+      "binding_reviewed": false
+    },
+    {
+      "id": "freebsd-locked-authority-after",
+      "host": "FreeBSD worker (not an aligned worker)",
+      "evidence": "raw output was recovered from the subagent transcript; not qualified; executed subject incomplete",
+      "stdout": {
+        "sha256": "80dcf001d7d3e68487fb528f6e0d467ab7cbc8d40a31fb674a40e50e8d32312a",
+        "byte_count": 231
+      },
+      "figures": {
+        "read_seconds": 9.3,
+        "read_coordinate_recomputations": 13,
+        "require_unchanged_seconds": [
+          2.5,
+          2.6,
+          2.6
+        ],
+        "require_unchanged_recomputations": [
+          5,
+          5,
+          5
+        ]
+      },
+      "context": "Ran a patched source overlay through PYTHONPATH; the output prints the imported module path and True. The complete wheel, module and source binding is not reconstructed.",
+      "binding_reviewed": false
     }
   ],
   "caveats": [
@@ -60,7 +104,8 @@
     "Loaded host: load average about 7 with overlapping runs, as reported by the performance agent.",
     "Single run each; no repetition, variance or warm/cold control.",
     "The two runs were sequential on the same loaded host, after first and base second.",
-    "Not a benchmark and not a comparison between revisions."
+    "Not a benchmark and not a comparison between revisions.",
+    "FreeBSD bench figures: raw output was recovered from the subagent transcript; not qualified; executed subject incomplete. Toolchain and host conditions are not bound."
   ],
   "removed_claims": [
     {
@@ -124,7 +169,7 @@
         "1.4 release briefing slide 5 and notes",
         "docs/courses/release-1.4 NARRATIVE 04.06, RESEARCH R9, player.mjs"
       ],
-      "reason": "No raw output exists. The bench scripts were preserved, but a read-only search of the FreeBSD worker's run directory found no bench output; it was printed only to an earlier agent's terminal.",
+      "reason": "Raw output was recovered from the subagent transcript (historical_observations freebsd-locked-authority-before/after), but it is not qualified and the executed subject is incomplete: the before run used the worker's existing venv, the after run a patched source overlay, and the wheel, module and source binding is not reconstructed.",
       "bench_scripts": [
         {
           "retained_name": "locked-authority/bench.py",
@@ -143,7 +188,7 @@
         "1.4 release briefing slide 5 and notes",
         "docs/courses/release-1.4 NARRATIVE 04.06, RESEARCH R9, player.mjs"
       ],
-      "reason": "No raw output exists; same search as the recheck figure."
+      "reason": "Same transcript evidence and the same unreviewed binding as the recheck figure."
     }
   ],
   "retained_qualitative_facts": [
