@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import py_compile
 import shutil
 import subprocess
 import sys
@@ -133,15 +132,41 @@ def initialize(root: Path, *, declared: bool):
     return project, store, context, cache
 
 
+# The local exact-byte oracle. Marshal records whether the code's filename string
+# is interned, so bytecode compiled inside this long-lived harness differs from a
+# fresh build's once "main.py" has been interned here (for example by
+# Path("main.py") or sys.intern), although the code is equal. Compile in a fresh
+# isolated process of the subject interpreter instead, the same executable this
+# harness selects as the project's PYTHON, with nothing interned before.
+EXPECTED_COMPILE = (
+    "import py_compile,sys\n"
+    "py_compile.compile(sys.argv[1],cfile=sys.argv[2],dfile='main.py',"
+    "doraise=True,invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)\n"
+)
+
+
 def expected_bytecode(source: Path, compiled: Path) -> bytes:
-    py_compile.compile(
-        str(source / "main.py"),
-        cfile=str(compiled),
-        dfile="main.py",
-        doraise=True,
-        invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            EXPECTED_COMPILE,
+            str(source / "main.py"),
+            str(compiled),
+        ],
+        capture_output=True,
+        timeout=60,
+        check=True,
     )
     return compiled.read_bytes()
+
+
+def require_exact_artifact(built: dict, expected: bytes) -> None:
+    """Refuse a failed build or any exported artifact not byte-identical."""
+
+    if not built["passed"] or Path(built["artifact"]).read_bytes() != expected:
+        raise RuntimeError("installed exact selection exported different bytes")
 
 
 def admit(project: Path, component: str, source: Path) -> list[str]:
@@ -230,11 +255,7 @@ def scenario(root: Path, *, declared: bool, author_fixture) -> dict:
             "--source-cache-entry",
             identities[index],
         )["result"]
-        if (
-            not built["passed"]
-            or Path(built["artifact"]).read_bytes() != expected[index]
-        ):
-            raise RuntimeError("installed exact selection exported different bytes")
+        require_exact_artifact(built, expected[index])
         ran = invoke(project, "run", component, run_payload(project, component))[
             "result"
         ]
@@ -404,11 +425,7 @@ def multi_component_scenario(root: Path, *, declared: bool, author_fixture) -> d
             "--from-accepted-source",
             *selectors(identities[component][revision]),
         )["result"]
-        if (
-            not built["passed"]
-            or Path(built["artifact"]).read_bytes() != expected[component][revision]
-        ):
-            raise RuntimeError("installed exact selection exported different bytes")
+        require_exact_artifact(built, expected[component][revision])
         ran = invoke(project, "run", component, run_payload(project, component))[
             "result"
         ]
