@@ -778,6 +778,20 @@ ROADMAP_READ_PORT_CASES = (
         [_POLICY, _GOALS, _CUSTOM, _QUEUE],
     ),
     (
+        "every-queue",
+        {
+            _POLICY: _policy(),
+            _GOALS: _goals(),
+            _CUSTOM: _CLEAN,
+            _QUEUE: _CLEAN,
+            "extra.md": _CYCLE,
+        },
+        None,
+        "extra.md",
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _GOALS, _CUSTOM, _QUEUE, "extra.md"],
+    ),
+    (
         "additional-cycle",
         {_QUEUE: _CLEAN, "custom.md": _CYCLE},
         None,
