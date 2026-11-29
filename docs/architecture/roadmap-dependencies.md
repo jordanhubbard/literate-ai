@@ -147,6 +147,12 @@ deferred or removed.
 - Documentation graph validation checks conventional queue dependencies. Project
   validation additionally loads policy-selected/custom queues and manifests.
   Release readiness checks the complete ledger graph.
+- Queue selection (release policy, goal manifest, selected queue, conventional
+  queue, then an additional queue) and its exact errors belong to the
+  application function `validate_project_roadmap`, which reads only through a
+  caller-supplied read port. The adapter `require_project_roadmap_acyclic`
+  supplies the prospective overlay, a bounded role observation or the
+  filesystem as that port; it selects nothing itself.
 - `make documentation-check` runs the read-only
   `scripts/check_roadmap_dependencies.py` gate. Documentation-only CI and Python
   test cells include deterministic cycle regressions.
