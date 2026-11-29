@@ -112,7 +112,19 @@ cannot authorize skipping required currentness or clean release checks.
 
 This is source development evidence from focused managed runs. It is not
 installed, worker, platform or CI evidence, and it ticks none of the rows
-above. Commits `80f768b0c` and `50e170eb2` on `work/trk-deps` carry it.
+above. Commits `80f768b0c` and `50e170eb2` on `work/trk-deps` carry it. On a
+clean clone of `50e170eb2`, the managed `make python-check` runner (itself
+using the new input coverage) passes 64 tests with no failures or skips:
+
+| Module | Passed |
+|---|---|
+| `test_checkpoint_inputs` | 13 |
+| `test_pinned_test_dispatch` | 6 |
+| `test_checkpointed_gates` | 4 |
+| `test_checkpointed_unittests` | 3 |
+| `test_known_failure_checkpoints` | 3 |
+| `test_parallel_unittests` | 19 |
+| `test_installed_native_root_qualification_gate` | 16 |
 
 - **Dependency coverage.** Framework gate and Python-suite pins covered only the
   lifecycle-driver TCB, documentation authority and the selected test sources.
