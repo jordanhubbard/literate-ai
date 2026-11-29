@@ -6,7 +6,6 @@ import errno
 import hashlib
 import json
 import os
-import posixpath
 import stat
 import subprocess
 import sys
@@ -19,7 +18,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from literate_ai._atomic_publication import (
     _scoped_atomic_writer,
@@ -2817,10 +2816,10 @@ def _is_relative_to(path: Path, prefix: Path) -> bool:
     parts = path.parts
     if len(parts) < count:
         return False
-    if path.parser is posixpath and prefix.parser is posixpath:
+    if isinstance(path, PurePosixPath) and isinstance(prefix, PurePosixPath):
         # POSIX path equality is exact equality of normalized components.
         return parts[:count] == prefix_parts
-    return path.with_segments(*parts[:count]) == prefix
+    return type(path)(*parts[:count]) == prefix
 
 
 def specification_to_source_skill_paths(
