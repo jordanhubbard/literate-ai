@@ -1,8 +1,9 @@
 # Literate AI 1.3.1 conference archive
 
-This is the event kit prepared for the 1.3.1 release and AI Unprompted session.
-For current commands and 1.4 development status, start at the repository's
-root `README.md` and [getting-started guide](../user/getting-started.md).
+This is the event kit prepared for the 1.3.1 release and AI Unprompted session,
+retained as history. It is not 1.4 material. For 1.4.0, start at the
+[documentation home](../README.md), the [getting-started guide](../user/getting-started.md)
+and the [1.4 release briefing](../presentations/literate-ai-1.4-release-briefing/README.md).
 
 Readable specifications are the starting point. Reviewable plans, selected targets,
 independent acceptance and retained evidence make the work accountable.
