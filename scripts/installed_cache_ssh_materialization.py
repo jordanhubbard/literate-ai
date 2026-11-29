@@ -93,13 +93,14 @@ def claim_command(workspace: str, owned: str, token: str) -> str:
 
 # Stdlib-only cleanup owner executed by the worker's python3. It opens the
 # workspace and then the owned child once (no symlink following), verifies the
-# owner token through that held descriptor, and deletes only relative to held
-# descriptors (openat/unlinkat/rmdirat with O_NOFOLLOW). A path substituted
-# after the open is never entered: the held original is emptied, and the final
-# removal of its now-empty directory happens only when the workspace entry
-# still names the held inode. Any other state refuses with status 5.
+# owner token through that held descriptor, and empties the tree only relative
+# to held descriptors (openat/unlinkat/rmdir with dir_fd and O_NOFOLLOW), so a
+# path substituted after the open is never entered. It never removes the
+# workspace entry itself: no atomic owner binds that shared-namespace name to
+# the held inode, so the emptied container and its owner marker are retained
+# and reported (path, token, device/inode) for a later reviewed cleanup.
 RELEASE_HELPER = r"""
-import os, stat, sys
+import json, os, stat, sys
 
 OWNER = ".litai-harness-owner"
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -109,11 +110,13 @@ class Refused(Exception):
     pass
 
 
-def _empty(fd):
+def _empty(fd, keep=()):
     os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
     with os.scandir(fd) as entries:
         names = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
     for name, directory in names:
+        if name in keep:
+            continue
         if directory:
             child = os.open(name, FLAGS, dir_fd=fd)
             try:
@@ -125,13 +128,14 @@ def _empty(fd):
             os.unlink(name, dir_fd=fd)
 
 
-def release(workspace, name, token, after_open=None):
+def release(workspace, name, token, after_open=None, after_empty=None):
+    location = workspace.rstrip("/") + "/" + name
     parent = os.open(os.path.expanduser(workspace), os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:
             held = os.open(name, FLAGS, dir_fd=parent)
         except FileNotFoundError:
-            return 0
+            return {"owned_path": location, "state": "absent", "token": token}
         except OSError as exc:
             raise Refused("owned path is not a held directory") from exc
         try:
@@ -148,21 +152,28 @@ def release(workspace, name, token, after_open=None):
                 os.close(marker)
             if content != token.encode():
                 raise Refused("owned harness directory changed ownership")
-            _empty(held)
+            _empty(held, keep=(OWNER,))
+            if after_empty is not None:
+                after_empty()
+            with os.scandir(held) as entries:
+                remaining = sorted(entry.name for entry in entries)
         finally:
             os.close(held)
-        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
-            raise Refused("owned path was substituted; held original was emptied")
-        os.rmdir(name, dir_fd=parent)
-        return 0
     finally:
         os.close(parent)
+    return {
+        "device": identity.st_dev,
+        "inode": identity.st_ino,
+        "owned_path": location,
+        "remaining": remaining,
+        "state": "emptied-retained",
+        "token": token,
+    }
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(release(*sys.argv[1:4]))
+        print(json.dumps(release(*sys.argv[1:4]), sort_keys=True))
     except (Refused, FileNotFoundError) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(5)
@@ -170,7 +181,7 @@ if __name__ == "__main__":
 
 
 def release_command(owned: str, token: str, *, python: str = "python3") -> str:
-    """Remove the owned directory through the descriptor-anchored helper."""
+    """Empty the owned directory through the descriptor-anchored helper."""
 
     workspace, separator, name = owned.rstrip("/").rpartition("/")
     if not separator or not name.startswith(OWNED_PREFIX):
@@ -770,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
     owned = remote_owned_path(selected.workspace, name)
     worker = Worker(selected.endpoint, log)
     claimed = False
+    residue: dict[str, object] | None = None
     results: dict[str, object] = {}
     try:
         physical = worker.run(
@@ -802,7 +814,13 @@ def main(argv: list[str] | None = None) -> int:
             )
     finally:
         if claimed and not args.keep_remote:
-            worker.run("release", release_command(owned, token))
+            residue = json.loads(
+                worker.run("release", release_command(owned, token)).strip()
+            )
+            if residue.get("state") != "emptied-retained" or residue.get(
+                "remaining"
+            ) != [".litai-harness-owner"]:
+                raise RuntimeError(f"owned worker container was not emptied: {residue}")
     if observe_installed_framework_distribution().identity != observed.identity:
         raise RuntimeError("SSH materialization changed the framework distribution")
     print(
@@ -813,6 +831,8 @@ def main(argv: list[str] | None = None) -> int:
                 "os_family": family,
                 "owned_directory": owned,
                 "remote_retained": bool(args.keep_remote),
+                # The emptied ownership container stays for reviewed cleanup.
+                "remote_residue": residue,
                 "bootstrap": bootstrap,
                 "scenarios": results,
                 "controller_platform": sys.platform,

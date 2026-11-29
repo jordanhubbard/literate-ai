@@ -151,6 +151,17 @@ class SshOwnershipCommandTests(unittest.TestCase):
         (foreign / "preserve.txt").write_text("foreign bytes")
         return foreign
 
+    def retained_marker_only(self, container):
+        self.assertEqual(
+            [item.name for item in container.iterdir()], [".litai-harness-owner"]
+        )
+        self.assertEqual((container / ".litai-harness-owner").read_text(), "token")
+
+    def helper(self):
+        namespace = {"__name__": "release_helper"}
+        exec(ssh_harness.RELEASE_HELPER, namespace)
+        return namespace
+
     def foreign_bytes(self):
         return sorted(
             str(path.relative_to(self.workspace))
@@ -182,25 +193,60 @@ class SshOwnershipCommandTests(unittest.TestCase):
         )
         self.assertTrue(self.foreign_bytes(), completed)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertFalse(self.owned.exists() and not foreign.exists())
+        self.assertEqual(json.loads(completed.stdout)["state"], "emptied-retained")
+        self.retained_marker_only(self.owned)
 
     def test_substitution_after_the_held_open_never_enters_the_replacement(self):
         foreign = self.claim_with_foreign_sibling()
         aside = self.workspace / "aside"
-        helper = {"__name__": "release_helper"}
-        exec(ssh_harness.RELEASE_HELPER, helper)
+        original = self.owned.stat()
 
         def substitute():
             self.owned.rename(aside)
             foreign.rename(self.owned)
 
-        with self.assertRaisesRegex(helper["Refused"], "substituted"):
-            helper["release"](
-                str(self.workspace), self.owned.name, "token", after_open=substitute
-            )
+        residue = self.helper()["release"](
+            str(self.workspace), self.owned.name, "token", after_open=substitute
+        )
         self.assertEqual(self.foreign_bytes(), [f"{self.owned.name}/preserve.txt"])
-        # The held original was emptied through its descriptor, never by path.
-        self.assertEqual(list(aside.iterdir()), [])
+        # The held original was emptied through its descriptor, never by path,
+        # and is reported by identity because its name may have moved.
+        self.retained_marker_only(aside)
+        self.assertEqual(
+            (residue["device"], residue["inode"]), (original.st_dev, original.st_ino)
+        )
+        self.assertEqual(residue["state"], "emptied-retained")
+
+    def test_empty_replacement_at_the_final_boundary_survives_and_is_reported(self):
+        """Reviewer control: swap an empty replacement in after emptying."""
+
+        self.claim_with_foreign_sibling()
+        aside = self.workspace / "aside"
+        original = self.owned.stat()
+
+        def substitute():
+            self.owned.rename(aside)
+            self.owned.mkdir()
+
+        residue = self.helper()["release"](
+            str(self.workspace), self.owned.name, "token", after_empty=substitute
+        )
+        # The unowned workspace entry is never removed; the emptied ownership
+        # container and its marker remain and the result names them.
+        self.assertTrue(self.owned.is_dir())
+        self.assertEqual(list(self.owned.iterdir()), [])
+        self.retained_marker_only(aside)
+        self.assertEqual(
+            residue,
+            {
+                "device": original.st_dev,
+                "inode": original.st_ino,
+                "owned_path": str(self.workspace) + "/" + self.owned.name,
+                "remaining": [".litai-harness-owner"],
+                "state": "emptied-retained",
+                "token": "token",
+            },
+        )
 
     def test_foreign_tree_at_the_owned_path_refuses_and_survives(self):
         foreign = self.claim_with_foreign_sibling()
@@ -227,13 +273,17 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.workspace.mkdir()
         completed = self.sh(self.release("token"))
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout)["state"], "absent")
         self.assertEqual(list(self.workspace.iterdir()), [])
 
-    def test_release_removes_a_read_only_owned_tree(self):
+    def test_release_empties_a_read_only_owned_tree_and_retains_its_marker(self):
         foreign = self.claim_with_foreign_sibling()
         completed = self.sh(self.release("token"))
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertFalse(self.owned.exists())
+        residue = json.loads(completed.stdout)
+        self.assertEqual(residue["remaining"], [".litai-harness-owner"])
+        self.assertEqual(residue["owned_path"], str(self.owned))
+        self.retained_marker_only(self.owned)
         self.assertTrue((foreign / "preserve.txt").is_file())
 
     def test_claim_refuses_a_missing_workspace_without_creating_it(self):
@@ -253,7 +303,7 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.assertEqual((self.owned / "foreign.txt").read_text(), "foreign")
         self.assertFalse((self.owned / ".litai-harness-owner").exists())
 
-    def test_release_removes_only_the_directory_carrying_this_token(self):
+    def test_release_empties_only_the_directory_carrying_this_token(self):
         self.workspace.mkdir()
         sibling = self.workspace / "foreign"
         sibling.mkdir()
@@ -268,7 +318,7 @@ class SshOwnershipCommandTests(unittest.TestCase):
         self.assertTrue(self.owned.is_dir())
         released = self.sh(self.release("token"))
         self.assertEqual(released.returncode, 0, released.stderr)
-        self.assertFalse(self.owned.exists())
+        self.retained_marker_only(self.owned)
         self.assertTrue(sibling.is_dir())
 
 
