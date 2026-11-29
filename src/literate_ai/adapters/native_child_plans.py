@@ -61,6 +61,10 @@ from literate_ai.contracts.operator_adoption import (
     renew_qualified_conversion_authority,
 )
 from literate_ai.projects import LoadedProject, ProjectConfigurationStore
+from literate_ai.source_to_specification.promotion_materialization import (
+    PromotionInputKind,
+    generation_input_subset_identity,
+)
 
 PLAN_SCHEMA = "literate-ai/qualified-native-child-plan@1"
 
@@ -269,10 +273,23 @@ def read_current_child(
             provider.generation.prepared.locked_authority_snapshot.authority
         )
         platforms[_platform_key(platform)] = platform
+        # Public contracts are separately typed interfaces, not duplicate local
+        # specification roots. Their reviewed bytes still belong to accepted
+        # intent, so compare the complete verified specification audit subset.
+        component_audit = provider.promotion.evidence.audit_containing(
+            (
+                provider.generation.prepared.component_root.relative_to(root)
+                / "component.md"
+            ).as_posix()
+        )
+        accepted_specifications = generation_input_subset_identity(
+            component_audit, kinds=frozenset({PromotionInputKind.SPECIFICATION})
+        )
         components.append(
             {
                 "coordinate": coordinate,
                 "specification": projection.specification_set_identity.uri,
+                "accepted_specifications": accepted_specifications.uri,
                 "source": projection.source_snapshot_identity.uri,
                 "projection": projection.identity.uri,
                 "qualification": result.identity.uri,
@@ -504,8 +521,13 @@ def compose_child_plan(
                 "revision_identity_mismatch",
                 "a revision must preserve the logical child project identifier",
             )
-        prior = {c["coordinate"]: c["specification"] for c in old["components"]}
-        later = {c["coordinate"]: c["specification"] for c in proposal["components"]}
+        prior = {
+            c["coordinate"]: c["accepted_specifications"] for c in old["components"]
+        }
+        later = {
+            c["coordinate"]: c["accepted_specifications"]
+            for c in proposal["components"]
+        }
         if set(prior) != set(later) or prior == later:
             refuse(
                 "revision_intent_invalid",

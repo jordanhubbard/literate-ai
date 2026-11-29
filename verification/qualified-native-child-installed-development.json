@@ -1,0 +1,377 @@
+{
+  "kind": "qualified-native-child-installed-development-verification",
+  "release_attestation": false,
+  "source_revision": "a2330b325ab25be5038c9a03a232fc293deb7599",
+  "installed_distribution_identity": "sha256:5e779e8dc1918bd634638f1ad1a171f98febe9e7e72f8fcb44e3f559ea8e4d9c",
+  "installed_wheel_sha256": "1951055e28ed28e6b3f129b9826b0de57d361ff83363b07c84a56d67b2416b1f",
+  "platform": {
+    "system": "Linux",
+    "machine": "aarch64"
+  },
+  "execution": "explicitly authorized local development; no production containment claim",
+  "review_authority": "authorized-policy; actor codex-qualification-review; separate acceptance opt-in",
+  "parent": {
+    "project_id": "qualified-child-parent",
+    "adoption": "installed onboard adopt plan/acknowledged apply",
+    "retained_tests": 2,
+    "retained_receipt_identity": "sha256:285d37a7be6a9ce0bfc335fc596b8e71c2f304c5eab0ab68e703b0dde31fa554",
+    "stage": "qualified"
+  },
+  "candidates": [
+    {
+      "candidate": "p-v1",
+      "record_sha256": "1b8911531fd9240ecde252bdc00cf9467f5c7c5d6362fd7edc99a8d88f10e0d2",
+      "archive": {
+        "algorithm": "sha256",
+        "digest": "5607f21c8d3bcbe408159137bd8b7039958431cc97de2792e52e396bd927d758",
+        "media_type": "application/zip",
+        "size": 511398
+      },
+      "archive_members": 187,
+      "run_identities": [
+        "sha256:2b811e2435491d7b17c3d5588514d99132831197c2fb6c957267d9bac3194407",
+        "sha256:3f7492a6a1d26604899519287a9851d2c2e7d0e605ddcbd2106d80421cc620bb"
+      ],
+      "generated_test_totals": [
+        7,
+        8
+      ],
+      "parity_case_counts": [
+        3,
+        3
+      ],
+      "qualification_identity": "sha256:e339b083175641d9c29d26e6756f429ddf4226717109a388e9ab3df37901736f",
+      "authority_projection_identity": "sha256:2ad03e5e94971de8e6fc03b0d1f74b86e7bef76d195b85754a588590ef5898b3",
+      "component_lock_identity": "sha256:e03098e5bb7ac4f84a6f8bcdb85f800b9409b159e52c36f3b6ac8bd408c7223f",
+      "qualified": true
+    },
+    {
+      "candidate": "q-v1",
+      "record_sha256": "f4d05feb5653ea5d16579bbc61d200d5ca129808abeaaa6db0247b64d26c3db6",
+      "archive": {
+        "algorithm": "sha256",
+        "digest": "00d1a7135c29819c383a74152824cb794a2a5b7e7276672a4532b6e301c81de2",
+        "media_type": "application/zip",
+        "size": 505415
+      },
+      "archive_members": 186,
+      "run_identities": [
+        "sha256:09fa19647bba58acc0ccf1df523b951a7bfab75f6fef898c67bf212a9c0609fb",
+        "sha256:2c7109900ff450660a87c7467608a5d081b09b53a3091c124320bd272fb6448c"
+      ],
+      "generated_test_totals": [
+        6,
+        7
+      ],
+      "parity_case_counts": [
+        3,
+        3
+      ],
+      "qualification_identity": "sha256:e8a67550222beca69148c4636d366a627d3b94316a729fa79c6afb008e74b74f",
+      "authority_projection_identity": "sha256:dc365f53d9da1d99252cbcd784e138808da071d5a0e1ed6b0dd5793e78c7b509",
+      "component_lock_identity": "sha256:8ea6a237ac71880b6d3a98e2fc643ddfac698c52e14b6f0f07a5e03ce46501c3",
+      "qualified": true
+    },
+    {
+      "candidate": "p-v2",
+      "record_sha256": "370f7a2ea5ada84fd0142fe2a1a144c96e366f677139f8fedaefbb118c1ed924",
+      "archive": {
+        "algorithm": "sha256",
+        "digest": "7fc2de7d3e052defe04beef2d3a691a694124491df56d6e27479662ffa275f18",
+        "media_type": "application/zip",
+        "size": 526960
+      },
+      "archive_members": 192,
+      "run_identities": [
+        "sha256:a24b98a3705add67f792c9bd0329ac5e7fdc7a3eadf5a24a0706bb06e63661fc",
+        "sha256:ab5d017064930e68cb4bc87d91671dd73b4910e00f24fe32ea900debeffb4b32"
+      ],
+      "generated_test_totals": [
+        9,
+        8
+      ],
+      "parity_case_counts": [
+        3,
+        3
+      ],
+      "qualification_identity": "sha256:0e9369cdd92ad3d7f4a84fb4abf4ba2d3e237a01b1376569e56f62049e02478c",
+      "authority_projection_identity": "sha256:ec70c34e928e4d90191e43948c2271bcc47dee7c29fb83074fbb8de8a234b3bb",
+      "component_lock_identity": "sha256:8be59d1308f5560b353b6536cedf0af78ce27307f568cd4560360f5d55ff9c50",
+      "qualified": true
+    }
+  ],
+  "parity_case_total": 18,
+  "addition": {
+    "attempt": "5e35f13f0f928acfd6a7ad9d688dcb82",
+    "consumer_acceptance_required": true,
+    "current_state_verified": true,
+    "operation": "add",
+    "pending": false,
+    "plan_identity": "sha256:586435f20089c9e04d7e53057f9df53fb835b336b11735661f5146ea2a48e0bb",
+    "publication_identity": "sha256:6d8bbca8bb71e864c61c5bb6c1a4638171fbc430ac473211b025cb5f1ae65652",
+    "retained_receipt_unchanged": true,
+    "schema": "literate-ai/native-child-publication@2",
+    "state": "committed"
+  },
+  "addition_fresh_process_status": {
+    "attempt": "5e35f13f0f928acfd6a7ad9d688dcb82",
+    "consumer_acceptance_required": true,
+    "current_state_verified": true,
+    "operation": "add",
+    "pending": false,
+    "plan_identity": "sha256:586435f20089c9e04d7e53057f9df53fb835b336b11735661f5146ea2a48e0bb",
+    "publication_identity": "sha256:6d8bbca8bb71e864c61c5bb6c1a4638171fbc430ac473211b025cb5f1ae65652",
+    "retained_receipt_unchanged": true,
+    "schema": "literate-ai/native-child-publication@2",
+    "state": "committed"
+  },
+  "revision": {
+    "completed": false,
+    "public_refusal": {
+      "code": "native_child.revision_intent_invalid",
+      "message": "a revision must preserve coordinates and independently accept changed intent"
+    },
+    "cause": "local specification identity excludes separately typed reviewed public interfaces",
+    "current_qualified_input_observations": [
+      {
+        "revision": "p-v1",
+        "local_specification": "sha256:b6e569497a38161c3942950d4341d50eb05e0dd3b29c22dc83d904a0863c6ff2",
+        "accepted_specifications": "sha256:0dec58b0d70b6b8f6ddc05ce2cf0cb42a97af24c3736d030eea165a0b0dc5ec1",
+        "audited_specification_files": [
+          {
+            "target": "components/p/specs/derived/interface-behavior-architecture-92b30fb13a.md",
+            "identity": "sha256:cb874523bd8ee0d1efaee9ca5ba0f90030ee11c318612f032e51776cc0f61c37"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-behavior-4e1787f1ef.md",
+            "identity": "sha256:5fa726ed4d7c3cc25bf02a2e1ecd08136c655442cd8054fdeafed8d8ebd19ebc"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-language-binding-9a9b6a01c0.md",
+            "identity": "sha256:f5c9b1f0c9c896dbb6bc335bbfd9c398a7edaddda794baa6f3b5a7803bf905a2"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-public-api-0fc5ce8699.md",
+            "identity": "sha256:e7c628f912d91edf1ae92972a139a3ece11ba40fab9aa1b101f910810cddeacf"
+          },
+          {
+            "target": "components/p/specs/derived/spec.md",
+            "identity": "sha256:0e52dd9c9048c749790356295e06dd68d78c0a04d7eaade3c31867b950493a14"
+          }
+        ]
+      },
+      {
+        "revision": "p-v2",
+        "local_specification": "sha256:b6e569497a38161c3942950d4341d50eb05e0dd3b29c22dc83d904a0863c6ff2",
+        "accepted_specifications": "sha256:f696ed2043ab67cc0c7cde4490b2b6e9bdcaedc1cb00fd9bfd3790d67622408a",
+        "audited_specification_files": [
+          {
+            "target": "components/p/specs/derived/interface-behavior-architecture-92b30fb13a.md",
+            "identity": "sha256:70a8a2fa71bf53adf6cd67342ada29554059f17074562408f53e9e379a3dc7e6"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-behavior-4e1787f1ef.md",
+            "identity": "sha256:c0cd7ee4a7ee3d356f946b08533d4852ce5b48c858568794a595f7734eac5341"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-language-binding-9a9b6a01c0.md",
+            "identity": "sha256:7190003cc1eef24f48a5f15fc97c62266adebf0aef87303a918473f698f02502"
+          },
+          {
+            "target": "components/p/specs/derived/interface-behavior-public-api-0fc5ce8699.md",
+            "identity": "sha256:a4f77a3b508543787791ffac3233a844c862f5f12b33139d29d82d23b8bc7ada"
+          },
+          {
+            "target": "components/p/specs/derived/spec.md",
+            "identity": "sha256:0e52dd9c9048c749790356295e06dd68d78c0a04d7eaade3c31867b950493a14"
+          }
+        ]
+      }
+    ],
+    "corrected_installed_cli_revision_qualified": false
+  },
+  "preserved_setup_failures": [
+    "missing separate library oracle",
+    "noncanonical oracle case order",
+    "inherited single-file build profile",
+    "authored verifier used package root instead of source/",
+    "authored parity probe wrote bytecode caches; archived and source snapshots exactly restored",
+    "owned retry interrupted before correcting verifier layout"
+  ],
+  "before_runtime_fix_full_gate": {
+    "classification": "independent-development-event-audit",
+    "release_attestation": false,
+    "worker": "adb691b83c86",
+    "groups": 601,
+    "selected": 2813,
+    "case_starts": 2784,
+    "events": {
+      "start": 2784,
+      "success": 2694,
+      "done": 601,
+      "skip": 90,
+      "fixture_skip": 8
+    },
+    "fixture_skipped_cases": 29,
+    "report_summary": {
+      "executed": 2694,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 2694,
+      "selected": 2813,
+      "skipped": 119
+    },
+    "report_sha256": "c073651d14da3bbce515521e1f98bdfeebbac3b18d72c3d3c259863f2ed2ff4e",
+    "event_inventory_sha256": "84a7059fb1c6052b112b5ef28d90299490408fa52011306da74a9d4398665641"
+  },
+  "runtime_fix_work_in_progress": {
+    "file": "src/literate_ai/adapters/native_child_plans.py",
+    "sha256": "799104fdd20d475f675cb90f968fbeaf75b7163f43554d33d6b98fd67eaefbd0",
+    "test_file": "tests/critical/test_native_child_plans.py",
+    "test_file_sha256": "bc83d50724fc832d3f7006ac8db548db0c8615176d6487881edaf2453a02ee25",
+    "repair": "derive and compare the complete SPECIFICATION subset from current verified promotion audits",
+    "causal_regression_before_fix": "native_child.revision_intent_invalid; correct single-case unittest exits 1",
+    "independent_review": "pending; driver pin intentionally not advanced",
+    "full_successor_native_installed_and_ci": "pending",
+    "focused_protocol_controls": {
+      "passed": 65,
+      "skipped": 0,
+      "failed": 0,
+      "duration_seconds": 96.392,
+      "classification": "source development controls; controlled qualification seams; no corrected installed-journey claim"
+    },
+    "lint": "passed",
+    "format_check": "passed",
+    "candidate_wheel_attempt": {
+      "result": "refused before building",
+      "reason": "installed-wheel qualification requires a clean exact Git revision",
+      "trusted_code_pin_advanced": false
+    },
+    "full_successor_source_gate": "passed; current runtime/test hashes verified against the audited 2815-case contributor gate"
+  },
+  "remaining": [
+    "corrected installed revision and fresh reopen",
+    "actual consumer v2 and fresh application acceptance",
+    "genuine interruption/recovery and remaining native supported-platform journeys",
+    "independent source review and reviewed TCB pin",
+    "clean exact-revision installed successor, exact-head consolidated CI and integrated main verification",
+    "all remaining release goals and ordinary release publication gates"
+  ],
+  "generated_test_total": 45,
+  "independent_packaged_acceptance_runs": 6,
+  "installed_policy_review_negative_controls": {
+    "classification": "installed public CLI negative controls",
+    "installed_distribution_identity": "sha256:5e779e8dc1918bd634638f1ad1a171f98febe9e7e72f8fcb44e3f559ea8e4d9c",
+    "cases": [
+      {
+        "case": "policy-no-opt-in",
+        "exit_code": 2,
+        "error": {
+          "code": "promotion.authority_denied",
+          "message": "review authority is not permitted by policy"
+        },
+        "accepted_target_created": false
+      },
+      {
+        "case": "policy-wrong-key",
+        "exit_code": 2,
+        "error": {
+          "code": "attestation.trust_mismatch",
+          "message": "source attestation uses another trust key"
+        },
+        "accepted_target_created": false
+      },
+      {
+        "case": "policy-no-actor",
+        "exit_code": 2,
+        "error": {
+          "code": "cli.review_actor_required",
+          "message": "authorized-policy review requires an explicit non-empty --actor"
+        },
+        "accepted_target_created": false
+      }
+    ],
+    "parent_registry_conversion_and_retained_receipt_unchanged": true
+  },
+  "prepared_consumer_parent": {
+    "project_id": "qualified-consumer-parent",
+    "stage": "retained",
+    "framework_source_revision": "a2330b325ab25be5038c9a03a232fc293deb7599",
+    "workspace_link_destination": "childlib",
+    "application_sha256": "46ec67554b02077bf379bef78fdb560b9f221a169e524d3d26630e5ab1664e10",
+    "actual_retained_tests": {
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "total": 2
+    },
+    "receipt_state": "current",
+    "receipt_identity": "sha256:ec50ca3f11f7a91e8a1b8cd0dfcb87365d902a13e889c2bc29dd784032cbee10",
+    "entrypoints_ready": true,
+    "readme_parent_link_applied": true,
+    "initial_library": "source-baseline p-v1; not a native-child admission",
+    "separate_application_oracle": {
+      "v1_expected_1": {
+        "passed": true,
+        "cases": 3
+      },
+      "v1_expected_2": {
+        "passed": false,
+        "cases": 3,
+        "observed_values": [
+          1,
+          1,
+          1
+        ]
+      },
+      "classification": "baseline behavior preflight; native v2 application acceptance still pending"
+    },
+    "native_children_qualified": false
+  },
+  "successor_source_gate": {
+    "classification": "uncommitted successor source qualification; not corrected installed or release acceptance",
+    "base_revision": "9732a114a48d19aa279654f414d278784b7e72b5",
+    "runtime_fix_sha256": "799104fdd20d475f675cb90f968fbeaf75b7163f43554d33d6b98fd67eaefbd0",
+    "test_file_sha256": "bc83d50724fc832d3f7006ac8db548db0c8615176d6487881edaf2453a02ee25",
+    "tracked_patch_sha256_before_evidence_update": "59097880e6ec1c22c3359b478cecf9b0b0e67c99e42e0106cb17eab91b05669c",
+    "canonical_make_exit_code": 0,
+    "summary": {
+      "executed": 2696,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 2696,
+      "selected": 2815,
+      "skipped": 119
+    },
+    "module_groups": 601,
+    "case_starts": 2786,
+    "events": {
+      "start": 2786,
+      "success": 2696,
+      "done": 601,
+      "fixture_skip": 8,
+      "skip": 90
+    },
+    "fixture_skipped_cases": 29,
+    "raw_unittest": {
+      "ran": 2786,
+      "seconds": 453.834,
+      "skip_events": 98
+    },
+    "interpreter": "Python 3.12.3",
+    "selected_tool_versions": {
+      "bazel": "bazel 9.3.1",
+      "sccache": "0.18.0"
+    },
+    "tool_digests": {
+      "bazel": "sha256:10ba9cb76d4ee748d274dcc2981992bb12b74a203dc41a9c2eceeb8f29359366",
+      "sccache": "0fd82ece4469b791e30fffdd43d58d2e6cae303950c0d6c8faad932d93e35cf4"
+    },
+    "report_sha256": "6d4dd953fce35c4b834e5ea364989c2d9227d6df7c48fc596ae724aa79235197",
+    "event_audit_sha256": "db4bfc6b06e778f870ca1b8e91d12177e86232c20ea07823e95fe60a3e3a898f",
+    "log_sha256": "36ca083faddb38a9b97fa3dcdcb55066112430e8f23afdd449aca72d394a2496",
+    "release_evidence": false,
+    "independent_source_review": "pending; TCB pin unchanged",
+    "corrected_native_installed_and_consolidated_ci": "pending"
+  }
+}

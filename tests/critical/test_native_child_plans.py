@@ -185,6 +185,9 @@ class NativeChildPlanCompositionTests(unittest.TestCase):
                 {
                     "coordinate": coordinate,
                     "specification": identity(specification).uri,
+                    "accepted_specifications": identity(
+                        "accepted-specifications-" + specification
+                    ).uri,
                     "projection": identity(
                         "projection-" + path + "-" + specification
                     ).uri,
@@ -297,6 +300,26 @@ class NativeChildPlanCompositionTests(unittest.TestCase):
         v2.summary["components"][0]["runs"] = self.a.summary["components"][0]["runs"]
         with self.assertRaises(QualifiedNativeChildError):
             self.plan(v2, self.a.summary["path"])
+
+    def test_revision_accepts_changed_public_contract_with_same_local_specification(
+        self,
+    ):
+        v2 = self.child("a-v2", "project-a", "component://test/a", "v1")
+        self.assertEqual(
+            self.a.summary["components"][0]["specification"],
+            v2.summary["components"][0]["specification"],
+        )
+        v2.summary["components"][0]["accepted_specifications"] = identity(
+            "accepted-public-contract-v2"
+        ).uri
+        result = self.plan(v2, self.a.summary["path"])
+        self.assertEqual(result["proposed_registry"]["projects"], [self.entry(v2)])
+
+    def test_revision_refuses_same_accepted_contracts_with_independent_new_runs(self):
+        v2 = self.child("a-v2", "project-a", "component://test/a", "v1")
+        with self.assertRaises(QualifiedNativeChildError) as refused:
+            self.plan(v2, self.a.summary["path"])
+        self.assertEqual(refused.exception.code, "native_child.revision_intent_invalid")
 
     def test_unsupported_policy_reports_required_execution_without_new_evidence(self):
         result = self.plan(parent=replace(self.parent, composition_supported=False))

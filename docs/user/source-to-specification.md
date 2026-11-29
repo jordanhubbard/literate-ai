@@ -273,6 +273,18 @@ cannot be upgraded without inventing verification authority. Omit the profile wh
 authoring intent only; qualification then remains unavailable until a reviewer adds
 such a contract.
 
+An importable library also needs the separate verifier-owned
+[library acceptance oracle](framework-flow.md). Keep its cases and the qualification
+profile's cases in the same canonical `case_id` order. For a native Python library,
+explicitly remove inherited single-file builders such as `--flavor=-build-make` or
+`--flavor=-build-bazel`, and select `--flavor=+lang-python` when accepting the project.
+Omitting a build selector does not remove the parent or template default. The native
+Python tree verifier imports modules from the sealed export's `source/` directory.
+
+Parity probes must leave the source baseline unchanged. A Python probe that imports
+the baseline should use `python3 -I -B` so it cannot create bytecode caches there.
+Keep the probe itself content-pinned in the reviewed profile.
+
 ## 5. Qualify regenerative authority
 
 Moving release authority above the original implementation is a second promotion. For
@@ -410,6 +422,11 @@ against the exact source, spec, Flavor lock, recipe, target, source-exclusion au
 provider identities and executes only the missing run. Changing any of those inputs—or
 the signing key—prevents reuse. `litai really-clean` deliberately removes the
 checkpoints.
+
+To retain disposable workspaces for diagnosis, pass `--scratch-root` naming an
+existing directory outside the source baseline and promoted project. Without that
+option, the CLI removes its temporary scratch tree when the attempt ends. Retained
+scratch files do not establish successful qualification.
 
 ## How this path is tested
 
