@@ -289,11 +289,16 @@ def require_remote_dispatch(
     action: str,
     worker_id: str,
     worker_identity: str,
+    expected_source: str,
+    expected_artifact: str,
 ) -> dict:
     """Require one passed dispatch on exactly this worker; return its manifest.
 
-    Nothing defaults: a missing or different worker, status, exit status,
-    request binding, outcome or artifact binding refuses.
+    Every binding is compared with an expectation derived outside the dispatch:
+    the worker from the bound catalog, the source from the public plan's pinned
+    input closure, and the artifact from an independent compile (build) or the
+    exact preceding build (run). Nothing defaults; a missing or different value
+    refuses, so a consistently wrong source or a run of another build fails.
     """
 
     selected = result.get("execution_worker")
@@ -306,6 +311,7 @@ def require_remote_dispatch(
     if not isinstance(dispatch, dict):
         raise RuntimeError(f"{action} omitted its worker dispatch")
     manifest = dispatch.get("evidence_manifest")
+    reference = dispatch.get("artifact_reference")
     if (
         dispatch.get("status") != "passed"
         or dispatch.get("exit_status") != 0
@@ -318,12 +324,44 @@ def require_remote_dispatch(
         != _uri(dispatch.get("request_identity"))
     ):
         raise RuntimeError(f"{action} dispatch is not one passed worker result")
-    _uri(manifest.get("source_identity"))
-    if action == "build" and (
-        _uri(manifest.get("artifact_identity")) != result.get("artifact_identity")
+    if _uri(manifest.get("source_identity")) != expected_source:
+        raise RuntimeError(f"{action} evidence binds a different source")
+    if (
+        result.get("artifact_identity") != expected_artifact
+        or _uri(manifest.get("artifact_identity")) != expected_artifact
+        or not isinstance(reference, dict)
+        or _uri(reference.get("identity")) != expected_artifact
     ):
-        raise RuntimeError("worker evidence binds a different artifact")
+        raise RuntimeError(f"{action} evidence binds a different artifact")
     return manifest
+
+
+def planned_source_identity(project: Path, component: str) -> str:
+    """Derive the request source (pinned input closure) through public plan.
+
+    ``plan`` resolves inputs without invoking a coding CLI; it only requires a
+    supported CLI name. This identity is the pinned specification/Flavor input
+    closure, which intentionally differs from the transport tree identity that
+    the worker materialization probe checks separately.
+    """
+
+    completed = subprocess.run(
+        (sys.executable, "-I", "-m", "literate_ai.cli", "--json", "plan", component),
+        cwd=project,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "CODING_CLI": "codex"},
+        timeout=300,
+        check=False,
+    )
+    result = json.loads(completed.stdout or completed.stderr)
+    if completed.returncode != 0 or not result.get("ok"):
+        raise RuntimeError(f"public plan failed: {result}")
+    identity = result["result"]["input_closure"]["identity"]
+    if not isinstance(identity, str) or not identity.startswith("sha256:"):
+        raise RuntimeError("public plan omitted its input closure identity")
+    return identity
 
 
 def expected_run_output(source: Path, payload: str) -> object:
@@ -513,10 +551,17 @@ def scenario(
     ):
         raise RuntimeError("worker tree does not match the declared projection")
     payload = helpers["run_payload"](project, component)
+    expected_source = planned_source_identity(project, component)
     builds = []
-    source_identities = set()
     object_root = Path(os.environ["OBJ_DIR"])
     for index in (1, 0):
+        # The independent oracle exists before the build it judges.
+        oracle = worker_compiled_digest(
+            worker,
+            owned,
+            revisions[index],
+            f"{'declared' if declared else 'default'}-{index}",
+        )
         built = invoke(
             project,
             "build",
@@ -529,9 +574,13 @@ def scenario(
         if built.get("passed") is not True:
             raise RuntimeError(f"SSH accepted-source build failed: {built}")
         manifest = require_remote_dispatch(
-            built, action="build", worker_id=worker_id, worker_identity=worker_identity
+            built,
+            action="build",
+            worker_id=worker_id,
+            worker_identity=worker_identity,
+            expected_source=expected_source,
+            expected_artifact="sha256:" + oracle,
         )
-        source_identities.add(_uri(manifest["source_identity"]))
         export = load_artifact_export(project, component)
         if (
             tuple(item.uri for item in export.source_cache_entry_identities)
@@ -541,17 +590,17 @@ def scenario(
         ):
             raise RuntimeError("remote export does not bind the exact cache entry")
         artifact = evidence_blob(object_root, built["artifact_identity"])
-        oracle = worker_compiled_digest(
-            worker,
-            owned,
-            revisions[index],
-            f"{'declared' if declared else 'default'}-{index}",
-        )
         if hashlib.sha256(artifact).hexdigest() != oracle:
             raise RuntimeError("worker artifact differs from independent compile")
         ran = invoke(project, "run", component, payload, *remote)["result"]
+        # The run must execute exactly the artifact of the preceding build.
         require_remote_dispatch(
-            ran, action="run", worker_id=worker_id, worker_identity=worker_identity
+            ran,
+            action="run",
+            worker_id=worker_id,
+            worker_identity=worker_identity,
+            expected_source=expected_source,
+            expected_artifact=built["artifact_identity"],
         )
         expected = expected_run_output(revisions[index], payload)
         if ran.get("exit_status") != 0 or json.loads(ran["stdout"]) != expected:
@@ -567,8 +616,6 @@ def scenario(
         )
         if inventory(cache) != previous:
             raise RuntimeError("SSH materialization changed controller cache bytes")
-    if len(source_identities) != 1:
-        raise RuntimeError("exact builds of one project reported different sources")
     if declared and not (project / "private-ignored/operator.txt").is_file():
         raise RuntimeError("SSH materialization changed unrelated operator files")
     return {

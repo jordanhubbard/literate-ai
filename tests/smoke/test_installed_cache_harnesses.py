@@ -198,17 +198,46 @@ class RemoteDispatchOracleTests(unittest.TestCase):
                 "exit_status": 0,
                 "worker_identity": _identity("a"),
                 "request_identity": _identity("b"),
+                "artifact_reference": {"identity": _identity("d")},
                 "evidence_manifest": manifest,
             },
         }
 
-    def require(self, result, action="build"):
+    def require(self, result, action="build", *, source="c", artifact="d"):
         return ssh_harness.require_remote_dispatch(
             result,
             action=action,
             worker_id="linux-worker",
             worker_identity="sha256:" + "a" * 64,
+            expected_source="sha256:" + source * 64,
+            expected_artifact="sha256:" + artifact * 64,
         )
+
+    def test_consistently_wrong_source_fails_every_build(self):
+        # Both exact builds agree with each other, but not with the
+        # independently planned input closure: each one must refuse.
+        for _revision in range(2):
+            with self.assertRaisesRegex(RuntimeError, "different source"):
+                self.require(self.result(), source="f")
+
+    def test_run_of_a_different_build_refuses(self):
+        run = self.result(action="run")
+        with self.assertRaisesRegex(RuntimeError, "different artifact"):
+            self.require(run, "run", artifact="e")
+        for mutate in (
+            lambda r: r.update(artifact_identity="sha256:" + "e" * 64),
+            lambda r: r["dispatch"].update(
+                artifact_reference={"identity": _identity("e")}
+            ),
+            lambda r: r["dispatch"]["evidence_manifest"].update(
+                artifact_identity=_identity("e")
+            ),
+            lambda r: r["dispatch"].pop("artifact_reference"),
+        ):
+            run = self.result(action="run")
+            mutate(run)
+            with self.assertRaisesRegex(RuntimeError, "different artifact"):
+                self.require(run, "run")
 
     def test_exact_passed_dispatch_returns_its_manifest(self):
         self.assertEqual(self.require(self.result())["outcome"], "passed")
