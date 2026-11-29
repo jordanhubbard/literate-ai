@@ -26,6 +26,7 @@ from literate_ai.adapters.execution_dispatch import load_execution_worker_catalo
 from literate_ai.adapters.standard_lifecycle_binding import (
     observe_installed_framework_distribution,
 )
+from literate_ai.adapters.user_assets import resolve_worker_config_path
 from literate_ai.contracts import ExecutionWorkerKind
 from literate_ai.remote_worker_bootstrap import export_worker_wheelhouse
 
@@ -382,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker-config",
         type=Path,
-        default=Path("~/.config/literate-ai/workers.json"),
+        help="private worker catalog (default: the declared user worker catalog)",
     )
     parser.add_argument(
         "--scenario",
@@ -402,9 +403,11 @@ def main(argv: list[str] | None = None) -> int:
     observed = observe_installed_framework_distribution()
     if observed.identity.uri != args.distribution:
         raise RuntimeError("installed distribution differs from the expected wheel")
-    selected = load_execution_worker_catalog(args.worker_config.expanduser()).worker(
-        args.worker
-    )
+    # The declared user-path owner selects the catalog; LITAI_WORKER_CONFIG or
+    # an explicit path overrides it exactly as `litai build --worker` does.
+    selected = load_execution_worker_catalog(
+        resolve_worker_config_path(explicit=args.worker_config)
+    ).worker(args.worker)
     family = selected.requirements.os_family
     if (
         selected.kind is not ExecutionWorkerKind.SSH
