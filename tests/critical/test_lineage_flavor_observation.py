@@ -402,7 +402,9 @@ class LineageFlavorObservationTests(unittest.TestCase):
                 wraps=catalog._load_legacy_flavor_entries,
             ) as load,
             patch.object(
-                graph, "project_skill_catalog", wraps=graph.project_skill_catalog
+                graph,
+                "project_skill_manifest_paths",
+                wraps=graph.project_skill_manifest_paths,
             ) as skills,
         ):
             for _ in range(2):
@@ -507,7 +509,9 @@ class LineageFlavorObservationTests(unittest.TestCase):
         ) as load:
             observed = self.capture()
             with patch.object(
-                graph, "project_skill_catalog", wraps=graph.project_skill_catalog
+                graph,
+                "project_skill_manifest_paths",
+                wraps=graph.project_skill_manifest_paths,
             ) as skills:
                 for _ in range(2):
                     actual = graph.project_authority_graph(
