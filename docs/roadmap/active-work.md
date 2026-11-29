@@ -11340,7 +11340,36 @@ slice here before implementation so this file always names the resumable frontie
 - **Owner:** CLI compatibility surface, ORIGINAL-ADOPT-001 and PROJECT-LAYOUT-001
 - **Direction:** Provide one obvious public entry point for adopting an existing repository.
 - **Conclusion:** The earlier proposal to make `litai adopt` a synonym for relocating `init --convert` is obsolete. Reuse `onboard adopt` and original-source admission for a contained, in-place native bootstrap. Preserve explicit conversion as an optional compatible operation; do not add a second converter or deprecate working tooling merely to change vocabulary.
-- **Depends on:** ORIGINAL-ADOPT-001, PROJECT-LAYOUT-001
+- **Depends on:** ORIGINAL-ADOPT-001; from PROJECT-LAYOUT-001 only its already implemented contained placement for the minimal native profile and for explicit conversion (scope below)
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  The two open boxes exercise native adoption, repeat, failure, upgrade,
+  removal and explicit conversion. They use only these PROJECT-LAYOUT-001
+  slices, all already in source: the minimal native profile is created under
+  `litai/` (`src/literate_ai/adapters/native_project_bootstrap.py:54-166`,
+  routed by `src/literate_ai/cli/operator.py:441-525`); its upgrade uses the
+  contained native template policy, which requires `framework_directory`
+  `litai`, baseline paths under `litai/` and no catalog imports
+  (`src/literate_ai/adapters/project_updates.py:421-424,752-770`); removal is
+  `src/literate_ai/adapters/native_project_removal.py:869,993`; explicit
+  conversion initializes the contained scaffold by default
+  (`src/literate_ai/adapters/project_initialization.py:2908-2940`). The
+  boxes do not need the deferred layout work: legacy-project migration
+  (PROJECT-LAYOUT-001 implementation box 3), reparent (native profiles are
+  refused at `src/literate_ai/adapters/project_reparenting.py:127`),
+  generated-profile parent-chain updates, collateral (box 4), the retained
+  wrapper fixture marked expected-failure in
+  `tests/critical/test_project_layout_ingress_callback_custody.py:181`, or
+  PROJECT-LAYOUT-001's supported-platform qualification of creation,
+  migration and reparent. On clean `f6d82907c` the managed `make
+  python-check` runner passes, with no failures or skips:
+  `test_native_template_update` 9/9 (two successive template upgrades keep
+  the local overlay and are then removed), `test_native_project_removal`
+  32/32, `test_native_project_bootstrap` 10/10,
+  `test_native_bootstrap_publication` 3/3, `test_onboard_plan_readonly` 9/9,
+  `test_project_layout_root_updates` 7/7 and `test_conversion_tracked_ignored`
+  16/16. PROJECT-LAYOUT-001 itself stays deferred to 1.5.0 with all of its
+  requirements. Both open boxes below still need the changed-version
+  installed pilot and the conversion/skills checks on the frozen candidate.
 - **Implementation:**
   - [x] Route the primary public adoption plan/apply path through native bootstrap and show every external integration file before acknowledgement.
   - [x] Preserve explicit legacy conversion and document its source-layout effects.
