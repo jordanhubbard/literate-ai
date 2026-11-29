@@ -173,6 +173,12 @@ class IngressCallbackCustodyTests(unittest.TestCase):
                 finally:
                     setattr(production, name, original)
 
+    # PROJECT-LAYOUT-001 (deferred to 1.5.0 with user approval): this synthetic
+    # fixture places the wrapper Component under litai/ without recording the
+    # placed bundle in its initialization baseline, so mixed-catalog provenance
+    # resolves the root wrapper and observation refuses before the callbacks
+    # under test. Re-enable once the fixture records placed wrapper provenance.
+    @unittest.expectedFailure
     def test_actual_retained_current_callbacks_refuse_before_ingress_dispatch(self):
         for ordinal in (2, 3):
             with self.subTest(ordinal=ordinal):

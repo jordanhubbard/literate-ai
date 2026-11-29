@@ -29735,6 +29735,8 @@ implementation, policy weakening, qualification or issue closure is recorded her
 
 ### [ ] PROJECT-LAYOUT-001 — Contain derived-project Literate AI files under litai/
 
+- **Known 1.4 expected failure:** `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` is marked expected-failure: its fixture places the wrapper Component under `litai/` without baseline provenance, so mixed-catalog observation resolves the root wrapper first. Restore it with the fixture repair in 1.5.0.
+
 - **Independent finite-reader repairs (source partial):** The source-review record
   retains real counterexamples for blocked FIFO catalog reads, uncapped metadata
   witness hashing and finite-creation sibling allocation, and inert Windows/UNC
