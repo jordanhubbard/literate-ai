@@ -107,3 +107,66 @@ receipt propagation, shared entrypoint, no-op cost, completeness, composition,
 concurrent-writer and infrastructure-retry requirements. The no-input-read and
 no-op goals are conditional on complete admitted inputs and current trust; they
 cannot authorize skipping required currentness or clean release checks.
+
+## Source development progress (2026-11-29)
+
+This is source development evidence from focused managed runs. It is not
+installed, worker, platform or CI evidence, and it ticks none of the rows
+above. Commits `80f768b0c` and `50e170eb2` on `work/trk-deps` carry it.
+
+- **Dependency coverage.** Framework gate and Python-suite pins covered only the
+  lifecycle-driver TCB, documentation authority and the selected test sources.
+  A repair resume could therefore skip a check after a runtime-read helper,
+  script, Make recipe, interpreter, distribution, native tool or policy
+  variable changed. `src/literate_ai/checkpoint_inputs.py` now folds the
+  repository tree into both pins: Git's index plus the bytes and mode of
+  every modified, deleted or untracked non-ignored path. It also folds the
+  interpreter and platform, the installed distributions, resolved native
+  tools, and the driver's declared environment plus `LITAI_*`/`PYTHON*`
+  variables. Anything it cannot observe exactly makes the identity unknown,
+  and an unknown identity reruns everything. Examples are a missing Git, a
+  nested repository, a dirty submodule, or exceeding the limits. Ignored paths
+  remain declared derived output and are not inputs. Still open: per-pipeline
+  completeness for Component, native and Standard pipelines, which use their
+  own owners.
+- **Composed pipelines.** `pin_from_composition` binds an integration
+  pipeline to every participant's closure identity. Controls show that
+  changing any participant reruns the composition. Unrelated siblings stay
+  skipped, and their inputs are not opened. Still open: no lifecycle consumer
+  builds composition pins yet. The service-stack sample is the intended first
+  one.
+- **Native, Standard and CI adoption.** No change. Gate and Python runners
+  consult the dispatch service. Still open: `litai build`/`test`, the
+  Standard lifecycle and CI do not yet consult it.
+- **Generation trigger.** Controls show that `schedule()` enqueues only pins
+  named by this run's admission events. A composition follows only when one
+  of its participants was admitted, and an unknown admission refuses. Still
+  open: wiring real CACHE-007 source-admission evidence into `AdmissionEvent`
+  values. That wiring belongs to the Standard lifecycle consumer.
+- **Receipt and SBOM provenance.** `admit_tested_pin_evidence` admits a
+  committed receipt only when all of these hold:
+  - it is keyed by the pin and by the current ordered plan;
+  - the packaged SBOM property names the same pin;
+  - its `package-result` and `resolved-sbom` identities match the observed
+    bytes;
+  - explicit trust is current at the time of use.
+
+  Controls refuse a changed pipeline, revoked or untrusted evidence, expired
+  evidence, a naive time, artifact or SBOM substitution, missing or mismatched
+  provenance and missing evidence. Still open: package and release consumers
+  do not call it yet.
+- **Mutation and concurrency.** Gates and Python suites recompute their pins
+  after running. A change means the results span two candidates. Nothing is
+  recorded, progress resets and the runner returns 3. Each consumer holds an
+  exclusive lock beside its state, so a concurrent consumer is refused with
+  status 4 before it runs anything. A truncated state file reuses nothing.
+- **Infrastructure retry.** `run_gates` retries a gate only when its producer
+  writes a typed `literate-ai/infrastructure-failure@1` record with an
+  allowlisted transient code. Retries stay within an explicit budget of 0 to
+  3; the default is 0, and the CLI option is `--infrastructure-retries`.
+  Every attempt is a separate evidence node, and only an attempt that exits
+  zero passes. Assertion and unclassified failures are never retried. Python
+  suites never retry. Still open: no gate producer writes the record yet, and
+  `release-check` does not opt in.
+- **Installed/native qualification and measurement.** These rows need the
+  frozen candidate and are not started here.

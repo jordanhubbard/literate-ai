@@ -7819,7 +7819,25 @@ the reported failure.
   their own environments. Do not replace the existing receipt/dispatch owners or
   silently retry assertion failures.
 - **Detailed plan:** [Pinned test dispatch](pinned-test-dispatch.md)
-- **Depends on:** GRAPH-001, CACHE-007, REBUILD-RECEIPT-001
+- **Depends on:** REBUILD-RECEIPT-001; from GRAPH-001 and CACHE-007 only their already implemented identities (scope below)
+- **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
+  The dispatch owner consumes GRAPH-001's solved authority inventory. Component
+  pins are the entry's `input_closure` identity
+  (`src/literate_ai/application/pinned_test_dispatch.py:337-358,427-447`;
+  `src/literate_ai/application/project_authority.py:43`). That identity
+  rests on GRAPH-001's checked graph contract, solver and lock catalog
+  identity `@2`. TEST-CACHE-001 does not need GRAPH-001's open rebalance
+  advisor, the remaining lifecycle-preparation walk consolidation or
+  cross-platform export portability. From CACHE-007 it needs only the typed
+  source-admission event as the generation trigger
+  (`pinned_test_dispatch.py:177`, `schedule` at line 720), which is implemented
+  under CACHE-007's checked admission boxes. It does not need the 13-cell
+  macOS, 12-node installed Linux or Linux/Windows transport qualification
+  that keeps CACHE-007 open. Both goals keep every requirement. Feeding
+  real admission evidence into `AdmissionEvent` remains this goal's own
+  Standard-lifecycle integration work. Detailed-plan progress (commits
+  `80f768b0c`, `50e170eb2`) is recorded in
+  [Pinned test dispatch](pinned-test-dispatch.md#source-development-progress-2026-11-29).
 - **Implementation:**
   - [x] Gate and Python checkpoint runners consult `PinDispatchService`; this is
         existing source behavior, not a new implementation claim.
