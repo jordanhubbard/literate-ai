@@ -1,5 +1,6 @@
 """Actual local candidate/test processes; model preparation is explicit fixture data."""
 
+import os
 import shutil
 import stat
 import sys
@@ -21,6 +22,15 @@ from literate_ai.projects import ProjectConfigurationStore
 from tests.critical import test_project_layout_runtime_cli as fixture
 from tests.support.fixtures_test_cli_generation import bind_tree
 from tests.support.fixtures_test_standard_source_admission import generation
+
+# The contained route runs tests in a retained project workspace, which requires
+# an original POSIX execution scope by design. Other hosts use the standalone
+# system-temp copy, which neither contains tests under the project nor retains or
+# reports private state at disposal.
+_CONTAINED_ROUTE = unittest.skipIf(
+    os.name == "nt",
+    "contained source-test workspaces require an original POSIX execution scope",
+)
 
 
 class ContainedSourceVerifierTests(unittest.TestCase):
@@ -46,7 +56,9 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.script = (
             "import pathlib,stat;root=pathlib.Path.cwd();"
             "assert (root/'source/app.py').read_bytes()==b'VALUE = 42\\n';"
-            "assert stat.S_IMODE((root/'source/app.py').stat().st_mode)==493;"
+            "assert stat.S_IMODE((root/'source/app.py').stat().st_mode)=="
+            + repr(stat.S_IMODE(self.original.st_mode))
+            + ";"
             "assert (root/'empty/nested').is_dir();"
             "(root/'test-output').write_bytes(b'owned original test output')"
         )
@@ -63,6 +75,9 @@ class ContainedSourceVerifierTests(unittest.TestCase):
                 if "timeout_seconds" in kwargs and self.timeout is not None:
                     kwargs["timeout_seconds"] = self.timeout
                     kwargs["poll_interval_seconds"] = 0.01
+                elif "timeout" in kwargs and self.timeout is not None:
+                    # The standalone copy route uses the tree-kill runner.
+                    kwargs["timeout"] = self.timeout
                 result = original(command, *args, **kwargs)
                 if after is not None:
                     after(kwargs["cwd"])
@@ -102,6 +117,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
             ):
                 return verifier.verify(self.generated)
 
+    @_CONTAINED_ROUTE
     def test_02_original_test_copy_is_contained_and_retires(self):
         self.verify()
         self.assertEqual(len(self.seen), 1)
@@ -113,6 +129,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.assertEqual(self.authored.read_bytes(), b"VALUE = 42\n")
         self.assertEqual(stat.S_IMODE(self.authored.stat().st_mode), 0o755)
 
+    @_CONTAINED_ROUTE
     def test_00_private_state_after_original_process_is_preserved(self):
         paths = []
 
@@ -133,6 +150,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, inode)
         self.assertEqual(path.read_bytes(), b"retain private source verifier state")
 
+    @_CONTAINED_ROUTE
     def test_equal_byte_foreign_test_output_is_retained(self):
         paths = []
 
@@ -153,6 +171,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.assertEqual(retained.stat().st_ino, original)
         self.assertEqual(path.read_bytes(), retained.read_bytes())
 
+    @_CONTAINED_ROUTE
     def test_original_failed_command_wins_over_private_cleanup(self):
         self.script += ";raise SystemExit(7)"
         paths = []
@@ -173,6 +192,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, inode)
         self.assertEqual(path.read_bytes(), b"retain failed-command state")
 
+    @_CONTAINED_ROUTE
     def test_original_callback_error_identity_survives_private_disposal(self):
         refused = RuntimeError("original source verifier callback rejection")
         paths = []
@@ -192,6 +212,7 @@ class ContainedSourceVerifierTests(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, inode)
         self.assertEqual(path.read_bytes(), b"retain original rejection")
 
+    @_CONTAINED_ROUTE
     def test_foreign_equal_byte_source_copy_cannot_inherit_cleanup(self):
         paths = []
 
@@ -243,12 +264,14 @@ class ContainedSourceVerifierTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "source_admission.tests_failed")
                 self.assertFalse(self.seen[-1].exists())
 
+    @_CONTAINED_ROUTE
     def test_standalone_declared_receiver_uses_original_project(self):
         self.close()
         self.verify()
         self.assertTrue(self.seen[0].is_relative_to(self.f.framework / "_build"))
         self.assertFalse(self.seen[0].exists())
 
+    @_CONTAINED_ROUTE
     def test_foreign_active_runtime_cannot_supply_receiving_authority(self):
         other = self.f.project.root.parent / "foreign-source-test-receiver"
         store = ProjectConfigurationStore(other)
