@@ -394,8 +394,16 @@ faster on one failure, narrow the suite yourself (for example
 `make python-check PYTHON_TEST_PATTERN='test_one_module.py'`), then run the
 complete gate again.
 
-`make release-check-reset` and the `--reset` option remain available. They are no
-longer needed to protect a release check, because no earlier progress is reused.
+`make release-check-reset` and the `--reset` option remain available. You no longer
+need them to discard the outer runners' own repair progress, because these runners
+never reuse it. That fresh start covers only that outer checkpoint progress. It does
+not make the whole release current:
+
+- The nested `installed-e2e` gate (`scripts/installed_e2e_gate.py`) still keeps its
+  own success sentinel. It is not yet qualified, and it can still skip its proof
+  inside an otherwise fresh `release-check`.
+- Guards against inputs changing during a run (mixed candidates) are not
+  implemented, and final release acceptance remains open (TEST-CACHE-001).
 
 ### Configure parallel test execution
 
