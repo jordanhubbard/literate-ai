@@ -794,7 +794,8 @@ users, not only this ledger.
   list and all discovered test-class source. `release-check` binds each gate to the
   lifecycle-driver TCB pin or the documentation-authority pin and reuses prior passes
   only as the exact prefix of the current ordered gate plan; without resolvable
-  framework authority it falls back to a suite pin that disables cross-revision reuse.
+  framework authority it resets repair progress and uses no persisted receipts, so
+  nothing is reused, not even within a same-revision repair.
   The pins do not cover every repository path, external dependency or worker
   environment, so reset before validating a different commit or worker. Dependency-bound
   selective reuse is open work (TEST-CACHE-001). The gate order is the Makefile
