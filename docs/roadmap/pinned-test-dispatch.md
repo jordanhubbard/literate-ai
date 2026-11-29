@@ -143,9 +143,33 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   - This closes nothing. Reuse needs a real bounded consumer whose reads are
     enforced or verified through existing owners (`projects.PinnedInputClosure`,
     the builder toolchain owners), with its own controls. No such consumer exists.
-  - `scripts/installed_e2e_gate.py` still skips on its own source-only sentinel
-    inside an executed `installed-e2e` gate. That nested reuse is open work for
-    this row and for rows 3, 8 and 9.
+  - `scripts/installed_e2e_gate.py` no longer reuses results. Its source-only
+    sentinel ignored the interpreter, toolchain, dependency closure, environment,
+    host, test policy and the harness itself, so it could skip inside a fresh
+    `release-check`. Every invocation now executes, and the legacy sentinel is
+    never read, written or removed. The gate resolves `HEAD` once to a full
+    commit, exports that commit, and checks that the export matches. Its
+    `installed/e2e` evidence node records the commit and tree and whether
+    execution was not started, attempted or completed. It also records the
+    source match: `clean` (clean status, with `HEAD` equal to the exported commit
+    before and after), `dirty` or `changed-during-run`. A Git failure refuses and
+    is never labelled clean. `make release-check` passes
+    `--require-clean-source` to its recursive `installed-e2e` and refuses a
+    command-line override. Any change observed during a run fails the gate and its
+    node.
+    - This is execution under unknown coverage, not qualification. The
+      before/after observation is not a mutation guard: a change reverted during
+      the run, inputs outside Git and concurrent consumers stay unqualified
+      (row 6).
+    - No release acceptance owner yet checks that a passing `installed/e2e`
+      subject equals the release candidate commit; that remains required.
+    - Windows has no installed-e2e run: neither `scripts/windows_release_gate.py`
+      nor the Windows CI job invokes it (row 8).
+    - Qualified development reuse still needs a real bounded consumer through the
+      shared dispatch owner (rows 1 and 3).
+    - Cost: hosted CI never cached `_build`, so it already ran this gate fresh.
+      Local `validate`, `bootstrap` and `release-check` now pay one full run
+      each time (row 9).
 - **Composed pipelines (contract only).** `pin_from_composition` binds every
   participant. `schedule()` computes the affected set as a fixed point over
   composition membership. Permutation controls cover nested, deep and diamond

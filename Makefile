@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help bootstrap install uninstall install-check installed-project-e2e installed-e2e installed-e2e-status dev-install tools-install documentation-tools-install skill-evaluator-install skills-check repository-layout-check public-export-check python-version schema-check python-check source-intelligence-check provider-resolution-check source-admission-check remote-evidence-check inherited-session-check target-matrix-check native-toolchain-check samples samples-packages roundtrip-host samples-platform-regression migration-baseline-refresh test-receipt-current wheel-check wheel-sdk-rebuild-preflight format format-check lint openspec-check documentation-check documentation-review documentation-review-record driver-review driver-review-record doc-toolchain-bootstrap release-contributions release-contributions-check release-collateral-regenerate release-collateral-preflight release-collateral-publish plugin-bundle validate release release-check release-check-reset clean really-clean
+.PHONY: help bootstrap install uninstall install-check installed-project-e2e installed-e2e dev-install tools-install documentation-tools-install skill-evaluator-install skills-check repository-layout-check public-export-check python-version schema-check python-check source-intelligence-check provider-resolution-check source-admission-check remote-evidence-check inherited-session-check target-matrix-check native-toolchain-check samples samples-packages roundtrip-host samples-platform-regression migration-baseline-refresh test-receipt-current wheel-check wheel-sdk-rebuild-preflight format format-check lint openspec-check documentation-check documentation-review documentation-review-record driver-review driver-review-record doc-toolchain-bootstrap release-contributions release-contributions-check release-collateral-regenerate release-collateral-preflight release-collateral-publish plugin-bundle validate release release-check release-check-reset clean really-clean
 
 PREFIX ?=
 BUILD_DIR ?= $(CURDIR)/generated
@@ -103,6 +103,13 @@ NATIVE_ROOT_QUALIFICATION_SELECTED = $(or $(filter 1,$(RELEASE_NATIVE_ROOT_QUALI
 RELEASE_QUALIFIED_WHEEL_MANIFEST ?= $(OBJ_DIR)/release-wheels/$(shell git rev-parse --verify HEAD)/manifest.json
 RELEASE_PLAN ?=
 RELEASE_PREPARED ?= $(OBJ_DIR)/release/prepared.json
+# Only release-check sets this, in its gate runner's environment, so the recursive
+# installed-e2e refuses a dirty tree. A command-line value would override that
+# environment in every recursive Make, so refuse one rather than let it disable the
+# release requirement.
+ifeq ($(origin INSTALLED_E2E_REQUIRE_CLEAN),command line)
+$(error INSTALLED_E2E_REQUIRE_CLEAN is set only by release-check; do not pass it to make)
+endif
 
 export PATH := $(abspath $(OPENSPEC_RUNTIME_DIR)/node_modules/.bin):$(PATH)
 export PUPPETEER_CACHE_DIR := $(abspath $(PUPPETEER_CACHE_DIR))
@@ -151,11 +158,8 @@ install-check: python-version $(RUNTIME_PREREQUISITE) ## Install to a temporary 
 installed-project-e2e: python-version $(RUNTIME_PREREQUISITE) ## Prove an installed CLI can init, generate, build, test, and run hello.
 	$(STEP) installed-project-e2e -- $(RUN_PYTHON_COMMAND) scripts/installed_project_smoke.py --repository "$(CURDIR)" --live $(if $(strip $(QUALIFIED_WHEEL_MANIFEST)),--qualified-wheel-manifest "$(QUALIFIED_WHEEL_MANIFEST)",)
 
-installed-e2e: python-version $(RUNTIME_PREREQUISITE) ## Offline installed-CLI/command-worker E2E; skipped when unchanged.
-	$(STEP) installed-e2e -- $(RUN_PYTHON_COMMAND) scripts/installed_e2e_gate.py --repository "$(CURDIR)" --build-root "$(OBJ_DIR)"
-
-installed-e2e-status: python-version $(RUNTIME_PREREQUISITE) ## Report whether the installed-CLI E2E sentinel is current.
-	$(RUN_PYTHON_COMMAND) scripts/installed_e2e_gate.py --repository "$(CURDIR)" --build-root "$(OBJ_DIR)" --status
+installed-e2e: python-version $(RUNTIME_PREREQUISITE) ## Offline installed-CLI/command-worker E2E of the committed HEAD; always executes.
+	$(STEP) installed-e2e -- $(RUN_PYTHON_COMMAND) scripts/installed_e2e_gate.py --repository "$(CURDIR)" --build-root "$(OBJ_DIR)" $(if $(filter 1,$(INSTALLED_E2E_REQUIRE_CLEAN)),--require-clean-source,)
 
 tools-install: $(OPENSPEC_TOOL_STAMP) $(DOCUMENTATION_TOOL_STAMP) ## Install both pinned contributor toolchains under disposable OBJ_DIR.
 
@@ -377,8 +381,8 @@ release: python-version $(RUNTIME_PREREQUISITE) ## Check the exact plan in RELEA
 
 # Refuse stale review authority before native qualification. The ordered gate list
 # retains its later driver-review so intervening source drift still refuses.
-release-check: python-version $(RUNTIME_PREREQUISITE) schema-check driver-review runner-review documentation-review ## Preflight authority, then run resumable release gates.
-	BUILD_DIR="$(BUILD_DIR)" OBJ_DIR="$(OBJ_DIR)" QUALIFIED_WHEEL_MANIFEST="$(RELEASE_QUALIFIED_WHEEL_MANIFEST)" NATIVE_ROOT_FIXTURE_ARCHIVES="$(NATIVE_ROOT_FIXTURE_ARCHIVES)" RELEASE_NATIVE_ROOT_QUALIFICATION="$(RELEASE_NATIVE_ROOT_QUALIFICATION)" $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_gates.py --state "$(RELEASE_CHECKPOINT)" --make "$(MAKE)" $(if $(NATIVE_ROOT_QUALIFICATION_SELECTED),--require-gate wheel-check,) $(RELEASE_GATES)
+release-check: python-version $(RUNTIME_PREREQUISITE) schema-check driver-review runner-review documentation-review ## Preflight authority, then run every release gate from gate one (no resume).
+	INSTALLED_E2E_REQUIRE_CLEAN=1 BUILD_DIR="$(BUILD_DIR)" OBJ_DIR="$(OBJ_DIR)" QUALIFIED_WHEEL_MANIFEST="$(RELEASE_QUALIFIED_WHEEL_MANIFEST)" NATIVE_ROOT_FIXTURE_ARCHIVES="$(NATIVE_ROOT_FIXTURE_ARCHIVES)" RELEASE_NATIVE_ROOT_QUALIFICATION="$(RELEASE_NATIVE_ROOT_QUALIFICATION)" $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_gates.py --state "$(RELEASE_CHECKPOINT)" --make "$(MAKE)" $(if $(NATIVE_ROOT_QUALIFICATION_SELECTED),--require-gate wheel-check,) $(RELEASE_GATES)
 
 release-check-reset: python-version $(RUNTIME_PREREQUISITE) ## Discard the diagnostic release checkpoint so the next run starts at gate one.
 	$(RUN_PYTHON_COMMAND) scripts/run_checkpointed_gates.py --state "$(RELEASE_CHECKPOINT)" --reset
