@@ -366,6 +366,13 @@ def _matrix_rows() -> list[dict]:
     return json.loads((Path(__file__).resolve().parents[1] / _CI_MATRIX).read_text())
 
 
+def _full_row(row: dict) -> bool:
+    # Full qualification already runs the platform-smoke modules inside the
+    # Windows test shards and the macOS 3.14 pattern. Ordinary pull requests
+    # do not run those shards, so they keep these rows.
+    return "scoped" not in row and row.get("task") != "platform-smoke"
+
+
 def select_matrix(
     event: str,
     base_ref: str,
@@ -378,7 +385,7 @@ def select_matrix(
     ordinary_pr = _ordinary_pr(event, base_ref)
     main_push = event == "push" and base_ref == "refs/heads/main"
     if not ordinary_pr and not main_push:
-        return {"include": [row for row in rows if "scoped" not in row]}
+        return {"include": [row for row in rows if _full_row(row)]}
 
     delta = delta if delta is not None else _workflow_delta(changed_paths)
     if delta.broad:
@@ -387,7 +394,9 @@ def select_matrix(
     if main_push and not _scoped_main_push(event, base_ref, scopes):
         return {
             "include": [
-                row for row in rows if "scoped" not in row or row["task"] in delta.tasks
+                row
+                for row in rows
+                if _full_row(row) or ("scoped" in row and row["task"] in delta.tasks)
             ]
         }
 
