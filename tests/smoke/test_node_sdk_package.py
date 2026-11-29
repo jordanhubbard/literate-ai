@@ -147,6 +147,7 @@ class NodeSDKPackageCustodyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "original build membership"):
             resource.require_current()
 
+    @unittest.skipUnless(os.name == "posix", "live capture needs POSIX change stamps")
     def test_packaged_command_path_plan_and_registry_substitutions_are_rejected(self):
         for mutation in ("path", "plan", "coordinated-plan-result", "registry"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as raw:

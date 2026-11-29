@@ -371,10 +371,13 @@ class StandardSourceCacheRoundTripTests(unittest.TestCase):
                             state["membership"] = False
 
                     with ExitStack() as stack:
+                        # Model the original SDK scope at its retained capture: the
+                        # publisher's public capture and the cache transaction's
+                        # private no-callback capture must both observe this owner.
                         stack.enter_context(
                             patch(
-                                "literate_ai.application.standard_node_sdk_admission.capture_node_sdk_lifecycle",
-                                return_value=owner,
+                                "literate_ai.application.standard_node_sdk_admission._capture_node_sdk_lifecycle",
+                                return_value=(owner, owner),
                             )
                         )
                         if boundary == "entry":

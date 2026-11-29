@@ -98,7 +98,7 @@ class QualifiedReceiverConfigurationTests(unittest.TestCase):
         for importer in (
             _DRIVE + "/local/consumer",
             _DRIVE + "/local/consumer/child",
-            "/LOCAL/CONSUMER/child",
+            _DRIVE + "/LOCAL/CONSUMER/child",
             _DRIVE + "/local",
         ):
             with self.subTest(importer=importer):
