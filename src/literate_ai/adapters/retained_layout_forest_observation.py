@@ -27,6 +27,7 @@ from .retained_layout_control_publication import (
     _close_control_pool_admission,
     _ControlPool,
 )
+from .retained_layout_description_pass import shared_description
 from .retained_layout_forest_original_read import (
     _close_saved,
     _load_original_native_forest,
@@ -116,10 +117,9 @@ def _record(owner, *, reading=False):
     _close_control_pool_admission(value.pool, value.pool_binding)
     _close_live_journal_admission(value.journal, value.journal_binding)
     value.reader._live()
-    _close_saved(value.saved, seal[2])
+    shared_description(owner, value, seal, _require_descriptions)
     if (
-        canonical_json_bytes(_custody_wire((value.program, value.frontier))) != seal[3]
-        or any(value.journal._known.get(name) is not row for name, row in value.prefix)
+        any(value.journal._known.get(name) is not row for name, row in value.prefix)
         or tuple(value.journal._events[: len(value.events)]) != value.events
         or tuple(value.journal._events)
         != tuple(f"e-{index:04d}.json" for index in range(len(value.journal._events)))
@@ -137,6 +137,12 @@ def _record(owner, *, reading=False):
             value.root,
         )
     return value
+
+
+def _require_descriptions(value, seal):
+    _close_saved(value.saved, seal[2])
+    if canonical_json_bytes(_custody_wire((value.program, value.frontier))) != seal[3]:
+        _fail("original forest descriptions or read activation changed")
 
 
 def _selection_context(owner):

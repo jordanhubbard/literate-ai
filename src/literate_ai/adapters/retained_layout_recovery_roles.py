@@ -20,6 +20,7 @@ from .retained_layout_control_roles import (
     _KEY as _NORMAL_ROLE_KEY,
 )
 from .retained_layout_control_roles import _ControlRolesLease, _project_roles
+from .retained_layout_description_pass import description_pass, description_scope
 from .retained_layout_git_controls import observe_layout_git_controls
 from .retained_layout_journal import _directory
 from .retained_layout_recovery_controls import (
@@ -74,6 +75,7 @@ class _RecoveryReservations:
             _fail("recovered descriptors alias; canonical mutexes must be held once")
         self.verify_all()
 
+    @description_pass
     def _live(self):
         if not self._active or self._receiver != os.getpid():
             _fail("canonical recovery descriptor context ended")
@@ -83,6 +85,7 @@ class _RecoveryReservations:
         self._pool._guard()
         _require_legacy_recovery_profile(self._pool)
 
+    @description_pass
     def _current_inventory(self):
         inventory = []
         for owner in self._recovered:
@@ -114,6 +117,7 @@ class _RecoveryReservations:
                 )
         return tuple(inventory)
 
+    @description_pass
     def verify_all(self):
         self._live()
         for owner in self._recovered:
@@ -137,6 +141,7 @@ class _RecoveryReservations:
             if observed.path != target.path or observed.advisory is not target.advisory:
                 _fail("actual canonical role disagrees with recovered descriptor type")
 
+    @description_pass
     def _close_currentness(self):
         self._live()
         retirements = []
@@ -153,6 +158,7 @@ class _RecoveryReservations:
         self._live()
         return tuple(retirements)
 
+    @description_pass
     def _close_marker_inputs(self):
         """Close actual bindings/FDs without revisiting retirement namespaces."""
         self._live()
@@ -172,6 +178,7 @@ class _RecoveryReservations:
         if self._incoming is not None:
             self._incoming._close_marker_inputs()
 
+    @description_pass
     def owns(self, path):
         self.verify_all()
         return any(item[0] == path for item in self._inventory)
@@ -188,6 +195,7 @@ class _NativeMarkerInputs:
 
     catalog: _RecoveryReservations
 
+    @description_pass
     def owns(self, path):
         if type(self.catalog) is not _RecoveryReservations:
             _fail("actual catalog descriptor facts required")
@@ -337,6 +345,7 @@ class _RecoveryRoleLease(_ControlRolesLease):
         if value is not self._bound_reservations:
             _fail("acknowledged canonical descriptor binding is immutable")
 
+    @description_pass
     def _require_created(self):
         # Preserve the normal role API's ended-context diagnostic before the
         # independent provenance check for an otherwise active proposed lease.
@@ -383,43 +392,47 @@ class _RecoveryRoleLease(_ControlRolesLease):
             _fail("actual incoming recovered-role descriptor lifetime required")
 
     def require_current(self):
-        self._require_created()
-        if (
-            self.git is not self._plan.git
-            or self.reservations is not self._bound_reservations
-        ):
-            _fail("live acknowledged canonical role binding changed")
-        # Share the normal owner's actual project/Git post-read native guards.
-        # A key or proposal alone cannot satisfy missing canonical descriptors.
-        super().require_current()
-        current = self._seed.require_roles_current()
-        targets = tuple(dict.fromkeys(self._seed.targets() + self.git.targets()))
-        self.reservations._require_coverage(targets, complete=True)
-        retirements = self.reservations._close_currentness()
-        producers = _close_dependencies(self._pool)
-        self.git.close_native_inputs(self.reservations.native_inputs)
-        current.close_native_inputs()
-        self.reservations._close_marker_inputs()
-        _close_retirement_facts(retirements)
-        _close_dependency_facts(self._pool, producers)
-        self._require_created()
+        # The scope is inline so the method's own frame performs each closure.
+        with description_scope():
+            self._require_created()
+            if (
+                self.git is not self._plan.git
+                or self.reservations is not self._bound_reservations
+            ):
+                _fail("live acknowledged canonical role binding changed")
+            # Share the normal owner's actual project/Git post-read native guards.
+            # A key or proposal alone cannot satisfy missing canonical descriptors.
+            super().require_current()
+            current = self._seed.require_roles_current()
+            targets = tuple(dict.fromkeys(self._seed.targets() + self.git.targets()))
+            self.reservations._require_coverage(targets, complete=True)
+            retirements = self.reservations._close_currentness()
+            producers = _close_dependencies(self._pool)
+            self.git.close_native_inputs(self.reservations.native_inputs)
+            current.close_native_inputs()
+            self.reservations._close_marker_inputs()
+            _close_retirement_facts(retirements)
+            _close_dependency_facts(self._pool, producers)
+            self._require_created()
 
     def require_initial_inputs(self):
-        self._require_created()
-        super().require_initial_inputs()
-        current = self._seed.require_initial_inputs()
-        targets = tuple(dict.fromkeys(self._seed.targets() + self.git.targets()))
-        self.reservations._require_coverage(targets, complete=True)
-        # Complete retirement observations precede final Git/project facts; the
-        # final descriptor-only pass must not reopen those observations.
-        retirements = self.reservations._close_currentness()
-        producers = _close_dependencies(self._pool)
-        self.git.close_native_inputs(self.reservations.native_inputs)
-        current.close_native_inputs()
-        self.reservations._close_marker_inputs()
-        _close_retirement_facts(retirements)
-        _close_dependency_facts(self._pool, producers)
-        self._require_created()
+        # The scope is inline so the method's own frame performs each closure.
+        with description_scope():
+            self._require_created()
+            super().require_initial_inputs()
+            current = self._seed.require_initial_inputs()
+            targets = tuple(dict.fromkeys(self._seed.targets() + self.git.targets()))
+            self.reservations._require_coverage(targets, complete=True)
+            # Complete retirement observations precede final Git/project facts; the
+            # final descriptor-only pass must not reopen those observations.
+            retirements = self.reservations._close_currentness()
+            producers = _close_dependencies(self._pool)
+            self.git.close_native_inputs(self.reservations.native_inputs)
+            current.close_native_inputs()
+            self.reservations._close_marker_inputs()
+            _close_retirement_facts(retirements)
+            _close_dependency_facts(self._pool, producers)
+            self._require_created()
 
     def begin_finalization(self, retirement_root):
         _fail("recovery control dispositions require the recovery effect owner")

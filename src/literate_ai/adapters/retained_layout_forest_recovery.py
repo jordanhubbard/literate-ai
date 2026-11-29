@@ -29,6 +29,7 @@ from .catalog_copy_plan import _anchor
 from .exclusive_entry import layout_entry_node, move_layout_entry_exclusive
 from .repository_refresh_reservations import _custody_wire
 from .retained_layout_control_publication import _pinned_directory
+from .retained_layout_description_pass import description_pass
 from .retained_layout_forest_current import (
     _fund,
     observe_current_native_forest,
@@ -102,6 +103,7 @@ class _Prepared:
     reader_seal: bytes
 
 
+@description_pass
 def _same_roles(observer, roles):
     value = _record(observer, reading=True)
     if type(roles) is not _RecoveryRoleLease:
@@ -624,6 +626,7 @@ def plan_forest_data_recovery(observer, roles, private_root):
     return plan
 
 
+@description_pass
 def _prepared(observer, roles, plan):
     if type(plan) is not _ForestDataRecoveryPlan:
         _fail("actual creating forest recovery plan required")
@@ -651,6 +654,7 @@ def _prepared(observer, roles, plan):
 class _Effect:
     __slots__ = ()
 
+    @description_pass
     def _state(self):
         original, progress = _LIVE.get(self), _PROGRESS.get(self)
         if original is None or progress is None:

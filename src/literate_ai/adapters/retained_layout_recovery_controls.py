@@ -32,6 +32,7 @@ from .exclusive_entry import LayoutEntryNode, _from_stat, layout_entry_node
 from .repository_refresh import _file
 from .repository_refresh_reservations import _custody_wire
 from .retained_layout_control_publication import _ControlPool, _pinned_directory
+from .retained_layout_description_pass import description_pass
 from .retained_layout_journal import _file as _journal_file
 from .retained_layout_partition import _lineage, _physical_wire
 from .retained_layout_reservations import (
@@ -748,6 +749,7 @@ def _plan_layout_control_recovery(pool, targets, *, reservation_group=None):
     return plan
 
 
+@description_pass
 def _require_inputs(pool, plan):
     _require_legacy_recovery_profile(pool)
     pool.require_current()
@@ -985,6 +987,7 @@ class _RecoveredControlSet(WriteReservationSet):
         self._retain_for_recovery = True
         self._disposition = None
 
+    @description_pass
     def _live(self):
         if not self._active or self._receiver != os.getpid():
             _fail("recovered descriptor context ended")
@@ -994,6 +997,7 @@ class _RecoveredControlSet(WriteReservationSet):
         self._held.current()
         _require_recovered_creation(self)
 
+    @description_pass
     def verify_all(self):
         if self._disposition is not None:
             from .retained_layout_recovery_disposition import _RecoveryDisposition
@@ -1003,6 +1007,7 @@ class _RecoveredControlSet(WriteReservationSet):
             return self._disposition.verify_descriptor_owner(self)
         self._verify_view(self._plan)
 
+    @description_pass
     def _verify_view(self, plan):
         self._live()
         if not self._complete:
