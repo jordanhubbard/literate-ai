@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 from literate_ai.test_checkpointing import run_gates
 from tests.support.checkpoint_project import declare_checkpoint_project, git
+from tests.support.symlinks import skip_unless_symlinks_followable
 
 GIT = shutil.which("git")
 OPEN_ROW_1 = (
@@ -45,9 +46,6 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
         cache = self.root / "accepted-cache"
         cache.mkdir()
         (cache / "entry.json").write_text('{"accepted": 1}\n')
-        outside = self.base / "outside.txt"
-        outside.write_text("external referent v1\n")
-        (self.root / "linked-input.txt").symlink_to(outside)
         declare_checkpoint_project(self.root, source_cache_reference="accepted-cache")
         self.state = self.root / "_build" / "release.json"
         environment = patch.dict(
@@ -145,6 +143,11 @@ class DiagnosticResumeCoverageProbes(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_probe_external_symlink_referent(self) -> None:
+        skip_unless_symlinks_followable(self, self.base)
+        outside = self.base / "outside.txt"
+        outside.write_text("external referent v1\n")
+        (self.root / "linked-input.txt").symlink_to(outside)
+
         def change():
             (self.base / "outside.txt").write_text("external referent v2\n")
 
