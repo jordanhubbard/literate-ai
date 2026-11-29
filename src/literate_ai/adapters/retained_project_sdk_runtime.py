@@ -133,7 +133,10 @@ class RetainedProjectSdkRuntime:
                 "retained_plan": self.plan.identity.uri,
             }
             policy_options = {}
-            deadline = None
+            # A finite explicit grant bound: the policy's default one-hour maximum.
+            # Without it the build authorizer falls back to ten minutes, which a
+            # slow debug-kernel worker exceeds before the post-build grant recheck.
+            deadline = datetime.now(UTC) + timedelta(hours=1)
             if self.receiver_context is not None:
                 self.receiver_context.require_custody_current()
                 deadline = self.receiver_context.deadline.expires_at
