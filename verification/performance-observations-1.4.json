@@ -1,0 +1,160 @@
+{
+  "schema": "literate-ai/performance-observations@1",
+  "release": "1.4.0",
+  "status": "historical-investigation-evidence; mixed-source; unqualified",
+  "purpose": "Record what raw evidence exists for the speed-up figures that earlier 1.4 collateral drafts quoted from commit messages, and why every figure was removed from release-facing wording. Release collateral must not cite this record as a speed-up.",
+  "claim_boundary": "No figure in this record is a release claim, a benchmark or a comparison between source revisions. Measured improvements for 1.4 will be reported only from fresh qualified measurements (see TEST-CACHE-001) that bind the executed subject.",
+  "raw_evidence_store": {
+    "location": "fleet shared volume, codex-claude-review/raw-perf-evidence/ (outside the repository)",
+    "manifest_sha256_of_MANIFEST": "63ee9f5dfcae2446ef12fd227a93c591c8de62f0b12c8c9fbae30bc3a821e6e2",
+    "note": "MANIFEST.sha256 lists 18 files; its own entry is the empty-file digest because it was hashed before it was written. Large cProfile outputs are referenced by digest only and are not committed."
+  },
+  "historical_observations": [
+    {
+      "id": "inspector-graph-smoke-base",
+      "test_id": "tests/smoke/test_authored_retained_cargo_native_completion.py::AuthoredNativeCompletionTests::test_inspector_graph_change_refuses_even_when_original_files_stay_current",
+      "invocation_cwd_revision": "0ff0d9bffaed75f38efdbc33b5aebd6bab96b937",
+      "invocation_cwd": "detached worktree created with `git worktree add --detach ... 0ff0d9bff`",
+      "execution_subject_bound": false,
+      "result": "1 passed in 834.15s (pytest); wall 834.74 s; exit 0",
+      "pytest_seconds": 834.15,
+      "wall_seconds": 834.74,
+      "host": "sparky, Linux aarch64",
+      "run_window_utc": {
+        "start_approx": "2026-11-29T09:18Z",
+        "end_log_mtime": "2026-11-29T09:32:06Z"
+      },
+      "command": "PYTHONPATH=$PWD/src:$PWD /usr/bin/time -f \"wall %e s\" $OBJ_DIR/python-envs/make-2694836/bin/python -m pytest -q -o addopts='' -p no:randomly --basetemp=<scratch> tests/smoke/test_authored_retained_cargo_native_completion.py::AuthoredNativeCompletionTests::test_inspector_graph_change_refuses_even_when_original_files_stay_current",
+      "raw_log": {
+        "retained_name": "validation-guard/base-n.log",
+        "sha256": "56b220bc800cf68480b08285c9b484c8c04a9fac32fbcf0152e3e2abd00d2229",
+        "byte_count": 131,
+        "content": ".                                                                        [100%]\n1 passed in 834.15s (0:13:54)\nwall 834.74 s\nexit 0\n"
+      }
+    },
+    {
+      "id": "inspector-graph-smoke-after",
+      "test_id": "tests/smoke/test_authored_retained_cargo_native_completion.py::AuthoredNativeCompletionTests::test_inspector_graph_change_refuses_even_when_original_files_stay_current",
+      "invocation_cwd_revision": "b39a27a10f9f274f66c42360ed67ffbb1566c347",
+      "invocation_cwd": "uncommitted working tree that became b39a27a10 at 2026-11-29T09:43:49Z; the performance agent's transcript shows no source edits between the run and that commit",
+      "execution_subject_bound": false,
+      "result": "1 passed in 558.68s (pytest); wall 560.05 s; exit 0",
+      "pytest_seconds": 558.68,
+      "wall_seconds": 560.05,
+      "host": "sparky, Linux aarch64",
+      "run_window_utc": {
+        "start_approx": "2026-11-29T09:08Z",
+        "end_log_mtime": "2026-11-29T09:18:06Z"
+      },
+      "command": "PYTHONPATH=$PWD/src:$PWD /usr/bin/time -f \"wall %e s\" $OBJ_DIR/python-envs/make-2694836/bin/python -m pytest -q -o addopts='' -p no:randomly --basetemp=<scratch> tests/smoke/test_authored_retained_cargo_native_completion.py::AuthoredNativeCompletionTests::test_inspector_graph_change_refuses_even_when_original_files_stay_current",
+      "raw_log": {
+        "retained_name": "validation-guard/after-n.log",
+        "sha256": "c3d99b998205a29adf69ec2991ecb6f85fe1a15af0d3abbc26f3817e635ca396",
+        "byte_count": 131,
+        "content": ".                                                                        [100%]\n1 passed in 558.68s (0:09:18)\nwall 560.05 s\nexit 0\n"
+      }
+    }
+  ],
+  "caveats": [
+    "Mixed source: the shared editable venv make-2694836 has a direct_url pointing to the main checkout, so `python -I` subprocesses in these runs may have imported main rather than the invocation tree. Only the invocation cwd is known; the fixture import paths and installed subjects were not recorded, so neither run is bound to 0ff0d9bff or b39a27a10 as a whole.",
+    "Loaded host: load average about 7 with overlapping runs, as reported by the performance agent.",
+    "Single run each; no repetition, variance or warm/cold control.",
+    "The two runs were sequential on the same loaded host, after first and base second.",
+    "Not a benchmark and not a comparison between revisions."
+  ],
+  "removed_claims": [
+    {
+      "claim": "Profiled project validation call fell from 0.74 s to 0.35 s (b39a27a10)",
+      "former_surfaces": [
+        "CHANGELOG.md 1.4.0 highlights",
+        "1.4 release briefing slide 5",
+        "docs/courses/release-1.4 NARRATIVE 04.02, RESEARCH R8, player.mjs"
+      ],
+      "reason": "The figures are cumulative mean time per call over different call counts (1324 calls before, 1932 after), and both profiled runs failed their deadlines, so they are not a passing same-call measurement.",
+      "raw_profiles": [
+        {
+          "retained_name": "validation-guard/base-q.prof",
+          "sha256": "06d511e6a9f0be6f8a1972ff2f9e2184f0e46b1a07573c5549629fccd85ffcbd"
+        },
+        {
+          "retained_name": "validation-guard/after-q.prof",
+          "sha256": "6273c6b747d47160f1b329cd43192d65ed52c03b5641656ca235ab2615a9f1f0"
+        }
+      ],
+      "independent_pstats_summary": [
+        {
+          "file": "after-q.prof",
+          "calls": 1932,
+          "cumulative_seconds": 679.061285621,
+          "mean_seconds": 0.3514809966982402
+        },
+        {
+          "file": "after1.prof",
+          "calls": 1580,
+          "cumulative_seconds": 671.6485776220001,
+          "mean_seconds": 0.4250940364696203
+        },
+        {
+          "file": "base-q.prof",
+          "calls": 1324,
+          "cumulative_seconds": 979.652412344,
+          "mean_seconds": 0.7399187404410876
+        },
+        {
+          "file": "base.prof",
+          "calls": 1212,
+          "cumulative_seconds": 1016.409180608,
+          "mean_seconds": 0.8386214361452146
+        }
+      ]
+    },
+    {
+      "claim": "Inspector-graph native completion smoke test fell from 834 s to 559 s (0ff0d9bff to b39a27a10)",
+      "former_surfaces": [
+        "CHANGELOG.md 1.4.0 highlights",
+        "1.4 release briefing slide 5",
+        "docs/courses/release-1.4 NARRATIVE 04.02, RESEARCH R8, player.mjs"
+      ],
+      "reason": "Raw logs exist (historical_observations above) but the executed subject is not bound: the shared editable venv points to main. The figures cannot support a speed-up between versions."
+    },
+    {
+      "claim": "FreeBSD locked-authority recheck fell from 22.2 s (147 recomputations) to 2.5 s (5) (b126dab44)",
+      "former_surfaces": [
+        "CHANGELOG.md 1.4.0 highlights",
+        "1.4 release briefing slide 5 and notes",
+        "docs/courses/release-1.4 NARRATIVE 04.06, RESEARCH R9, player.mjs"
+      ],
+      "reason": "No raw output exists. The bench scripts were preserved, but a read-only search of the FreeBSD worker's run directory found no bench output; it was printed only to an earlier agent's terminal.",
+      "bench_scripts": [
+        {
+          "retained_name": "locked-authority/bench.py",
+          "sha256": "14050c595f1466c723eb476f41aa411ceddb9da8931c8eceb08dd621a7b497ae"
+        },
+        {
+          "retained_name": "locked-authority/bench2.py",
+          "sha256": "8c2a4acc1692e73b145e5b9b510ac6436642a42bd1b730acff9711f6f9dc45af"
+        }
+      ]
+    },
+    {
+      "claim": "FreeBSD locked-authority read fell from 59.4 s (372 recomputations) to 9.3 s (13) (b126dab44)",
+      "former_surfaces": [
+        "CHANGELOG.md 1.4.0 highlights",
+        "1.4 release briefing slide 5 and notes",
+        "docs/courses/release-1.4 NARRATIVE 04.06, RESEARCH R9, player.mjs"
+      ],
+      "reason": "No raw output exists; same search as the recheck figure."
+    }
+  ],
+  "retained_qualitative_facts": [
+    {
+      "fact": "One project-validation pass shares pure observations (manifest context and read, contained catalog coordinates, validated skill catalog), bypasses atomic writers and bounded role captures, and on close re-observes each reused value and refuses the pass on any difference.",
+      "source": "src/literate_ai/projects.py project_observation_pass and _require_project_observation_pass_current (b39a27a10)"
+    },
+    {
+      "fact": "Each locked Component catalog load, lock read and require_unchanged recheck runs inside its own observation pass; a project change during the call fails closed as component_lock.project_changed.",
+      "source": "src/literate_ai/adapters/locked_generation_authority.py _locked_authority_observation_pass (b126dab44)"
+    }
+  ],
+  "reconstruction_source": "performance agent transcript of the 1.4 development session (agent ab9e6a059b035f415), reviewed by the release driver and an independent reviewer"
+}
