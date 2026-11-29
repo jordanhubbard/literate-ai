@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .roadmap_dependencies import (
     WORK_ID,
+    roadmap_prerequisites,
     roadmap_sections,
     validate_roadmap_sections,
 )
@@ -102,6 +103,19 @@ def close_work(content: str, work_id: str) -> str:
         )
     if section.complete:
         return content
+    # Typed work prerequisites must finish first. Release phases are not locally
+    # observable; their evidence stays in the item's own unchecked boxes.
+    open_prerequisites = [
+        dependency
+        for dependency in roadmap_prerequisites(section, sections).strict
+        if dependency in sections and not sections[dependency].complete
+    ]
+    if open_prerequisites:
+        raise RoadmapWorkError(
+            "roadmap_work.prerequisite_incomplete",
+            "work item has incomplete completion prerequisites: "
+            + ", ".join(open_prerequisites),
+        )
     return content[: section.state_offset] + "x" + content[section.state_offset + 1 :]
 
 

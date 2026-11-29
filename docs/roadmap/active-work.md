@@ -11219,6 +11219,9 @@ slice here before implementation so this file always names the resumable frontie
   candidate closure; RELEASE-INTEGRATION-005 owns the current contribution sweep.
 - **Depends on:** RELEASE-015
 - **Completion prerequisites:** none
+- **Post-publication readback:** The live 1.4.0 publication readback is the separate
+  mandatory obligation [RELEASE-CLOSURE-READBACK-001](#release-closure-readback-001-read-back-the-published-release-against-its-exact-candidate); it is
+  not a readiness criterion and RELEASE-INTEGRATION-005 cannot close without it.
 - **Next action:** Qualify the strict promotion path on the combined candidate.
   A real local Git receiver and a simulated publication provider exercised the
   tested file, exact attempt and annotated tag. Carry the authorized tag object
@@ -11243,7 +11246,8 @@ slice here before implementation so this file always names the resumable frontie
   - [ ] Missing/skipped platform jobs remain unqualified; native CI handoff records
         distinguish associated source, actual tested tree and promoted artifacts.
   - [ ] The current release sweep, collateral policy and publication readback bind
-        the same exact candidate; live publication still requires authorization.
+        the same exact candidate in source and simulated-provider controls; live
+        publication still requires authorization.
 
 ### [x] STANDARD-CACHE-PUBLICATION-001 — Publish source only after project acceptance
 
@@ -25781,7 +25785,7 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 - **Direction:** Resolve all outstanding PRs and issues and release 1.4.
 - **Conclusion:** Include the current four reviews and 51 issues, audit their actual implementation and acceptance, preserve all eight existing 1.4 goals, and publish only the exact completely qualified 1.4.0 candidate. No issue or goal is silently deferred or closed from partial evidence.
 - **Depends on:** none
-- **Completion prerequisites:** release:1.4.0:synchronized
+- **Completion prerequisites:** release:1.4.0:synchronized, RELEASE-COLLATERAL-READBACK-001, RELEASE-CLOSURE-READBACK-001
 - **Implementation:**
   - [x] Review and consolidate PRs 198, 228, 232 and 233; preserve all source, authority and roadmap changes and pass exact integration CI. All four reviews are merged; exact head 228c121c passes CI 41282538479 and lands through PR 237 at 48b1e312. Later adoption fixes land through PR 238 at ad979c6e after exact-head CI 41288058754. These are integration results, not release qualification.
   - [ ] Reproduce or audit each issue, implement its owning fix or reviewed resolution, record decisive evidence, and comment and close only after the resolution lands.
@@ -25809,6 +25813,34 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 
 
 - **Qualification environment correction:** The first combined full gate stops after247 cases on an exact action-receiver identity refusal (Make exit2). The controller used the bootstrap checkout's editable interpreter while its source path selected the batch; a sanitized child correctly observed different installed source. With unchanged `ff1c5c4e2` source, the named receiver test fails in the other-checkout environment and passes in the new batch-owned Make environment. No production identity or custody guard changed. Preserve the first report and start a new, clean checkpoint/report rather than treating resumed execution as final qualification. Separately, optional A2A precursor `ddc70ac5b` passes the complete noneditable wheel (`1bff32f1fa6ef72c90901f68da35b31e3c653a26e30de00c19e531e10e281243`); its canonical skill and initializer module rehash exactly from the retained artifact. This does not qualify the combined batch or claim live A2A execution.
+
+### [ ] RELEASE-COLLATERAL-READBACK-001 — Read back published README and provider collateral
+
+- **Priority:** P0
+- **Release execution:** 1.4.0 (post-publication obligation split from RELEASE-COLLATERAL-001; not a readiness goal)
+- **Owner:** release-project skill, `litai release verify-published` and 1.4 release collateral
+- **Direction:** Keep RELEASE-COLLATERAL-001's post-publication README/provider readback a mandatory 1.4.0 obligation without making that prepublication goal require its own release's publication.
+- **Conclusion:** The readback needs a published 1.4.0 provider release, so as a goal box it made readiness require publication. Per [completion dependencies](../architecture/roadmap-dependencies.md) and [the README policy](../architecture/project-releases.md#published-release-readme-verification), RELEASE-COLLATERAL-001 keeps every prepublication criterion and its 1.4.0 target; this item carries only the readback, and RELEASE-INTEGRATION-005 cannot close until it does.
+- **Depends on:** RELEASE-COLLATERAL-001
+- **Completion prerequisites:** RELEASE-COLLATERAL-001, release:1.4.0:published
+- **Implementation:**
+  - [ ] After the first post-publication `litai release verify-published` passes its tag, branch, provider, notes, asset and collateral checks, update the root README latest-release section from the verified published provider release (tag, title, and every asset name, size and SHA-256) and land it on the default branch.
+- **Evidence:**
+  - [ ] Repeat `litai release verify-published` with the same prepared 1.4.0 record and require every check to pass, including `readme_latest_release`; record the provider release, README revision and asset identities.
+
+### [ ] RELEASE-CLOSURE-READBACK-001 — Read back the published release against its exact candidate
+
+- **Priority:** P0
+- **Release execution:** 1.4.0 (post-publication obligation split from RELEASE-CLOSURE-001; not a readiness goal)
+- **Owner:** Release CLI, provider observation and publication adapters
+- **Direction:** Keep RELEASE-CLOSURE-001's live publication readback a mandatory 1.4.0 obligation without making that prepublication goal require its own release's publication.
+- **Conclusion:** RELEASE-CLOSURE-001 keeps the binding mechanism and its source and simulated-provider controls as prepublication acceptance with its 1.4.0 target. The live readback of the actual 1.4.0 publication can exist only after publication, so it is recorded here, and RELEASE-INTEGRATION-005 cannot close until it does.
+- **Depends on:** RELEASE-CLOSURE-001
+- **Completion prerequisites:** RELEASE-CLOSURE-001, release:1.4.0:published
+- **Implementation:**
+  - [ ] Read back the live 1.4.0 publication with `litai release verify-published` for the published prepared record and its authorized tag object; require the remote annotated tag, release line, provider release, assets and collateral to select the exact candidate that the current contribution sweep and collateral policy bound.
+- **Evidence:**
+  - [ ] Record the passing live readback (prepared identity, tag object, revision, provider release and asset digests) and show it matches the sweep and collateral identities from RELEASE-CLOSURE-001's evidence; any mismatch reopens RELEASE-CLOSURE-001.
 
 ### [ ] OPENCODE-COMPAT-001 — Support both OpenCode v1 and v2 command-line interfaces
 
@@ -29454,13 +29486,14 @@ implementation, policy weakening, qualification or issue closure is recorded her
 - **Completion prerequisites:** none
 - **Release target:** 1.4.0
 - **Plan:** [1.4 release documentation and collateral refresh](1.4-release-collateral.md)
+- **Post-publication readback:** The post-publication README/provider readback is the separate mandatory 1.4.0 obligation [RELEASE-COLLATERAL-READBACK-001](#release-collateral-readback-001-read-back-published-readme-and-provider-collateral); it is not a readiness criterion and RELEASE-INTEGRATION-005 cannot close without it.
 - **Next action:** On the final 1.4 candidate, finish the per-surface inventory and replace current 1.3.1 or AI Unprompted introductions, media and slides with reviewed 1.4 material before release preparation.
 - **Implementation:**
   - [x] Add the reusable release-project checklist gate and the 1.4 inventory covering release notes, root and user READMEs, getting-started and introduction pages, tutorials, video scripts and rendered media, captions, slides, speaker notes, download pages and linked collateral. Keep the generated-project release skill byte-identical to the framework catalog copy (#340).
   - [ ] Refresh all current material from the final 1.4 candidate source and preserve prior release or event material only as labeled history.
     Candidate `cb9073b2c` refresh: release notes, README, user guides, website home, course pages and a new 1.4 release briefing are refreshed and reviewed ([record](../../verification/release-collateral-1.4-review.json)); the 1.4 film remains open pending user production decisions.
 - **Evidence:**
-  - [ ] Review inventory and changes against final 1.4 source; verify rendered docs, media, slides, captions, links, installation commands and published assets on the exact release candidate; reject stale current-release or AI Unprompted claims; retain only clearly labeled historical 1.3.1 artifacts and complete the post-publication README/provider readback.
+  - [ ] Review inventory and changes against final 1.4 source; verify rendered docs, media, slides, captions, links, installation commands and published assets on the exact release candidate; reject stale current-release or AI Unprompted claims; retain only clearly labeled historical 1.3.1 artifacts.
 ### [x] SOURCE-MODULE-VARIANTS-001 — Preserve JavaScript and TypeScript module source in inert conversion
 
 - **Priority:** P1

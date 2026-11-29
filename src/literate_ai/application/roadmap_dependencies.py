@@ -34,12 +34,18 @@ _FIELD = re.compile(
 _RELEASE_TARGET = re.compile(
     r"^- \*\*Release target:\*\*[ \t]*([^\r\n]*?)[ \t]*\r?$", re.M
 )
+_RELEASE_EXECUTION = re.compile(
+    r"^- \*\*Release execution:\*\*[ \t]*([^\r\n]*?)[ \t]*\r?$", re.M
+)
 _VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?"
+_EXECUTION_VERSION = re.compile(rf"({_VERSION})(?=[ \t(]|$)")
 _PHASES = ("ready", "prepared", "checked", "published", "verified", "synchronized")
 _PREDECESSOR = dict(zip(_PHASES[1:], _PHASES[:-1], strict=True))
 # Standalone `release qualify` accepts clean HEAD without prepare/readiness.
 _PHASES += ("qualified",)
 _RELEASE = re.compile(rf"release:({_VERSION}):({'|'.join(_PHASES)})\Z")
+# A release-execution obligation runs after its release is published.
+_POST_PUBLICATION = frozenset({"published", "verified", "synchronized"})
 
 
 class RoadmapDependencyError(ValueError):
@@ -197,6 +203,7 @@ class RoadmapSection:
     title: str | None
     unchecked: tuple[str, ...]
     release_target: str | None
+    release_execution: str | None = None
 
     @property
     def complete(self) -> bool:
@@ -244,6 +251,21 @@ def roadmap_sections(content: str) -> dict[str, RoadmapSection]:
                 "roadmap.duplicate_release_target",
                 f"{work_id}: expected at most one Release target",
             )
+        executions = _RELEASE_EXECUTION.findall(declarations)
+        if len(executions) > 1:
+            raise RoadmapDependencyError(
+                "roadmap.release_execution_invalid",
+                f"{work_id}: expected at most one Release execution",
+            )
+        execution = None
+        if executions:
+            version = _EXECUTION_VERSION.match(executions[0])
+            if version is None:
+                raise RoadmapDependencyError(
+                    "roadmap.release_execution_invalid",
+                    f"{work_id}: Release execution must start with a version",
+                )
+            execution = version[1]
         end = body_end[bisect_right(body_end, start)]
         title_text = content[heading.end("id") : heading.end()].removesuffix("\r")
         unchecked = _unchecked_acceptance(
@@ -258,6 +280,7 @@ def roadmap_sections(content: str) -> dict[str, RoadmapSection]:
             else None,
             unchecked,
             targets[0] if targets else None,
+            execution,
         )
     return sections
 
@@ -322,10 +345,17 @@ def validate_roadmap_sections(
     separated existing IDs or release:VERSION:PHASE, or exactly 'none'.
     Manifest membership and exact Release target fields both create ready->goal
     edges, so omitting one declaration cannot conceal a release-gate cycle.
+
+    A Release execution obligation is post-publication work for one release. It
+    is never a release goal: it cannot carry a Release target or manifest entry,
+    and it must name that release's published (or later) phase as a completion
+    prerequisite. Goals have no per-box phase exemption, so moving acceptance
+    out of a goal creates a separately identified, reviewable obligation.
     """
     graph: dict[str, set[str]] = {work_id: set() for work_id in sections}
     releases: set[str] = set()
     strict: list[tuple[str, str]] = []
+    members: set[str] = set()
     for work_id, section in sections.items():
         target = section.release_target
         if target is not None and re.fullmatch(_VERSION, target):
@@ -362,6 +392,7 @@ def validate_roadmap_sections(
                         "roadmap.dependency_manifest_invalid",
                         f"{version}: invalid goal",
                     )
+                members.add(entry["id"])
                 if entry.get("disposition", "include") == "include":
                     graph.setdefault(f"release:{version}:ready", set()).add(entry["id"])
     for work_id, dependency in strict:
@@ -375,6 +406,28 @@ def validate_roadmap_sections(
                 "use an existing work ID or release:VERSION:PHASE",
             )
         graph[work_id].add(dependency)
+    for work_id, section in sections.items():
+        version = section.release_execution
+        if version is None:
+            continue
+        if section.release_target is not None or work_id in members:
+            raise RoadmapDependencyError(
+                "roadmap.release_execution_invalid",
+                f"{work_id}: a Release execution obligation is not a release goal; "
+                "keep prepublication acceptance in the goal and record "
+                "post-publication work as a separate obligation",
+            )
+        phases = {
+            release[2]
+            for dependency in graph[work_id]
+            if (release := _RELEASE.fullmatch(dependency)) and release[1] == version
+        }
+        if not phases & _POST_PUBLICATION:
+            raise RoadmapDependencyError(
+                "roadmap.release_execution_invalid",
+                f"{work_id}: Release execution {version} requires completion "
+                f"prerequisite release:{version}:published, verified or synchronized",
+            )
     for version in sorted(releases):
         for phase in _PHASES:
             node = f"release:{version}:{phase}"
