@@ -1,6 +1,7 @@
 """Observer controls using original process operations; no native SDK qualification."""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -9,6 +10,9 @@ from unittest.mock import patch
 from literate_ai.adapters import process_liveness
 from literate_ai.adapters.builders import javascript
 from tests.support.sdk_probe_timing import SDKProbeTiming
+
+# Text-mode child print ends lines with the host separator (CRLF on Windows).
+_NEWLINE = os.linesep.encode()
 
 
 class SDKProbeTimingTests(unittest.TestCase):
@@ -42,7 +46,7 @@ class SDKProbeTimingTests(unittest.TestCase):
                 result = javascript._probe_node_command()
             self.assertIs(javascript._probe_node_command, original_probe)
         self.assertIs(result, returned[0])
-        self.assertEqual(result.stdout, b"controlled probe\n")
+        self.assertEqual(result.stdout, b"controlled probe" + _NEWLINE)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(len(processes), 1)
         self.assertNotIn("wait", processes[0].__dict__)
@@ -99,7 +103,7 @@ class SDKProbeTimingTests(unittest.TestCase):
                         process_factory=create,
                     )
                 self.assertIs(javascript._run_bounded_process, original_run)
-                self.assertEqual(result.stdout, b"inert child\n")
+                self.assertEqual(result.stdout, b"inert child" + _NEWLINE)
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(len(children), 1)
                 self.assertNotIn("wait", children[0].__dict__)

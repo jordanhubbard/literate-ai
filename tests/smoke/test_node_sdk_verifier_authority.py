@@ -386,7 +386,8 @@ print('denied and drained')
             trace=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertEqual(result.stdout, b"denied and drained\n")
+        # The child's text-mode print ends lines with the host's line separator.
+        self.assertEqual(result.stdout, b"denied and drained" + os.linesep.encode())
 
     def test_runtime_change_and_dead_runtime_refuse_original_registration(self):
         handle = self.acknowledgement()

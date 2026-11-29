@@ -66,7 +66,11 @@ class ContainedBuildInputTests(unittest.TestCase):
         elif language == "swift":
             adapter = local.SwiftBuildAdapter
             guarded = local.GuardedSwiftBuilder
-            toolchain = discover_cpp_toolchain({**os.environ, "CXX": "swiftc"})
+            try:
+                toolchain = discover_cpp_toolchain({**os.environ, "CXX": "swiftc"})
+            except BuildError as exc:
+                # Same host-toolchain gate as tests/critical/test_guarded_swift_builder.
+                raise unittest.SkipTest(str(exc)) from exc
             files = {"source/main.swift": "print(42)\n"}
             outputs = ("native-executable",)
         elif language == "javascript":
@@ -157,7 +161,10 @@ class ContainedBuildInputTests(unittest.TestCase):
         if language == "composite":
             self.assertEqual(json.loads(output.stdout), {"echo": {"value": 7}})
         else:
-            self.assertEqual(output.stdout, b"42\n")
+            # C++ std::cout and Python print use text-mode streams, which end
+            # lines with CRLF on Windows; Rust and Node write the bytes as given.
+            newline = os.linesep if language in {"python", "cpp"} else "\n"
+            self.assertEqual(output.stdout, b"42" + newline.encode())
         self.assertEqual(len(self.observed), 1)
         self.assertTrue(self.observed[0].is_relative_to(self.f.framework / "_build"))
         self.assertFalse(self.observed[0].exists())

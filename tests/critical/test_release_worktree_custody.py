@@ -13,6 +13,15 @@ from literate_ai import project_releases as release
 from tests.e2e import test_project_releases as release_fixture
 
 
+def _worktrees(fixture, root):
+    # Git prints forward-slash paths on Windows; compare native Path values.
+    return {
+        Path(line.removeprefix("worktree "))
+        for line in fixture.git(root, "worktree", "list", "--porcelain").splitlines()
+        if line.startswith("worktree ")
+    }
+
+
 class ReleaseWorktreeCustodyTests(unittest.TestCase):
     def check_private_backport(self, ignored):
         with tempfile.TemporaryDirectory() as temporary:
@@ -33,6 +42,8 @@ class ReleaseWorktreeCustodyTests(unittest.TestCase):
                 "Add fixture feature",
             )
             original_head = fixture.git(root, "rev-parse", "HEAD")
+            # The fixture writes text mode, so compare its exact native bytes.
+            original_base = (root / "file.txt").read_bytes()
             original_git = release._git_in
             seen = {}
 
@@ -74,7 +85,7 @@ class ReleaseWorktreeCustodyTests(unittest.TestCase):
             self.assertEqual(
                 fixture.git(root, "symbolic-ref", "--short", "HEAD"), "main"
             )
-            self.assertEqual((root / "file.txt").read_bytes(), b"base\n")
+            self.assertEqual((root / "file.txt").read_bytes(), original_base)
             self.assertTrue(
                 seen["path"].is_file(), "original cleanup deleted operator-private file"
             )
@@ -82,10 +93,7 @@ class ReleaseWorktreeCustodyTests(unittest.TestCase):
             self.assertEqual(
                 seen["path"].read_bytes(), b"retain original operator private bytes"
             )
-            self.assertIn(
-                str(seen["path"].parent),
-                fixture.git(root, "worktree", "list", "--porcelain"),
-            )
+            self.assertIn(seen["path"].parent, _worktrees(fixture, root))
             self.assertIsNotNone(
                 failure, "private cleanup conflict must refuse success"
             )
@@ -148,9 +156,7 @@ class ReleaseWorktreeCustodyTests(unittest.TestCase):
             self.assertEqual(
                 private.read_bytes(), b"retain original caller failure private state"
             )
-            self.assertIn(
-                str(worktree), fixture.git(root, "worktree", "list", "--porcelain")
-            )
+            self.assertIn(worktree, _worktrees(fixture, root))
 
     def test_native_file_and_admin_replacements_do_not_inherit_cleanup(self):
         for changed in ("checkout", "admin-file", "admin-private"):
@@ -191,9 +197,7 @@ class ReleaseWorktreeCustodyTests(unittest.TestCase):
                 if original is not None:
                     self.assertNotEqual(original.stat().st_ino, inode)
                     self.assertEqual(original.read_bytes(), content)
-                self.assertIn(
-                    str(worktree), fixture.git(root, "worktree", "list", "--porcelain")
-                )
+                self.assertIn(worktree, _worktrees(fixture, root))
 
     def test_conflict_keeps_original_error_when_private_abort_refuses(self):
         with tempfile.TemporaryDirectory() as temporary:
