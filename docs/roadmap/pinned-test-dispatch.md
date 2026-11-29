@@ -150,9 +150,12 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   including the reviewer's probe. No package or release consumer calls the
   admission helper yet.
 - **Trust at decision time (contract only).** `PinDispatchService._decide` skips
-  on a stored receipt only when its binding is trusted at decision time. It
-  reruns when trust has expired or been revoked since admission, or when no trust
-  or clock is configured.
+  on a stored receipt only when its binding is trusted at decision time. When a
+  receipt exists for the exact pin and plan but is not trusted now (expired,
+  revoked, unaccepted, or no trust or clock), dispatch invalidates that pin's
+  progress marker and schedules every step. It never resumes to an empty
+  remainder and never mints a receipt. A receipt that is absent leaves ordinary
+  diagnostic marker resume unchanged; that resume is not qualification.
 - **Mutation and concurrency (open).** No consumer lock and no closing input
   check remain. Without a coverage contract, a mixed candidate cannot be
   detected.
