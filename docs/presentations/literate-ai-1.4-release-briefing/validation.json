@@ -1,0 +1,32 @@
+{
+  "schema": "literate-ai/release-briefing-structure@1",
+  "path": "literate-ai-1.4-release-briefing.pptx",
+  "sha256": "f64d0130e2e1966c5d2f336b2f5980726fac241d6e0d60e8030600ea093757d9",
+  "byte_count": 64929,
+  "slide_count": 12,
+  "slide_size_emu": [
+    12192000,
+    6858000
+  ],
+  "notes_pages": 12,
+  "font_use_counts": {
+    "Aptos": 101,
+    "Consolas": 4
+  },
+  "findings": [],
+  "passed": true,
+  "claim_boundary": "Structural package checks only. Text fit and overlap are reviewed on a LibreOffice rendering, which substitutes fonts; native PowerPoint rendering is not claimed.",
+  "source": {
+    "builder": "build_deck.py",
+    "builder_sha256": "20099508887f097246277a4e9b976f9b463c2e806f348d0ec5e107021bc8d3a4",
+    "candidate": "cb9073b2c",
+    "toolchain": "python-pptx 1.0.2 from make doc-toolchain-bootstrap (Python 3.12)"
+  },
+  "rendered_review": {
+    "renderer": "LibreOffice headless PDF export, pdftoppm 60 dpi, ImageMagick montage",
+    "pages": 12,
+    "reviewed_by": "agent visual inspection of all 12 rendered pages",
+    "result": "no clipping, overlap or unreadable text observed; LibreOffice substitutes fonts for Aptos",
+    "native_powerpoint_rendering_verified": false
+  }
+}
