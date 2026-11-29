@@ -88,9 +88,9 @@
     },
     {
       "surface": "docs/courses/, media/courses/ (Eight Hours to Make Coffee 1.3.1 film, captions, poster; 1.2 film; three 1.0-era lessons)",
-      "disposition": "retained-as-history; 1.4 film not produced",
-      "change": "Courses page now states every film and lesson is earlier-release history and routes 1.4 readers to the guide, highlights and briefing.",
-      "evidence": "No 1.4 recording exists. The film pipeline needs user-approved script/cast and NVIDIA Magpie synthesis (docs/courses/full-onboarding/synthesize.py, an external provider requiring the user's API key); lessons need macOS `say` voices. Not faked.",
+      "disposition": "retained-as-history; 1.4 film authored, approved-voice recording pending",
+      "change": "Courses page now states every film and lesson is earlier-release history and routes 1.4 readers to the guide, highlights and briefing. New docs/courses/release-1.4 package: 6-chapter, 42-turn script 'Shorter Loops, Same Gates' with a claim ledger citing CHANGELOG 1.4.0 highlights, the deferral list, the commit messages of b39a27a10 and b126dab44 and this record's command_checks; it keeps the cast and Magpie voices approved for 1.3.1 and reuses the 1.3.1 compiler grammar, synthesizer, preparer and capture unchanged.",
+      "evidence": "Local espeak-ng scratch cut only (not a release recording, not linked or published): capture QA 7 checks/18 frames pass with external requests blocked; litai video verify --manifest accepted 42 captions, 292.895 s; SRT and VTT text matches all 42 script turns after undoing caption line wrapping. Approved-voice recording is blocked: the configured ~/.config/literate-ai/secrets/nvidia-inference.txt credential returns HTTP 401 from the Magpie voices endpoint, and using another NVIDIA Build key requires the user. Human listening, viewing, factual and accessibility approval of the recorded film remains required before publication (docs/user/instructional-videos.md, COURSE-004).",
       "open": true
     },
     {
@@ -169,7 +169,7 @@
     "performance": "Timings quoted only from the commit messages of b39a27a10 and b126dab44 with host qualifiers."
   },
   "open_items": [
-    "1.4 introductory film/captions: not produced; needs the user (see report).",
+    "1.4 introductory film/captions: script, ledger and scratch render done (docs/courses/release-1.4); approved-voice recording needs a working NVIDIA Build API key, then human listening/viewing approval.",
     "CHANGELOG highlights and briefing readiness slide must be reconciled with the final goal manifest before `litai release prepare` (15 included goals open at cb9073b2c).",
     "Publish the document pair to the stable Google resources (release skill step 2) with an explicit account, then export-back verify.",
     "After publication: README latest-release update from provider readback, website rebuild, verify-published repeat, and readback of v1.4.0 links."
