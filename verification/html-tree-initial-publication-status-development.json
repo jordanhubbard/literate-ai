@@ -1,0 +1,122 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted Linux ARM64 source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "preceding_completed_checkpoint_patch_sha256": "cde19e5dcdc29660dd980f51fdd37d73b7e5f890acedd1ea486e42411c78d61a",
+  "source_sha256": {
+    "schemas/v2/index.json": "5174cd014d5d8ad3eb95e179fac7e2c4a90a5c4c02170cff756a93284666a5b1",
+    "schemas/v2/retained-tree-html.schema.json": "1327bd33e03870801e724380daecf0eee42d58b8bbe3264db689dff71c1fca6d",
+    "src/literate_ai/adapters/exclusive_directory.py": "c5c4217e856975e9d4b07b058996cc826e60f7dbf5a9a6bd13aa03c1ee793c33",
+    "src/literate_ai/adapters/html_tree_apply.py": "fafb8b03cbe7018f1932a34e29d8185de55df432032518196976144f9bb3d6e2",
+    "src/literate_ai/adapters/html_tree_cleanup_observation.py": "d2831d8ac4512d0c74fcdeaf406b39500a57f305b9e9e04db392c2cb77e45353",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_apply.py": "8646d35a5127c446b6d9e2ba96da5c848e97e41a899ee0c3430f168ff6a871d9",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_plan.py": "6feaa042d6100f0b3281d45aabf6a7b44125b9492ae6fc2115b9802e4226edf2",
+    "src/literate_ai/adapters/html_tree_cleanup_replay_status.py": "69953ed8082d0e21838d2e780151ddfa4ca3463c672ebc79f9d8410a7ed58568",
+    "src/literate_ai/adapters/html_tree_continuation_apply.py": "6b890aa34e10af8bb16a57d78247e3ebabc107738992430518d9e183b2e0c362",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "c8bcf1791ccb5aa76112c587b6729b11d127b7355131975d5f0631485be531a9",
+    "src/literate_ai/adapters/html_tree_continuation_status.py": "943b2b5cc94205d1567f84400e2c9306e78da0d28a9bec2dd9748db446f2b0c6",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_publication_status.py": "05905e006dba98a2eb4e62f6d5f40923ecbb45a6845b30b64a8636e2c19de04c",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "afb56f95087bb58b0dac0e7423d29f78cc0d25c097591f4ecddb1e69127265d5",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "68c93e4365ac00005857fdc64a4026f49b4f5c58175ef6089689d4bf373ebd4e",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "835c4fdc31158114164a434a81097708bbd587b4efc6bf9b2737b59670db8fc7",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "48bd7ad794c81a8ecd4141ee598a20c235f3526f3342fa5680f2e36018b26203",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "fafaae0a4ce9c9d9f2b1daf3b2b41b07e0f1af198d94f115f8daeaff3c15eb5a",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "e21e8597b07e0a123992dd434fae0585e9a4fcec0617e13edbd5d4029923df24",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "9abe69398b064d9c0fa3b72a5a6e5c5bebf8bda1d2543c36546c78274657b794",
+    "src/literate_ai/cli/render_tree.py": "4222d1d0e8fe28582f64dc5a63742500f6153ef69528c05cde45e6ce0b8baea9",
+    "tests/critical/test_html_tree_cleanup_observation.py": "b8749ecc8a892516c24bdda9b96029bb50cf444474335e0b6896e0d1ffe2fa4b",
+    "tests/critical/test_html_tree_continuation_apply.py": "7ddfcc4890d4f3293fed5f732205c5d657f624df15f8adc6e2b183b65ad8786b",
+    "tests/critical/test_html_tree_continuation_plan.py": "a388607304000fd07e39a1f000648ea5e0ef24de724807886401f6536b89ed4d",
+    "tests/critical/test_html_tree_continuation_status.py": "70cec424edb47071de104f225387beb61c46de20429abca5e6ac970e7696d6a2",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "07a37dfdb90641960ba0b639a2dd55315ecd80355502df86aaeea7dadfd29050",
+    "tests/critical/test_html_tree_publication_status.py": "673d7ba38b714e385cd80649d11a519ae23d843457b95967068222ab5546b2af",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "624e7a07dc7c0fdc5158471686a31fd2b9f5e12ae835312b4c14123b68405f4f"
+  },
+  "tests": {
+    "distinct_selected": 28,
+    "passed": 28,
+    "skipped": 0,
+    "runs": [
+      {
+        "artifact": "litai14-html-initial-publication-status-regression.log",
+        "artifact_sha256": "cc2a6e48c8394b79b372860e9d69a28074b8eb44fcea858b17b708c0a8b6b901",
+        "selected": 24,
+        "passed": 24,
+        "skipped": 0,
+        "seconds": 79.682
+      },
+      {
+        "artifact": "litai14-html-initial-publication-status-history-regression.log",
+        "artifact_sha256": "4855b5b964282179898e3291f31ae4079223550f134a6cbb91a2fa05e33cf777",
+        "selected": 3,
+        "passed": 3,
+        "skipped": 0,
+        "seconds": 283.954
+      },
+      {
+        "artifact": "litai14-html-initial-publication-status-legacy-refusal.log",
+        "artifact_sha256": "b04810bf698b8dfb025a979dc3e9f315d9c32df3c075f356d985ac47f93aa5e1",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 0.75
+      }
+    ]
+  },
+  "verified_behavior": [
+    "a real normal initial publisher exits in a separate process; the public publication-status CLI then reopens the original complete four-record journal and actual native files without writing",
+    "the final original index signature, original intent inode/prepared binding, full original generation file signatures/content and complete current source are independently revalidated",
+    "equal-byte foreign or missing index files, extra links, restored-byte metadata, copied intent, partial final record and changed source/generation refuse while preserving actual retained state",
+    "a complete legacy published record without a native index signature refuses; content identity cannot substitute for that missing binding",
+    "the live native index descriptor and namespace checks detect replacement after candidate construction; closed observations expire",
+    "a read-only completed candidate cannot mint recovery publication authorization, and the public status refuses acknowledgement or recovery-attempt flags",
+    "the public observed envelope validates against its closed schema; writes_authorized=true refuses",
+    "six previous recovery-planning and ten native restart controls pass, together with selected completed recovery, expired/no-authority recovery context and completed continuation read-back controls"
+  ],
+  "schema_catalog": {
+    "catalog_version": "v2",
+    "catalog_id": "urn:literate-ai:schema-catalog:v2",
+    "schema_file_count": 118,
+    "resource_count": 590,
+    "release": "1.4.0"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "host_paths": "passed",
+    "repository_layout": "passed",
+    "tcb_pin": "stale across 28 runtime files; independent review required; pin unchanged"
+  },
+  "driver_review": {
+    "artifact": "litai14-html-initial-publication-status-driver-review.txt",
+    "artifact_sha256": "eef0acc0a5d7798973dfbc3ee2ea8911ae98c9282e980aa8b4e345b9f6b2cb35",
+    "state": "stale",
+    "pin_advanced": false
+  },
+  "boundary": "The framework-distribution measurement and operator configuration are explicit source-test seams. Actual normal publisher process exit, native locks/CAS/journals, original inode/clock evidence, complete generation/source capture and separate-process cold reading execute. The fixture corpus is small; this does not qualify native source/ports scale, browsers, an installed HTML CLI, production containment, platform matrix, a clean exact-commit source gate or release publication. The independent exact-main installed Git readiness record applies to a different source commit.",
+  "remaining": [
+    "fresh acknowledged rerender from independently qualified current publication and source",
+    "bounded retained-generation lifecycle and unit joins",
+    "complete interruption/rollback, deeper history/budget and platform qualification",
+    "independent source review and reviewed TCB pin",
+    "actual native source/ports-scale, browser and installed HTML qualification",
+    "clean final exact-commit integrated release gates"
+  ]
+}

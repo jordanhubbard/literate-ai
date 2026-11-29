@@ -1,0 +1,74 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "e8361b945bc9b3bcbb620680efcf219b10891b09acd17269ab3517ef282ee58c",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "11a284c70f71765426fb90219bcc11d189f5144ccf6b34091d670d8ece270580",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "61f7615764a715c26ff633a8a869448c4878b86ba452b4c14378559df98ed809",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "aed5717a6468d098ca4f49ec8823dec2da7891d9e18ce2431e0cc58b547c7a10",
+    "tests/critical/test_html_tree_publication_races.py": "22bcca0ce66bfb0b5daf31092883463b9f5f27d128fabdd82b0c16623c5877f4",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30"
+  },
+  "tests": {
+    "selected": 38,
+    "passed": 38,
+    "skipped": 0,
+    "failed": 0,
+    "seconds": 19.126,
+    "modules": [
+      "tests.critical.test_html_tree_publication_races",
+      "tests.critical.test_html_tree_journal",
+      "tests.critical.test_html_tree_journal_observation",
+      "tests.e2e.test_tree_html_freshness"
+    ]
+  },
+  "custody_protocol": {
+    "record_schema": "literate-ai/tree-html-file-custody-record@1",
+    "root_schema": "literate-ai/tree-html-file-custody-root@1",
+    "maximum_record_bytes": 2048,
+    "maximum_file_records": "validated page_count + metadata_record_count + 1",
+    "storage_reservation": "2048 * (maximum_file_records + 1), plus retained generation CAS bytes",
+    "memory_reservation": "262144 + 1024 * maximum_file_records",
+    "journal_binding": "generation-staged data.file_custody and data.output_checkpoint",
+    "effects": "append-only CAS evidence; no recovered output writer"
+  },
+  "verified_cases": [
+    "complete original file coordinates, physical signatures and hashes reopen after publication",
+    "foreign equal-byte page replacement during custody retention refuses and remains intact",
+    "missing CAS record refuses without changing published index",
+    "unknown root fields and a different request refuse",
+    "duplicate file coordinates refuse",
+    "memory admission precedes CAS decoding",
+    "storage reservation precedes physical generation staging",
+    "path traversal refuses before file visitor",
+    "oversized reference refuses before CAS read",
+    "actual subprocess exits 29 after durable checkpoint and before publication; fresh parent reopens all rows, preserves staged bytes/inodes/mtime/ctime and sees no index"
+  ],
+  "counterfactual": {
+    "source": "base commit apply_initial_html_tree function with same explicit test framework measurement",
+    "case": "test_custody_chain_reopens_every_original_file_after_publication",
+    "before": "fails specifically at missing file_custody journal binding",
+    "after": "passes"
+  },
+  "measurement_boundary": "framework distribution measurement is an explicit stand-in; real POSIX source/capture/CAS/staging/journal/publication owners execute; no installed or native SDK admission is manufactured",
+  "checks": {
+    "lint": "passed",
+    "formatting": "passed",
+    "diff_whitespace": "passed",
+    "tcb_pin": "stale; not advanced without independent source review"
+  },
+  "remaining": [
+    "independent source review and reviewed TCB pin",
+    "framework read-only original-file custody reopening after restart",
+    "fresh acknowledged recovery output authorization",
+    "source revalidation and complete deterministic generation reopening",
+    "index publication and rollback/recovery",
+    "rerender and retained generation policy",
+    "per-unit joins",
+    "native source and ports scale/browser qualification",
+    "current exact-commit integrated/native/installed release gates"
+  ]
+}

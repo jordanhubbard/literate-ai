@@ -1,0 +1,61 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "src/literate_ai/adapters/html_tree_apply.py": "e69d8ddab0b4fd5afe8676fad595335a4c225f9f8ae9acfea2a651bbe02d566f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "8507444cf46900464f75ed0a77d5168293c8da964645fa7207be072cb104ca4e",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "41671966478467dd3e097c4a602e02fa5511253edc65fbad6a014fd19e589153",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "aed5717a6468d098ca4f49ec8823dec2da7891d9e18ce2431e0cc58b547c7a10",
+    "tests/critical/test_html_tree_publication_races.py": "c12e60c89f3952e9ea988c6c9e898f1268c0a546fcb0b7335ec6ddccef51d8ea",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30"
+  },
+  "development_tests": {
+    "selected": 28,
+    "passed": 28,
+    "skipped": 0,
+    "failed": 0,
+    "seconds": 11.676,
+    "modules": [
+      "tests.critical.test_html_tree_publication_races",
+      "tests.critical.test_html_tree_journal",
+      "tests.critical.test_html_tree_journal_observation",
+      "tests.e2e.test_tree_html_freshness"
+    ]
+  },
+  "checkpoint_cases": [
+    "retains original live control and directory node bindings before interrupted publication",
+    "foreign equal-byte staging control replacement refuses and is preserved",
+    "expired original contexts refuse",
+    "memory reservation refuses before control snapshot or index publication"
+  ],
+  "framework_measurement": "explicit stand-in in source tests; real capture, CAS, output and journal owners",
+  "counterfactual": {
+    "source": "base commit apply_initial_html_tree function; same framework measurement stand-in",
+    "case": "test_interrupted_publication_retains_original_stage_control_bindings",
+    "outcome": "fails at absent output_checkpoint; current function passes",
+    "initial_driver_setup_failure": "earlier counterfactual lacked the measurement stand-in and refused non-editable framework; excluded from causal evidence"
+  },
+  "checks": {
+    "ruff_lint": "passed",
+    "ruff_format": "passed",
+    "documentation_authority": "current",
+    "tcb_pin": "stale; deliberately not advanced before independent source review"
+  },
+  "authority": {
+    "grants_output_ownership": false,
+    "reopens_original_context": false,
+    "descendant_file_custody_verified_after_restart": false
+  },
+  "remaining": [
+    "independent source review before TCB repin",
+    "durable complete descendant custody bindings",
+    "fresh acknowledged recovery authorization",
+    "complete generation and source revalidation after restart",
+    "recovery publication and rerender",
+    "per-unit joins",
+    "native source and ports scale qualification",
+    "current exact-commit integrated/native/installed release gates"
+  ]
+}

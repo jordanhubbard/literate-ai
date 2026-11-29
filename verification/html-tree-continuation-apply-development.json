@@ -1,0 +1,174 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "schemas/v2/index.json": "318b5656ae0c1079928d888a0f18e9e78622b88d7d43bb252c41df483545da8b",
+    "schemas/v2/retained-tree-html.schema.json": "a77c4f3700bc8b0cc4f0f862491e04fa7b485ae5231ba2f1792a805c1a52a067",
+    "src/literate_ai/adapters/exclusive_directory.py": "c5c4217e856975e9d4b07b058996cc826e60f7dbf5a9a6bd13aa03c1ee793c33",
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_continuation_apply.py": "270794eeca228b76f1745ce44007ab4b680be8bc2f43dabd2294e27eddb7186a",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "42b2bbd9dfe0fa79ace7c2be0c32444f62d435d79395e01892736154b80f4af4",
+    "src/literate_ai/adapters/html_tree_continuation_status.py": "cbce4c6cb884bfe4ffa223ac82391879499643807e45bbadccb4cfa478bdd17e",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "ebb6f9c0d2590f308f06f20cdd2f866d36f7994c6201cf616aa0bece7c486966",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "aabbc3fc1e127764f4a8e6c362fcb3f5a55bd1a05dd3efedf2ba94aef1c79184",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "5618733689f1ee0841421ad76b50289974cfc904174c89323de667b057dc602a",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "0079fdba4c0162b7f2048ebca12fd675ea672954f6b119be6abf8069e43c6487",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "61c13a6e7708a6806eada891af1dd4a607ae15537f8f609c51754a4874fbf9c8",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "54967416c50442ce41c887df0b6fa468c2418bd2d8bb0574f66da734463b6f17",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "67195655d2dab4986928035678d3e4bd295ea8333be3ae6537f07466c9fd4a9c",
+    "src/literate_ai/cli/render_tree.py": "98727612252ae9e02f014e29b12a4b31be13bc81fd939bd6114496b25e7de194",
+    "tests/critical/test_html_tree_continuation_apply.py": "7ddfcc4890d4f3293fed5f732205c5d657f624df15f8adc6e2b183b65ad8786b",
+    "tests/critical/test_html_tree_continuation_plan.py": "a388607304000fd07e39a1f000648ea5e0ef24de724807886401f6536b89ed4d",
+    "tests/critical/test_html_tree_continuation_status.py": "70cec424edb47071de104f225387beb61c46de20429abca5e6ac970e7696d6a2",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b"
+  },
+  "tests": {
+    "distinct_cases_selected": 136,
+    "passed": 135,
+    "skipped": 1,
+    "coverage_boundary": "targeted development cohorts plus current hardening/read-back followups; not one complete package run or exact-commit qualification",
+    "case_inventory_sha256": "34f15b0b236ee2e9389e4326c479ecbd10dbad08b74abcf00419d7d829977f23",
+    "runs": [
+      {
+        "group": "core continuation mutator cohort",
+        "artifact": "litai14-html-continuation-apply-controls.log",
+        "artifact_sha256": "469966eb53c7464fb4a2ef660ba513bc7ae695b26016bff1762b862fa33ec6bb",
+        "selected": 13,
+        "passed": 13,
+        "skipped": 0,
+        "seconds": 1247.391
+      },
+      {
+        "group": "new journal read-back cohort",
+        "artifact": "litai14-html-continuation-status-controls.log",
+        "artifact_sha256": "4149679587c37ad702f685ac574cc8b4873311c830f587eb5198b7fe39a11cfa",
+        "selected": 3,
+        "passed": 3,
+        "skipped": 0,
+        "seconds": 489.789
+      },
+      {
+        "group": "latest transaction hardening and public path followups",
+        "artifact": "litai14-html-continuation-apply-hardening-current.log",
+        "artifact_sha256": "0520e81f01026dd0796ec23301bc29a9f19b8cb09886fbf2f0419d0a8ec1f461",
+        "selected": 5,
+        "passed": 5,
+        "skipped": 0,
+        "seconds": 592.691
+      },
+      {
+        "group": "latest strict wire and pre-read memory refusal",
+        "artifact": "litai14-html-continuation-status-wire-memory-current.log",
+        "artifact_sha256": "03724fcd8c501820e2fd5769b0b210516ba77c9f5ebb45d5045dde5836c92e52",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 182.349
+      },
+      {
+        "group": "actual publisher process exit and fresh read-back",
+        "artifact": "litai14-html-continuation-status-process-exit-current.log",
+        "artifact_sha256": "0fdd8074162eb8a157b547478118d65d3c27a3a272e038107a28e6b25e8f78bf",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 184.021
+      },
+      {
+        "group": "current continuation plans and previous recovery apply",
+        "artifact": "litai14-html-continuation-apply-prior-controls-current.log",
+        "artifact_sha256": "52f2875452c1bfa997a180e3b3abe391e54143bc64fa1883aece1545abfebde6",
+        "selected": 20,
+        "passed": 20,
+        "skipped": 0,
+        "seconds": 636.87
+      },
+      {
+        "group": "current native primitive, shared inventory, HTML and schema controls",
+        "artifact": "litai14-html-continuation-apply-shared-controls-current.log",
+        "artifact_sha256": "db82d3181f3037f4a03c3c9d5050f4e424e284655cad9073cc083b903c85c502",
+        "selected": 98,
+        "passed": 97,
+        "skipped": 1,
+        "seconds": 61.584
+      }
+    ],
+    "declared_skips": [
+      {
+        "case": "tests.critical.test_retained_project_inputs.RetainedProjectInputTests.test_windows_executable_selection_does_not_depend_on_posix_mode_bits.test_windows_executable_selection_does_not_depend_on_posix_mode_bits",
+        "reason": "skipped 'Windows portable mode contract'"
+      }
+    ]
+  },
+  "public_commands": [
+    "litai render tree --recovery-plan --attempt ATTEMPT --root ROOT --declaration DECLARATION",
+    "litai render tree --recover --attempt ATTEMPT --ack-plan SHA256_URI --root ROOT --declaration DECLARATION",
+    "litai render tree --recovery-status NEW_ATTEMPT --root ROOT --declaration DECLARATION"
+  ],
+  "verified_behavior": [
+    "fresh exact continuation acknowledgement is revalidated under the same canonical physical target lock",
+    "new bounded original intent and a separate four-phase journal precede output mutation; original and prior attempt files retain inode, clocks and bytes",
+    "a pending original index is linked exclusively; an existing linked index loses only its verified original temporary link; an existing committed index is preserved",
+    "temporary cleanup uses a private same-filesystem directory and exclusive move; a raced foreign temporary is restored without replacement and never deleted",
+    "storage accounts for bounded retained intents and journals before reserving another attempt; unsafe private intent mode refuses; 16-attempt cap remains",
+    "native no-replace symbol availability is checked before continuation planning succeeds for paths requiring cleanup",
+    "foreign index collision, wrong acknowledgement and closing source edits refuse without reporting success or deleting changed bytes",
+    "a pre-output journal interruption retains its evidence and retries with a new intent/journal without altering the prior failed attempt",
+    "the new transaction cannot be copied or restored, expires, and becomes usable only after the original source context closes successfully",
+    "public continuation results validate against closed v2 schemas and pass the existing independent public freshness check",
+    "new intent original inode/signature and journal prepared identity are joined to the previous attempt and current native generation/source evidence",
+    "a separate process reads a completed continuation after its publisher actually exits; no read-back writes occur",
+    "equal-byte intent substitution, restored-byte index metadata drift and consistently rechained reserved-field type substitution refuse",
+    "new status metadata is reserved before opening the retained continuation intent; partial cleanup or previous-continuation chains cannot restore a writer"
+  ],
+  "counterfactual": {
+    "case": "test_source_closing_refusal_never_registers_a_writable_transaction",
+    "before": "registration before source-context closure leaves a transaction registered when that source context refuses; the maintained test fails while retaining the actual error traceback",
+    "after": "registration follows successful source closure and the maintained current test passes",
+    "artifact_sha256": "0fd2403e50fa6b336f6ca9ec6553f2b805952ec74969c867bde1edc62b78f1ad",
+    "before_function_source_sha256": "66a406d0b5990e561ef68950891817fe581e9e085f9f7684230b328852a23957",
+    "before_seconds": 74.322,
+    "classification": "expected negative development result; not a passing qualification case"
+  },
+  "schema_catalog": {
+    "schema_file_count": 118,
+    "resource_count": 583,
+    "release": "1.4.0",
+    "verification": "passed"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "host_path_policy": "passed",
+    "repository_layout": "passed",
+    "tcb_pin": "stale across 23 changed runtime files; independent review and repin not claimed"
+  },
+  "measurement_boundary": "framework-distribution observation and operator-path lookup are explicit test seams. Actual source hashing, CAS, original file custody, private intent/journal I/O, target lock, native exclusive linking/moving, quarantine cleanup, full current-source/output checks and publisher process exit execute. No installed-wheel, generated SDK phase, worker-containment or release admission is manufactured.",
+  "remaining": [
+    "independently owned interrupted cleanup directory/file read-back and fresh acknowledged replay",
+    "continuation-of-continuation replay without losing frozen history or widening ownership",
+    "complete interruption, rollback/refusal and native-platform qualification",
+    "independent source review and reviewed TCB pin",
+    "rerender, bounded retained-generation lifecycle and per-unit joins",
+    "actual source/ports scale and browser qualification",
+    "clean exact-commit integrated/native/installed release gates"
+  ]
+}

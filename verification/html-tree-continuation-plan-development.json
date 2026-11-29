@@ -1,0 +1,114 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "schemas/v2/index.json": "b03640fc7c7e6ac6a4cfed56691f3d0aaade81150482843801bc5e5596bcc29f",
+    "schemas/v2/retained-tree-html.schema.json": "2dd9ea7fd1b641c0b8b4e71679a0c4be6d8c239ed6426b62d9924173d95cc148",
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "e515edc4ccc5b2b8b60f2ba14ca94cc37956968c2e5c20841a925e8b0943d72a",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "ebb6f9c0d2590f308f06f20cdd2f866d36f7994c6201cf616aa0bece7c486966",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "bfe3206d0367d87f4bbd0c14672d9b586f2142cab945da44fd4c61a008eeb9a2",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "5618733689f1ee0841421ad76b50289974cfc904174c89323de667b057dc602a",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "e2b611ca5a87eb6914762ebe9ac35618e26c1a27b6714acaa2887098fc50d0e2",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "911b94c2302572e6a195c75a6ef1bbaf1756766f893fabbbcd461a1535bc37fd",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "54967416c50442ce41c887df0b6fa468c2418bd2d8bb0574f66da734463b6f17",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "3615bc6ee915e2455a7991bd023228310439b3d18a25f9a85e77438502a6607f",
+    "src/literate_ai/cli/render_tree.py": "2e7a1408f3a80e905da59bc476d982ec465c882d2ad17ab2185a5a98f59b4b48",
+    "tests/critical/test_html_tree_continuation_plan.py": "a388607304000fd07e39a1f000648ea5e0ef24de724807886401f6536b89ed4d",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b"
+  },
+  "tests": {
+    "selected": 102,
+    "passed": 101,
+    "skipped": 1,
+    "runs": [
+      {
+        "group": "continuation plan controls",
+        "artifact": "litai14-html-continuation-plan-controls.log",
+        "artifact_sha256": "de62f9e21f8e7e6e62c35d661ce27976401f260852451e366a71df19824c23f9",
+        "selected": 9,
+        "passed": 9,
+        "skipped": 0,
+        "seconds": 331.981
+      },
+      {
+        "group": "existing HTML, shared native inventory and schema controls",
+        "artifact": "litai14-html-continuation-plan-shared-controls.log",
+        "artifact_sha256": "2c01eb0d12cefbc27f4c49e717539b4fa40d2e6f4e18bfd3a1350b82da95dd9b",
+        "selected": 93,
+        "passed": 92,
+        "skipped": 1,
+        "seconds": 61.406
+      }
+    ],
+    "followup": {
+      "case": "test_public_pending_plan_binds_actual_index_and_changes_nothing",
+      "artifact": "litai14-html-continuation-plan-public-current.log",
+      "artifact_sha256": "945b0ce00955b141fda9b7d391b6d263d4835f12647dcc8ffb3faafddefb03de",
+      "passed": 1,
+      "seconds": 44.288,
+      "purpose": "repeat public pending plan with explicit independently stated expected publication steps"
+    },
+    "declared_skips": [
+      {
+        "case": "tests.critical.test_retained_project_inputs.RetainedProjectInputTests.test_windows_executable_selection_does_not_depend_on_posix_mode_bits.test_windows_executable_selection_does_not_depend_on_posix_mode_bits",
+        "reason": "skipped 'Windows portable mode contract'"
+      }
+    ],
+    "case_inventory_sha256": "ac6057988307181f089ce60557739cd085a207b0e5e4e2dcd3b0e5d6cf0a877b"
+  },
+  "public_command": "litai render tree --recovery-plan --attempt ATTEMPT --root ROOT --declaration DECLARATION",
+  "verified_behavior": [
+    "actual separate-process publisher exits yield current pending, linked and committed-unrecorded continuation plans without filesystem mutation",
+    "the full original recovery plan, source/generation custody, selected recovery journal prefix and partial suffix identities bind the new plan",
+    "actual retained index inode, original and current signatures, link count, bytes and temporary name are bound under expiring native contexts",
+    "pending, linked and committed-unrecorded states have separate closed-schema step lists; completed and absent indices refuse",
+    "changing a retained partial suffix changes the fresh complete continuation plan identity",
+    "the new candidate cannot be copied or restored, expires, and is rejected by the earlier publisher authorization; its underlying status candidate also remains read-only",
+    "returned index observations and plan dictionaries cannot mutate their live native backing records",
+    "additional continuation memory is charged before the first original intent read",
+    "public success validates against closed v2 contracts; attempt/acknowledgement misuse refuses before mutation"
+  ],
+  "schema_catalog": {
+    "schema_file_count": 118,
+    "resource_count": 581,
+    "release": "1.4.0",
+    "verification": "passed"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "tcb_pin": "stale across 20 changed runtime files; independent review and repin are not claimed",
+    "host_path_policy": "passed",
+    "repository_layout": "passed"
+  },
+  "measurement_boundary": "framework distribution observation and operator-path lookup are explicit test seams; native source capture, original file custody, CAS, journal chain, actual exclusive publication, process exit and filesystem observations execute. This is read-only planning, not continuation apply, installed-wheel, SDK, containment or release admission.",
+  "remaining": [
+    "fresh acknowledged continuation mutator under the canonical target lock",
+    "bounded new continuation intent/journal retention before mutation without changing prior attempts",
+    "continued interruption, replay, rollback/refusal and final source/output verification",
+    "independent source review and reviewed trust pin",
+    "rerender, retained generation lifecycle and unit joins",
+    "actual native source/ports scale and browser qualification",
+    "clean exact-commit integrated, native and installed release gates"
+  ]
+}

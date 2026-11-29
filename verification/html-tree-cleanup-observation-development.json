@@ -1,0 +1,177 @@
+{
+  "schema": "literate-ai/development-evidence@1",
+  "classification": "uncommitted source development; not release qualification",
+  "base_commit": "2f4faf253e135ff3b8e4f59512cbe874c30f64e0",
+  "source_sha256": {
+    "schemas/v2/index.json": "de2ddc70249d3609482faebbc272f78258494dee694d76d2e1d8c3a57e25f2f7",
+    "schemas/v2/retained-tree-html.schema.json": "1f747d5b8637e8ced6cf04ee7d5a084c74450d5523675e22519ddd1b3ecb1d22",
+    "src/literate_ai/adapters/exclusive_directory.py": "c5c4217e856975e9d4b07b058996cc826e60f7dbf5a9a6bd13aa03c1ee793c33",
+    "src/literate_ai/adapters/html_tree_apply.py": "0d6b92afa690b572470729fcf02ca2bec9c4b7010f7e716a12f7bc4d77018d99",
+    "src/literate_ai/adapters/html_tree_cleanup_observation.py": "d2831d8ac4512d0c74fcdeaf406b39500a57f305b9e9e04db392c2cb77e45353",
+    "src/literate_ai/adapters/html_tree_continuation_apply.py": "270794eeca228b76f1745ce44007ab4b680be8bc2f43dabd2294e27eddb7186a",
+    "src/literate_ai/adapters/html_tree_continuation_plan.py": "42b2bbd9dfe0fa79ace7c2be0c32444f62d435d79395e01892736154b80f4af4",
+    "src/literate_ai/adapters/html_tree_continuation_status.py": "b3548c2f286c9e9ead5a5ffdcde903f8713fb28fb931ddb2f99b613b42d7df18",
+    "src/literate_ai/adapters/html_tree_file_custody.py": "ed8c5b37e8c8d07908e65515e4e325e9ca9553062658f9cbbd193a975e7c79b2",
+    "src/literate_ai/adapters/html_tree_file_staging.py": "cfe8d0c26213a49db41f2be7d3191a6c2ab3e81a54f17c814b84a708f46667d1",
+    "src/literate_ai/adapters/html_tree_inputs.py": "4f8e4a516f83e6f61d414a87c6150bf431890bfb7eaece6801c73a90767e654a",
+    "src/literate_ai/adapters/html_tree_intent.py": "044340103cf672e896efdfbead39a37a592028872ae02c34ff0919d4bf25d27f",
+    "src/literate_ai/adapters/html_tree_journal_observation.py": "077749056ba404ebb5a1283ba691265bafc6dc6b6116fb05a0a176e5e1738646",
+    "src/literate_ai/adapters/html_tree_output_checkpoint.py": "e00543b4599979447ad7b24053c737b5bfe7c074e20289a07894453c2ca2fc1f",
+    "src/literate_ai/adapters/html_tree_output_initialization.py": "b42de76ad8a34d8b0bdd54fe60ec8cdbeb72d9029455e81c62fa3e396d56487f",
+    "src/literate_ai/adapters/html_tree_recorded_recovery_index.py": "079737ba2f40ffef4441ee45ca83a957188e39b3a2fbc7c17156a088fb95b8c4",
+    "src/literate_ai/adapters/html_tree_recovery_apply.py": "aabbc3fc1e127764f4a8e6c362fcb3f5a55bd1a05dd3efedf2ba94aef1c79184",
+    "src/literate_ai/adapters/html_tree_recovery_index.py": "835c4fdc31158114164a434a81097708bbd587b4efc6bf9b2737b59670db8fc7",
+    "src/literate_ai/adapters/html_tree_recovery_plan.py": "0079fdba4c0162b7f2048ebca12fd675ea672954f6b119be6abf8069e43c6487",
+    "src/literate_ai/adapters/html_tree_recovery_source.py": "1ad63a9a84de20758b22901ff13efd907f10b1873d664a68cd71ab30e6c121f5",
+    "src/literate_ai/adapters/html_tree_recovery_status.py": "fafaae0a4ce9c9d9f2b1daf3b2b41b07e0f1af198d94f115f8daeaff3c15eb5a",
+    "src/literate_ai/adapters/html_tree_restart_observation.py": "34691a975a17e9cc0554b10b882df8fdd1610842af73480713668333e812e7d6",
+    "src/literate_ai/adapters/native_sdk_tree_custody.py": "3f5111f4841bc8ea0147a55b779bbefabed61090ae25ae8fa44463a11ef5b8f4",
+    "src/literate_ai/adapters/retained_project_inputs.py": "667cd5341880e3c556406097df0248331202a8da93827853b4bace5182ffdf42",
+    "src/literate_ai/cli/dispatch.py": "67195655d2dab4986928035678d3e4bd295ea8333be3ae6537f07466c9fd4a9c",
+    "src/literate_ai/cli/render_tree.py": "98727612252ae9e02f014e29b12a4b31be13bc81fd939bd6114496b25e7de194",
+    "tests/critical/test_html_tree_cleanup_observation.py": "1328c59cf0aea2a5c2e84f29e777fb32b57cbc1cd04894848b67c616c6ba2c46",
+    "tests/critical/test_html_tree_continuation_apply.py": "7ddfcc4890d4f3293fed5f732205c5d657f624df15f8adc6e2b183b65ad8786b",
+    "tests/critical/test_html_tree_continuation_plan.py": "a388607304000fd07e39a1f000648ea5e0ef24de724807886401f6536b89ed4d",
+    "tests/critical/test_html_tree_continuation_status.py": "70cec424edb47071de104f225387beb61c46de20429abca5e6ac970e7696d6a2",
+    "tests/critical/test_html_tree_intent.py": "f3ea5bff61f4d2588caacf8dbd8f5bbee1fbef4bce5d754f304dbb7cebaf2b1f",
+    "tests/critical/test_html_tree_journal_observation.py": "887ab81beb1483f796ef4e755de1f974c152a94f757b52dc216749045cbbfb30",
+    "tests/critical/test_html_tree_publication_races.py": "83ecfd1e1979349ae071eb0e00610df52dc5241645d11fd4377dc7c8fec35cbc",
+    "tests/critical/test_html_tree_recovery_apply.py": "6620306ca523edba9f7c3f1a23b3f7c5f2496bc2de6a679a2d1d8ff039901f6d",
+    "tests/critical/test_html_tree_recovery_plan.py": "7379b19ca391176e4e3c5534d487fd5d47ba5d6265d71c1262f59c4fed19cbb7",
+    "tests/critical/test_html_tree_recovery_source.py": "ba8c626eead932bde6ac8c559917383b5cc76d1e84345a6c9f3c4828e04dae5a",
+    "tests/critical/test_html_tree_recovery_status.py": "5216c5fee3b8c52694a1fe1865da93198e3552ebc74e2bf8728e0e2f008ae7b7",
+    "tests/critical/test_html_tree_restart_observation.py": "af3caede8e0fa6b3b4d0b69a8362d9674a4b6cccc4ddab6d46600d75d79c100b"
+  },
+  "tests": {
+    "distinct_selected": 107,
+    "passed": 106,
+    "skipped": 1,
+    "runs": [
+      {
+        "artifact": "litai14-html-cleanup-observation-quarantined.log",
+        "artifact_sha256": "e1851fa374453a10508b7efe5e6adfaa51ced3773a5126c4c344725f1a30845d",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 256.851
+      },
+      {
+        "artifact": "litai14-html-cleanup-before_move-control.log",
+        "artifact_sha256": "1bb61564316b9eb948f1c2176364bc14b90d2d016638cfd8665b9573668568d7",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 207.845
+      },
+      {
+        "artifact": "litai14-html-cleanup-empty-control.log",
+        "artifact_sha256": "56cd51d68fe97c6f0491c51bbdfa28b75619bb0437fde3cb0a84932f54661d91",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 214.398
+      },
+      {
+        "artifact": "litai14-html-cleanup-unrecorded-control.log",
+        "artifact_sha256": "13e587b8cb76c6e796b7b3fffff8c16eb5892c6c2558d978ee0d33802bb5767d",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 113.414
+      },
+      {
+        "artifact": "litai14-html-cleanup-foreign_directory-control.log",
+        "artifact_sha256": "901b73dfcecafbb4f337907c125ede7d2bd5337dc4482a91df6d70a10b3f8d89",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 116.11
+      },
+      {
+        "artifact": "litai14-html-cleanup-foreign_file-control.log",
+        "artifact_sha256": "33d33486ca1dad4151e0b26977165b1da17952bd7a6d7c90a460fbeed1e65fd7",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 124.662
+      },
+      {
+        "artifact": "litai14-html-cleanup-foreign_member-control.log",
+        "artifact_sha256": "c76535fec275a76558174bdc1e54d63eacda0f004d5b4c92d5f3ba887cb93a63",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 110.773
+      },
+      {
+        "artifact": "litai14-html-cleanup-context-control.log",
+        "artifact_sha256": "7ee83cee3ee7ac98eeafc293fcb9d58fb8ad50d73731b5190f11fbea79d3bd5b",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 204.044
+      },
+      {
+        "artifact": "litai14-html-cleanup-public-control.log",
+        "artifact_sha256": "30454b4c9d8a74c35c6f5f1dfa98cb318a02eabdecb0eea9ffa2d71fcef19436",
+        "selected": 1,
+        "passed": 1,
+        "skipped": 0,
+        "seconds": 217.578
+      },
+      {
+        "artifact": "litai14-html-cleanup-observation-shared-controls.log",
+        "artifact_sha256": "a6f3c94b1fba0a13b5bab28f1017845393702bb4952a856bda6a1da45d3d432a",
+        "selected": 98,
+        "passed": 97,
+        "skipped": 1,
+        "seconds": 81.224
+      }
+    ],
+    "declared_skips": [
+      {
+        "case": "tests.critical.test_retained_project_inputs.RetainedProjectInputTests.test_windows_executable_selection_does_not_depend_on_posix_mode_bits.test_windows_executable_selection_does_not_depend_on_posix_mode_bits",
+        "reason": "skipped 'Windows portable mode contract'"
+      }
+    ]
+  },
+  "verified_behavior": [
+    "actual publisher process exits before cleanup move, after quarantine move and after unlink reopen as distinct current states without mutation",
+    "a durably recorded original directory node is verified through current private parent and directory descriptors, complete bounded membership, full current directory signature and link count",
+    "the quarantined index file is joined to the original index inode, original/current content and all extant links under the new journal/intent guards",
+    "complete original generation closure and current hash-only source are verified with only those exact independently observed namespace entries excluded",
+    "unrecorded directories, equal-membership foreign directory replacement, equal-byte foreign file replacement and unexpected members refuse and preserve state",
+    "cleanup observations expire, cannot be copied/restored and return defensive data copies; they never authorize deletion",
+    "public status conforms to closed v2 schemas, rejects an ownership-grant forgery and refuses an acknowledgement"
+  ],
+  "schema_catalog": {
+    "schema_file_count": 118,
+    "resource_count": 584,
+    "release": "1.4.0",
+    "verification": "passed"
+  },
+  "checks": {
+    "lint": "passed",
+    "format": "passed",
+    "documentation_authority": "current",
+    "host_path_policy": "passed",
+    "repository_layout": "passed",
+    "tcb_pin": "stale across 24 runtime files; independent source review and repin not claimed"
+  },
+  "measurement_boundary": "framework distribution and operator path selection are explicit test seams; original source capture, CAS/custody, real canonical lock/journal, actual native linking/rename/unlink, abrupt process exit and fresh descriptor observations execute. No installed-wheel, SDK, production containment or release admission is manufactured.",
+  "pending_regression": {
+    "artifact": "litai14-html-cleanup-observation-recovery-regression.log",
+    "runner_session_id": 23701,
+    "scope": "earlier recovery apply plus completed continuation status",
+    "state": "running at this checkpoint; completion is not claimed"
+  },
+  "remaining": [
+    "fresh cleanup replay plan and acknowledgement before mutation",
+    "bounded continuation/replay history and repeated interrupted cleanup recovery",
+    "complete interruption and rollback/refusal qualification",
+    "independent source review and reviewed TCB pin",
+    "rerender, bounded retained-generation lifecycle and unit joins",
+    "actual native source/ports scale, browser and installed qualification",
+    "clean exact-commit integrated release gates"
+  ]
+}
