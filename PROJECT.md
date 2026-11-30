@@ -383,9 +383,13 @@ PROJECT-LAYOUT-001 extends Goals 1, 4, 6 and 8 as a blocking 1.4.0 requirement.
 [ADR 0071](docs/decisions/0071-derived-project-litai-directory.md) is accepted under
 [ADR 0074](docs/decisions/0074-existing-repository-delivery.md). Scoped local source
 controls now cover recoverable framework file placement, initialized Component
-producer records, ordinary renewal and process-interrupted pair recovery. Public migration,
-complete lifecycle containment and installed supported-platform qualification
-remain open and unchecked in the
+producer records, ordinary renewal and process-interrupted pair recovery. The user
+deferred it to 1.5.0 on 2026-11-28 and moved it back to 1.4.0 on 2026-11-30 so that
+existing projects are contained through `litai update`: its read-only plan and
+acknowledged `--apply` must be the delivery path for migration, with no separate
+manual layout migration; this is not yet implemented. That update-driven migration,
+complete lifecycle containment and installed supported-platform qualification remain
+open and unchecked in the
 [owning queue item](docs/roadmap/active-work.md#project-layout-001-contain-derived-project-literate-ai-files-under-litai).
 
 [WORKER-CPU-001](docs/roadmap/active-work.md#worker-cpu-001) qualifies bounded native Windows CPU observations for the existing worker-health goal; unavailable or incomplete processor-group evidence remains a hold under required-metric policy.

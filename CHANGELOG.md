@@ -144,7 +144,6 @@ With recorded user approval
 ([approval record](https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/verification/1.4.0-approved-deferrals.json)),
 the following work moves to 1.5.0 and is not part of 1.4.0:
 
-- complete derived-project `litai/` containment and migration qualification;
 - existing-repository delivery as the primary adoption path (SDLC-001);
 - declared execution-worker routing, command-worker reachability and worker
   telemetry;

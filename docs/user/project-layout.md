@@ -158,8 +158,11 @@ The 1.4 layout requirement puts framework-owned derived-project authority and
 state under `litai/`. The application root remains the base for project-relative
 paths. Its source, package metadata, native build and CI, changelog and product
 documentation retain their application coordinates. The framework repository
-continues to use its own authoring layout. The accepted contract and remaining
-qualification, deferred to 1.5.0, are tracked by
+continues to use its own authoring layout. Release 1.4.0 requires existing projects
+to be contained through `litai update`: its read-only plan must show the layout
+migration and acknowledged `litai update --apply` must perform it. That behavior is
+not implemented yet. The accepted contract and remaining 1.4.0 implementation and
+qualification are tracked by
 [PROJECT-LAYOUT-001](../roadmap/active-work.md#project-layout-001-contain-derived-project-literate-ai-files-under-litai)
 and [ADR 0071](../decisions/0071-derived-project-litai-directory.md).
 

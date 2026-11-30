@@ -44,8 +44,9 @@ With [recorded user approval](../../verification/1.4.0-approved-deferrals.json),
 programs move to 1.5.0. Commands that exist for them are development surfaces, not
 1.4.0 release claims:
 
-- complete derived-project `litai/` containment and migration qualification, and
-  existing-repository delivery as the primary adoption path;
+- existing-repository delivery as the primary adoption path (derived-project `litai/`
+  containment and migration through `litai update` returned to 1.4.0 at the user's
+  direction on 2026-11-30);
 - declared execution-worker routing, command-worker reachability and worker
   telemetry;
 - bounded cost for repeated SDK, retained, HTML and native observations, and native
