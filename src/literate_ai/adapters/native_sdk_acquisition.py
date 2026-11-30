@@ -188,3 +188,68 @@ class NativeSdkProjectAcquisition:
             # products and require their own execution authorization.
             return owners.enter_context(native_sdk_build_workspace(self.cache_root))
         return None
+
+
+def require_original_native_sdk_inputs(
+    inputs: NativeSdkConsumerInputs, snapshot, *, environment: Mapping[str, str]
+) -> NativeSdkConsumerInputs:
+    """Revalidate one operation's original live SDK inputs for another stage.
+
+    The inputs must be the live producer-backed object this operation already
+    acquired; nothing is rebuilt, reopened or reconstructed. The independently
+    read current snapshot must still select exactly the built recipes for the
+    same Component lock and targets, and each recipe tool must still resolve to
+    the toolchain its build was planned with.
+    """
+
+    from literate_ai.adapters.native_sdk_generation import (
+        native_sdk_generation_identities,
+    )
+
+    if type(inputs) is not NativeSdkConsumerInputs:
+        raise GenerationPreparationError(
+            "native_sdk.original_inputs_required",
+            "SDK reuse requires this operation's original live SDK inputs",
+        )
+    try:
+        snapshot.require_unchanged()
+        native_sdk_generation_identities(inputs, snapshot)
+        expected = {
+            selection.identity: selection
+            for node in snapshot.authority.lock.nodes
+            if node.revision.repository_sources
+            for selection in select_native_sdk_recipes(snapshot, node.revision.identity)
+        }
+        built = {
+            binding.build.selection.identity: binding.build
+            for node in snapshot.authority.lock.nodes
+            if node.revision.repository_sources
+            for binding in inputs.for_consumer(
+                node.revision.identity,
+                target_identity=node.target_flavor_selection.identity,
+            )
+        }
+        if set(built) != set(expected) or any(
+            built[key].selection != expected[key] for key in expected
+        ):
+            raise ValueError("current SDK recipes differ from the original build")
+        for build in built.values():
+            toolchains = []
+            for name in build.selection.recipe.tools:
+                executable = shutil.which(name, path=environment.get("PATH", ""))
+                if executable is None:
+                    raise ValueError(f"SDK build tool {name!r} is unavailable")
+                toolchains.append(
+                    LocalComponentToolBinding(
+                        str(Path(executable).resolve(strict=True))
+                    ).toolchain_identity
+                )
+            if set(toolchains) != set(build.resolution.build_plan.toolchains):
+                raise ValueError("current SDK tools differ from the original build")
+        inputs.require_unchanged()
+    except (ValueError, OSError) as exc:
+        raise GenerationPreparationError(
+            "native_sdk.original_inputs_changed",
+            "original SDK inputs no longer match current authority: " + str(exc),
+        ) from exc
+    return inputs

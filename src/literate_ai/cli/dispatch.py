@@ -2872,8 +2872,10 @@ def _parser() -> JsonArgumentParser:
         "--allow-host-execution",
         action="store_true",
         help=(
-            "acknowledge that --rebuild-after-admit compiles and executes host code "
-            "for the selected specification, Flavors, skills and lifecycle driver"
+            "acknowledge that --rebuild-after-admit compiles and executes host code, "
+            "and that a repository-sourced lock builds its locked SDK dependencies "
+            "on this host, for the selected specification, Flavors, SDK recipes, "
+            "skills and lifecycle driver"
         ),
     )
     rebuild = commands.add_parser(

@@ -17,6 +17,7 @@ from literate_ai.adapters.builders.python import BuildError
 from literate_ai.adapters.cache import FilesystemStandardSourceAdmissionPublisher
 from literate_ai.adapters.generation_preparation import (
     FilesystemLockedGenerationApplicationAdapter,
+    FilesystemLockedGenerationPreparationAdapter,
     LockedComponentModelSelectionAdapter,
     PreparedLockedGeneration,
 )
@@ -121,7 +122,7 @@ def _require_generation_project_index(project, *, synchronize: bool) -> None:
         raise CliFailure(exc.code, exc.message) from exc
 
 
-def _prepare_generation(args) -> PreparedLockedGeneration:
+def _prepare_generation(args, *, native_sdk_builder=None) -> PreparedLockedGeneration:
     component_root = Path(args.specification)
     explicit_selectors = tuple(getattr(args, "flavor", ()))
     project = discover_project(component_root)
@@ -137,8 +138,19 @@ def _prepare_generation(args) -> PreparedLockedGeneration:
         flavor_roots=tuple(Path(item) for item in getattr(args, "flavor_root", ())),
         recipe_id=args.recipe_id,
     )
+    # The shared adapter stays read-only. Only an operation that may acquire
+    # locked SDKs supplies its own single-use builder for its own preparation.
+    locked_generation = (
+        _LOCKED_GENERATION
+        if native_sdk_builder is None
+        else FilesystemLockedGenerationApplicationAdapter(
+            FilesystemLockedGenerationPreparationAdapter(
+                native_sdk_builder=native_sdk_builder
+            )
+        )
+    )
     try:
-        return _LOCKED_GENERATION.prepare(request)
+        return locked_generation.prepare(request)
     except (
         GenerationPreparationError,
         PinnedInputClosureError,
@@ -146,6 +158,92 @@ def _prepare_generation(args) -> PreparedLockedGeneration:
     ) as exc:
         message = getattr(exc, "message", str(exc))
         raise CliFailure(exc.code, message) from exc
+
+
+def _generation_native_sdk_builder(args, *, borrowed: bool):
+    """Acquire a repository-sourced lock's SDKs once, under current authority.
+
+    A lock without repository sources builds nothing and needs no
+    acknowledgement. Otherwise the explicit host-execution acknowledgement, the
+    unchanged project-pinned Standard driver and current reviewed project
+    authority are all required before any repository fetch or native build. Under
+    ``--rebuild-after-admit`` the command already holds the project lifecycle
+    lock, so acquisition borrows its validated original owner; otherwise it
+    holds the lock for the acquisition alone.
+    """
+
+    acquired: list[object] = []
+
+    def build(snapshot):
+        if not any(
+            node.revision.repository_sources for node in snapshot.authority.lock.nodes
+        ):
+            return None
+        if acquired:
+            raise GenerationPreparationError(
+                "native_sdk.acquisition_repeated",
+                "locked SDKs are acquired once per generate operation",
+            )
+        if not getattr(args, "allow_host_execution", False):
+            raise GenerationPreparationError(
+                "native_sdk.host_build_not_acknowledged",
+                "repository-sourced generation builds the locked SDK dependencies "
+                "on this host; rerun with --allow-host-execution after reviewing "
+                "the selected specification, Flavors, SDK recipes and lifecycle "
+                "driver",
+            )
+        from literate_ai.adapters.lifecycle_lock import (
+            ProjectLifecycleLockError,
+            borrow_project_lifecycle_lock,
+            project_lifecycle_lock,
+        )
+        from literate_ai.adapters.standard_lifecycle_binding import (
+            StandardLifecycleBindingError,
+        )
+
+        from .rebuild import standard_native_sdk_acquisition
+
+        project = discover_project(Path(args.specification))
+        if project is None:
+            raise GenerationPreparationError(
+                "native_sdk.project_required",
+                "repository-sourced generation requires a discovered project",
+            )
+        driver = project.definition.lifecycle_driver
+        if not isinstance(driver, StandardProjectLifecycleDriver):
+            raise GenerationPreparationError(
+                "native_sdk.standard_driver_required",
+                "repository-sourced generation requires the project-pinned "
+                "Standard lifecycle",
+            )
+        try:
+            binding = resolve_standard_project_lifecycle_driver(driver)
+            binding.require_unchanged()
+        except StandardLifecycleBindingError as exc:
+            raise GenerationPreparationError(exc.code, exc.message) from exc
+        acquisition = standard_native_sdk_acquisition(
+            project,
+            binding,
+            cache_root=resolve_cache_directories(project.root).build_dir
+            / "native-sdk-cache",
+            acknowledged=True,
+            actor="standard-generate",
+            reason="Build the locked SDK dependencies of the acknowledged project",
+        )
+        lock = (
+            borrow_project_lifecycle_lock(project.root, operation="sdk-acquisition")
+            if borrowed
+            else project_lifecycle_lock(project.root, operation="sdk-acquisition")
+        )
+        try:
+            with lock:
+                inputs = acquisition(snapshot)
+        except ProjectLifecycleLockError as exc:
+            raise GenerationPreparationError(exc.code, exc.message) from exc
+        acquired.append(inputs)
+        return inputs
+
+    return build
 
 
 def _execution_plan(
@@ -834,7 +932,12 @@ def _generate_from_args_body(args) -> dict[str, Any]:
 
 
 def _generate_and_admit(args, *, continue_with=None) -> dict[str, Any]:
-    prepared = _prepare_generation(args)
+    prepared = _prepare_generation(
+        args,
+        native_sdk_builder=_generation_native_sdk_builder(
+            args, borrowed=continue_with is not None
+        ),
+    )
     project_authority_identity = _require_reviewed_component_authority(prepared)
     component_lock = prepared.locked_authority_snapshot.authority.lock
     output = Path(args.output)
@@ -855,6 +958,7 @@ def _generate_and_admit(args, *, continue_with=None) -> dict[str, Any]:
             cas_root=directories.build_dir / "candidate-cas",
             pipeline_model=getattr(args, "model", None),
             project_authority_identity=project_authority_identity,
+            native_sdk_inputs=prepared.native_sdk_inputs,
         )
     except (CodingCliError, InheritedSessionError) as exc:
         raise CliFailure(exc.code, exc.message) from exc
@@ -1011,6 +1115,7 @@ def _continue_after_admit(args, project, prepared, producer):
             handoff,
             schedule,
             tuple(item.published_entry_identity for item in producer),
+            prepared.native_sdk_inputs,
         )
     except (
         AdmittedSourceDispatchError,

@@ -1507,7 +1507,11 @@ members never do. The result keeps `source_admissions` and adds
 and `admitted_rebuild` (the unchanged `litai rebuild` result). Every node is
 rebuilt and retested once and nothing is regenerated. If the continuation fails,
 the command exits nonzero and its message names the admissions that remain
-published. See [ADR 0080](../decisions/0080-admitted-source-continuation.md).
+published. When the locked Component has repository sources, `generate` needs
+`--allow-host-execution` to build their locked SDKs once before generation; the
+continuation reuses exactly those SDK inputs and builds nothing again. An SDK
+consumer's rebuild result has no `execution_command`, because it runs only inside
+scoped SDK custody. See [ADR 0080](../decisions/0080-admitted-source-continuation.md).
 
 ```console
 litai lock samples/full-stack-rust-js \

@@ -53,6 +53,31 @@ Add an explicit opt-in, `litai generate ... --admit --rebuild-after-admit
   command published, and requires each restored membership to equal the
   handed-off member. Restored, selected or older members never become events.
 
+### Repository-sourced SDK dependencies
+
+When the locked Component has repository sources, `generate` acquires their
+native SDKs once, before generation, through the existing
+`NativeSdkProjectAcquisition`, recipe, security, revocation and authorization
+owners (the same setup as `litai rebuild`). It requires `--allow-host-execution`,
+the unchanged project-pinned Standard driver and current reviewed project
+authority before any repository fetch or native build. Planning and the shared
+read-only generation adapter never acquire SDKs; a lock without repository
+sources needs no acknowledgement.
+
+Under `--rebuild-after-admit` the producer's acquisition borrows the command's
+validated original lifecycle-lock owner. The original live SDK inputs, which
+bind the source admission, runtime observation and build result of that one
+build, are carried in memory through generation, admission and the
+continuation. The continuation never builds an SDK: under its own validated
+borrow it re-checks the original inputs against its independently read locked
+snapshot (Component lock, targets, selected recipes and the toolchains each
+build was planned with) and refuses missing or changed inputs.
+
+An SDK consumer's execute command binds a manifest that exists only inside one
+authorized, scoped SDK execution. Its lifecycle, packaged executions and
+independent acceptance run in that scope; the Standard rebuild result therefore
+claims no durable `execution_command` for such a root.
+
 The result keeps `source_admissions` and adds `admission_dispatch` and
 `admitted_rebuild`, the unchanged Standard rebuild result. A failed
 continuation exits nonzero; its message names the already published admissions.

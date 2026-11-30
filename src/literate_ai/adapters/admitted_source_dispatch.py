@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from literate_ai.application.pinned_test_dispatch import (
     COMPONENT_PIPELINE,
@@ -229,13 +230,28 @@ def schedule_admitted_rebuild(
 
 @dataclass(frozen=True, slots=True)
 class AdmittedRebuildContinuation:
-    """The in-memory producer handoff and its schedule, for one continuation."""
+    """The in-memory producer handoff and its schedule, for one continuation.
+
+    ``native_sdk_inputs`` is the producer's original live SDK acquisition, or
+    None when its lock has no repository-sourced SDK. The continuation reuses it
+    under a validated lock borrow; it never builds an SDK itself.
+    """
 
     handoff: StandardAdmittedSourceHandoff
     schedule: AdmittedRebuildSchedule
     entry_identities: tuple[ContentIdentity, ...]
+    native_sdk_inputs: Any = None
 
     def __post_init__(self) -> None:
+        if self.native_sdk_inputs is not None:
+            from literate_ai.adapters.native_sdk_consumer import (
+                NativeSdkConsumerInputs,
+            )
+
+            if type(self.native_sdk_inputs) is not NativeSdkConsumerInputs:
+                raise TypeError(
+                    "continuation SDK inputs must be the producer's live inputs"
+                )
         if type(self.handoff) is not StandardAdmittedSourceHandoff:
             raise TypeError("continuation requires this invocation's producer handoff")
         if type(self.schedule) is not AdmittedRebuildSchedule:
