@@ -54,7 +54,7 @@
     "implementation_identity": {
       "schema": "urn:literate-ai:schema:v1:content-identity",
       "algorithm": "sha256",
-      "digest": "57f037e9f7bf6eee8a1d99f92180068411f1cfc01123ddd8e5a25fcca7eec5b8"
+      "digest": "b6f49fd53d4e6e42e70ed34d37977ec0ea21f1b1733d3a76137acb51dd097873"
     },
     "argv": [
       "{python}",
@@ -180,5 +180,9 @@
       "jordanhubbard"
     ],
     "branch_gc_minimum_age_days": 7
+  },
+  "documentation_limits": {
+    "schema": "literate-ai/project-documentation-limits@1",
+    "total_bytes": 134217728
   }
 }
