@@ -7,6 +7,7 @@ never modified.
 from __future__ import annotations
 
 import ast
+import contextlib
 import errno
 import hashlib
 import io
@@ -40,6 +41,33 @@ _ENVIRONMENT = {
     "LC_ALL": "C",
 }
 _DIGEST = "sha256:" + "0" * 64
+
+
+def _linux_makedev(major: int, minor: int) -> int:
+    """Linux (glibc) dev_t encoding, computed without os.makedev.
+
+    /proc/<pid>/maps device fields only exist on Linux; Windows has no
+    os.makedev, so the maps fixture builds the same encoding portably.
+    """
+
+    return (
+        ((major & 0xFFFFF000) << 32)
+        | ((major & 0x00000FFF) << 8)
+        | ((minor & 0xFFFFFF00) << 12)
+        | (minor & 0x000000FF)
+    )
+
+
+def _linux_device_encoding():
+    """Use the native os.makedev when present, else supply the Linux encoding."""
+
+    if hasattr(python_builder_module.os, "makedev"):
+        return contextlib.nullcontext()
+    return patch.object(
+        python_builder_module.os, "makedev", _linux_makedev, create=True
+    )
+
+
 _REAP_BOUND_SECONDS = getattr(python_builder_module, "_SUBJECT_REAP_SECONDS", 5.0)
 # Startup modules every supported runtime loads, by private-stdlib source path.
 _REQUIRED_STARTUP_MODULES = {
@@ -138,11 +166,40 @@ class HeldDescriptorDigestTests(unittest.TestCase):
             python_builder_module.held_descriptor_digest(descriptor, identity)
         self.assertEqual(error.exception.code, "builder.held_file_changed")
 
+    def _assert_held_rename_refused(self, path, descriptor, identity) -> None:
+        # Windows: CPython opens the held descriptor without FILE_SHARE_DELETE,
+        # so renaming over the held image is refused with a sharing violation
+        # (WinError 5, EACCES). The original stays at the path and unchanged.
+        with self.assertRaises(PermissionError) as refused:
+            rename_replace(path, b"replacement")
+        self.assertEqual(refused.exception.errno, errno.EACCES)
+        self.assertEqual(path.read_bytes(), b"original bytes")
+        # Both observations come through descriptors, never a path stat.
+        current = python_builder_module.held_descriptor_digest(descriptor, identity)
+        self.assertEqual(current, identity)
+        reopened = python_builder_module.held_descriptor_digest(self._held(path))
+        self.assertEqual(reopened, identity)
+
+    def test_simulated_windows_sharing_refusal_keeps_held_original(self) -> None:
+        # SIMULATED WINDOWS BEHAVIOUR on any host: os.replace over the held
+        # image raises the Windows sharing refusal (PermissionError, EACCES).
+        path = self.root / "image"
+        path.write_bytes(b"original bytes")
+        descriptor = self._held(path)
+        identity = python_builder_module.held_descriptor_digest(descriptor)
+        refusal = PermissionError(errno.EACCES, "Access is denied")
+        with patch.object(os, "replace", side_effect=refusal):
+            self._assert_held_rename_refused(path, descriptor, identity)
+
     def test_rename_replacement_moves_the_held_inode_ctime(self) -> None:
         path = self.root / "image"
         path.write_bytes(b"original bytes")
         descriptor = self._held(path)
         identity = python_builder_module.held_descriptor_digest(descriptor)
+        if os.name == "nt":
+            # Real Windows contract, asserted rather than skipped.
+            self._assert_held_rename_refused(path, descriptor, identity)
+            return
         rename_replace(path, b"replacement")
 
         # The descriptor still names, and reads, the original inode; unlinking it
@@ -242,15 +299,45 @@ class HeldDescriptorDigestTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_non_regular_files_are_refused(self) -> None:
+        # A character device opens on every platform (os.devnull is NUL on
+        # Windows), so the invalid-kind refusal is covered everywhere.
         with self.assertRaises(BuildError) as error:
-            python_builder_module.held_descriptor_digest(self._held(self.root))
+            python_builder_module.held_descriptor_digest(self._held(Path(os.devnull)))
         self.assertEqual(error.exception.code, "builder.held_file_invalid")
+        if os.name == "nt":
+            # Windows refuses to open a directory as a file at all: a distinct,
+            # earlier refusal, asserted explicitly.
+            with self.assertRaises(BuildError) as error:
+                python_builder_module.open_held_file(self.root)
+            self.assertEqual(error.exception.code, "builder.held_file_unavailable")
+        else:
+            with self.assertRaises(BuildError) as error:
+                python_builder_module.held_descriptor_digest(self._held(self.root))
+            self.assertEqual(error.exception.code, "builder.held_file_invalid")
         if hasattr(os, "mkfifo"):
             fifo = self.root / "fifo"
             os.mkfifo(fifo)
             with self.assertRaises(BuildError) as error:
                 python_builder_module.held_descriptor_digest(self._held(fifo))
             self.assertEqual(error.exception.code, "builder.held_file_invalid")
+
+    def test_simulated_windows_directory_open_is_unavailable(self) -> None:
+        # SIMULATED WINDOWS BEHAVIOUR on any host: opening a directory as a
+        # file is refused by the OS before any descriptor exists.
+        directory = str(self.root)
+        original_open = os.open
+
+        def refuse_directory(path, *arguments, **keywords):
+            if os.fspath(path) == directory:
+                raise PermissionError(errno.EACCES, "Access is denied", directory)
+            return original_open(path, *arguments, **keywords)
+
+        with (
+            patch.object(os, "open", side_effect=refuse_directory),
+            self.assertRaises(BuildError) as error,
+        ):
+            python_builder_module.open_held_file(self.root)
+        self.assertEqual(error.exception.code, "builder.held_file_unavailable")
 
 
 class ExecutionSubjectUnitTests(unittest.TestCase):
@@ -294,17 +381,40 @@ class ExecutionSubjectUnitTests(unittest.TestCase):
                 "eeee-ffff r-xp 00000000 00:00 0 [vdso]",
             )
         )
-        executable, data = python_builder_module._classify_maps(maps)
-        device = os.makedev(0x103, 0x02)
+        with _linux_device_encoding():
+            # The encoding the owner itself uses on this host (native where it
+            # exists, e.g. macOS differs from Linux; the fixture on Windows).
+            device = python_builder_module.os.makedev(0x103, 0x02)
+            executable, data = python_builder_module._classify_maps(maps)
+            with self.assertRaises(BuildError) as error:
+                python_builder_module._classify_maps(
+                    "aaaa-bbbb r-xp 00000000 103:02 11 /lib/libpython3.so (deleted)"
+                )
         self.assertEqual(executable, {(device, 11): "/lib/libpython3.so"})
         self.assertEqual(data, {(device, 12): "/usr/lib/locale/archive"})
-        with self.assertRaises(BuildError) as error:
-            python_builder_module._classify_maps(
-                "aaaa-bbbb r-xp 00000000 103:02 11 /lib/libpython3.so (deleted)"
-            )
         self.assertEqual(
             error.exception.code, "builder.python_execution_subject_unknown"
         )
+
+    def test_maps_classify_with_the_portable_device_encoding(self) -> None:
+        # SIMULATED NON-LINUX HOST on any platform: the owner's os.makedev is
+        # replaced by the fixture encoding, as on Windows where it is absent.
+        maps = "bbbb-cccc r-xp 00001000 fd:01 7 /lib/libpython3.so"
+        with patch.object(
+            python_builder_module.os, "makedev", _linux_makedev, create=True
+        ):
+            executable, data = python_builder_module._classify_maps(maps)
+        self.assertEqual(
+            executable, {(_linux_makedev(0xFD, 0x01), 7): "/lib/libpython3.so"}
+        )
+        self.assertEqual(data, {})
+
+    @unittest.skipUnless(sys.platform == "linux", "native Linux device numbers")
+    def test_portable_device_encoding_matches_native_linux(self) -> None:
+        # The fixture is grounded against the native encoding where it exists.
+        for major, minor in ((0, 0), (0x103, 0x02), (0xFD, 0x01), (0x1234, 0x56789)):
+            with self.subTest(major=major, minor=minor):
+                self.assertEqual(_linux_makedev(major, minor), os.makedev(major, minor))
 
     def test_toolchain_identity_excludes_shared_runtime_libraries(self) -> None:
         # Correction E: the public identity schema is unchanged. Standard Python
