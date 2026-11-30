@@ -431,10 +431,100 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         with self.assertRaises(BuildError) as error:
             current.require_matches(baseline)
         self.assertIn("startup-modules", str(error.exception))
-        self.assertNotEqual(
-            current.startup_modules[-1].file.digest,
-            baseline.startup_modules[-1].file.digest,
+        self._assert_utf_8_source_replaced(baseline, current)
+
+    def _utf_8_record(self, subject, inventory: str):
+        """The ``encodings.utf_8`` record, selected by name and private origin.
+
+        Startup modules are ordered by name, so its position is not stable: on
+        Python 3.14 ``-c`` also loads ``linecache``, which sorts after it.
+        """
+
+        records = [
+            module
+            for module in subject.startup_modules
+            if module.name == "encodings.utf_8"
+        ]
+        self.assertEqual(len(records), 1, inventory)
+        self.assertEqual(records[0].origin, str(self.runtime.utf_8), inventory)
+        return records[0]
+
+    def _assert_utf_8_source_replaced(self, baseline, current) -> None:
+        inventory = "\n".join(
+            [
+                f"{label} startup modules:\n"
+                + "\n".join(
+                    f"  {module.name} origin={module.origin} "
+                    f"digest={module.file.digest}"
+                    for module in subject.startup_modules
+                )
+                for label, subject in (("baseline", baseline), ("current", current))
+            ]
         )
+        before = self._utf_8_record(baseline, inventory)
+        after = self._utf_8_record(current, inventory)
+        self.assertNotEqual(
+            after.file.digest,
+            before.file.digest,
+            "encodings.utf_8 digest did not change\n" + inventory,
+        )
+        # Every replacement here is a rename, so the inode always moves.
+        self.assertNotEqual(
+            (after.file.device, after.file.inode),
+            (before.file.device, before.file.inode),
+            "encodings.utf_8 inode did not change\n" + inventory,
+        )
+
+    def test_utf_8_record_is_selected_when_a_later_module_sorts_last(self) -> None:
+        """Control: a real startup module sorting after utf_8 keeps detection."""
+
+        later = "zz_litai_sorts_after_utf_8"
+        (self.runtime.stdlib / f"{later}.py").write_bytes(b"VALUE = 1\n")
+        utf_8 = self.runtime.utf_8
+        utf_8.write_bytes(utf_8.read_bytes() + f"\nimport {later}\n".encode())
+        toolchain = self._toolchain()
+        baseline = self._subject(toolchain)
+        rename_replace(utf_8, utf_8.read_bytes() + b"\nREPLACED = True\n")
+
+        current = self._subject(toolchain)
+        with self.assertRaises(BuildError) as error:
+            current.require_matches(baseline)
+        self.assertIn("startup-modules", str(error.exception))
+        self.assertEqual(baseline.startup_modules[-1].name, later)
+        self.assertEqual(current.startup_modules[-1].name, later)
+        # The former positional check picks the unchanged later module and fails.
+        with self.assertRaises(self.failureException):
+            self.assertNotEqual(
+                current.startup_modules[-1].file.digest,
+                baseline.startup_modules[-1].file.digest,
+            )
+        self._assert_utf_8_source_replaced(baseline, current)
+
+    def test_utf_8_replacement_with_identical_bytes_fails_the_digest_check(
+        self,
+    ) -> None:
+        """Negative control: the named digest check is not satisfied vacuously."""
+
+        toolchain = self._toolchain()
+        baseline = self._subject(toolchain)
+        rename_replace(self.runtime.utf_8, self.runtime.utf_8.read_bytes())
+
+        current = self._subject(toolchain)
+        # A new inode still differs from the baseline observation.
+        with self.assertRaises(BuildError) as error:
+            current.require_matches(baseline)
+        self.assertIn("startup-modules", str(error.exception))
+        with self.assertRaises(self.failureException) as failure:
+            self._assert_utf_8_source_replaced(baseline, current)
+        message = str(failure.exception)
+        self.assertIn("encodings.utf_8 digest did not change", message)
+        for label, subject in (("baseline", baseline), ("current", current)):
+            self.assertIn(f"{label} startup modules:", message)
+            for module in subject.startup_modules:
+                self.assertIn(
+                    f"{module.name} origin={module.origin} digest={module.file.digest}",
+                    message,
+                )
 
     def test_extra_preload_mapping_is_detected(self) -> None:
         toolchain = self._toolchain()
