@@ -1091,11 +1091,7 @@ jobs:
           - name: "macos-latest / Python 3.14 (smoke)"
             python: "3.14"
             group: 0
-<<<<<<< HEAD
-            test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py"
-=======
             test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py test_retained_python_interpreter.py"
->>>>>>> 609e30516
           - name: "macos-latest / Python 3.11 (authored 1 of 4)"
             python: "3.11"
             group: 5
