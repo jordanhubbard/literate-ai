@@ -1,0 +1,604 @@
+"""Issued, in-memory planned predecessor facts (PROJECT-LAYOUT-001 S6, §5.2).
+
+A ``PlannedPredecessor`` lets a later owner plan against the effects an earlier
+owner WILL produce, without any write, copy or scratch tree. It is data for
+read-only planning, never a grant:
+
+- It is issued only inside an owner's own planner and admitted by a closure
+  registry keyed by object identity with frozen fields (the pattern of
+  ``project_layout_framework_resources._admissions``). There is no public
+  constructor and no decode path, so a JSON plan, a copy or a forged object is
+  refused (S6 constraint 1).
+- Its facts are source-current: ``require_current`` re-runs the issuing
+  owner's own input check, then the previous predecessor's.
+- Created facts carry the planned bytes identity and mode, and prove the
+  original destination's absence, the root's native custody and the issuing
+  owner's inputs; they never invent a live source or native binding
+  (constraint 3). Renamed facts bind the live source node.
+- Every mutating owner entrypoint refuses an object derived from a
+  predecessor (``refuse_prospective``): only a FRESH native selection made
+  after the predecessor is published may apply, after exact closure
+  comparison (constraint 2).
+
+The capture owner (``project_layout_planning._capture``) is the single reader
+that consumes it.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import weakref
+from dataclasses import dataclass, fields
+from pathlib import Path
+from types import MappingProxyType
+
+from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+from literate_ai.contracts import canonical_identity
+
+_CTIME = 5  # index of the cross-API ctime in project_layout_planning._stamp
+
+
+def _fail(message: str) -> None:
+    raise ProjectLayoutPlanError("predecessor_invalid", message)
+
+
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class PlannedPredecessor:
+    """Read-only facts of one issuing owner's in-memory plan."""
+
+    owner: str
+    plan_identity: str
+    root: Path
+    root_node: tuple
+    created: object  # MappingProxy: path -> {kind, mode, identity?, size?}
+    contents: object  # MappingProxy: path -> planned bytes (created files)
+    renamed: object  # MappingProxy: path -> {source, row}
+    removed: object  # MappingProxy: legacy source path -> bound native row
+    rewritten: object  # MappingProxy: in-place rewrite path -> bound live row
+    snapshot: object
+    context: object
+    previous: PlannedPredecessor | None
+    _current: object  # the issuing owner's own currentness callback
+
+    @property
+    def identity(self) -> str:
+        return canonical_identity(
+            {
+                "owner": self.owner,
+                "plan_identity": self.plan_identity,
+                "previous": None if self.previous is None else self.previous.identity,
+            }
+        ).uri
+
+    def require_current(self) -> None:
+        require_original_predecessor(self)
+        self._current()
+        if self.previous is not None:
+            self.previous.require_current()
+
+    def __reduce__(self):
+        raise TypeError("a planned predecessor cannot be serialized")
+
+    def __copy__(self):
+        raise TypeError("a planned predecessor cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("a planned predecessor cannot be copied")
+
+
+_FIELDS = tuple(field.name for field in fields(PlannedPredecessor))
+
+
+def _admissions():
+    registry: dict[int, tuple] = {}
+    prospective: dict[int, tuple] = {}
+
+    def require(value):
+        record = registry.get(id(value))
+        if (
+            type(value) is not PlannedPredecessor
+            or record is None
+            or record[0]() is not value
+        ):
+            _fail("planned predecessor lacks its issuing owner's admission")
+        for name, expected in zip(_FIELDS, record[1], strict=True):
+            if object.__getattribute__(value, name) is not expected:
+                _fail("planned predecessor facts changed after issue")
+        return value
+
+    def register(value):
+        key = id(value)
+        if key in registry:
+            _fail("planned predecessor cannot be re-issued")
+
+        def release(dead):
+            old = registry.get(key)
+            if old is not None and old[0] is dead:
+                registry.pop(key, None)
+
+        registry[key] = (
+            weakref.ref(value, release),
+            tuple(object.__getattribute__(value, name) for name in _FIELDS),
+        )
+        return require(value)
+
+    def mark(value, predecessor):
+        """Record that ``value`` was planned against ``predecessor``."""
+        require(predecessor)
+        key = id(value)
+
+        def release(dead):
+            old = prospective.get(key)
+            if old is not None and old[0] is dead:
+                prospective.pop(key, None)
+
+        prospective[key] = (weakref.ref(value, release), predecessor.identity)
+        return value
+
+    def refuse(value):
+        record = prospective.get(id(value))
+        if record is not None and record[0]() is value:
+            raise ProjectLayoutPlanError(
+                "prospective_apply",
+                "a predecessor-bound selection never applies; re-plan natively "
+                "after the predecessor is published",
+            )
+
+    return register, require, mark, refuse
+
+
+_register, require_original_predecessor, mark_prospective, refuse_prospective = (
+    _admissions()
+)
+
+
+def _freeze(value):
+    """Recursively immutable copy: mappings -> MappingProxy, lists -> tuples."""
+    if isinstance(value, (dict, MappingProxyType)):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    if value is None or isinstance(value, (str, int, bool, bytes, float)):
+        return value
+    _fail("planned predecessor facts must be plain data")
+
+
+def _thaw(value):
+    """Plain comparable view of frozen facts (tuples stay tuples)."""
+    if isinstance(value, MappingProxyType):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_thaw(item) for item in value)
+    return value
+
+
+def _mapping(value: dict) -> MappingProxyType:
+    return _freeze(value)
+
+
+def issue_predecessor(
+    *,
+    owner: str,
+    plan_identity: str,
+    root: Path,
+    root_node: tuple,
+    created: dict,
+    contents: dict,
+    renamed: dict,
+    removed: dict,
+    snapshot,
+    context,
+    current,
+    rewritten: dict | None = None,
+    previous: PlannedPredecessor | None = None,
+) -> PlannedPredecessor:
+    """Issue one predecessor from an owner's planner (internal to owners)."""
+    if previous is not None:
+        require_original_predecessor(previous)
+        if previous.root != root:
+            _fail("a predecessor chain must stay in one project root")
+    for path, row in created.items():
+        if row["kind"] == "file" and path not in contents:
+            _fail(f"created file lacks its planned bytes: {path}")
+    rewritten = dict(rewritten or {})
+    overlap = (set(created) | set(renamed)) & set(removed)
+    if overlap or set(rewritten) - set(created):
+        _fail("a coordinate cannot be both produced and removed")
+    value = PlannedPredecessor(
+        owner,
+        plan_identity,
+        Path(root),
+        tuple(root_node),
+        _mapping(created),
+        MappingProxyType(dict(contents)),
+        _mapping(renamed),
+        _mapping(removed),
+        _mapping(rewritten),
+        snapshot,
+        context,
+        previous,
+        current,
+    )
+    return _register(value)
+
+
+def prospective_view(
+    predecessor: PlannedPredecessor,
+    root: Path,
+    observations: dict,
+    contents: dict,
+    census: dict | None,
+) -> None:
+    """Turn one LIVE capture into the predecessor's prospective view, in place.
+
+    Called only by the capture owner. Removed and renamed sources must be the
+    exact bound native rows (full stamp); created coordinates must be absent
+    live (destination absence) under the bound root node (parent custody).
+    """
+    from literate_ai.adapters.exclusive_directory import directory_node
+
+    require_original_predecessor(predecessor)
+    if Path(root) != predecessor.root:
+        _fail("planned predecessor belongs to another project root")
+    if tuple(directory_node(Path(root))) != predecessor.root_node:
+        _fail("planned predecessor root custody changed")
+    # The issuing owners' FULL currentness (inputs, absence, context) is
+    # checked at this prospective-read boundary itself, every time.
+    predecessor.require_current()
+    chain = []
+    current = predecessor
+    while current is not None:
+        chain.append(current)
+        current = current.previous
+    for link in reversed(chain):
+        _apply_link(link, observations, contents, census)
+
+
+def _predecessor_sources(predecessor) -> tuple[str, ...]:
+    """Every live coordinate the chain binds (captured with the scopes)."""
+    sources = set()
+    current = predecessor
+    while current is not None:
+        sources.update(current.removed)
+        sources.update(current.rewritten)
+        sources.update(row["source"] for row in current.renamed.values())
+        current = current.previous
+    return tuple(sorted(sources))
+
+
+def _apply_link(link, observations, contents, census) -> None:
+    for path, row in link.removed.items():
+        # A missing source was DELETED (the capture covers every bound
+        # source); deletion refuses exactly like replacement.
+        if observations.get(path) != _thaw(row):
+            raise ProjectLayoutPlanError(
+                "capture_changed", f"predecessor source changed: {path}"
+            )
+        observations.pop(path)
+        contents.pop(path, None)
+        _census_remove(census, path)
+    for path, row in link.renamed.items():
+        source = row["source"]
+        if observations.get(source) != _thaw(row["row"]):
+            raise ProjectLayoutPlanError(
+                "capture_changed", f"predecessor rename source changed: {source}"
+            )
+        if path in observations:
+            raise ProjectLayoutPlanError(
+                "target_occupied", f"predecessor destination is occupied: {path}"
+            )
+        observations[path] = observations.pop(source)
+        if source in contents:
+            contents[path] = contents.pop(source)
+        _census_remove(census, source)
+        _census_add(census, path)
+    for path, row in sorted(link.created.items()):
+        if (
+            path in observations
+            and "planned" not in observations[path]
+            and path not in link.rewritten
+        ):
+            raise ProjectLayoutPlanError(
+                "target_occupied", f"predecessor destination is occupied: {path}"
+            )
+        if path in link.rewritten and observations.get(path) != _thaw(
+            link.rewritten[path]
+        ):
+            raise ProjectLayoutPlanError(
+                "capture_changed", f"predecessor rewrite source changed: {path}"
+            )
+        planned = {**_thaw(row), "planned": link.identity, "stamp": None}
+        observations[path] = planned
+        if row["kind"] == "file":
+            contents[path] = link.contents[path]
+        _census_add(census, path)
+
+
+def _census_remove(census, path: str) -> None:
+    if census is None:
+        return
+    parent, _, name = path.rpartition("/")
+    key = parent or "."
+    if key in census:
+        census[key] = tuple(item for item in census[key] if item != name)
+
+
+def _census_add(census, path: str) -> None:
+    if census is None:
+        return
+    parent, _, name = path.rpartition("/")
+    key = parent or "."
+    if key in census and name not in census[key]:
+        census[key] = tuple(sorted((*census[key], name)))
+
+
+def normalize_declared(rows: dict, bound: dict, declared: dict) -> dict:
+    """Normalize ONLY journal-declared created/renamed rows of a live capture.
+
+    ``declared`` comes from the predecessor's own JOURNAL after it applied:
+    ``{path: {"kind": "created", "node", "security"}}`` or
+    ``{path: {"kind": "renamed", "node": [dev, ino]}}``. The journal's native
+    node is REQUIRED. A created row is replaced by the bound planned row only
+    once kind, bytes identity, the producer-planned mode and the complete
+    security identity (owner/group/mode/ACL, ``native_security_identity``)
+    agree with the plan and the node is the journal's. A renamed row keeps every
+    field and
+    drops ONLY the ctime of its stamp on both sides. Every other row is
+    returned unchanged, so a ctime-only change elsewhere still differs.
+    """
+    result = {}
+    for path, row in rows.items():
+        decision = declared.get(path)
+        if decision is None:
+            result[path] = row
+            continue
+        expected = bound.get(path)
+        if decision["kind"] == "owner-lock":
+            # The issuing owner's own lock coordinate (recreated on demand by
+            # its owner; absence is no state change, design §3.2 row 26).
+            continue
+        if decision["kind"] == "parent":
+            # A parent directory of declared effects keeps its native identity
+            # and mode; its entry-list times change (``_producer_namespace``).
+            if expected is None or list(row["stamp"][:3]) != list(
+                expected["stamp"][:3]
+            ):
+                raise ProjectLayoutPlanError(
+                    "closure_changed", f"declared parent directory differs: {path}"
+                )
+            result[path] = {**row, "stamp": tuple(row["stamp"][:3])}
+            continue
+        node = decision.get("node")
+        if not isinstance(node, (list, tuple)) or len(node) < 2:
+            raise ProjectLayoutPlanError(
+                "closure_changed", f"journal declaration lacks its native node: {path}"
+            )
+        if decision["kind"] == "created":
+            if (
+                expected is None
+                or "planned" not in expected
+                or expected.get("mode") is None
+                or "security" not in expected
+                or decision.get("security") != expected["security"]
+                or row.get("identity") != expected.get("identity")
+                or row.get("mode") != expected.get("mode")
+                or row.get("kind") != expected.get("kind")
+                or list(row["stamp"][:2]) != list(node[:2])
+            ):
+                raise ProjectLayoutPlanError(
+                    "closure_changed", f"declared created node differs: {path}"
+                )
+            result[path] = expected
+        elif decision["kind"] == "renamed":
+            if list(row["stamp"][:2]) != list(node[:2]):
+                raise ProjectLayoutPlanError(
+                    "closure_changed", f"declared renamed node differs: {path}"
+                )
+            result[path] = {**row, "stamp": _without_ctime(row["stamp"])}
+        else:
+            _fail("unknown journal declaration")
+    return result
+
+
+def normalize_bound(bound: dict, declared: dict) -> dict:
+    """The bound side of a declared rename drops the same ctime field."""
+    result = {}
+    for path, row in bound.items():
+        kind = declared.get(path, {}).get("kind")
+        if kind == "renamed":
+            row = {**row, "stamp": _without_ctime(row["stamp"])}
+        elif kind == "parent":
+            row = {**row, "stamp": tuple(row["stamp"][:3])}
+        result[path] = row
+    return result
+
+
+def _without_ctime(stamp) -> tuple:
+    values = list(stamp)
+    values[_CTIME] = None
+    return tuple(values)
+
+
+def metadata_predecessor(root: Path, references: tuple[str, ...]):
+    """Issue the metadata owner's predecessor from its own in-memory plan.
+
+    The metadata owner COPIES producer records into ``litai/`` (journal
+    ``future``), so every placed node is CREATED: bound by planned bytes and
+    mode, never by a native identity. Sources are removed live coordinates
+    bound by their full native rows.
+    """
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_migration import (
+        PROJECT_FILENAME,
+        _identity,
+        _read_selection,
+        created_directory_sources,
+    )
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+    from literate_ai.adapters.project_layout_planning import _capture
+    from literate_ai.projects import (
+        ProjectConfigurationSnapshot,
+        ProjectContext,
+        parse_project_configuration,
+    )
+
+    root = Path(root).absolute()
+    plan, _coordination, content = _read_selection(root, references, False)
+    if not plan["applicable"]:
+        _fail("an inapplicable metadata plan issues no predecessor")
+    if os.path.lexists(root / "litai"):
+        raise ProjectLayoutPlanError(
+            "target_occupied", "the contained framework directory already exists"
+        )
+    sources = tuple(sorted(plan["move"]))
+    edited = tuple(sorted(plan["reference_edits"]))
+    live, captured = _capture(root, selected_scopes=sources + edited)
+    removed = {path: live[path] for path in sources}
+    created: dict[str, dict] = {}
+    planned: dict[str, bytes] = {}
+    # Created directories take their legacy source directory's planned
+    # policy (the owner applies it in its journal); never a mode wildcard.
+    for target, source in created_directory_sources(plan).items():
+        node = (root / source).lstat()
+        created[target] = {
+            "kind": "directory",
+            "mode": stat.S_IMODE(node.st_mode),
+            "security": native_security_identity(root / source),
+        }
+    for path in sources:
+        data = content["rewritten"].get(path, captured[path])
+        target = "litai/" + path
+        # A fresh COPY must keep the original's owner/group/mode/ACL policy.
+        created[target] = {
+            "kind": "file",
+            "mode": plan["move"][path]["mode"],
+            "identity": _identity(data),
+            "size": len(data),
+            "security": native_security_identity(root / path),
+        }
+        planned[target] = data
+    for path in edited:
+        # A reference edit replaces the live node with a fresh rewritten one
+        # at the same coordinate: created by planned bytes; its before-bytes
+        # stay bound by the metadata plan through ``current``.
+        data = content["edits"][path]
+        created[path] = {
+            "kind": "file",
+            "mode": plan["reference_edits"][path]["mode"],
+            "identity": _identity(data),
+            "size": len(data),
+            "security": native_security_identity(root / path),
+        }
+        planned[path] = data
+    manifest = planned["litai/" + PROJECT_FILENAME]
+    definition = parse_project_configuration(manifest)
+    snapshot = ProjectConfigurationSnapshot(
+        root, definition, manifest, root / "litai" / PROJECT_FILENAME, None
+    )
+    context = ProjectContext(root, root / "litai", None)
+    identity = plan["plan_identity"]
+
+    root_node = tuple(directory_node(root))
+    bound_security = {
+        path: row["security"] for path, row in created.items() if "security" in row
+    }
+
+    def current():
+        if tuple(directory_node(root)) != root_node:
+            raise ProjectLayoutPlanError(
+                "capture_changed", "the metadata predecessor's root changed"
+            )
+        fresh, _, _ = _read_selection(root, references, False)
+        if fresh["plan_identity"] != identity:
+            raise ProjectLayoutPlanError(
+                "plan_stale", "the metadata predecessor's inputs changed"
+            )
+        if os.path.lexists(root / "litai"):
+            raise ProjectLayoutPlanError(
+                "target_occupied", "the contained framework directory appeared"
+            )
+        # The planned copy policy is the sources' CURRENT security identity.
+        for target, source in created_directory_sources(plan).items():
+            if native_security_identity(root / source) != bound_security[target]:
+                raise ProjectLayoutPlanError(
+                    "capture_changed", f"source security changed: {source}"
+                )
+        for path in (*sources, *edited):
+            target = path if path in edited else "litai/" + path
+            if native_security_identity(root / path) != bound_security[target]:
+                raise ProjectLayoutPlanError(
+                    "capture_changed", f"source security changed: {path}"
+                )
+
+    value = issue_predecessor(
+        owner="metadata",
+        plan_identity=identity,
+        root=root,
+        root_node=root_node,
+        created=created,
+        contents=planned,
+        renamed={},
+        removed=removed,
+        rewritten={path: live[path] for path in edited},
+        snapshot=snapshot,
+        context=context,
+        current=current,
+        previous=None,
+    )
+    return value, plan
+
+
+def metadata_declarations(root: Path, intent: dict) -> dict:
+    """Journal-declared created nodes of an APPLIED metadata placement.
+
+    Native nodes come from the owner's journal (placed copies, created
+    directories, edited documents); the security identity is read from the
+    live node now, so normalization compares it with the planned policy.
+    """
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    root = Path(root)
+    declared = {}
+    for path, row in intent["files"].items():
+        target = "litai/" + path
+        declared[target] = {
+            "kind": "created",
+            "node": row["placed_node"],
+            "security": native_security_identity(root / target),
+        }
+    for target, node in intent["future_nodes"].items():
+        if target == "litai":
+            node = intent["future_node"]
+        declared[target] = {
+            "kind": "created",
+            "node": node,
+            "security": native_security_identity(root / target),
+        }
+    for path, row in intent["edits"].items():
+        declared[path] = {
+            "kind": "created",
+            "node": row["edited_node"],
+            "security": native_security_identity(root / path),
+        }
+    # Parents of every removed or rewritten live coordinate (outside litai/).
+    for path in (*intent["files"], *intent["edits"]):
+        parent = Path(path).parent
+        while parent != Path("."):
+            declared.setdefault(parent.as_posix(), {"kind": "parent"})
+            parent = parent.parent
+    # The owner's own reservation locks under the created litai/.
+    from literate_ai.adapters.project_layout_migration import _known_locks
+
+    for lock in _known_locks(root, root / "litai"):
+        relative = lock.relative_to(root)
+        declared[relative.as_posix()] = {"kind": "owner-lock"}
+        parent = relative.parent
+        while parent.as_posix() not in declared and parent != Path("."):
+            declared[parent.as_posix()] = {"kind": "owner-lock"}
+            parent = parent.parent
+    return declared

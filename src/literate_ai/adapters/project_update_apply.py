@@ -196,6 +196,12 @@ def apply_project_update(
 ) -> AppliedProjectUpdate:
     """Write one rollback-safe subset and optionally validate the complete result."""
 
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(plan)
+
     if not isinstance(plan, ProjectUpdatePlan):
         raise ProjectUpdateError(
             "project.update_plan_invalid", "apply requires a typed update plan"

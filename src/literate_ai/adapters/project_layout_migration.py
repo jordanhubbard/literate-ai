@@ -1355,7 +1355,10 @@ def _journal(
             (incoming / "original" / path).parent.mkdir(parents=True, exist_ok=True)
             (future / path).parent.mkdir(parents=True, exist_ok=True)
             _write(future / path, staged, mode)
-            files[path] = {**item, "node": node}
+            # The created copy's own native node (it survives the later
+            # directory rename): successors normalize ONLY journal-declared
+            # created nodes (S6 constraint 3).
+            files[path] = {**item, "node": node, "placed_node": _file(future / path)[0]}
         edits = {}
         for path, item in plan["reference_edits"].items():
             node, old, mode = _file(root / path)
@@ -1366,9 +1369,11 @@ def _journal(
             edited.parent.mkdir(parents=True, exist_ok=True)
             _write(edited, content["edits"][path], mode)
             edits[path] = {**item, "node": node, "edited_node": _file(edited)[0]}
+        future_nodes = _plan_created_directories(root, future, plan)
         intent = {
             "schema": JOURNAL_SCHEMA,
             "edits": edits,
+            "future_nodes": future_nodes,
             "plan": plan,
             "files": files,
             "future_node": list(directory_node(future)),
@@ -1387,6 +1392,35 @@ def _journal(
             incoming, target, list(directory_node(incoming)), namespace=namespace
         )
         return target, intent
+
+
+def created_directory_sources(plan: dict) -> dict[str, str]:
+    """Each directory the placement CREATES under ``litai`` -> its source.
+
+    The producer-planned policy of a created directory is its legacy source
+    directory's (``litai`` <- the project root, ``litai/.literate`` <-
+    ``.literate``, ...), so successors bind a real mode, never a wildcard.
+    """
+    directories = {"litai": "."}
+    for path in plan["move"]:
+        parent = Path(path).parent
+        while parent != Path("."):
+            directories["litai/" + parent.as_posix()] = parent.as_posix()
+            parent = parent.parent
+    return directories
+
+
+def _plan_created_directories(root: Path, future: Path, plan: dict) -> dict:
+    """Apply the planned directory modes and record each created node."""
+    nodes = {}
+    for target, source in sorted(
+        created_directory_sources(plan).items(), key=lambda row: -len(row[0])
+    ):
+        created = future / Path(target).relative_to("litai")
+        mode = stat.S_IMODE((root / source).lstat().st_mode)
+        os.chmod(created, mode)
+        nodes[target] = list(directory_node(created))
+    return nodes
 
 
 def _guard_git(root: Path, plan: dict) -> None:

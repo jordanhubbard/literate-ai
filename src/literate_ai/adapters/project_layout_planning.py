@@ -289,8 +289,16 @@ def _capture(
     opaque_scopes: tuple[str, ...] = (),
     census: dict[str, tuple[str, ...]] | None = None,
     unread: frozenset[str] = frozenset(),
+    predecessor=None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, bytes]]:
     """Bound a no-follow observation, including unknown and special members.
+
+    ``predecessor`` (S6): an ISSUED ``PlannedPredecessor``. The live capture
+    also covers its bound source coordinates, then the result is turned into
+    its prospective view (``project_layout_predecessor.prospective_view``):
+    removed/renamed sources must equal their bound native rows, created
+    coordinates must be absent live and carry planned bytes and mode, never a
+    native binding. Without it this function is unchanged.
 
     ``opaque_scopes`` are recorded as whole nodes (kind ``opaque``) without
     descending or reading them. ``census`` receives every scanned directory's
@@ -302,6 +310,41 @@ def _capture(
     locked byte no second handle may read. Their ``identity`` is ``None`` and
     they are absent from the returned contents.
     """
+    if predecessor is not None:
+        from literate_ai.adapters.project_layout_predecessor import (
+            _predecessor_sources,
+            prospective_view,
+            require_original_predecessor,
+        )
+
+        require_original_predecessor(predecessor)
+        prospective_scopes = selected_scopes
+        if selected_scopes is not None:
+            selected_scopes = tuple(
+                sorted({*selected_scopes, *_predecessor_sources(predecessor)})
+            )
+        observations, contents = _capture(
+            root,
+            selected_scopes=selected_scopes,
+            opaque_scopes=opaque_scopes,
+            census=census,
+            unread=unread,
+        )
+        prospective_view(predecessor, root, observations, contents, census)
+        if prospective_scopes is not None:
+            keep = {
+                path
+                for path in observations
+                if any(
+                    path == scope
+                    or path.startswith(scope + "/")
+                    or scope.startswith(path + "/")
+                    for scope in prospective_scopes
+                )
+            }
+            observations = {k: v for k, v in observations.items() if k in keep}
+            contents = {k: v for k, v in contents.items() if k in keep}
+        return observations, contents
     if selected_scopes is not None:
         for scope in selected_scopes:
             canonical_relative_posix_path(scope, label="curated layout scope")

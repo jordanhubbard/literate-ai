@@ -430,6 +430,12 @@ def _stage(selection, expected, components, lease, namespace):
 
 def apply_framework_authority(selection, expected):
     """Use only actual observed ownership under the original caller's live lease."""
+
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(selection)
     require_original_observed_framework_selection(selection)
     root, plan = selection.context.root, selection.public_plan
     lease = current_layout_lease(root)

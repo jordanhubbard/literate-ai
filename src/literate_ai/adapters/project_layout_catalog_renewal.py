@@ -554,6 +554,11 @@ def _stage(
 def renew_placed_catalog_component(
     root, plan_identity, *, prepared, layout_lease, successor_plan_identity=None
 ):
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(prepared)
     check, move, state, publish = (
         _bindings,
         _move,

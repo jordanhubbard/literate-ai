@@ -471,6 +471,12 @@ def renew_framework_component(
     transition, expected_snapshot, *, prepared, layout_lease, plan_identity
 ):
     """Use actual normal stores outside generic Component fences, same Root lease."""
+
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(prepared)
     check, move = _bindings, _move
     check()
     planner, target, flavors, flavor_roots = _ADMIT(prepared)
@@ -608,6 +614,12 @@ def renew_placed_framework_component(root, plan_identity, *, prepared, layout_le
     finite coordinates and immutable provenance. The owner is a live closing
     guard, local to this call, and is never serialized or returned.
     """
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(prepared)
+
     check, move = _bindings, _move
     check()
     planner, target, flavors, flavor_roots = _ADMIT(prepared)

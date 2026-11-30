@@ -1764,6 +1764,11 @@ def _operation(root):
 
 
 def apply_catalog_continuation(selection, expected):
+    # S6 constraint 2: a predecessor-bound (prospective) selection never
+    # applies; only a fresh native selection made after its predecessor.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(selection)
     root, plan = selection.context.root, selection.public_plan
     entries = _entries(plan)
     if (
