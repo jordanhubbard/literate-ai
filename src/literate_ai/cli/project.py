@@ -761,6 +761,27 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
     }
     decisions = {key: value for key, value in decisions.items() if value}
     expected = getattr(args, "expect_plan", None)
+
+    def content():
+        # Only a legacy/partial combined plan binds the content choices; other
+        # states keep today's content-update contract (read lazily).
+        try:
+            return composer.content_decisions(
+                take_upstream=tuple(getattr(args, "take_upstream", None) or ()),
+                keep_local=tuple(getattr(args, "keep_local", None) or ()),
+                resolutions=getattr(args, "resolutions", None),
+                adopt_added=getattr(args, "adopt_added", False),
+                unpin=getattr(args, "unpin", False),
+                follow_ref=getattr(args, "follow_ref", None),
+                allow_major=getattr(args, "allow_major", False),
+                record_work_items=getattr(args, "record_work_items", False),
+                queue=getattr(args, "queue", None),
+            )
+        except OSError as exc:
+            raise CliFailure(
+                "repository_update.resolutions_unreadable", str(exc)
+            ) from exc
+
     try:
         state = composer.detect_layout_state(
             Path(args.path), declared=decisions.get("declare_application", ())
@@ -827,7 +848,9 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "writes": False,
                 "exit_status": 1,
             }
-        plan = composer.plan_update_layout(state.root, decisions, state=state)
+        plan = composer.plan_update_layout(
+            state.root, decisions, state=state, content=content()
+        )
         for key, paths in decisions.items():
             # A decision flag must name a listed blocker (cli precedent).
             listed = {row.get("path") for row in plan["blockers"]}
@@ -859,7 +882,9 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "project.layout.acknowledgement_required",
                 "containing the project requires --acknowledge and --expect-plan",
             )
-        return composer.apply_update_layout(state.root, expected, decisions)
+        return composer.apply_update_layout(
+            state.root, expected, decisions, content=content()
+        )
     except ProjectLayoutPlanError as exc:
         raise CliFailure(exc.code, exc.message) from exc
     except ProjectError as exc:
@@ -876,6 +901,12 @@ def update_project_from_args(args) -> dict[str, Any]:
 
     take_upstream = frozenset(getattr(args, "take_upstream", ()) or ())
     keep_local = frozenset(getattr(args, "keep_local", ()) or ())
+    # Legacy/partial projects get ONE combined plan that binds these content
+    # choices into its update_plan_identity (reviewed before apply), so the
+    # layout stage runs first; every other state keeps today's contract.
+    layout = _update_layout_stage(args)
+    if layout is not None:
+        return layout
     if (
         take_upstream or keep_local or getattr(args, "resolutions", None)
     ) and not getattr(args, "apply", False):
@@ -885,9 +916,6 @@ def update_project_from_args(args) -> dict[str, Any]:
             "transaction decisions "
             "and require --apply",
         )
-    layout = _update_layout_stage(args)
-    if layout is not None:
-        return layout
     return _update_project(args, take_upstream, keep_local)
 
 

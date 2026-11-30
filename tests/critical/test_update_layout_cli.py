@@ -95,6 +95,63 @@ class UpdateLayoutCliTests(unittest.TestCase):
         code, packet = invoke("update", str(root / "docs"))
         self.assertEqual(packet["result"], result)
 
+    def test_combined_plan_binds_the_content_update_choices(self):
+        """Codex 5f41174fc finding 2: one identity binds content choices."""
+        root = self.copy(self.legacy)
+        base = invoke("update", str(root))[1]["result"]["update_plan_identity"]
+        code, packet = invoke("update", str(root), "--take-upstream", "skills/x.md")
+        self.assertEqual(code, 1, packet)  # read-only combined plan, not refused
+        chosen = packet["result"]["update_plan_identity"]
+        self.assertNotEqual(chosen, base)
+        self.assertEqual(
+            packet["result"]["layout"]["content_decisions"]["take_upstream"],
+            ["skills/x.md"],
+        )
+        again = invoke("update", str(root), "--take-upstream", "skills/x.md")[1]
+        self.assertEqual(again["result"]["update_plan_identity"], chosen)
+        identities = {base, chosen}
+        for options in (
+            ("--keep-local", "skills/x.md"),
+            ("--adopt-added",),
+            ("--follow-ref", "HEAD"),
+            ("--unpin",),
+            ("--allow-major",),
+        ):
+            with self.subTest(options=options):
+                value = invoke("update", str(root), *options)[1]["result"]
+                self.assertNotIn(value["update_plan_identity"], identities)
+                identities.add(value["update_plan_identity"])
+        reviews = root.parent / "reviews.json"
+        reviews.write_text('{"conflict_reviews": []}\n')
+        first = invoke("update", str(root), "--resolutions", str(reviews))[1]
+        reviews.write_text('{"conflict_reviews": [1]}\n')
+        second = invoke("update", str(root), "--resolutions", str(reviews))[1]
+        self.assertNotEqual(
+            first["result"]["update_plan_identity"],
+            second["result"]["update_plan_identity"],
+        )
+
+    def test_apply_with_other_content_choices_is_stale(self):
+        root = self.copy(self.legacy)
+        planned = composer.plan_update_layout(
+            root, content=composer.content_decisions(take_upstream=("a",))
+        )
+        with self.assertRaises(Exception) as raised:
+            composer.apply_update_layout(
+                root,
+                planned["update_plan_identity"],
+                content=composer.content_decisions(take_upstream=("b",)),
+            )
+        self.assertEqual(raised.exception.code, "project.layout.plan_stale")
+
+    def test_contained_keeps_the_read_only_content_choice_contract(self):
+        root = self.copy(self.contained)
+        code, packet = invoke("update", str(root), "--take-upstream", "skills/x.md")
+        self.assertEqual(code, 2, packet)
+        self.assertEqual(
+            packet["error"]["code"], "repository_update.resolution_requires_apply"
+        )
+
     @unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
     def test_legacy_apply_requires_acknowledged_identity(self):
         root = self.copy(self.legacy)

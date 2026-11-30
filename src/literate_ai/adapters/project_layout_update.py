@@ -565,9 +565,17 @@ def plan_update_layout(
     *,
     steps: Sequence[OwnerStep] | None = None,
     state: LayoutState | None = None,
+    content: dict | None = None,
 ) -> dict[str, Any]:
-    """Return the combined, owner-planned layout closure (read-only)."""
+    """Return the combined, owner-planned layout closure (read-only).
+
+    ``content`` carries the existing content-update choices (conflict
+    resolutions, take-upstream/keep-local, adopt-added, parent follow and
+    provider inputs) so that the ONE public ``update_plan_identity`` binds
+    them together with the layout closure.
+    """
     decisions = dict(decisions or {})
+    content = dict(content or {})
     state = detect_layout_state(start) if state is None else state
     root = state.root
     plan: dict[str, Any] = {
@@ -577,6 +585,7 @@ def plan_update_layout(
         "steps": [],
         "blockers": [],
         "decisions": {key: sorted(value) for key, value in sorted(decisions.items())},
+        "content_decisions": {key: content[key] for key in sorted(content)},
         "pending_qualification": [],
         "writes": False,
         "qualification": False,
@@ -626,6 +635,7 @@ def plan_update_layout(
                 for row in plan["steps"]
             ],
             "decisions": plan["decisions"],
+            "content_decisions": plan["content_decisions"],
             "state": plan["state"],
             "project_id": plan["project_id"],
             "blockers": plan["blockers"],
@@ -710,6 +720,7 @@ def apply_update_layout(
     steps: Sequence[OwnerStep] | None = None,
     after_step: Callable[[str], None] | None = None,
     audit: Callable[..., tuple[str, ...]] = containment_audit,
+    content: dict | None = None,
 ) -> dict[str, Any]:
     """Execute the bound plan as one envelope; any failure compensates.
 
@@ -738,7 +749,7 @@ def apply_update_layout(
                 _lifecycle_coordinate(root, root), operation="update.layout"
             )
         )
-        plan = plan_update_layout(root, decisions, steps=steps)
+        plan = plan_update_layout(root, decisions, steps=steps, content=content)
         if plan["update_plan_identity"] != expected:
             _fail("plan_stale", "update inputs changed after review; plan again")
         if not plan["applicable"]:
@@ -1017,3 +1028,37 @@ def _result(plan, envelope, steps, *, status, **extra) -> dict[str, Any]:
         "exit_status": 0 if succeeded else 1,
         **extra,
     }
+
+
+def content_decisions(
+    *,
+    take_upstream=(),
+    keep_local=(),
+    resolutions: Path | None = None,
+    adopt_added: bool = False,
+    unpin: bool = False,
+    follow_ref: str | None = None,
+    allow_major: bool = False,
+    record_work_items: bool = False,
+    queue: str | None = None,
+) -> dict[str, Any]:
+    """Canonical content-update choices bound into ``update_plan_identity``.
+
+    A resolutions file is bound by its exact bytes identity (never its path),
+    so a different file or edited reviews make the plan stale.
+    """
+    value: dict[str, Any] = {
+        "take_upstream": sorted(set(take_upstream)),
+        "keep_local": sorted(set(keep_local)),
+        "adopt_added": bool(adopt_added),
+        "unpin": bool(unpin),
+        "follow_ref": follow_ref,
+        "allow_major": bool(allow_major),
+        "record_work_items": bool(record_work_items),
+        "queue": queue if record_work_items else None,
+        "resolutions": None,
+    }
+    if resolutions is not None:
+        data = Path(resolutions).read_bytes()
+        value["resolutions"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    return value
