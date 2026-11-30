@@ -1,10 +1,11 @@
-# ADR 0078: Continue from admitted source in the admitting command
+# ADR 0080: Continue from admitted source in the admitting command
 
 - Status: Accepted as a bounded implementation decision; source, emitted API and tests remain subject to independent frozen-head review
 - Date: 2026-11-30
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: existing TEST-CACHE-001 (S5 prerequisite facts, S5b selection eligibility, S5c producer handoff); all nine rows and full release scope remain open
 - Governance: [ADR 0006](0006-significant-feature-request-governance.md)
+- Numbering: Originally 0077, then 0078; renumbered 0080 because main's 0077 (standalone semantic unit execution) and the S4c 0078 and S4d 0079 decisions hold those numbers. The decision is unchanged.
 - Approval: The independent reviewer's S5 next-slice decision record settled the public surface, pin catalog, event and ordering choices below under the directing user's release-resumption authorization for outstanding roadmap work. It activates no trust, skip, reuse or release claim.
 
 ## Context

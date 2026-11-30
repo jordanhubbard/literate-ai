@@ -142,7 +142,7 @@ lists the per-project fields and their defaults.
 - [Proposed declared rustup host-tool provenance](decisions/0053-declared-rustup-host-provenance.md)
 - [Accepted scoped direct-Node runtime validation](decisions/0076-scoped-direct-node-validation.md)
 - [Standalone semantic unit execution, fresh-only](decisions/0077-standalone-semantic-unit-execution.md)
-- [Accepted admitted-source continuation in the admitting command](decisions/0078-admitted-source-continuation.md)
+- [Accepted admitted-source continuation in the admitting command](decisions/0080-admitted-source-continuation.md)
 - [User-directed work loop](architecture/user-directed-work-loop.md)
 - [Project release protocol](architecture/project-releases.md)
 - [Skill architecture](architecture/skills.md)
