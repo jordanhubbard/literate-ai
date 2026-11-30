@@ -881,7 +881,7 @@ def _read_selection(
             )
     sources = _ordered_sources(selected)
     rewritten[PROJECT_FILENAME] = serialize_project_configuration(
-        replace(definition, framework_directory="litai")
+        _contained_output_requirements(replace(definition, framework_directory="litai"))
     )
     moves = {
         path: {
@@ -985,6 +985,31 @@ def plan_legacy_layout_migration(
         place_imported_catalogs,
         place_release_policy,
     )[0]
+
+
+def _contained_output_requirements(definition):
+    """S8 manifest requirements of the output/config owner.
+
+    The contained manifest names the contained output coordinates that the
+    output/config owner moves its state to: the profile log writer's
+    ``log_dir`` (legacy ``logs`` -> ``litai/logs``) and the CodeGraph
+    source-intelligence artifact (legacy ``.codegraph/codegraph.db`` or
+    ``codegraph.db`` -> ``litai/codegraph.db``). Otherwise the writers would
+    recreate root outputs after the move. Any other value is the project's
+    own choice and is kept.
+    """
+    if definition.log_dir == "logs":
+        definition = replace(definition, log_dir="litai/logs")
+    policy = definition.source_intelligence
+    if policy.provider_id == "codegraph-cli" and policy.artifact_path in {
+        ".codegraph/codegraph.db",
+        "codegraph.db",
+    }:
+        definition = replace(
+            definition,
+            source_intelligence=replace(policy, artifact_path="litai/codegraph.db"),
+        )
+    return definition
 
 
 def _known_locks(root: Path, framework: Path) -> tuple[Path, ...]:
@@ -1123,11 +1148,21 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
         _require_worktree_members(root, ("litai/" + PROJECT_FILENAME,))
 
 
-def _inspect(root: Path, path: Path, files: dict) -> None:
+def _inspect(root: Path, path: Path, files: dict, *, successors: bool = False) -> None:
     _require_framework_git_boundary(root, path)
     _held_current()
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
     _held_current()
+    if successors:
+        # G8 (rollback only): residue a LATER owner issued inside the placed
+        # directory (output/config journal, cache locks, CodeGraph gate
+        # files), admitted only through that owner's own decoder.
+        from literate_ai.adapters.project_layout_output_owner import (
+            admit_output_config_residue,
+        )
+
+        for name in admit_output_config_residue(root, path, observed):
+            observed.pop(name, None)
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
     expected = {name: (item["mode"], item["to"]) for name, item in files.items()}
@@ -1608,9 +1643,9 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
     current = placed if visible else future
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
-    _inspect(root, current, files)
+    _inspect(root, current, files, successors=True)
     with _reserve(root, current) as reservation:
-        _inspect(root, current, files)
+        _inspect(root, current, files, successors=True)
         for path, item in files.items():
             old, backup = root / path, directory / "original" / path
             old_present, backup_present = os.path.lexists(old), os.path.lexists(backup)
@@ -1657,7 +1692,7 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
             ):
                 _fail("recovery_conflict", f"edited reference changed: {path}")
         if visible:
-            _inspect(root, placed, files)
+            _inspect(root, placed, files, successors=True)
             with reservation.moving(placed, future):
                 _move_directory(
                     placed, future, intent["future_node"], namespace=namespace

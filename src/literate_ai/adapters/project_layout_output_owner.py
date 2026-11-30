@@ -797,6 +797,64 @@ def _load_intent(journal: Path, root: Path, expected: str) -> dict:
     return intent
 
 
+_GATE_RETAINED = re.compile(r"codegraph-gate-[0-9]+\.lock")
+_GATE_STAGED = re.compile(r"\.codegraph-gate-[0-9]+-[0-9a-f]{16}")
+
+
+def admit_output_config_residue(root: Path, framework: Path, observed: dict) -> set:
+    """G8: names under ``framework`` that THIS owner issued, for the metadata
+    owner's successor-aware rollback inspection (never by name alone).
+
+    - its journal directories ``.literate/output-config-*``: admitted only
+      when ``intent.json`` decodes through the canonical journal decoder
+      (``_load_intent``: schema, record identity, project binding and the
+      recomputed plan identity) and the directory is the coordinate that
+      identity names;
+    - the cache lock owner's closed lock shapes under ``.litai-cache-locks``
+      (regular files / real directories only);
+    - released CodeGraph gate files ``.literate/codegraph-gate-<ino>.lock``
+      and lost-race stages ``.literate/.codegraph-gate-<pid>-<hex>`` (regular
+      files only), the writer gate's own retention names.
+    Anything else is not admitted and keeps the caller's refusal.
+    """
+    root, framework = Path(root), Path(framework)
+    admitted, journals = set(), {}
+    for name, row in observed.items():
+        parts = name.split("/")
+        kind = row.get("kind")
+        if (
+            len(parts) >= 2
+            and parts[0] == ".literate"
+            and parts[1].startswith(JOURNAL_PREFIX)
+        ):
+            if parts[1] not in journals:
+                journal = framework / ".literate" / parts[1]
+                try:
+                    from literate_ai.adapters.project_layout_migration import _file
+
+                    expected = json.loads(_file(journal / "intent.json")[1])["plan"][
+                        "plan_identity"
+                    ]
+                    _load_intent(journal, root, expected)
+                    journals[parts[1]] = journal_path(root, expected).name == parts[1]
+                except (KeyError, TypeError, ValueError, OSError):
+                    journals[parts[1]] = False
+            if journals[parts[1]]:
+                admitted.add(name)
+        elif (kind == "directory" and _CACHE_LOCK_DIRECTORY.fullmatch(name)) or (
+            kind == "file" and _CACHE_LOCK_FILE.fullmatch(name)
+        ):
+            admitted.add(name)
+        elif (
+            kind == "file"
+            and len(parts) == 2
+            and parts[0] == ".literate"
+            and (_GATE_RETAINED.fullmatch(parts[1]) or _GATE_STAGED.fullmatch(parts[1]))
+        ):
+            admitted.add(name)
+    return admitted
+
+
 # --------------------------------------------------------------------------
 # Custody and gates
 

@@ -119,7 +119,10 @@ class ComposerTests(unittest.TestCase):
         second = composer.plan_update_layout(self.root / "docs", _DECISIONS)
         self.assertEqual(first, second)
         self.assertEqual(first["state"], composer.LEGACY)
-        self.assertEqual([row["owner"] for row in first["steps"]], ["metadata"])
+        # S8 integration: the output/config owner is registered after metadata.
+        self.assertEqual(
+            [row["owner"] for row in first["steps"]], ["metadata", "output/config"]
+        )
         # Owners without predecessor-bound planning stay typed blockers; the
         # plan is never applicable on a partial closure.
         self.assertFalse(first["applicable"])

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from literate_ai._filesystem import require_safe_directory
 from literate_ai.adapters.project_layout_planning import (
     LEGACY_FRAMEWORK_DIRECTORIES,
     LEGACY_FRAMEWORK_FILES,
@@ -527,11 +528,27 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-PENDING_OWNERS = ("catalog", "framework", "renewal", "finalization", "output/config")
+PENDING_OWNERS = ("catalog", "framework", "renewal", "finalization")
 
 
-def _pending_owner_blockers(metadata: StepPlan) -> tuple[dict, ...]:
-    """Every observed framework member the metadata step does not place."""
+def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
+    """Coordinates a registered successor owner's OWN plan covers (its effect
+    or typed blocker rows), e.g. the output/config owner's ``_build``,
+    ``generated``, ``logs``, CodeGraph state and idle locks; never a name
+    list held by the composer."""
+    covered = set()
+    for item in planned[1:]:
+        for row in (*item.effects, *item.blockers):
+            path = row.get("path") if isinstance(row, dict) else None
+            if type(path) is str:
+                covered.add(path)
+    return covered
+
+
+def _pending_owner_blockers(
+    metadata: StepPlan, covered: frozenset[str] = frozenset()
+) -> tuple[dict, ...]:
+    """Every observed framework member no registered owner plans."""
     if metadata.private is None:
         return ()
     moved = set(metadata.private["move"])
@@ -539,6 +556,11 @@ def _pending_owner_blockers(metadata: StepPlan) -> tuple[dict, ...]:
     rows = []
     for row in held:
         if row["path"] in moved or row["role"] in {"application"}:
+            continue
+        if any(
+            row["path"] == path or row["path"].startswith(path + "/")
+            for path in covered
+        ):
             continue
         rows.append(
             {
@@ -552,7 +574,12 @@ def _pending_owner_blockers(metadata: StepPlan) -> tuple[dict, ...]:
 
 
 def default_steps() -> tuple[OwnerStep, ...]:
-    return (MetadataStep(),)
+    from literate_ai.adapters.project_layout_output_owner import output_config_step
+
+    # S8: the output/config owner after the metadata step (and, once
+    # registered, the S6 owners); its plan is closure-equal across the
+    # manifest move (S8-OWNER-CONTRACT.md).
+    return (MetadataStep(), output_config_step())
 
 
 # --------------------------------------------------------------------------
@@ -596,7 +623,9 @@ def plan_update_layout(
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
         if steps is None and state.state == LEGACY:
-            blockers.extend(_pending_owner_blockers(planned[0]))
+            blockers.extend(
+                _pending_owner_blockers(planned[0], frozenset(_owner_covered(planned)))
+            )
         elif steps is None:
             blockers.append(
                 {
@@ -836,7 +865,50 @@ def apply_update_layout(
         archived = _complete_archival(
             root, selected, plan, envelope, coordination, after_step=after_step
         )
-    return _result(plan, envelope, results, status="applied", archived=archived)
+    # After release: the composer's own L1 lease file and L2-legacy lifecycle
+    # lock are retired through their lock owner (never unlinked).
+    retired = _retire_composer_locks(root, plan)
+    return _result(plan, envelope, results, status="applied", archived=archived) | (
+        {"retired_locks": retired} if retired else {}
+    )
+
+
+def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
+    """Retire the composer's idle L1/L2-legacy lock FILES into history.
+
+    Each file goes through ``_cache_lock.retire_idle_lock`` (win the owner's
+    lock without waiting, inspect through that descriptor, exclusive
+    no-replace move, re-prove the node). A lock some other process now holds
+    stays in place and is reported ``live``; a substitute is ``foreign`` and
+    preserved. Emptied ``.litai-locks`` directories are NOT retired here
+    (open: directory retirement by node, as S8 does for its own).
+    """
+    from literate_ai._cache_lock import IdleLockRetirementError, retire_idle_lock
+    from literate_ai.adapters.project_layout_migration import _history_directory
+
+    candidates = [
+        root / ".literate-layout.write.lock",
+        _lifecycle_coordinate(root, root),
+    ]
+    present = [path for path in candidates if os.path.lexists(path)]
+    if not present:
+        return []
+    destination = _history_directory(root) / (
+        "update-locks-"
+        + canonical_identity({"update_plan": plan["update_plan_identity"]}).digest
+    )
+    try:
+        os.mkdir(destination, 0o700)
+    except FileExistsError:
+        require_safe_directory(destination)
+    rows = []
+    for index, path in enumerate(present):
+        try:
+            state = retire_idle_lock(path, destination / f"{index}-{path.name}")
+        except IdleLockRetirementError as exc:
+            state = getattr(exc, "state", "refused")
+        rows.append({"path": path.relative_to(root).as_posix(), "state": state})
+    return rows
 
 
 def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
