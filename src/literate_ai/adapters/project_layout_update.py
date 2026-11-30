@@ -76,8 +76,14 @@ _PRODUCER_RECORDS = (
 )
 
 
-_CACHE_MARKER = ".litai-cache-root.json"
-_AMBIGUOUS_OUTPUTS = frozenset({"_build", "generated", "logs", ".codegraph"})
+# Root output coordinates whose ownership is decided by their real owners,
+# never by name. ``_build``/``generated`` are decided by the cache owner's
+# marker (``cache_root_ownership``); ``logs`` and ``.codegraph`` have no
+# marker owner at the root of a contained project. An undecided coordinate is
+# UNKNOWN and blocks unless the operator declares it application-owned
+# (``--declare-application``, design §5.5); an absent marker is never a waiver.
+_CACHE_KINDS = {"_build": "object", "generated": "generated-source"}
+_OWNERLESS_OUTPUTS = frozenset({"logs", ".codegraph"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,13 +92,20 @@ class LayoutState:
     root: Path
     reasons: tuple[str, ...] = ()
     findings: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
+    update_plan_identity: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        value = {
             "state": self.state,
             "reasons": list(self.reasons),
             "findings": list(self.findings),
         }
+        if self.unknown:
+            value["unknown"] = list(self.unknown)
+        if self.update_plan_identity is not None:
+            value["update_plan_identity"] = self.update_plan_identity
+        return value
 
 
 # --------------------------------------------------------------------------
@@ -103,22 +116,74 @@ def _exists(path: Path) -> bool:
     return os.path.lexists(path)
 
 
+def _provenance(directory: Path) -> str:
+    """``absent``, ``derived`` or ``invalid`` (design §4.4).
+
+    Derived only when both initialization records exist, parse as their
+    contracts and bind each other. Partial or malformed provenance is never
+    framework self-authoring: it is ``invalid`` and blocks.
+    """
+    from literate_ai.contracts import (
+        ProjectInitializationBaseline,
+        ProjectInitializationOrigin,
+    )
+
+    present = [_exists(directory / path) for path in _INITIALIZATION]
+    if not any(present):
+        return "absent"
+    if not all(present):
+        return "invalid"
+    try:
+        origin = ProjectInitializationOrigin.from_dict(
+            json.loads((directory / _INITIALIZATION[0]).read_bytes())
+        )
+        baseline = ProjectInitializationBaseline.from_dict(
+            json.loads((directory / _INITIALIZATION[1]).read_bytes())
+        )
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return "invalid"
+    return "derived" if baseline.origin_identity == origin.identity else "invalid"
+
+
 def _derived(directory: Path) -> bool:
-    return all(_exists(directory / path) for path in _INITIALIZATION)
+    return _provenance(directory) == "derived"
 
 
-def containment_audit(root: Path, *, held: Sequence[str] = ()) -> tuple[str, ...]:
-    """List known framework clutter at the application root (§6.4).
+def _output_ownership(root: Path, name: str) -> str:
+    """``framework``, ``unknown`` or ``foreign`` for one root output name."""
+    kind = _CACHE_KINDS.get(name)
+    if kind is None:
+        return "unknown" if name in _OWNERLESS_OUTPUTS else "framework"
+    from literate_ai.cache_directories import cache_root_ownership
+
+    decision = cache_root_ownership(root / name, project_root=root, kind=kind)
+    return {"owned": "framework", "foreign": "foreign"}.get(decision, "unknown")
+
+
+def audit_root(
+    root: Path,
+    *,
+    held: Sequence[str] = (),
+    declared: Sequence[str] = (),
+    root_literate_is_application: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return (framework clutter, undecided members) at the application root.
 
     Read-only and bounded: it probes the finite §3.1/§3.2 coordinates and the
     root producer records, whether tracked, untracked or ignored; it never
     consults Git ignore status. ``held`` names root coordination the caller
     currently holds as L1/L2 (its owners retire it after release).
+    ``declared`` names coordinates the operator declared application-owned;
+    only an undecided coordinate may be declared.
+    ``root_literate_is_application`` applies the context owner's rule for an
+    already contained or native project: its root ``.literate/`` is
+    application-owned (``ProjectConfigurationStore._observe_context``). The
+    in-envelope audit, which starts from a legacy root, keeps counting it.
     """
     from literate_ai.adapters.project_layout_migration import ROOT_COORDINATION
 
     root = Path(root)
-    findings = []
+    findings, unknown = [], []
     for name in (
         *LEGACY_FRAMEWORK_FILES,
         *LEGACY_OUTPUT_SCOPES,
@@ -127,14 +192,20 @@ def containment_audit(root: Path, *, held: Sequence[str] = ()) -> tuple[str, ...
     ):
         if name in held or not _exists(root / name):
             continue
-        if name in _AMBIGUOUS_OUTPUTS and not _exists(root / name / _CACHE_MARKER):
-            # Common application names (Sphinx _build, app logs): framework
-            # clutter only when the framework cache owner's marker proves it.
-            continue
-        findings.append(name)
+        decision = (
+            _output_ownership(root, name)
+            if name in LEGACY_OUTPUT_SCOPES
+            else "framework"
+        )
+        if decision == "framework":
+            findings.append(name)
+        elif name not in declared or decision == "foreign":
+            unknown.append(name)
     for directory in LEGACY_FRAMEWORK_DIRECTORIES:
         base = root / directory
         if directory == ".literate":
+            if root_literate_is_application:
+                continue
             findings.extend(
                 f".literate/{name}"
                 for name in _PRODUCER_RECORDS
@@ -142,12 +213,53 @@ def containment_audit(root: Path, *, held: Sequence[str] = ()) -> tuple[str, ...
             )
         elif directory == "verification" and _exists(base / "current.json"):
             findings.append("verification/current.json")
-    return tuple(sorted(set(findings)))
+    return tuple(sorted(set(findings))), tuple(sorted(set(unknown)))
 
 
-def detect_layout_state(start: Path) -> LayoutState:
-    """Report exactly one §5.1 state; never acquires a lock or writes."""
-    from literate_ai.adapters.project_layout_migration import layout_coordination
+def containment_audit(
+    root: Path, *, held: Sequence[str] = (), declared: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """Everything that prevents full containment (§6.4): clutter AND unknowns."""
+    findings, unknown = audit_root(root, held=held, declared=declared)
+    return tuple(sorted({*findings, *unknown}))
+
+
+def undecided_root_members(root: Path) -> tuple[str, ...]:
+    """Root members whose ownership is undecided (``--declare-application``)."""
+    return audit_root(root, root_literate_is_application=True)[1]
+
+
+def _pending_root_archival(root: Path, coordination) -> dict | None:
+    """A committed envelope already archived while its root coordinate is not."""
+    from literate_ai.adapters.project_layout_migration import (
+        root_coordination_history,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        find_archived_committed,
+    )
+
+    if not coordination.project_scoped or not _exists(coordination.container):
+        return None
+    for value in find_archived_committed(root):
+        metadata = [row for row in value["steps"] if row["owner"] == "metadata"]
+        if metadata and not _exists(
+            root_coordination_history(root, metadata[0]["plan_identity"])
+        ):
+            return value
+    return None
+
+
+def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutState:
+    """Report exactly one §5.1 state; never acquires a lock or writes.
+
+    Recovery discovery takes precedence over provenance: a retained envelope,
+    a non-terminal journal or a committed envelope whose archival did not
+    finish is reported before any not-derived or legacy decision.
+    """
+    from literate_ai.adapters.project_layout_migration import (
+        ROOT_COORDINATION,
+        layout_coordination,
+    )
     from literate_ai.adapters.project_layout_update_envelope import load_envelope
 
     selected = Path(start).absolute()
@@ -167,17 +279,22 @@ def detect_layout_state(start: Path) -> LayoutState:
     root = snapshot.root
     context = ProjectConfigurationStore.context(root)
     legacy = context.framework_root == root
-    if not _derived(context.framework_root):
-        # Framework self-authoring and other non-derived trees (§4.4).
-        return LayoutState(NOT_DERIVED, root)
+    provenance = _provenance(context.framework_root)
     try:
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
     except ProjectLayoutPlanError as exc:
+        if provenance == "absent" and not _exists(root / ROOT_COORDINATION):
+            # No coordinate of ours can exist here: framework self-authoring
+            # and other non-derived trees (§4.4).
+            return LayoutState(NOT_DERIVED, root)
         return LayoutState(BLOCKED, root, (exc.code,))
     if envelope is not None:
         return LayoutState(
-            RECOVERY_REQUIRED, root, (f"update envelope is {envelope['state']}",)
+            RECOVERY_REQUIRED,
+            root,
+            (f"update envelope is {envelope['state']}",),
+            update_plan_identity=envelope["update_plan_identity"],
         )
     if _exists(coordination.journal):
         completed = _exists(coordination.journal / "completed")
@@ -188,19 +305,41 @@ def detect_layout_state(start: Path) -> LayoutState:
         return LayoutState(
             PARTIAL, root, ("completed metadata journal without its successors",)
         )
+    if not legacy:
+        try:
+            pending = _pending_root_archival(root, coordination)
+        except ProjectLayoutPlanError as exc:
+            return LayoutState(BLOCKED, root, (exc.code,))
+        if pending is not None:
+            return LayoutState(
+                RECOVERY_REQUIRED,
+                root,
+                ("committed update archival is incomplete",),
+                update_plan_identity=pending["update_plan_identity"],
+            )
+    if provenance == "absent":
+        if legacy and not _exists(root / ROOT_COORDINATION):
+            return LayoutState(NOT_DERIVED, root)
+        return LayoutState(BLOCKED, root, ("project.layout.provenance_invalid",))
+    if provenance != "derived":
+        return LayoutState(BLOCKED, root, ("project.layout.provenance_invalid",))
     if legacy:
         return LayoutState(LEGACY, root)
-    baseline = json.loads(
-        (context.framework_root / _INITIALIZATION[1]).read_bytes() or b"{}"
+    baseline = json.loads((context.framework_root / _INITIALIZATION[1]).read_bytes())
+    findings, unknown = audit_root(
+        root, declared=declared, root_literate_is_application=True
     )
-    if baseline.get("profile") == "native":
-        return LayoutState(NATIVE, root)
-    findings = containment_audit(root)
+    if unknown:
+        return LayoutState(
+            BLOCKED, root, ("project.layout.unknown_member",), findings, unknown
+        )
     if findings:
         return LayoutState(
             PARTIAL, root, ("framework members remain at the root",), findings
         )
-    return LayoutState(CONTAINED, root)
+    return LayoutState(
+        NATIVE if baseline.get("profile") == "native" else CONTAINED, root
+    )
 
 
 def _probe_transit(selected: Path) -> Path | None:
@@ -645,7 +784,12 @@ def apply_update_layout(
                 del outcome
                 if after_step is not None:
                     after_step(step.name)
-            findings = audit(root, held=_held_root_coordination(root))
+            declared = tuple(decisions.get("declare_application", ()))
+            findings = audit(
+                root,
+                held=_held_root_coordination(root),
+                **({"declared": declared} if declared else {}),
+            )
             if findings:
                 raise _Refusal(
                     "project.layout.containment_incomplete",
@@ -678,13 +822,18 @@ def apply_update_layout(
         mark_envelope(coordination, root, "committed")
         if after_step is not None:
             after_step("committed")
-        archived = _complete_archival(root, selected, plan, envelope, coordination)
+        archived = _complete_archival(
+            root, selected, plan, envelope, coordination, after_step=after_step
+        )
     return _result(plan, envelope, results, status="applied", archived=archived)
 
 
 def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
     """Reverse compensation through the owners' own recovery entry points."""
-    from literate_ai.adapters.project_layout_update_envelope import mark_envelope
+    from literate_ai.adapters.project_layout_update_envelope import (
+        mark_envelope,
+        retire_compensated_envelope,
+    )
 
     rows, retained = [], []
     complete = True
@@ -711,16 +860,46 @@ def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
             break
     if complete:
         mark_envelope(coordination, root, "compensated")
-    if _exists(coordination.container):
-        retained.extend(
-            str(coordination.container / name)
-            for name in sorted(os.listdir(coordination.container))
-        )
+        # Retire the compensated envelope from the canonical coordinate into
+        # retained history, so a fresh plan can publish a new one (it is
+        # evidence and is never deleted).
+        retire_compensated_envelope(coordination, root)
+    retained.extend(_retained_artifacts(coordination))
     return {"complete": complete, "steps": rows, "retained": retained}
 
 
-def _complete_archival(root, selected, plan, envelope, coordination) -> dict:
-    """Post-commit only: archive every owner journal, then the envelope."""
+def _retained_artifacts(coordination) -> list[str]:
+    """This owner's retained journals and envelopes only (never a Git admin
+    directory's unrelated entries)."""
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        envelope_path,
+    )
+
+    if not _exists(coordination.container):
+        return []
+    owned = {coordination.journal.name, envelope_path(coordination).name}
+    return [
+        str(coordination.container / name)
+        for name in sorted(os.listdir(coordination.container))
+        if name in owned
+        or name.startswith(
+            (
+                "rolled-back-",
+                coordination.journal.name + "-rolled-back-",
+                COMPENSATED_PREFIX,
+                "update-stage-",
+            )
+        )
+    ]
+
+
+def _complete_archival(
+    root, selected, plan, envelope, coordination, *, after_step=None
+) -> dict:
+    """Post-commit only: archive every owner journal, then the envelope, then
+    the root coordinate. Every call is idempotent at its live or history
+    coordinate, so recovery may resume after a crash between any two."""
     from literate_ai.adapters.project_layout_migration import archive_root_coordination
     from literate_ai.adapters.project_layout_update_envelope import archive_envelope
 
@@ -731,6 +910,8 @@ def _complete_archival(root, selected, plan, envelope, coordination) -> dict:
     archived["envelope"] = str(
         archive_envelope(coordination, root, envelope["identity"])
     )
+    if after_step is not None:
+        after_step("envelope-archived")
     if "metadata" in identities:
         archived["root_coordination"] = archive_root_coordination(
             root, identities["metadata"], envelope["identity"]
@@ -747,7 +928,11 @@ def recover_update_layout(
     """Resume a retained envelope: archival after commit, else compensation."""
     from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
     from literate_ai.adapters.project_layout_migration import layout_coordination
-    from literate_ai.adapters.project_layout_update_envelope import load_envelope
+    from literate_ai.adapters.project_layout_update_envelope import (
+        find_archived_committed,
+        load_envelope,
+        retire_compensated_envelope,
+    )
 
     selected = tuple(default_steps() if steps is None else steps)
     root = detect_layout_state(start).root
@@ -756,7 +941,18 @@ def recover_update_layout(
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
         if envelope is None:
-            _fail("recovery_unavailable", "no update envelope is retained")
+            # A crash after the committed envelope's own archival: locate and
+            # validate it from the user-facing update plan identity alone.
+            found = [
+                value
+                for value in find_archived_committed(
+                    root, update_plan_identity=expected
+                )
+                if _pending_root_archival(root, coordination) is not None
+            ]
+            if len(found) != 1:
+                _fail("recovery_unavailable", "no update envelope is retained")
+            envelope = found[0]
         if envelope["update_plan_identity"] != expected:
             _fail("plan_stale", "the retained envelope binds another update plan")
         plan = {
@@ -781,7 +977,15 @@ def recover_update_layout(
             archived = _complete_archival(root, ordered, plan, envelope, coordination)
             return _result(plan, envelope, [], status="applied", archived=archived)
         if envelope["state"] == "compensated":
-            return _result(plan, envelope, [], status="compensated", retained=[])
+            # Crash between the compensated marker and retirement.
+            retire_compensated_envelope(coordination, root)
+            return _result(
+                plan,
+                envelope,
+                [],
+                status="compensated",
+                retained=_retained_artifacts(coordination),
+            )
         locks.enter_context(
             hold_lifecycle_lock_coordinate(
                 _lifecycle_coordinate(root, root), operation="update.recover"

@@ -9,7 +9,12 @@ coordinate (design Q3):
 - Git worktree toplevel: ``<git-admin>/literate-layout-update``;
 - Git subdirectory or no Git: ``<root>/.literate-layout-migration/update``.
 
-Its two terminal markers decide the only legal continuation after a crash:
+Its two terminal markers decide the only legal continuation after a crash.
+Each marker is written and flushed under a unique name in the record's own
+private ``staging/`` directory and then published at its canonical name with
+the existing no-replace file mover, so a canonical marker is either absent or
+complete; an interrupted staging leaf is retained, bounded, and never decoded
+as a marker:
 
 - ``committed``: every step and the containment audit succeeded. From then
   on nothing is compensated; recovery only completes archival, validating
@@ -38,7 +43,13 @@ from literate_ai.contracts import canonical_identity, canonical_json_bytes
 SCHEMA = "literate-ai/project-update-envelope@1"
 _RECORD = "envelope.json"
 _MARKERS = ("committed", "compensated")
+_STAGING = "staging"
+_MAX_STAGING = 8
 _MAX_BYTES = 1024 * 1024
+_MAX_HISTORY = 4096
+# A fully compensated envelope is retired from the canonical coordinate into
+# this owner's retained history beside it, named by its own native inode.
+COMPENSATED_PREFIX = "compensated-update-"
 
 
 def envelope_path(coordination) -> Path:
@@ -76,6 +87,8 @@ def publish_envelope(coordination, record: dict) -> dict:
     value["identity"] = canonical_identity(value).uri
     stage = Path(tempfile.mkdtemp(prefix="update-stage-", dir=directory.parent))
     write_migration_file(stage / _RECORD, canonical_json_bytes(value) + b"\n")
+    os.mkdir(stage / _STAGING, 0o700)
+    flush_migration_directory(stage / _STAGING)
     flush_migration_directory(stage)
     parent = directory_node(directory.parent)
     try:
@@ -122,8 +135,10 @@ def _validated(directory: Path, root: Path) -> dict:
         ):
             raise ValueError("envelope bindings differ")
         names = set(os.listdir(directory))
-        if names - {_RECORD, *_MARKERS}:
+        if names - {_RECORD, _STAGING, *_MARKERS}:
             raise ValueError("envelope gained unknown entries")
+        if _STAGING in names:
+            _staging_leaves(directory / _STAGING)
         markers = {}
         for marker in _MARKERS:
             if marker in names:
@@ -139,6 +154,32 @@ def _validated(directory: Path, root: Path) -> dict:
     value["identity"] = identity
     value["state"] = next(iter(markers), "pending")
     return value
+
+
+def _staging_leaves(staging: Path) -> list[str]:
+    """Bounded marker staging: regular leaves named ``<marker>.<token>`` only.
+
+    A leaf is never decoded; an interrupted write or flush leaves it here, and
+    the envelope's state is decided by published markers alone.
+    """
+    from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
+
+    require_safe_directory(staging)
+    leaves = sorted(os.listdir(staging))
+    if len(leaves) > _MAX_STAGING:
+        raise ValueError("envelope marker staging exceeds its bound")
+    for name in leaves:
+        marker, _, token = name.partition(".")
+        node = (staging / name).lstat()
+        if (
+            marker not in _MARKERS
+            or len(token) != 32
+            or any(c not in "0123456789abcdef" for c in token)
+            or stat_is_link_or_reparse(node)
+            or not os.path.isfile(staging / name)
+        ):
+            raise ValueError("envelope marker staging holds unknown state")
+    return leaves
 
 
 def load_envelope(coordination, root: Path) -> dict | None:
@@ -159,8 +200,36 @@ def mark_envelope(coordination, root: Path, marker: str) -> None:
         return
     if value["state"] != "pending":
         _fail("recovery_conflict", "the update envelope is already terminal")
-    directory = envelope_path(coordination)
-    write_migration_file(directory / marker, (value["identity"] + "\n").encode())
+    _publish_marker(envelope_path(coordination), marker, value["identity"])
+
+
+def _publish_marker(directory: Path, marker: str, identity: str) -> None:
+    """Stage, flush, then publish one marker with the no-replace file mover."""
+    import secrets
+
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        move_file_between_owned_parents_exclusive,
+    )
+
+    staging = directory / _STAGING
+    if len(_staging_leaves(staging)) >= _MAX_STAGING:
+        _fail("recovery_conflict", "update envelope marker staging is exhausted")
+    leaf = staging / f"{marker}.{secrets.token_hex(16)}"
+    write_migration_file(leaf, (identity + "\n").encode())
+    flush_migration_directory(staging)
+    node = leaf.lstat()
+    try:
+        move_file_between_owned_parents_exclusive(
+            leaf,
+            directory / marker,
+            expected_source=(node.st_dev, node.st_ino, node.st_mode),
+            expected_source_parent=directory_node(staging),
+            expected_destination_parent=directory_node(directory),
+        )
+    except FileExistsError:
+        _fail("recovery_conflict", "the update envelope marker already exists")
+    flush_migration_directory(staging)
     flush_migration_directory(directory)
 
 
@@ -268,4 +337,111 @@ def require_archived_committed_step(
             "recovery_conflict",
             "archival requires the committed envelope that names this step",
         )
+    return value
+
+
+def find_archived_committed(
+    root: Path,
+    *,
+    update_plan_identity: str | None = None,
+    step: tuple[str, str] | None = None,
+) -> list[dict]:
+    """Archived COMMITTED envelopes under ``litai/.literate/history`` (bounded).
+
+    Each candidate is decoded with the one envelope decoder (``_validated``)
+    and must sit at the coordinate its own identity names. Selection is by
+    the user-facing update plan identity or by an owner step, so recovery
+    never needs a phase or envelope identity from the user.
+    """
+    history = Path(root) / "litai/.literate/history"
+    if not os.path.isdir(history) or os.path.islink(history):
+        return []
+    names = sorted(name for name in os.listdir(history) if name.startswith("update-"))
+    if len(names) > _MAX_HISTORY:
+        _fail("recovery_conflict", "layout history exceeds its bound")
+    found = []
+    for name in names:
+        value = _validated(history / name, Path(root))
+        if (
+            archived_envelope_path(root, value["identity"]) != history / name
+            or value["state"] != "committed"
+        ):
+            _fail("recovery_conflict", f"archived update envelope is invalid: {name}")
+        if update_plan_identity is not None and (
+            value["update_plan_identity"] != update_plan_identity
+        ):
+            continue
+        if step is not None and not any(
+            (row["owner"], row["plan_identity"]) == step for row in value["steps"]
+        ):
+            continue
+        found.append(value)
+    return found
+
+
+def require_committed_step_anywhere(
+    coordination, root: Path, owner: str, identity: str
+) -> dict:
+    """Live committed envelope naming this step, else its archived one.
+
+    Archival of an owner journal is idempotent across a crash that happened
+    after the envelope itself was archived (constraint 3).
+    """
+    if load_envelope(coordination, root) is not None:
+        return require_committed_step(coordination, root, owner, identity)
+    found = find_archived_committed(root, step=(owner, identity))
+    if len(found) != 1:
+        _fail(
+            "recovery_conflict",
+            "archival requires exactly one committed envelope naming this step",
+        )
+    return found[0]
+
+
+def retire_compensated_envelope(coordination, root: Path) -> str | None:
+    """Move a COMPENSATED envelope out of the canonical coordinate.
+
+    It is retained (never deleted) beside the owner journals as
+    ``compensated-update-<inode>``, moved by native node with the exclusive
+    mover, so a fresh plan can publish a new envelope. Idempotent: no live
+    envelope means nothing to retire.
+    """
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        publish_directory_between_owned_parents_exclusive,
+    )
+
+    value = load_envelope(coordination, root)
+    if value is None:
+        return None
+    if value["state"] != "compensated":
+        _fail("recovery_conflict", "only a compensated envelope is retired")
+    directory = envelope_path(coordination)
+    node = directory_node(directory)
+    target = directory.parent / f"{COMPENSATED_PREFIX}{node[1]}"
+    parent = directory_node(directory.parent)
+    try:
+        publish_directory_between_owned_parents_exclusive(
+            directory,
+            target,
+            expected_source=node,
+            expected_source_parent=parent,
+            expected_destination_parent=parent,
+        )
+    except (FileExistsError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the compensated envelope changed; preserved"
+        ) from exc
+    flush_migration_directory(directory.parent)
+    return str(target)
+
+
+def require_retired_compensated(coordination, root: Path, name: str) -> dict:
+    """Validate one retained compensated envelope with the owner's decoder."""
+    path = coordination.container / name
+    if str(path.lstat().st_ino) != name.removeprefix(COMPENSATED_PREFIX):
+        _fail("recovery_pending", f"retained envelope was replaced: {name}")
+    value = _validated(path, Path(root))
+    if value["state"] != "compensated":
+        _fail("recovery_pending", f"retained envelope is not compensated: {name}")
     return value

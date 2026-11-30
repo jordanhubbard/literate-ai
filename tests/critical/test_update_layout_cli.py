@@ -133,17 +133,103 @@ class UpdateLayoutCliTests(unittest.TestCase):
         self.assertEqual(code, 2, packet)
         self.assertEqual(packet["error"]["code"], "project.layout.update_required")
 
-    def test_contained_project_with_application_build_output_stays_contained(self):
+    def test_undecided_root_outputs_block_until_declared_application(self):
+        """Codex lifecycle finding 4 (supersedes the earlier marker-only rule).
+
+        An unmarked ``_build``/``logs`` at a contained root is UNDECIDED: it
+        blocks unless the operator declares it application-owned. A cache
+        root bearing this project's own cache-owner marker is framework
+        clutter (partial); a foreign marker blocks even when declared.
+        """
+        from literate_ai.cache_directories import cache_root_ownership
+        from literate_ai.contracts import canonical_json_bytes
+
         root = self.copy(self.contained)
         (root / "_build").mkdir()
         (root / "_build/index.html").write_text("<p>sphinx</p>\n")
         (root / "logs").mkdir()
-        self.assertEqual(composer.detect_layout_state(root).state, composer.CONTAINED)
-        self.assertIsNone(_update_layout_stage(namespace(root)))
-        (root / "_build/.litai-cache-root.json").write_text("{}\n")
         state = composer.detect_layout_state(root)
+        self.assertEqual(state.state, composer.BLOCKED)
+        self.assertEqual(state.reasons, ("project.layout.unknown_member",))
+        self.assertEqual(state.unknown, ("_build", "logs"))
+        with self.assertRaises(Exception) as raised:
+            _update_layout_stage(namespace(root))
+        self.assertEqual(raised.exception.code, "project.layout.unknown_member")
+        declared = namespace(root, declare_application=["_build", "logs"])
+        self.assertIsNone(_update_layout_stage(declared))
+        with self.assertRaises(Exception) as raised:
+            _update_layout_stage(
+                namespace(root, declare_application=["_build", "logs", "src"])
+            )
+        self.assertEqual(
+            raised.exception.code, "project.layout.decision_not_applicable"
+        )
+        from literate_ai.projects import ProjectConfigurationStore
+
+        project_id = ProjectConfigurationStore(root).read().definition.project_id
+        (root / "_build/.litai-cache-root.json").write_bytes(
+            canonical_json_bytes(
+                {
+                    "schema": "literate-ai/cache-root@1",
+                    "kind": "object",
+                    "project_owner": f"project:{project_id}",
+                }
+            )
+        )
+        self.assertEqual(
+            cache_root_ownership(root / "_build", project_root=root, kind="object"),
+            "owned",
+        )
+        state = composer.detect_layout_state(root, declared=("logs",))
         self.assertEqual(state.state, composer.PARTIAL)
         self.assertEqual(state.findings, ("_build",))
+        (root / "_build/.litai-cache-root.json").write_text("{}\n")
+        state = composer.detect_layout_state(root, declared=("_build", "logs"))
+        self.assertEqual(state.state, composer.BLOCKED)
+        self.assertEqual(state.unknown, ("_build",))
+
+    def test_native_profile_is_audited_before_it_is_reported(self):
+        root = self.copy(self.contained)
+        baseline = root / "litai/.literate/initialization-baseline.json"
+        value = json.loads(baseline.read_text())
+        value["profile"] = "native"
+        baseline.write_text(json.dumps(value))
+        if composer.detect_layout_state(root).state == composer.BLOCKED:
+            self.skipTest("fixture baseline does not decode as native")
+        self.assertEqual(composer.detect_layout_state(root).state, composer.NATIVE)
+        (root / "codegraph.db").write_bytes(b"")
+        state = composer.detect_layout_state(root)
+        self.assertEqual(state.state, composer.PARTIAL)
+        self.assertEqual(state.findings, ("codegraph.db",))
+
+    def test_reparent_refuses_a_corrupt_envelope_without_mutation(self):
+        """Codex 5f41174fc finding 1: typed layout failures are preserved."""
+        from literate_ai.adapters.project_layout_migration import (
+            _claim_container,
+            layout_coordination,
+        )
+        from literate_ai.adapters.project_layout_update_envelope import (
+            envelope_path,
+            publish_envelope,
+        )
+
+        root = self.copy(self.legacy)
+        coordination = layout_coordination(root)
+        _claim_container(coordination)
+        publish_envelope(
+            coordination,
+            {"project": str(root), "update_plan_identity": "x", "steps": []},
+        )
+        (envelope_path(coordination) / "envelope.json").chmod(0o600)
+        (envelope_path(coordination) / "envelope.json").write_text("{}")
+        self.assertEqual(composer.detect_layout_state(root).state, composer.BLOCKED)
+        before = census(root)
+        code, packet = invoke("reparent", "--project", str(root), "none")
+        self.assertEqual(code, 2, packet)
+        self.assertEqual(packet["error"]["code"], "project.layout.recovery_conflict")
+        code, packet = invoke("reparent", "--project", str(root), "none", "--apply")
+        self.assertEqual(code, 2, packet)
+        self.assertEqual(census(root), before)
 
 
 if __name__ == "__main__":

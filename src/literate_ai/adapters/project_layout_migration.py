@@ -268,6 +268,15 @@ def _require_owned_container(
                 )
             ):
                 continue
+        if name.startswith("compensated-update-"):
+            # A retired, fully compensated envelope: retained history of this
+            # owner, validated by the envelope decoder and its native inode.
+            from literate_ai.adapters.project_layout_update_envelope import (
+                require_retired_compensated,
+            )
+
+            require_retired_compensated(coordination, coordination.root, name)
+            continue
         _require_rolled_back(coordination, name)
     return [name for name in names if name != "update"]
 
@@ -1437,7 +1446,7 @@ def _require_archival_context(
     )
     from literate_ai.adapters.project_layout_update_envelope import (
         require_archived_committed_step,
-        require_committed_step,
+        require_committed_step_anywhere,
     )
 
     try:
@@ -1453,7 +1462,9 @@ def _require_archival_context(
             "recovery_conflict", "archival requires the live lifecycle owner"
         ) from exc
     if envelope_identity is None:
-        require_committed_step(coordination, root, "metadata", expected)
+        # The live committed envelope, or (after a crash that followed the
+        # envelope's own archival) the archived committed one naming this plan.
+        require_committed_step_anywhere(coordination, root, "metadata", expected)
     else:
         require_archived_committed_step(root, envelope_identity, "metadata", expected)
 

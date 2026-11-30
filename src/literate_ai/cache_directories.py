@@ -524,6 +524,37 @@ def _require_managed_for_removal(
         raise CacheDirectoryError("cache directory marker does not authorize removal")
 
 
+def cache_root_ownership(path: Path, *, project_root: Path, kind: str) -> str:
+    """Read-only ownership decision for one candidate cache root.
+
+    ``owned`` when the marker is exactly this owner's marker for
+    ``project_root`` and ``kind`` (the decision removal and revalidation use),
+    ``foreign`` when a marker or the root is present but not this owner's, and
+    ``unmarked`` otherwise. It never creates, adopts or removes anything, and
+    ``unmarked`` is not evidence of application ownership.
+    """
+
+    if kind not in {"generated-source", "object"}:
+        raise ValueError("cache directory kind is invalid")
+    if path_is_link_or_reparse(path) or not path.is_dir():
+        return "foreign"
+    marker = path / _MARKER
+    if not marker.exists() and not path_is_link_or_reparse(marker):
+        return "unmarked"
+    expected = canonical_json_bytes(
+        {
+            "schema": _MARKER_SCHEMA,
+            "kind": kind,
+            "project_owner": _project_owner(Path(project_root)),
+        }
+    )
+    try:
+        _require_expected_marker(marker, expected=expected, kind=kind)
+    except (CacheDirectoryError, OSError):
+        return "foreign"
+    return "owned"
+
+
 def _default_disposable_object_root(
     path: Path, *, project_root: Path, kind: str
 ) -> bool:
@@ -610,6 +641,7 @@ __all__ = [
     "DEFAULT_OBJECT_DIRECTORY",
     "OBJ_DIR_ENVIRONMENT",
     "bind_cache_directories",
+    "cache_root_ownership",
     "clean_cache_directories",
     "ensure_cache_directory",
     "require_cache_directory_current",

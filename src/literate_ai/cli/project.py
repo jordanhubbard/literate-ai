@@ -762,7 +762,9 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
     decisions = {key: value for key, value in decisions.items() if value}
     expected = getattr(args, "expect_plan", None)
     try:
-        state = composer.detect_layout_state(Path(args.path))
+        state = composer.detect_layout_state(
+            Path(args.path), declared=decisions.get("declare_application", ())
+        )
     except ProjectLayoutPlanError as exc:
         if exc.code == "project.layout.project_missing":
             return None
@@ -778,7 +780,25 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 )
             return composer.recover_update_layout(state.root, expected)
         if state.state in {composer.NOT_DERIVED, composer.NATIVE, composer.CONTAINED}:
-            if any(getattr(args, name, None) for name in _LAYOUT_FLAGS):
+            declared = set(decisions.get("declare_application", ()))
+            if declared and state.state != composer.NOT_DERIVED:
+                # Declaring an UNDECIDED root member application-owned is the
+                # only layout decision a contained project accepts (§5.5).
+                if declared - set(composer.undecided_root_members(state.root)):
+                    raise CliFailure(
+                        "project.layout.decision_not_applicable",
+                        "a decision names a path that is not a listed blocker",
+                    )
+            elif declared:
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "layout decisions apply only to a derived project",
+                )
+            if any(
+                getattr(args, name, None)
+                for name in _LAYOUT_FLAGS
+                if name != "declare_application"
+            ):
                 raise CliFailure(
                     "project.layout.decision_not_applicable",
                     "layout decisions and acknowledgement apply only to a project "
@@ -786,16 +806,24 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 )
             return None
         if state.state == composer.BLOCKED:
+            detail = (
+                " (undecided: " + ", ".join(state.unknown) + "; review and use "
+                "--declare-application PATH for application-owned members)"
+                if state.unknown
+                else ""
+            )
             raise CliFailure(
                 state.reasons[0] if state.reasons else "project.layout.blocked",
-                "the project layout is blocked; resolve the reported state first",
+                "the project layout is blocked; resolve the reported state first"
+                + detail,
             )
         if state.state == composer.RECOVERY_REQUIRED:
             return {
                 "schema": composer.UPDATE_SCHEMA,
                 "mode": "recovery-required",
                 "layout": state.to_dict(),
-                "recover": "litai update --recover --acknowledge --expect-plan ID",
+                "recover": "litai update --recover --acknowledge --expect-plan "
+                + (state.update_plan_identity or "ID"),
                 "writes": False,
                 "exit_status": 1,
             }
@@ -1223,8 +1251,19 @@ def reparent_project_from_args(args) -> dict[str, Any]:
 
     try:
         layout = composer.detect_layout_state(Path(args.project))
-    except ProjectLayoutPlanError:
+    except ProjectLayoutPlanError as exc:
+        # Only "no project here" falls through to the adapter's own typed
+        # not-found refusal; every other layout failure is preserved.
+        if exc.code != "project.layout.project_missing":
+            raise CliFailure(exc.code, exc.message) from exc
         layout = None
+    except ProjectError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    if layout is not None and layout.state == composer.BLOCKED:
+        raise CliFailure(
+            layout.reasons[0] if layout.reasons else "project.layout.blocked",
+            "the project layout is blocked; resolve it before reparenting",
+        )
     if layout is not None and layout.state in {
         composer.LEGACY,
         composer.PARTIAL,

@@ -185,9 +185,18 @@ class ComposerTests(unittest.TestCase):
         )
         self.assertEqual(self.injected.calls, ["apply", "compensate"])
         self.assert_restored()
-        self.assertEqual(
-            composer.detect_layout_state(self.root).state,
-            composer.RECOVERY_REQUIRED,
+        # Codex lifecycle finding 2 (contract change, was RECOVERY_REQUIRED):
+        # a fully compensated envelope is retired from the canonical
+        # coordinate into retained history, so the project is legacy again.
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
+        retired = [
+            name
+            for name in os.listdir(self.root / ROOT_COORDINATION)
+            if name.startswith("compensated-update-")
+        ]
+        self.assertEqual(len(retired), 1)
+        self.assertIn(
+            str(self.root / ROOT_COORDINATION / retired[0]), result["retained"]
         )
 
     def test_success_archives_every_journal_and_leaves_no_root_coordinate(self):
@@ -261,6 +270,190 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual(result["status"], "compensated")
         self.assertEqual(result["exit_status"], 1)
         self.assert_restored()
+
+    def test_compensated_then_fresh_plan_applies_and_keeps_history(self):
+        """Codex lifecycle finding 2: compensated -> fresh plan -> apply."""
+        first = self.plan()
+        failed = self.apply(first)  # real audit fails -> compensated
+        self.assertEqual(failed["status"], "compensated")
+        retired = sorted(
+            name
+            for name in os.listdir(self.root / ROOT_COORDINATION)
+            if name.startswith(("compensated-update-", "rolled-back-"))
+        )
+        self.assertEqual(len(retired), 2)
+        fresh = self.plan()
+        self.assertEqual(fresh["state"], composer.LEGACY)
+        result = self.apply(fresh, audit=passing_audit)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+        archived = Path(result["archived"]["root_coordination"]["archived"])
+        self.assertEqual(sorted(os.listdir(archived)), retired)
+        self.assertEqual(
+            sorted(result["archived"]["root_coordination"]["histories"]),
+            [f"{ROOT_COORDINATION}/{name}" for name in retired],
+        )
+
+    def test_recover_retires_a_compensated_envelope_left_by_a_crash(self):
+        from literate_ai.adapters import project_layout_update_envelope as envelope
+
+        plan = self.plan()
+
+        class Crash(BaseException):
+            pass
+
+        with patch.object(envelope, "retire_compensated_envelope", side_effect=Crash):
+            with self.assertRaises(Crash):
+                self.apply(plan)
+        state = composer.detect_layout_state(self.root)
+        self.assertEqual(state.state, composer.RECOVERY_REQUIRED)
+        self.assertEqual(state.update_plan_identity, plan["update_plan_identity"])
+        result = composer.recover_update_layout(
+            self.root, plan["update_plan_identity"], steps=self.steps
+        )
+        self.assertEqual(result["status"], "compensated")
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
+
+    def test_crash_after_envelope_archival_is_recovered_from_the_plan(self):
+        """Codex lifecycle finding 1: the envelope moved, root archival not."""
+        plan = self.plan()
+
+        class Crash(BaseException):
+            pass
+
+        def crash(owner):
+            if owner == "envelope-archived":
+                raise Crash
+
+        with self.assertRaises(Crash):
+            self.apply(plan, after_step=crash, audit=passing_audit)
+        self.assertTrue(os.path.lexists(self.root / ROOT_COORDINATION))
+        state = composer.detect_layout_state(self.root)
+        self.assertEqual(state.state, composer.RECOVERY_REQUIRED)
+        self.assertEqual(state.update_plan_identity, plan["update_plan_identity"])
+        result = composer.recover_update_layout(
+            self.root, plan["update_plan_identity"], steps=self.steps
+        )
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(result["exit_status"], 0)
+        self.assertNotIn("compensate", self.injected.calls)
+        self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+        # No recovery remains; this metadata-only fixture still has framework
+        # files at the root (their owners are injected), hence partial.
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
+
+    def test_moved_initialization_records_are_recovery_not_self_authoring(self):
+        """Codex lifecycle finding 3: recovery discovery precedes provenance."""
+        from literate_ai.adapters import project_layout_migration as metadata
+
+        plan = self.plan()
+
+        class Crash(BaseException):
+            pass
+
+        original = metadata._move_file
+        moved = []
+
+        def move_some(source, target, item, **options):
+            if len(moved) == 2:
+                raise Crash
+            original(source, target, item, **options)
+            moved.append(source.name)
+
+        with patch.object(metadata, "_move_file", side_effect=move_some):
+            with self.assertRaises(Crash):
+                self.apply(plan, audit=passing_audit)
+        self.assertTrue((self.root / "literate.project.json").is_file())
+        self.assertFalse(
+            (self.root / ".literate/initialization-origin.json").exists()
+            and (self.root / ".literate/initialization-baseline.json").exists()
+        )
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
+        )
+        result = composer.recover_update_layout(
+            self.root, plan["update_plan_identity"], steps=self.steps
+        )
+        self.assertEqual(result["status"], "compensated")
+        self.assert_restored()
+
+    def test_partial_or_malformed_provenance_is_blocked_not_self_authoring(self):
+        origin = self.root / ".literate/initialization-origin.json"
+        saved = origin.read_bytes()
+        origin.unlink()
+        state = composer.detect_layout_state(self.root)
+        self.assertEqual(state.state, composer.BLOCKED)
+        self.assertEqual(state.reasons, ("project.layout.provenance_invalid",))
+        origin.write_bytes(b"{not json")
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.BLOCKED
+        )
+        origin.write_bytes(saved)
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
+
+    def test_interrupted_commit_marker_never_leaves_an_undecodable_marker(self):
+        """Codex lifecycle finding 5: creation, write and flush interruption."""
+        from literate_ai.adapters import project_layout_update_envelope as envelope
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+
+        class Crash(BaseException):
+            pass
+
+        real_write = envelope.write_migration_file
+        real_flush = envelope.flush_migration_directory
+
+        def partial_write(path, content, mode=0o600):
+            if Path(path).parent.name == "staging":
+                with Path(path).open("xb") as stream:
+                    stream.write(content[:5])  # torn write, then crash
+                raise Crash
+            return real_write(path, content, mode)
+
+        def failing_flush(directory):
+            if Path(directory).name == "staging" and os.listdir(directory):
+                raise Crash  # after the marker leaf was written
+            return real_flush(directory)
+
+        from literate_ai.adapters import exclusive_directory
+
+        real_mover = exclusive_directory.move_file_between_owned_parents_exclusive
+
+        def failing_move(source, destination, **options):
+            if Path(source).parent.name == "staging":
+                raise Crash
+            return real_mover(source, destination, **options)
+
+        cases = (
+            ("write_migration_file", partial_write, envelope),
+            ("flush_migration_directory", failing_flush, envelope),
+            (
+                "move_file_between_owned_parents_exclusive",
+                failing_move,
+                exclusive_directory,
+            ),
+        )
+        for name, replacement, module in cases:
+            with self.subTest(interrupted=name):
+                self.setUp()
+                plan = self.plan()
+                with patch.object(module, name, side_effect=replacement):
+                    with self.assertRaises(Crash):
+                        self.apply(plan, audit=passing_audit)
+                coordination = layout_coordination(self.root)
+                value = envelope.load_envelope(coordination, self.root)
+                self.assertEqual(value["state"], "pending")  # decodable
+                staging = envelope.envelope_path(coordination) / "staging"
+                self.assertEqual(len(os.listdir(staging)), 1)  # retained leaf
+                state = composer.detect_layout_state(self.root)
+                self.assertEqual(state.state, composer.RECOVERY_REQUIRED)
+                # Pre-commit: recovery compensates and never sees a marker.
+                result = composer.recover_update_layout(
+                    self.root, plan["update_plan_identity"], steps=self.steps
+                )
+                self.assertEqual(result["status"], "compensated")
+                self.assert_restored()
 
 
 class SelfAuthoringExclusionTests(unittest.TestCase):
