@@ -165,7 +165,16 @@ def check_run_evidence(
         maximum_run_age_seconds=policy.maximum_run_age_seconds,
         maximum_run_duration_seconds=policy.maximum_run_duration_seconds,
     )
-    context = authenticated.statement.predicate.context
+    predicate = authenticated.statement.predicate
+    if (
+        policy.revocation_floor is not None
+        and isinstance(predicate, EvidenceMatrix)
+        and predicate.revocation_floor is None
+    ):
+        # D53: a floor policy authenticates only matrices whose SIGNED predicate
+        # carries a revocation floor (in the policy's floor format version).
+        raise EvidenceTrustError("evidence.trust.revocation-floor-missing")
+    context = predicate.context
     valid_keys = {
         rule.key_identity.uri
         for rule in eligible

@@ -267,6 +267,44 @@ class PlatformRun:
         )
 
 
+# D53: the format version of a revocation floor. A trust policy that names it
+# requires every matrix it authenticates to carry a floor (``trust.py``).
+REVOCATION_FLOOR_VERSION = 1
+_STORE = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9._/#-]{1,255}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class RevocationFloor:
+    """The newest revocations version the signer observed, bound by its signature.
+
+    ``store`` names one revocations issuer/store (for example
+    ``github:owner/repo#evidence-revocations``); ``version`` and ``sha256`` are
+    that store's newest version and the SHA-256 of its exact bytes. A verifier
+    refuses a store whose history no longer holds exactly this version.
+    """
+
+    store: str
+    version: int
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.store, str) or not _STORE.fullmatch(self.store):
+            raise ValueError("revocation floor store must be a scheme:name identifier")
+        int_value(self.version, "evidence.revocation_floor.version", minimum=1)
+        if not isinstance(self.sha256, str) or not _SHA256.fullmatch(self.sha256):
+            raise ValueError("revocation floor digest must be lowercase SHA-256 hex")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"store": self.store, "version": self.version, "sha256": self.sha256}
+
+    @classmethod
+    def from_dict(cls, value: Any) -> RevocationFloor:
+        if not isinstance(value, dict) or set(value) != {"store", "version", "sha256"}:
+            raise ValueError("revocation floor requires exactly store, version, sha256")
+        return cls(value["store"], value["version"], value["sha256"])
+
+
 @dataclass(frozen=True, slots=True)
 class EvidenceMatrix:
     """Declared coverage, requiring comparison with independently required cells."""
@@ -275,6 +313,9 @@ class EvidenceMatrix:
     subject: BlobRef
     required_cells: tuple[str, ...]
     cells: tuple[EvidenceArtifact, ...]
+    # Optional, signed with the rest of the predicate. Absent bytes and identity
+    # are exactly those of a matrix without the field.
+    revocation_floor: RevocationFloor | None = None
 
     SCHEMA: ClassVar[str] = f"{_PREFIX}evidence-matrix"
 
@@ -293,15 +334,22 @@ class EvidenceMatrix:
             raise ValueError(
                 "matrix must cover every required cell exactly once in sorted order"
             )
+        if self.revocation_floor is not None and not isinstance(
+            self.revocation_floor, RevocationFloor
+        ):
+            raise ValueError("matrix revocation floor must be a RevocationFloor")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        value = {
             "schema": self.SCHEMA,
             "context": self.context.to_dict(),
             "subject": self.subject.to_dict(),
             "required_cells": list(self.required_cells),
             "cells": [item.to_dict() for item in self.cells],
         }
+        if self.revocation_floor is not None:
+            value["revocation_floor"] = self.revocation_floor.to_dict()
+        return value
 
     @classmethod
     def from_dict(cls, value: Any) -> EvidenceMatrix:
@@ -310,6 +358,7 @@ class EvidenceMatrix:
             path="EvidenceMatrix",
             schema_uri=cls.SCHEMA,
             required=frozenset({"context", "subject", "required_cells", "cells"}),
+            optional=frozenset({"revocation_floor"}),
         )
         required = list_value(data["required_cells"], "EvidenceMatrix.required_cells")
         if len(required) > MAXIMUM_EVIDENCE_ITEMS:
@@ -319,6 +368,11 @@ class EvidenceMatrix:
             BlobRef.from_dict(data["subject"]),
             tuple(required),
             _parse_items(data["cells"]),
+            (
+                RevocationFloor.from_dict(data["revocation_floor"])
+                if "revocation_floor" in data
+                else None
+            ),
         )
 
 

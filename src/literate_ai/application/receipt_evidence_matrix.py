@@ -50,6 +50,7 @@ from literate_ai.security.evidence.records import (
     EvidenceMatrix,
     EvidenceRunContext,
     PlatformRun,
+    RevocationFloor,
 )
 from literate_ai.security.evidence.retention import (
     CheckedRetainedEvidenceGraph,
@@ -1247,8 +1248,13 @@ def prepare_receipt_evidence_matrix(
     root_bindings: tuple[TestedPinBinding, ...] = (),
     conformance_handoff: bytes | None = None,
     pytest_selections: tuple[PytestDiscoverySelection, ...] = (),
+    revocation_floor: RevocationFloor | None = None,
 ) -> PreparedReceiptEvidence:
     """Build and sign the complete receipt-root graph and its retention claims.
+
+    ``revocation_floor`` (D53) is the newest revocations version the producer
+    observed; it is signed inside the matrix predicate. A trust policy that sets
+    ``revocation_floor`` refuses a matrix without one.
 
     Cells come only from the closed manifest: every required job of the exact run,
     attempt and head, each with passing reports of actual executed cases. Durable
@@ -1434,7 +1440,9 @@ def prepare_receipt_evidence_matrix(
     matrix_context = run.context(
         receipt_evidence_target("matrix", RECEIPT_EVIDENCE_MATRIX)
     )
-    matrix = EvidenceMatrix(matrix_context, subject, names, tuple(matrix_cells))
+    matrix = EvidenceMatrix(
+        matrix_context, subject, names, tuple(matrix_cells), revocation_floor
+    )
     root = add(_sign(signer, matrix), DSSE_MEDIA_TYPE)
     requirements.append(
         EvidenceRunRequirement(

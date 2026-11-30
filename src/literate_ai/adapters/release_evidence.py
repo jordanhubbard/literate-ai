@@ -235,6 +235,13 @@ class live_revocation_state:  # noqa: N801 - used as the state callback
         if chain != self._first:
             raise ValueError("revocations changed during verification")
 
+    def observed(self) -> dict[int, str]:
+        """Every version observed so far, by the digest of its exact bytes."""
+
+        if self._first is None:
+            self._current()
+        return dict(self._observed)
+
 
 def _evidence_store(repository: str, release: str):
     from .github_release_evidence_store import GitHubReleaseEvidenceStore
@@ -315,7 +322,18 @@ def _verify_tag_evidence(root: Path, binding):
         or evidence_release(root, binding) != release
     ):
         raise ValueError("release evidence head changed during verification")
+    # D53: the signed and the local revocation floors, for a floor policy only.
+    from .revocation_floor import enforce_revocation_floor, revocation_store_key
+
+    advance = enforce_revocation_floor(
+        policy,
+        checked,
+        state.observed(),
+        store_key=revocation_store_key(repository, binding["revocations_release"]),
+    )
     state.require_unchanged()
+    if advance is not None:
+        advance.commit(state.observed())
     return project, checked
 
 
