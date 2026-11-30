@@ -11,6 +11,9 @@ Groups:
 
 - ``KERNEL_ALLOW``: the filter returns ALLOW in the kernel. Register-only calls,
   or calls on descriptors and memory the child already holds; none names a file.
+  A kernel-allowed call in ``KERNEL_RESULT_CHECKED`` is returned as
+  ``SECCOMP_RET_TRACE`` instead: the kernel still performs it, and the owner
+  (the child's persistent tracer) checks its result at the syscall-exit stop.
 - ``KERNEL_ALLOW_IF``: ALLOW only when every argument condition holds; otherwise
   the call goes to the supervisor, which refuses it (sticky Unknown), except
   the reviewed answers named with the call (``MADVISE_EMULATED_ADVICE``) and
@@ -600,6 +603,101 @@ AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
     ("__pointer_chk_guard", 8, 16, 0xFFFFFFFFFFFFFFFF),
 )
 CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
+CPU_REVISION_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/revidr_el1"
+BOOT_PARAMETERS_PATH = "/proc/cmdline"
+
+# Unprivileged-readable hardware state (S4d D64/D65 consolidated review). Each
+# row is (state, how a child reads it, disposition, mechanism). Dispositions:
+# "bound" (reset or set to a reviewed value in the owned child and checked),
+# "refused" (its instruction is refused by the sealed-image scan), "profile"
+# (the reviewed profile requires the feature absent; present is Unknown),
+# "identity" (a host fact folded into the kernel-inputs identity), "own" (the
+# child's own state, set only by its own deterministic code).
+HARDWARE_INPUTS: tuple[tuple[str, str, str, str], ...] = (
+    ("RNDR/RNDRRS", "MRS S3_3_C2_C4_{0,1}", "refused", "COUNTER_READ_ENCODINGS"),
+    (
+        "generic timer and PMU",
+        "MRS CRn=14 / CRn=9",
+        "refused",
+        "COUNTER_READ_ENCODINGS",
+    ),
+    (
+        "SVE vector length",
+        "RDVL/CNTB, no syscall",
+        "bound",
+        "stage PR_SVE_SET_VL(SVE_VECTOR_LENGTH_BYTES | ONEXEC); the exec stop "
+        "requires NT_ARM_SVE vl == SVE_VECTOR_LENGTH_BYTES when HWCAP_SVE",
+    ),
+    (
+        "SME streaming vector length, ZA",
+        "RDSVL, SMSTART",
+        "profile",
+        "HWCAP2_SME absent",
+    ),
+    ("MTE random tags", "IRG", "profile", "HWCAP2_MTE absent"),
+    (
+        "pointer-authentication keys",
+        "PACIA/PACIB/PACDA/PACDB/PACGA results in memory",
+        "bound",
+        "the exec stop sets NT_ARM_PACA_KEYS and NT_ARM_PACG_KEYS to the "
+        "reviewed keys of PAC_KEY_SEED and reads them back, before the "
+        "loader's first instruction",
+    ),
+    (
+        "MIDR_EL1 (emulated MRS) and the C library's cached copy",
+        "MRS MIDR_EL1; ld.so cpu features",
+        "bound",
+        "the stage pins the child to the CPUs of one MIDR class "
+        "(CPU_AFFINITY_RULE); the inherited-state check requires that set; "
+        "the class is in the kernel-inputs identity",
+    ),
+    (
+        "CTR_EL0, DCZID_EL0",
+        "MRS (direct or emulated)",
+        "bound",
+        "same CPU class (CPU_AFFINITY_RULE)",
+    ),
+    (
+        "ID_* registers (incl. ID_AA64*), REVIDR_EL1, MPIDR_EL1",
+        "MRS (emulated, system-wide sanitized)",
+        "refused",
+        "COUNTER_READ_ENCODINGS refuses every such MRS in a sealed image; the "
+        "HWCAPs (auxv), every CPU's MIDR and REVIDR, uname and the boot "
+        "parameters' digest are also in the kernel-inputs identity",
+    ),
+    (
+        "speculative store bypass (PSTATE.SSBS)",
+        "MRS SSBS; the per-thread PR_SPEC_STORE_BYPASS state, inherited across exec",
+        "bound",
+        "the stage sets PR_SPEC_STORE_BYPASS to PR_SPEC_DISABLE; the "
+        "inherited-state check requires a SPECULATION_STORE_BYPASS_STATES "
+        "status; MRS SSBS is refused by the scan",
+    ),
+    ("TPIDR_EL0, TPIDRRO_EL0, FPCR, FPSR", "MRS", "own", "set by the child's own code"),
+)
+SVE_VECTOR_LENGTH_BYTES = 16
+# /proc/<pid>/status "Speculation_Store_Bypass" values after the stage's
+# PR_SPEC_DISABLE: a fixed state, or a CPU or kernel that is not per-thread
+# controllable. "thread vulnerable" (the stage's setting did not take) and
+# every other value are Unknown.
+SPECULATION_STORE_BYPASS_STATES = (
+    "globally mitigated",
+    "not vulnerable",
+    "thread force mitigated",
+    "thread mitigated",
+)
+PAC_KEY_SEED = "literate-ai/native-mediation-pac-keys@1"
+HWCAP_SVE = 1 << 22
+HWCAP_PACA = 1 << 30
+HWCAP_PACG = 1 << 31
+UNSUPPORTED_HWCAP2: tuple[tuple[int, str], ...] = (
+    (1 << 18, "HWCAP2_MTE"),
+    (1 << 23, "HWCAP2_SME"),
+)
+CPU_AFFINITY_RULE = (
+    "the CPUs whose MIDR_EL1 is the most common value; on a tie, the lowest "
+    "MIDR_EL1 value"
+)
 
 # The owned child's pre-instruction exec stop (S4d-3, D36). The stage requests
 # PTRACE_TRACEME from the owner thread that spawned it and stops itself with
@@ -661,9 +759,25 @@ OVERCOMMIT_MODES = (0, 1)
 # other image at its CHECKED mmap). A word matching any (label, mask, value)
 # here is Unknown, so CNTVCT_EL0, CNTPCT_EL0 and their self-synchronized forms
 # (and every other generic-timer or PMU MRS) are unreachable in a known run.
+# The hardware random-number reads RNDR and RNDRRS (MRS S3_3_C2_C4_0 and
+# S3_3_C2_C4_1, any Rt) are refused the same way: HWCAP2_RNG (bound through
+# AT_HWCAP2) only says the feature exists, it does not bind the values, so
+# they would bypass the emulated getrandom on a host that has them.
 COUNTER_READ_ENCODINGS: tuple[tuple[str, int, int], ...] = (
     ("mrs-generic-timer: op0=3 op1=3 CRn=14", 0xFFFFF000, 0xD53BE000),
     ("mrs-pmu: op0=3 op1=3 CRn=9", 0xFFFFF000, 0xD53B9000),
+    ("mrs-rndr: S3_3_C2_C4_0", 0xFFFFFFE0, 0xD53B2400),
+    ("mrs-rndrrs: S3_3_C2_C4_1", 0xFFFFFFE0, 0xD53B2420),
+    # Identification registers other than MIDR_EL1 (which the CPU class binds):
+    # every ID_* register (op1=0 CRn=0 CRm=1..7), REVIDR_EL1 and MPIDR_EL1.
+    ("mrs-id-register: S3_0_C0_C1", 0xFFFFFF00, 0xD5380100),
+    ("mrs-id-register: S3_0_C0_C2", 0xFFFFFF00, 0xD5380200),
+    ("mrs-id-register: S3_0_C0_C3", 0xFFFFFF00, 0xD5380300),
+    ("mrs-id-register: S3_0_C0_C4..C7", 0xFFFFFC00, 0xD5380400),
+    ("mrs-revidr: S3_0_C0_C0_6", 0xFFFFFFE0, 0xD53800C0),
+    ("mrs-mpidr: S3_0_C0_C0_5", 0xFFFFFFE0, 0xD53800A0),
+    # PSTATE.SSBS (per-thread speculation control, SPECULATION_STORE_BYPASS).
+    ("mrs-ssbs: S3_3_C4_C2_6", 0xFFFFFFE0, 0xD53B42C0),
 )
 
 # Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
@@ -685,28 +799,95 @@ CLOCK_STEP_NS = 1_000
 CLOCK_RESOLUTION_NS = 1
 
 # Kernel inputs that are NOT bound; each keeps kernel-provided-inputs open.
-# Kernel allocation failure inside calls the KERNEL answers (D48), by the
-# exact allowed calls and allocation sites. Each failure is returned to the
-# child as a result the supervisor never sees, so a clean run may depend on
-# host memory pressure or a memory-cgroup limit. Not in this list: calls the
-# supervisor answers (their child-memory access failing is a sticky Unknown,
-# KERNEL_SEMANTICS "supervisor-child-memory"), and page faults outside a call
-# (an allocation that cannot be met there is an OOM kill, never a clean run).
-UNBOUND_KERNEL_INPUTS: tuple[str, ...] = (
-    "kernel allocation failure: VMA, anon_vma and page-table allocations in "
-    "brk, mmap (including the CHECKED executable form after its continue), "
-    "munmap and mprotect/pkey_mprotect/mremap/madvise splits can return "
-    "ENOMEM or EAGAIN after the bound admission test",
-    "kernel allocation failure: a fault-in of a child page during a user "
-    "copy in read, readv, pread64, preadv, write, writev, futex, "
-    "rt_sigaction, rt_sigprocmask, sigaltstack or ioctl that cannot be "
-    "allocated returns EFAULT or a short count, not an OOM kill",
-    "kernel allocation failure: pipe buffer pages for stdout and stderr "
-    "writes (pipe_write returns ENOMEM when nothing was written)",
-    "kernel allocation failure: descriptor-table growth in dup, dup3 and "
-    "fcntl F_DUPFD/F_DUPFD_CLOEXEC, and table unsharing in close_range, can "
-    "return ENOMEM",
+# Kernel allocation failure inside calls the KERNEL answers (D48). Every
+# kernel-allowed call that allocates or copies to or from child memory is in
+# KERNEL_RESULT_CHECKED: the filter returns SECCOMP_RET_TRACE for it, the
+# owner takes the PTRACE_EVENT_SECCOMP stop, resumes to that call's
+# syscall-exit stop and reads its result with PTRACE_GET_SYSCALL_INFO. A
+# result in the rule's failure set (KERNEL_RESULT_FAILURES), a kernel restart
+# code, a brk that did not move the break as asked, a short write, or a short
+# read that does not end exactly at the sealed file's end is a sticky Unknown.
+# So a VMA, anon_vma or page-table allocation failure in the memory-map
+# calls, an EFAULT or short count from a user copy that could not fault a page
+# in, a pipe-buffer failure on a stdout or stderr write, and descriptor-table
+# growth failure all end the run Unknown, never a clean result.
+# The calls the supervisor CONTINUES are checked before the child's next call
+# is served (CONTINUED_RESULT_CHECKS). Calls left plain ALLOW (close, exit,
+# exit_group, set_robust_list, rt_sigreturn and the uid/gid queries) neither
+# allocate nor copy a result the child acts on. A page fault outside a call
+# that cannot be met is an OOM kill, never a clean run. Nothing is left
+# unbound here; the residual decision stays with review (OPEN_RESIDUALS).
+SECCOMP_TRACE_PROTOCOL = "ret-trace-event-seccomp-then-syscall-exit@1"
+KERNEL_RESULT_CHECKED: tuple[tuple[int, str, str], ...] = (
+    (23, "dup", "fd"),
+    (24, "dup3", "fd"),
+    (25, "fcntl", "fd"),
+    (29, "ioctl", "copy"),
+    (63, "read", "read"),
+    (64, "write", "write"),
+    (65, "readv", "readv"),
+    (66, "writev", "writev"),
+    (67, "pread64", "pread"),
+    (69, "preadv", "preadv"),
+    (98, "futex", "futex"),
+    (132, "sigaltstack", "copy"),
+    (134, "rt_sigaction", "copy"),
+    (135, "rt_sigprocmask", "copy"),
+    (214, "brk", "brk"),
+    (215, "munmap", "mm"),
+    (216, "mremap", "mm"),
+    (222, "mmap", "mm"),
+    (226, "mprotect", "mm"),
+    (233, "madvise", "mm"),
+    (288, "pkey_mprotect", "mm"),
+    (436, "close_range", "fd"),
 )
+# Error results that may come from host memory state, by rule. futex EAGAIN
+# (the word changed) and ETIMEDOUT are the call's own semantics, not failures.
+KERNEL_RESULT_FAILURES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("brk", ()),
+    ("copy", ("EFAULT", "ENOMEM", "EINTR")),
+    ("fd", ("ENOMEM", "EINTR")),
+    ("futex", ("EFAULT", "ENOMEM", "EINTR")),
+    ("mm", ("ENOMEM", "EAGAIN", "EFAULT", "EINTR")),
+    ("pread", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("preadv", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("read", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("readv", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("write", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("writev", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+)
+# Kernel restart codes (ERESTARTSYS .. ERESTART_RESTARTBLOCK) at an exit stop
+# mean a signal interrupted the call: Unknown under every rule.
+KERNEL_RESTART_CODES = (512, 513, 514, 516)
+KERNEL_RESULT_SHAPES = (
+    "brk(addr != 0) must return addr",
+    "write and writev must return the whole requested count",
+    "read, readv, pread64 and preadv may return less than requested only "
+    "when the call ends exactly at the end of a sealed regular file",
+)
+# Calls the supervisor continues after its check, and how each continued
+# result is checked before the child's next call is served.
+CONTINUED_RESULT_CHECKS: tuple[tuple[str, str], ...] = (
+    (
+        "mmap",
+        "executable mmap: at the next event the maps hold a new executable row "
+        "of the same sealed image covering the requested offset and length "
+        "(at the requested address for MAP_FIXED); at finish an unchecked one "
+        "is Unknown",
+    ),
+    (
+        "read/readv of stdin",
+        "the stdin pipe is empty before the next delivery, before end of file "
+        "and at finish; a read of a replaced descriptor 0 is refused",
+    ),
+    (
+        "lseek and fcntl queries",
+        "no allocation and no copy to child memory; nothing to check",
+    ),
+)
+MAX_TRACED_RESULTS = 2_000_000
+UNBOUND_KERNEL_INPUTS: tuple[str, ...] = ()
 
 # The exact kernel behaviour each binding relies on (named, not a blanket
 # trust of the kernel), with the control that exercises it.
@@ -739,6 +920,15 @@ KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
         "a USER_NOTIF wait under WAIT_KILLABLE_RECV is not interrupted by a "
         "non-fatal signal once received",
         "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV in the filter flags",
+    ),
+    (
+        "kernel-results",
+        "SECCOMP_RET_TRACE with PTRACE_O_TRACESECCOMP stops the child at "
+        "PTRACE_EVENT_SECCOMP before the call; resuming with PTRACE_SYSCALL "
+        "stops it at that call's syscall-exit stop, where "
+        "PTRACE_GET_SYSCALL_INFO gives the result the child will see",
+        "test_a_kernel_result_failure_is_unknown; "
+        "test_kernel_results_are_checked_in_a_real_child",
     ),
     (
         "supervisor-child-memory",
@@ -829,7 +1019,7 @@ REQUIRED_KERNEL_FEATURES = (
     "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
     "kernel.yama.ptrace_scope == 1",
     "on the owned child: PTRACE_TRACEME, PTRACE_SETOPTIONS (TRACEEXEC, "
-    "TRACESYSGOOD, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
+    "TRACESYSGOOD, TRACESECCOMP, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
     "PTRACE_GETEVENTMSG, PTRACE_GETREGSET/SETREGSET NT_PRSTATUS, PTRACE_DETACH",
     "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
 )
@@ -847,9 +1037,10 @@ NOT_CLAIMED = (
     "no counter-reading instruction in any executable image) are enforced "
     "policy facts; stdin reaches the child only as read-shaped deliveries and "
     "every signal from outside the child makes the run Unknown "
-    "(KERNEL_SEMANTICS); MADV_FREE is a no-op and a failed supervisor access "
-    "to child memory is Unknown; but UNBOUND_KERNEL_INPUTS (kernel allocation "
-    "failure inside calls the kernel answers) is passed through",
+    "(KERNEL_SEMANTICS); MADV_FREE is a no-op, a failed supervisor access "
+    "to child memory is Unknown, and every kernel-answered call that can fail "
+    "on host memory state has its result checked (KERNEL_RESULT_CHECKED, "
+    "CONTINUED_RESULT_CHECKS); the residual itself stays open for review",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -987,6 +1178,15 @@ def native_mediation_policy_document() -> dict[str, object]:
         },
         "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "kernel_results": {
+            "protocol": SECCOMP_TRACE_PROTOCOL,
+            "checked": [list(item) for item in KERNEL_RESULT_CHECKED],
+            "failures": [[rule, list(names)] for rule, names in KERNEL_RESULT_FAILURES],
+            "restart_codes": list(KERNEL_RESTART_CODES),
+            "shapes": list(KERNEL_RESULT_SHAPES),
+            "continued": [list(item) for item in CONTINUED_RESULT_CHECKS],
+            "bound": MAX_TRACED_RESULTS,
+        },
         "kernel_semantics": [list(item) for item in KERNEL_SEMANTICS],
         "bound_kernel_inputs": {
             "process_ids": [list(item) for item in EMULATED_PROCESS_IDS],
@@ -1000,6 +1200,17 @@ def native_mediation_policy_document() -> dict[str, object]:
                 ],
             ],
             "cpu_identity": CPU_IDENTITY_GLOB,
+            "hardware": {
+                "inputs": [list(item) for item in HARDWARE_INPUTS],
+                "sve_vector_length": SVE_VECTOR_LENGTH_BYTES,
+                "pac_key_seed": PAC_KEY_SEED,
+                "hwcap": [HWCAP_SVE, HWCAP_PACA, HWCAP_PACG],
+                "unsupported_hwcap2": [list(item) for item in UNSUPPORTED_HWCAP2],
+                "affinity": CPU_AFFINITY_RULE,
+                "store_bypass": list(SPECULATION_STORE_BYPASS_STATES),
+                "revision": CPU_REVISION_GLOB,
+                "boot_parameters": BOOT_PARAMETERS_PATH,
+            },
             "exec_stop": {
                 "protocol": EXEC_STOP_PROTOCOL,
                 "at_ignore": AT_IGNORE,

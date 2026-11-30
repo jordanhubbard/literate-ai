@@ -8,6 +8,7 @@ Unknown path, never an unmediated run.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import ctypes
 import errno
@@ -30,6 +31,8 @@ from literate_ai.adapters import native_mediation as m
 from literate_ai.contracts import native_mediation as policy
 
 ALLOW = m.SECCOMP_RET_ALLOW
+TRACE = m.SECCOMP_RET_TRACE
+CHECKED = {nr for nr, _name, _rule in policy.KERNEL_RESULT_CHECKED}
 NOTIFY = m.SECCOMP_RET_USER_NOTIF
 KILL = m.SECCOMP_RET_KILL_PROCESS
 LINUX = sys.platform == "linux"
@@ -86,12 +89,13 @@ def _reference_holds(condition: policy.ArgumentCondition, value: int) -> bool:
 
 def _reference(number: int, arguments: tuple[int, ...]) -> int:
     number &= 0xFFFFFFFF
+    allowed = TRACE if number in CHECKED else ALLOW
     if number in {nr for nr, _name in policy.KERNEL_ALLOW}:
-        return ALLOW
+        return allowed
     for nr, _name, conditions in policy.KERNEL_ALLOW_IF:
         if nr == number:
             if all(_reference_holds(c, arguments[c.argument]) for c in conditions):
-                return ALLOW
+                return allowed
             return NOTIFY
     return NOTIFY
 
@@ -209,7 +213,7 @@ class FilterTests(unittest.TestCase):
             with self.subTest(advice=advice):
                 self.assertEqual(
                     m.evaluate_filter(self.program, 233, arguments),
-                    ALLOW if advice in allowed else NOTIFY,
+                    TRACE if advice in allowed else NOTIFY,
                 )
         high = (0x10000, 4096, (1 << 32) | 4, 0, 0, 0)
         self.assertEqual(m.evaluate_filter(self.program, 233, high), NOTIFY)
@@ -227,13 +231,42 @@ class FilterTests(unittest.TestCase):
                 with self.subTest(command=command, flags=flags):
                     self.assertEqual(
                         m.evaluate_filter(self.program, 98, arguments),
-                        ALLOW if command in allowed else NOTIFY,
+                        TRACE if command in allowed else NOTIFY,
                     )
         for operation in (134, 135, 136, 139, 140, 141, 6, 7):
             self.assertEqual(
                 m.evaluate_filter(self.program, 98, (0, operation, 0, 0, 0, 0)),
                 NOTIFY,
             )
+
+    def test_result_checked_calls_are_traced_never_plain_allowed(self) -> None:
+        """D48: every allocating or copying kernel-allowed call is TRACE."""
+
+        plain = {nr for nr, _name in policy.KERNEL_ALLOW} - CHECKED
+        self.assertEqual(
+            {policy.syscall_name(nr) for nr in plain},
+            {
+                "close",
+                "exit",
+                "exit_group",
+                "set_robust_list",
+                "rt_sigreturn",
+                "getuid",
+                "geteuid",
+                "getgid",
+                "getegid",
+            },
+        )
+        allow_if = {nr for nr, _name, _c in policy.KERNEL_ALLOW_IF}
+        self.assertLessEqual(allow_if, CHECKED)
+        rules = {rule for _nr, _name, rule in policy.KERNEL_RESULT_CHECKED}
+        self.assertEqual(rules, {r for r, _f in policy.KERNEL_RESULT_FAILURES})
+        self.assertEqual(policy.UNBOUND_KERNEL_INPUTS, ())
+        for number in CHECKED:
+            arguments = (0, 0, 0, 0, 0, 0)
+            disposition = m.evaluate_filter(self.program, number, arguments)
+            self.assertIn(disposition, {TRACE, NOTIFY}, number)
+            self.assertNotEqual(disposition, ALLOW, number)
 
     def test_foreign_abi_is_killed(self) -> None:
         for arch in (0, 0xC000003E, 0x40000003, 0x40000028, 0x800000B7, 0xFFFFFFFF):
@@ -250,7 +283,7 @@ class FilterTests(unittest.TestCase):
                 m.evaluate_filter(
                     self.program, 63, (3, 0, 0, 0, 0, 0), instruction_pointer=ip
                 ),
-                ALLOW,
+                TRACE,
             )
 
     def test_interpreter_refuses_unknown_instructions(self) -> None:
@@ -1515,12 +1548,9 @@ class S4d2PolicyTests(unittest.TestCase):
         self.assertNotIn("AT_RANDOM", bound)
         self.assertEqual(len(m._SYSINFO_ANSWER), 112)
         self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
-        # Every former unbound input is bound or ends the run except the
-        # enumerated kernel allocation failures (D48), which keep the residual
-        # open.
-        self.assertTrue(policy.UNBOUND_KERNEL_INPUTS)
-        for item in policy.UNBOUND_KERNEL_INPUTS:
-            self.assertTrue(item.startswith("kernel allocation failure: "), item)
+        # Every former unbound input is bound, result-checked (D48) or ends
+        # the run; the residual decision stays with review (OPEN_RESIDUALS).
+        self.assertEqual(policy.UNBOUND_KERNEL_INPUTS, ())
         self.assertTrue(all(len(item) == 3 for item in policy.KERNEL_SEMANTICS))
 
     def test_namespace_specs_cannot_claim_virtual_keys(self) -> None:
@@ -1606,6 +1636,7 @@ class KernelInputTests(unittest.TestCase):
             "auxv": [["AT_HWCAP", 1], ["AT_PLATFORM", "aarch64"]],
             "limits": [["Max stack size", "8388608", "8388608", "bytes"]],
             "cpu": ["0x00000000410fd851"],
+            "memory": [["overcommit_memory", 0]],
         }
         first = m.kernel_inputs_identity(facts)
         self.assertEqual(first, m.kernel_inputs_identity(dict(facts)))
@@ -1614,6 +1645,8 @@ class KernelInputTests(unittest.TestCase):
             ("auxv", [["AT_HWCAP", 3], ["AT_PLATFORM", "aarch64"]]),
             ("limits", [["Max stack size", "8388608", "unlimited", "bytes"]]),
             ("cpu", ["0x00000000410fd871"]),
+            ("cpu", ["0x00000000410fd851", "affinity:0x00000000410fd871:1"]),
+            ("memory", [["overcommit_memory", 1]]),
         ):
             with self.subTest(name=name):
                 self.assertNotEqual(
@@ -2510,8 +2543,15 @@ PyMODINIT_FUNC PyInit_litai_native_handler(void) {
         library = self._native_handler_library()
 
         def passthrough(supervisor):
-            # Counterfactual: deliver every signal unclassified.
+            # Counterfactual: deliver every signal unclassified. Result stops of
+            # the checked kernel calls (D48) still go to the supervisor.
             def on_stop(status):
+                if (
+                    status >> 8 == m._SECCOMP_STOP
+                    or os.WSTOPSIG(status) == signal.SIGTRAP | 0x80
+                ):
+                    supervisor.on_stop(status)
+                    return
                 m._ptrace(
                     m._PTRACE_CONT, supervisor.process.pid, 0, os.WSTOPSIG(status)
                 )
@@ -2653,7 +2693,10 @@ PyMODINIT_FUNC PyInit_litai_native_handler(void) {
         dontneed = self._run(advise("mmap.MADV_DONTNEED"))
         self.assertEqual(dontneed.refusals, (), dontneed.refusals)
         self.assertEqual(dontneed.stdout, b"00000000 00000000\n")
-        self.assertNotIn("madvise", {name for name, _a, _c in dontneed.counts})
+        answers = {(name, answer) for name, answer, _c in dontneed.counts}
+        self.assertNotIn(("madvise", "emulated"), answers)
+        # A kernel call, whose result the tracer checked (D48).
+        self.assertIn(("madvise", "checked"), answers)
         for advice in (9, 12, 21, 25):
             with self.subTest(advice=advice):
                 run = self._run(advise(str(advice)))
@@ -2667,7 +2710,9 @@ PyMODINIT_FUNC PyInit_litai_native_handler(void) {
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 static PyObject *py_futex(PyObject *self, PyObject *args) {
@@ -2705,9 +2750,95 @@ static PyObject *py_free(PyObject *self, PyObject *args) {
     int byte = kind == 1 ? -1 : area[0];
     return Py_BuildValue("lii", result, error, byte);
 }
+/* D48: actual kernel results of the failure shapes, without host pressure.
+   kind 0: anonymous mmap beyond the address space (ENOMEM);
+   1: brk far beyond the heap (break unmoved);
+   2: write(1) from an unmapped address (EFAULT);
+   3: write(1) of one mapped page and an unmapped tail (short count);
+   4: read of a file into a buffer whose tail page is unmapped (short);
+   5: executable mmap of an image beyond the address space (ENOMEM);
+   6: readv(0) into an unmapped buffer (EFAULT, stdin bytes left);
+   7: readv of a file whose iovec is its own first target, ending on an
+      unmapped page: the copy overwrites iov_len with 16 and then faults
+      (a 16-byte short read that must not match the overwritten length);
+   8: the positive: a readv that ends exactly at the file's end. */
+static PyObject *py_fail(PyObject *self, PyObject *args) {
+    int kind;
+    const char *path = 0;
+    long page = sysconf(_SC_PAGESIZE);
+    long result = 0;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "i|s", &kind, &path)) return 0;
+    errno = 0;
+    if (kind == 0) {
+        void *p = mmap(0, (size_t)1 << 52, PROT_READ,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        result = p == MAP_FAILED ? -1 : 0;
+    } else if (kind == 1) {
+        long before = syscall(SYS_brk, 0);
+        result = syscall(SYS_brk, before + ((long)1 << 46)) == before;
+    } else if (kind == 2) {
+        result = write(1, (void *)16, 8);
+    } else if (kind == 3 || kind == 4) {
+        char *area = mmap(0, 2 * page, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        munmap(area + page, page);
+        if (kind == 3) {
+            /* pipe_write keeps whole pages only: one page, then a fault. */
+            memset(area, 'x', page);
+            result = write(1, area, page + 64);
+        } else {
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            result = read(fd, area + page - 4, 64);
+        }
+    } else if (kind == 5) {
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        void *p = mmap(0, (size_t)1 << 52, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+        result = p == MAP_FAILED ? -1 : 0;
+    } else if (kind == 6) {
+        struct iovec vector = {(void *)16, 8};
+        result = readv(0, &vector, 1);
+    } else if (kind == 7) {
+        char *area = mmap(0, 2 * page, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        munmap(area + page, page);
+        struct iovec *vector = (struct iovec *)(area + page - sizeof *vector);
+        vector->iov_base = vector;
+        vector->iov_len = 64;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        result = readv(fd, vector, 1);
+    } else if (kind == 8) {
+        static char buffer[8192];
+        struct iovec vector = {buffer, sizeof buffer};
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        result = readv(fd, &vector, 1);
+    }
+    return Py_BuildValue("li", result, errno);
+}
+/* Hardware state a child reads without a syscall (D64/D65 review):
+   PACIA and PACGA of fixed inputs, MIDR_EL1 (emulated MRS), RDVL. */
+static PyObject *py_hw(PyObject *self, PyObject *unused) {
+    (void)self;
+    (void)unused;
+    register unsigned long x0 asm("x0") = 0x0000aaaabbbbccccUL;
+    register unsigned long x1 asm("x1") = 42;
+    asm volatile(".inst 0xdac10020" : "+r"(x0) : "r"(x1)); /* pacia x0, x1 */
+    unsigned long pa = x0;
+    x0 = 0x1234;
+    x1 = 0x5678;
+    asm volatile(".inst 0x9ac13000" : "+r"(x0) : "r"(x1)); /* pacga x0, x0, x1 */
+    unsigned long ga = x0;
+    unsigned long midr;
+    asm volatile("mrs %0, midr_el1" : "=r"(midr));
+    asm volatile(".inst 0x04bf5020" : "=r"(x0)); /* rdvl x0, #1 */
+    unsigned long vl = x0;
+    return Py_BuildValue("kkkk", pa, ga, midr, vl);
+}
 static PyMethodDef methods[] = {
     {"futex", py_futex, METH_VARARGS, ""},
     {"free", py_free, METH_VARARGS, ""},
+    {"fail", py_fail, METH_VARARGS, ""},
+    {"hw", py_hw, METH_NOARGS, ""},
     {0}};
 static struct PyModuleDef module = {
     PyModuleDef_HEAD_INIT, "litai_native_kernel", 0, -1, methods};
@@ -2740,12 +2871,129 @@ PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
         )
         return directory
 
-    def _native_call(self, library: str, call: str) -> m.MediatedRun:
+    def _native_call(
+        self, library: str, call: str, stdin: bytes = b""
+    ) -> m.MediatedRun:
         code = (
             f"import sys\nsys.path.insert(0, {library!r})\n"
             f"import litai_native_kernel as k\nprint({call})\n"
         )
-        return self._run(code)
+        return self._run(code, stdin)
+
+    def test_kernel_results_are_checked_in_a_real_child(self) -> None:
+        """D48: actual kernel results of every checked failure shape, made
+        deterministically (no host pressure), end the run Unknown: an mmap
+        ENOMEM, an unmoved brk, a write EFAULT, a short write and a short read
+        from a copy fault, a failed continued executable mmap and a stdin read
+        that left its bytes in the pipe."""
+
+        import sysconfig
+
+        library = self._native_kernel_library()
+        directory = tempfile.mkdtemp(prefix="litai-native-fail-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        data = os.path.join(directory, "data.bin")
+        Path(data).write_bytes(b"d" * 4096)
+        overlap = os.path.join(directory, "overlap.bin")
+        Path(overlap).write_bytes(struct.pack("<QQ", 0, 16) + b"o" * 4096)
+        image = os.path.realpath(
+            os.path.join(
+                os.path.dirname(os.path.realpath(os.__file__)),
+                "lib-dynload",
+                "_bisect" + sysconfig.get_config_var("EXT_SUFFIX"),
+            )
+        )
+        cases = (
+            ("k.fail(0)", b"", "kernel-result:mmap:ENOMEM"),
+            ("k.fail(1)", b"", "kernel-result:brk:unmoved"),
+            ("k.fail(2)", b"", "kernel-result:write:EFAULT"),
+            ("k.fail(3)", b"", "kernel-result:write:short"),
+            (f"k.fail(4, {data!r})", b"", "kernel-result:read:short"),
+            (f"k.fail(5, {image!r})", b"", "continued-result:mmap"),
+            ("k.fail(6)", b"abcdefgh", "stdin-not-drained"),
+            (f"k.fail(7, {overlap!r})", b"", "kernel-result:readv:short"),
+        )
+        for call, stdin, reason in cases:
+            with self.subTest(call=call):
+                run = self._native_call(library, call, stdin)
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals),
+                    (run.refusals, run.stdout),
+                )
+                self.assertTrue(run.unknown)
+        # The checks are live: an ordinary run checks results and refuses none,
+        # and a readv short only at the file's end is accepted.
+        clean = self._native_call(library, "k.futex(129)")
+        self.assertEqual(clean.refusals, (), clean.refusals)
+        whole = self._native_call(library, f"k.fail(8, {overlap!r})")
+        self.assertEqual(whole.refusals, (), whole.refusals)
+        self.assertEqual(whole.stdout, b"(4112, 0)\n")
+        checked = {name for name, answer, _n in clean.counts if answer == "checked"}
+        self.assertLessEqual({"mmap", "write", "futex"}, checked)
+
+    def test_hardware_state_is_bound_in_a_real_child(self) -> None:
+        """D64/D65 review: a sealed native extension reads PACIA and PACGA of
+        fixed inputs, MIDR_EL1 and RDVL without a syscall. With the reviewed
+        PAC keys, the CPU class and the vector length they are identical
+        across children and equal the bound values; removing a binding is
+        Unknown. (Skipped where the host lacks PAuth or SVE: no fake
+        positive.)"""
+
+        auxv = Path("/proc/self/auxv").read_bytes()
+        hwcap = dict(
+            struct.unpack_from("<QQ", auxv, offset)
+            for offset in range(0, len(auxv) - 15, 16)
+        ).get(16, 0)
+        needed = policy.HWCAP_PACA | policy.HWCAP_PACG | policy.HWCAP_SVE
+        if hwcap & needed != needed:
+            self.skipTest("host lacks PAuth or SVE")
+        library = self._native_kernel_library()
+        first, second = (self._native_call(library, "k.hw()") for _ in range(2))
+        self.assertEqual(first.refusals, (), first.refusals)
+        self.assertEqual(second.refusals, (), second.refusals)
+        self.assertEqual(first.stdout, second.stdout)
+        pa, ga, midr, vl = ast.literal_eval(first.stdout.decode())
+        chosen, _cpus = m._cpu_affinity()
+        self.assertEqual(midr, int(chosen, 16))
+        self.assertEqual(vl, policy.SVE_VECTOR_LENGTH_BYTES)
+        self.assertNotEqual(pa, 0x0000AAAABBBBCCCC)  # signed, not stripped
+        removals = (
+            (
+                "exec-stop-pac-unbound",
+                patch.object(m, "_set_regset", lambda *_args: None),
+            ),
+            (
+                "inherited-cpu-affinity",
+                patch.object(
+                    m,
+                    "_STAGE",
+                    m._STAGE.replace('os.sched_setaffinity(0, s["cpus"])\n', ""),
+                ),
+            ),
+            (
+                "exec-stop-sve-vector-length",
+                patch.object(policy, "SVE_VECTOR_LENGTH_BYTES", 32),
+            ),
+            (
+                # This host's default is "thread vulnerable" (a per-thread,
+                # inheritable state); without the stage's setting it reaches
+                # the child and is refused. No SSBS value is claimed here.
+                "inherited-speculation-store-bypass",
+                patch.object(
+                    m,
+                    "_STAGE",
+                    m._STAGE.replace("libc.prctl(L(53), L(0), L(4), L(0), L(0))\n", ""),
+                ),
+            ),
+        )
+        for reason, removal in removals:
+            with self.subTest(reason=reason), removal:
+                run = self._native_call(library, "k.hw()")
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals),
+                    (run.refusals, run.stdout),
+                )
+                self.assertTrue(run.unknown)
 
     def test_native_futex_pi_is_refused(self) -> None:
         """A sealed native extension's raw FUTEX_LOCK_PI_PRIVATE would have
@@ -3043,6 +3291,67 @@ class ExecStopUnitTests(unittest.TestCase):
             self.assertTrue(supervisor.fatal)
             self.assertIn("child-memory-fault", supervisor.refusals)
 
+    def test_a_kernel_result_failure_is_unknown(self) -> None:
+        """D48: the exit-stop rules, including the shapes that cannot be made
+        without host memory pressure (fd-table ENOMEM, futex EFAULT)."""
+
+        import errno as errnos
+
+        class _Process:
+            pid = 1
+
+        supervisor = m._Supervisor(
+            namespace=None,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=-1,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={},
+        )
+        failing = (
+            (222, [0, 4096, 3, 0x22, -1, 0], -errnos.ENOMEM, "mmap:ENOMEM"),
+            (215, [0x1000, 4096, 0, 0, 0, 0], -errnos.ENOMEM, "munmap:ENOMEM"),
+            (226, [0x1000, 4096, 1, 0, 0, 0], -errnos.EAGAIN, "mprotect:EAGAIN"),
+            (214, [0x9000, 0, 0, 0, 0, 0], 0x8000, "brk:unmoved"),
+            (23, [3, 0, 0, 0, 0, 0], -errnos.ENOMEM, "dup:ENOMEM"),
+            (436, [3, 9, 0, 0, 0, 0], -errnos.ENOMEM, "close_range:ENOMEM"),
+            (98, [0x1000, 0, 1, 0, 0, 0], -errnos.EFAULT, "futex:EFAULT"),
+            (134, [2, 0x1000, 0, 8, 0, 0], -errnos.EFAULT, "rt_sigaction:EFAULT"),
+            (64, [1, 0x1000, 10, 0, 0, 0], 4, "write:short"),
+            (64, [1, 0x1000, 10, 0, 0, 0], -errnos.ENOMEM, "write:ENOMEM"),
+            (63, [3, 0x1000, 10, 0, 0, 0], -512, "read:restart"),
+            # A vectored call without its entry-time total is never accepted.
+            (65, [3, 0x1000, 1, 0, 0, 0], 16, "readv:iovec"),
+        )
+        for number, arguments, value, reason in failing:
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                supervisor.check_result(1, number, arguments, value)
+            self.assertEqual(refused.exception.reason, f"kernel-result:{reason}")
+        # A short read is accepted only when it ends at the sealed end.
+        with patch.object(supervisor, "sealed_extent", return_value=(100, 100)):
+            supervisor.check_result(1, 63, [3, 0x1000, 64, 0, 0, 0], 36)
+        with (
+            patch.object(supervisor, "sealed_extent", return_value=(100, 40)),
+            self.assertRaises(m.MediationUnknown),
+        ):
+            supervisor.check_result(1, 63, [3, 0x1000, 64, 0, 0, 0], 36)
+        # The call's own semantics are not failures.
+        for number, arguments, value in (
+            (98, [0x1000, 0, 1, 0, 0, 0], -errnos.EAGAIN),
+            (98, [0x1000, 0, 1, 0x2000, 0, 0], -errnos.ETIMEDOUT),
+            (222, [0, 4096, 3, 0x22, -1, 0], -errnos.EINVAL),
+            (23, [99, 0, 0, 0, 0, 0], -errnos.EBADF),
+            (214, [0, 0, 0, 0, 0, 0], 0x8000),
+            (214, [0x9000, 0, 0, 0, 0, 0], 0x9000),
+            (64, [1, 0x1000, 10, 0, 0, 0], 10),
+        ):
+            supervisor.check_result(1, number, arguments, value)
+
     def test_counter_scan_finds_only_aligned_counter_reads(self) -> None:
         cntvct = struct.pack("<I", 0xD53BE042)  # mrs x2, cntvct_el0
         pmccntr = struct.pack("<I", 0xD53B9D00)  # mrs x0, pmccntr_el0
@@ -3054,6 +3363,77 @@ class ExecStopUnitTests(unittest.TestCase):
         self.assertEqual([offset for _label, offset in sites], [8, len(image) - 4])
         self.assertTrue(sites[0][0].startswith("mrs-generic-timer"))
         self.assertTrue(sites[1][0].startswith("mrs-pmu"))
+
+    def test_counter_scan_refuses_hardware_random_reads(self) -> None:
+        """RNDR and RNDRRS (any Rt) are found; neighbouring system-register
+        reads are not. Portable: the scanner only reads bytes, nothing runs."""
+
+        words = (
+            (0xD53B2400, "mrs-rndr"),  # mrs x0, rndr
+            (0xD53B241F, "mrs-rndr"),  # mrs xzr, rndr
+            (0xD53B2423, "mrs-rndrrs"),  # mrs x3, rndrrs
+        )
+        neighbours = (
+            0xD53B2440,  # op2=2: not RNDR/RNDRRS
+            0xD53B2500,  # CRm=5
+            0xD5332400,  # op1=3 with L=0: msr, not a read
+            0xD53BE042,  # cntvct is found under its own label, checked apart
+        )
+        image = b"".join(struct.pack("<I", word) for word, _label in words)
+        image += b"".join(struct.pack("<I", word) for word in neighbours[:3])
+        identification = (
+            (0xD5380402, "mrs-id-register"),  # mrs x2, id_aa64pfr0_el1
+            (0xD5380601, "mrs-id-register"),  # mrs x1, id_aa64isar0_el1
+            (0xD5380100, "mrs-id-register"),  # mrs x0, id_pfr0_el1
+            (0xD53800C3, "mrs-revidr"),
+            (0xD53800A0, "mrs-mpidr"),
+            (0xD53B42C5, "mrs-ssbs"),
+        )
+        midr = struct.pack("<I", 0xD5380000)  # mrs x0, midr_el1: CPU class bound
+        second = os.memfd_create("litai-id-control")
+        self.addCleanup(os.close, second)
+        os.write(
+            second,
+            midr + b"".join(struct.pack("<I", w) for w, _label in identification),
+        )
+        self.assertEqual(
+            [
+                (label.split(":")[0], offset)
+                for label, offset in m._counter_read_sites(second)
+            ],
+            [
+                (label, 4 + 4 * index)
+                for index, (_w, label) in enumerate(identification)
+            ],
+        )
+        descriptor = os.memfd_create("litai-rng-control")
+        self.addCleanup(os.close, descriptor)
+        os.write(descriptor, image)
+        sites = m._counter_read_sites(descriptor)
+        self.assertEqual(
+            [(label.split(":")[0], offset) for label, offset in sites],
+            [(label, 4 * index) for index, (_word, label) in enumerate(words)],
+        )
+        # An image with neither is clean.
+        clean = os.memfd_create("litai-rng-clean")
+        self.addCleanup(os.close, clean)
+        os.write(clean, b"".join(struct.pack("<I", w) for w in neighbours[:3]))
+        self.assertEqual(m._counter_read_sites(clean), [])
+
+    def test_hardware_profile_and_cpu_lists(self) -> None:
+        """SME and MTE hosts are outside the reviewed profile; CPU lists."""
+
+        def auxv(hwcap2: int) -> bytes:
+            return struct.pack("<QQQQ", 26, hwcap2, 0, 0)
+
+        m._require_hardware_profile(auxv(0x801AF3FF))  # this profile's HWCAP2
+        for bit, name in policy.UNSUPPORTED_HWCAP2:
+            with self.subTest(name=name), self.assertRaises(m.MediationUnknown) as e:
+                m._require_hardware_profile(auxv(bit))
+            self.assertEqual(e.exception.reason, f"unsupported-hardware:{name}")
+        self.assertEqual(m._cpu_list("0-3,8,10-11\n"), (0, 1, 2, 3, 8, 10, 11))
+        for bad in ("", "3-1", "a", "0-"):
+            self.assertIsNone(m._cpu_list(bad), bad)
 
     def _counter_image(self, size: int, offsets: tuple[int, ...]) -> int:
         image = bytearray(size)
@@ -3197,6 +3577,8 @@ class InheritedStateTests(unittest.TestCase):
                 "SigIgn": "0000000000000000",
                 "Umask": "0022",
                 "TracerPid": str(threading.get_native_id()),
+                "Cpus_allowed_list": "0-1",
+                "Speculation_Store_Bypass": "thread mitigated",
             },
             "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
@@ -3260,6 +3642,9 @@ class InheritedStateTests(unittest.TestCase):
             patch.object(m.os, "stat", fake_stat),
             patch.object(m.os, "listdir", fake_listdir),
             patch.object(m, "_cpu_identity", return_value=["0x00000000410fd851"]),
+            patch.object(
+                m, "_cpu_affinity", return_value=("0x00000000410fd851", (0, 1))
+            ),
         ):
             self.supervisor.check_inherited_state(self.PID)
         return self.supervisor.kernel_facts
@@ -3268,6 +3653,18 @@ class InheritedStateTests(unittest.TestCase):
         with self.assertRaises(m.MediationUnknown) as refusal:
             self.check(**changes)
         self.assertEqual(refusal.exception.reason, reason)
+
+    def test_cpu_affinity_and_hardware_profile_refuse(self) -> None:
+        status = {**self.good["status"], "Cpus_allowed_list": "0-19"}
+        self.refused("inherited-cpu-affinity", status=status)
+        for value in ("thread vulnerable", "vulnerable", "unknown", None):
+            status = {**self.good["status"], "Speculation_Store_Bypass": value}
+            if value is None:
+                del status["Speculation_Store_Bypass"]
+            with self.subTest(store_bypass=value):
+                self.refused("inherited-speculation-store-bypass", status=status)
+        auxv = _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234), (26, 1 << 23))
+        self.refused("unsupported-hardware:HWCAP2_SME", auxv=auxv)
 
     def test_positive_path_binds_kernel_facts(self) -> None:
         facts = self.check()

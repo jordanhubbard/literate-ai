@@ -406,16 +406,59 @@ identity. Each is checked in every run.
   thread id into the futex word, bypassing the emulated `gettid`. Only the
   non-PI commands (`FUTEX_KERNEL_COMMANDS`, with the private and realtime-clock
   flags) reach the kernel; the PI family and any other operation is refused.
-- **Supervisor child-memory access (D48, partial).** An answer the supervisor
+- **Supervisor child-memory access (D48).** An answer the supervisor
   cannot write to (or read from) child memory is a sticky Unknown, never a
   plain `EFAULT`: `process_vm_writev` and `process_vm_readv` fault pages in and
   can fail for a valid pointer under host memory pressure.
 
-`UNBOUND_KERNEL_INPUTS` lists the remaining allocation inputs exactly: VMA,
-anon_vma and page-table allocation in the memory-map calls; fault-in during
-user copies in kernel-answered calls (`EFAULT` or a short count); stdout and
-stderr pipe buffers; and descriptor-table growth. A page fault outside a call
-that cannot be met is an OOM kill and never a clean run. `KERNEL_SEMANTICS` names
+- **Kernel results (D48).** Every kernel-allowed call that allocates or
+  copies to or from child memory (`KERNEL_RESULT_CHECKED`: the memory-map
+  calls and brk, the reads and writes, futex, the signal-state calls, ioctl,
+  and the descriptor-table calls) is `SECCOMP_RET_TRACE`. With
+  `PTRACE_O_TRACESECCOMP` the owner takes its `PTRACE_EVENT_SECCOMP` stop,
+  records the call (and, for vectored calls, the requested total, read before
+  the call can overwrite its own iovec), resumes to its syscall-exit stop and
+  reads the result with `PTRACE_GET_SYSCALL_INFO`. A failure-set errno
+  (`KERNEL_RESULT_FAILURES`: `ENOMEM`, `EAGAIN`, `EFAULT`, `EINTR` by rule), a
+  restart code, an unmoved brk, a short write, or a short read that does not
+  end at the sealed file's end is a sticky Unknown. An executable mmap the
+  supervisor continued must appear as a new executable row of its image at
+  the next event; a continued stdin read must have drained the pipe before
+  the next delivery, end of file and finish. A helper thread waits with
+  `waitid(WNOWAIT)` and wakes the service loop; it never reaps or calls
+  ptrace. Calls left plain `ALLOW` (close, exit, exit_group, set_robust_list,
+  rt_sigreturn, uid/gid queries) neither allocate nor copy a result.
+  `UNBOUND_KERNEL_INPUTS` is empty; whether `kernel-provided-inputs` closes is
+  a separate review decision, so it stays in `OPEN_RESIDUALS`.
+
+A page fault outside a call that cannot be met is an OOM kill and never a
+clean run.
+
+- **Hardware state readable without a syscall (D64/D65 review).**
+  `HARDWARE_INPUTS` names each item and its disposition:
+  - `RNDR`/`RNDRRS` are refused by the sealed-image scan, like the timer and
+    PMU reads; `HWCAP2_RNG` only says the feature exists.
+  - The SVE vector length is set by the stage for the exec
+    (`PR_SVE_SET_VL` with `ONEXEC`) to `SVE_VECTOR_LENGTH_BYTES`, and the exec
+    stop requires it (`NT_ARM_SVE`) when `HWCAP_SVE`.
+  - The per-exec random pointer-authentication keys are replaced at the exec
+    stop, before the loader's first instruction, by reviewed keys
+    (`NT_ARM_PACA_KEYS`, `NT_ARM_PACG_KEYS`), read back.
+  - The stage pins the child to the CPUs of one MIDR class
+    (`CPU_AFFINITY_RULE`), so the emulated `MIDR_EL1`, the C library's cached
+    copy, `CTR_EL0` and `DCZID_EL0` do not depend on scheduling; the
+    inherited-state check requires that CPU set.
+  - Every MRS of an identification register other than `MIDR_EL1` (all
+    `ID_*` registers, `REVIDR_EL1`, `MPIDR_EL1`) is refused by the scan; every
+    CPU's MIDR and REVIDR, the affinity class and the boot parameters' digest
+    also join the kernel-inputs identity (schema `@4`).
+  - Speculative store bypass is per-thread state inherited across exec: the
+    stage sets `PR_SPEC_STORE_BYPASS` to `PR_SPEC_DISABLE`, the inherited-state
+    check requires a `SPECULATION_STORE_BYPASS_STATES` status, and `MRS SSBS`
+    is refused by the scan.
+  - SME and MTE hosts are refused at the inherited-state check (Unknown).
+  On the review host the native control showed `PACIA`, `PACGA` and
+  `MIDR_EL1` differing between two children before this change. `KERNEL_SEMANTICS` names
 the exact kernel behaviour each binding relies on, with its control.
 `kernel-provided-inputs` remains in `OPEN_RESIDUALS`.
 
@@ -449,11 +492,10 @@ adds its own pending native residuals.
 
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above leave one class of unbound kernel input: kernel
-allocation failure inside calls the kernel answers, enumerated exactly in
-`UNBOUND_KERNEL_INPUTS`. The residual stays open, so every mediated result
-stays Unknown.
+Kernel-provided inputs stay an open, named residual pending review. With the
+kernel-result checks every enumerated kernel input is bound, enforced, or
+ends the run Unknown (`UNBOUND_KERNEL_INPUTS` is empty); until the residual
+decision is reviewed every mediated result stays Unknown.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap
