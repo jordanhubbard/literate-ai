@@ -55,7 +55,8 @@ def install_fake_claude(directory: Path) -> Path:
     """
     if os.name == "nt":
         script = directory / "fake-claude.py"
-        script.write_text(FAKE_CLAUDE.read_text("utf-8"), encoding="utf-8")
+        # An exact byte copy: a text write would translate LF to CRLF on Windows.
+        script.write_bytes(FAKE_CLAUDE.read_bytes())
         path = directory / "claude.cmd"
         path.write_text(
             f'@"{sys.executable}" "%~dp0{script.name}" %*\n', encoding="utf-8"
@@ -111,7 +112,24 @@ class FakeClaudeInstallTests(unittest.TestCase):
     def test_windows_install_is_selected_by_pathext_and_launches_the_fake(self):
         with tempfile.TemporaryDirectory() as raw:
             tools = Path(raw).resolve()
-            with patch.object(os, "name", "nt"):
+            text_write = Path.write_text
+
+            def windows_text_write(
+                path, data, encoding=None, errors=None, newline=None
+            ):
+                # Native Windows translates "\n" to "\r\n" when newline is None.
+                return text_write(
+                    path,
+                    data,
+                    encoding=encoding,
+                    errors=errors,
+                    newline="\r\n" if newline is None else newline,
+                )
+
+            with (
+                patch.object(os, "name", "nt"),
+                patch.object(Path, "write_text", windows_text_write),
+            ):
                 installed = install_fake_claude(tools)
             self.assertEqual(_windows_path_lookup(tools, "claude"), installed)
             self.assertEqual(installed.name, "claude.cmd")
