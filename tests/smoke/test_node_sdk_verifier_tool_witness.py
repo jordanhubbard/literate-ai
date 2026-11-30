@@ -60,6 +60,92 @@ class DetachedNodeToolWitnessTests(unittest.TestCase):
         self.assertTrue(all(row[2] is entry.content for row in tools._labels.values()))
         witness_module.capture_detached_node_tool_witness(tools, node)()
 
+    def test_original_empty_absences_are_the_only_admitted_absence_storage(self):
+        root, path, node, tools = self.fixture()
+        self.assertIs(type(vars(tools)["_absences"]), dict)
+        self.assertEqual(vars(tools)["_absences"], {})
+        self.assertIn("_absences", witness_module._PIN_KEYS)
+        witness_module.capture_detached_node_tool_witness(tools, node)()
+
+    def test_initial_absence_storage_other_than_empty_original_refuses(self):
+        class Substituted(dict):
+            pass
+
+        shapes = (
+            ("non-empty", "absences"),
+            ("subclass", "absences"),
+            ("callable", "absences"),
+            ("extra field", "substituted members"),
+        )
+        for name, message in shapes:
+            with self.subTest(shape=name):
+                root, path, node, tools = self.fixture()
+                storage = vars(tools)
+                if name == "non-empty":
+                    tools.pin_absent(
+                        root / "missing", boundary=root, label="absent-input"
+                    )
+                    self.assertEqual(len(storage["_absences"]), 1)
+                elif name == "subclass":
+                    storage["_absences"] = Substituted()
+                elif name == "callable":
+                    storage["_absences"] = lambda: {}
+                else:
+                    storage["_extra"] = {}
+                with self.assertRaisesRegex(ValueError, message):
+                    witness_module.capture_detached_node_tool_witness(tools, node)
+
+    def test_absence_storage_change_inside_capture_bracket_refuses(self):
+        class Substituted(dict):
+            pass
+
+        real = witness_module.capture_directory_ancestries
+        shapes = (
+            ("changed", "absences"),
+            ("replaced", "absences"),
+            ("subclass", "absences"),
+            ("callable", "absences"),
+            ("extra field", "substituted members"),
+        )
+        for name, message in shapes:
+            with self.subTest(shape=name):
+                root, path, node, tools = self.fixture()
+                storage = vars(tools)
+                original = storage["_absences"]
+                calls = []
+
+                key = (path, root)
+
+                def mutate(
+                    *arguments, name=name, storage=storage, calls=calls, key=key
+                ):
+                    calls.append(name)
+                    if name == "changed":
+                        storage["_absences"][key] = (object(), object())
+                    elif name == "replaced":
+                        storage["_absences"] = {}
+                    elif name == "subclass":
+                        storage["_absences"] = Substituted()
+                    elif name == "callable":
+                        storage["_absences"] = lambda: {}
+                    else:
+                        storage["_extra"] = {}
+                    return real(*arguments)
+
+                try:
+                    with mock.patch.object(
+                        witness_module, "capture_directory_ancestries", mutate
+                    ):
+                        with self.assertRaisesRegex(ValueError, message):
+                            witness_module.capture_detached_node_tool_witness(
+                                tools, node
+                            )
+                    self.assertEqual(calls, [name])
+                finally:
+                    original.clear()
+                    storage["_absences"] = original
+                    storage.pop("_extra", None)
+
     def test_unrelated_sibling_activity_is_allowed(self):
         root, path, node, tools = self.fixture()
         guard = witness_module.capture_detached_node_tool_witness(tools, node)

@@ -35,6 +35,7 @@ _PIN_KEYS = frozenset(
         "_entries",
         "_total_bytes",
         "_labels",
+        "_absences",
     }
 )
 _LABELS = ("node-verifier-launcher", "node-verifier-runtime")
@@ -63,6 +64,32 @@ def _require_namespace(cls):
             current.get(name, _ABSENT) is not value for name, value in original
         ):
             raise ValueError("original Node observation storage changed")
+
+
+def _require_pin_storage(tools, data, absences):
+    # A direct Node tool is a present file. This profile replays no absence
+    # ancestry guards, so it admits only the original empty exact absence
+    # dictionary and refuses changed, replaced or substituted absence storage.
+    try:
+        current = types.GetSetDescriptorType.__get__(
+            _PIN_DICT, tools, PinnedInputClosure
+        )
+        if (
+            current is not data
+            or type(data) is not dict
+            or len(data) != len(_PIN_KEYS)
+            or any(type(name) is not str for name in data)
+            or frozenset(data) != _PIN_KEYS
+        ):
+            raise ValueError("Node input storage has substituted members")
+        if (
+            dict.__getitem__(data, "_absences") is not absences
+            or type(absences) is not dict
+            or dict.__len__(absences) != 0
+        ):
+            raise ValueError("Node observation refuses recorded pinned-input absences")
+    finally:
+        tools = data = absences = current = None
 
 
 def _node_values(node):
@@ -150,6 +177,8 @@ def capture_detached_node_tool_witness(tools, node):
             or frozenset(data) != _PIN_KEYS
         ):
             raise ValueError("Node input storage has substituted members")
+        absences = dict.__getitem__(data, "_absences")
+        _require_pin_storage(tools, data, absences)
         for name, maximum in (
             ("maximum_files", 2),
             ("maximum_file_bytes", 512 * 1024**2),
@@ -263,13 +292,15 @@ def capture_detached_node_tool_witness(tools, node):
                 failed = True
                 raise
 
+        _require_pin_storage(tools, data, absences)
         _PIN_REQUIRE(tools)
+        _require_pin_storage(tools, data, absences)
         directories_current()
         require_original()
         succeeded = True
         return require_original
     finally:
-        tools = data = entries = labels = key = entry = content = row = None
+        tools = data = absences = entries = labels = key = entry = content = row = None
         path = boundary = names = directories_current = parents = None
         if not succeeded:
             node = values = ancestry = filename = original_stamp = None
