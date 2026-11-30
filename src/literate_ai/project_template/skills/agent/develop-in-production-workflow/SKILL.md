@@ -1,6 +1,6 @@
 ---
 name: develop-in-production-workflow
-description: "The strictest, outermost agent development posture -- every change individually verified against the full remote CI matrix before it lands, formal evidence retained, nothing batched or force-pushed. Use when working directly against a tagged release, a hotfix to already-published state, or any change whose blast radius the agent cannot fully verify locally. Nested staging and dev skills under this directory narrow when verification happens; they never skip what this skill requires."
+description: "The strictest, outermost agent development posture -- every change to published state individually verified against the full remote CI matrix before it lands, formal evidence retained, published state never batched or force-pushed. Use when working directly against a tagged release, a hotfix to already-published state, or any change whose blast radius the agent cannot fully verify locally. Nested staging and dev skills batch unpublished implementation ahead of one coordinated repair wave and narrow when verification happens; they never skip what this skill requires."
 metadata:
   author: Literate AI maintainers <literate-ai-maintainers@users.noreply.github.com>
 ---
@@ -21,6 +21,13 @@ substituting ambient Git or forge commands.
   `litai release` owns the mechanics; this skill owns the production posture.
 - Retain verification evidence in `docs/roadmap/active-work.md` and the changelog,
   not only in conversation. Never generate product claims from commit messages.
+
+## Published state stays unbatched
+
+Tags, releases, published heads and already-published artifacts pass this
+posture's gates one change at a time. The implementation batches and repair
+waves in `staging/` and `staging/dev/` end at an unpublished candidate; they
+never relax, defer or combine a published-state gate.
 
 Escalate routine work when it targets published state or has a blast radius that
 cannot be verified locally. Preserve evidence and never rewrite published history.

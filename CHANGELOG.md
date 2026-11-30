@@ -31,6 +31,15 @@ entries, linked at the end of this summary, list changes made since 1.3.1. Entri
   them.
 - CI profile selection now has a draft Component specification for review. The
   selection script remains the authority.
+- The `dev` and `staging` agent skills, and the guidance that initialization and
+  native adoption install, batch implementation ahead of repairs. A recorded
+  batch with bounded scope, one owner per file and an implementation-complete
+  exit collects its defects into one list for a coordinated repair wave. Broad
+  native, platform and installed checks then run once on the frozen repaired
+  candidate after results from every independent check are collected. Develop
+  guidance names the same rules, and `litai update` merges them into existing
+  projects while keeping local edits. Published state is still gated one change
+  at a time.
 
 This release removes repeated validation and authority rechecks; it makes no
 timing claim. Measured improvements will be reported from fresh qualified
