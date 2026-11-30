@@ -569,6 +569,28 @@ class OperationDeadlineTests(DevelopmentEvidenceTestCase):
         self.assertIs(seen[1], deadline)
         self.assertLessEqual(deadline.monotonic, expiry)
 
+    def test_expiry_during_the_first_signature_starts_no_second_signature(self):
+        now = [0.0]
+        signed = []
+        real_sign = Ed25519EvidenceSigner.sign
+
+        def sign(signer, *args, **kwargs):
+            signed.append(now[0])
+            envelope = real_sign(signer, *args, **kwargs)
+            now[0] = 121.0  # the first signature consumes the whole budget
+            return envelope
+
+        verify = mock.Mock(side_effect=AssertionError("verification started"))
+        with (
+            mock.patch.object(Ed25519EvidenceSigner, "sign", sign),
+            mock.patch.object(owner, "verify_retained_evidence_graph", verify),
+        ):
+            production = self.produce(monotonic=lambda: now[0])
+        self.assertNotPublished(production, "development_evidence.deadline_expired")
+        self.assertEqual(signed, [0.0])
+        verify.assert_not_called()
+        self.assertEqual(self.doubles.runs, 1)
+
     def test_standalone_entry_points_create_their_own_deadline(self):
         # Construction, entry and pre-run checks, and the unit's own check.
         ticks = iter((0.0, 0.0, 0.0, 0.0))
