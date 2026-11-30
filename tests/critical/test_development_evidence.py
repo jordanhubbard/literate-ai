@@ -1,8 +1,13 @@
-"""Inactive development-evidence producer and consumer for the bound roadmap unit.
+"""Inactive development-evidence producer and consumer: S4c owner in ISOLATION.
 
 Production defaults never publish or SKIP. Every active path below is reached only
-through the explicit test-only gate ``_TEST_GATE``; S4a is replaced by doubles that
-hold real project, data and image inputs through the real owners.
+through the explicit test-only gate ``_TEST_GATE``. S4a is DELIBERATELY replaced by
+the labelled component-isolation doubles (tests/support/development_evidence_
+fixtures.py) so these tests can script exact clocks and orderings, interrupt and
+race the storage owner, and drift a stand-in stdlib, native image or runtime
+subject that cannot be changed on the real host. Every path where the real S4a
+unit can run is covered through the real bridge in
+test_development_evidence_bridge.py and test_development_evidence_bridge_callbacks.py.
 """
 
 from __future__ import annotations
@@ -51,7 +56,6 @@ from tests.support.development_evidence_fixtures import (
     UnitProject,
     development_policy,
     write_private,
-    write_release_policy,
 )
 
 _REVISION = "a" * 40
@@ -167,52 +171,20 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
             NATIVE_RESIDUALS_PENDING_REVIEW <= production_residual_gate(documents)
         )
 
-    def test_production_defaults_run_fresh_and_write_or_read_nothing(self):
-        loader = mock.Mock(side_effect=AssertionError("configuration read"))
-        production = produce_development_evidence(
-            project_id=self.inputs.project_id,
-            project_root=self.project.root,
-            run_unit=self.doubles.run_unit,
-            configuration_path=self.inputs.path,
-            revision=mock.Mock(side_effect=AssertionError("revision read")),
-            load_configuration=loader,
-        )
-        self.assertNotPublished(production, "development_evidence.residual_open")
-        self.assertEqual(production.result, "pass")
-        self.assertEqual(self.doubles.runs, 1)
-        loader.assert_not_called()
-        self.assertFalse(self.inputs.store_root.exists())
-        self.assertFalse(self.inputs.index_root.exists())
-        # Even with evidence already published, the production consumer RUNs.
-        self.assertPublished(self.produce())
-        decision = decide_development_evidence(
-            project_id=self.inputs.project_id,
-            project_root=self.project.root,
-            observe=self.doubles.observe,
-            configuration_path=self.inputs.path,
-        )
-        self.assertRuns(decision)
-        run = run_or_reuse_roadmap_unit(
-            project_id=self.inputs.project_id,
-            project_root=self.project.root,
-            observe=self.doubles.observe,
-            run_unit=self.doubles.run_unit,
-            configuration_path=self.inputs.path,
-            revision=lambda root, deadline: _REVISION,
-        )
-        self.assertIs(run.decision.action, DispatchAction.RUN)
-        self.assertFalse(run.production.published)
-
     def test_no_production_source_activates_or_calls_the_owner(self):
         entry_points = {
             "decide_development_evidence",
             "produce_development_evidence",
             "run_or_reuse_roadmap_unit",
             "_ConsumptionSession",
+            "BoundUnitBridge",
+            "BridgedBoundUnitObservation",
+            "fresh_roadmap_unit_fallback",
+            "_run_bound_in_outer_pass",
         }
         offenders = []
         for path in _SOURCE.rglob("*.py"):
-            if path.name == "development_evidence.py":
+            if path.name in ("development_evidence.py", "roadmap_unit_bridge.py"):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -333,20 +305,6 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
 
 
 class ActiveRoundTripTests(DevelopmentEvidenceTestCase):
-    def test_publish_then_consume_skips_only_after_the_final_guard(self):
-        production = self.produce()
-        self.assertPublished(production)
-        self.assertEqual(self.doubles.runs, 1)
-        decision = self.decide()
-        self.assertIs(decision.action, DispatchAction.SKIP)
-        self.assertEqual(decision.scheduled.receipt, production.documents.receipt)
-        self.assertEqual(self.doubles.last.rechecks, 1)
-        self.assertGreaterEqual(self.doubles.last.current_checks, 1)
-        run = self.run_or_reuse()
-        self.assertIs(run.decision.action, DispatchAction.SKIP)
-        self.assertIsNone(run.production)
-        self.assertEqual(self.doubles.runs, 1)
-
     def test_index_entry_names_only_hints_and_superseding_keeps_old_chains(self):
         first = self.produce()
         blobs = set(self.published_blobs())
@@ -358,9 +316,14 @@ class ActiveRoundTripTests(DevelopmentEvidenceTestCase):
         self.assertEqual(index.read_bytes(), second.entry.to_bytes())
         self.assertIs(self.decide().action, DispatchAction.SKIP)
 
-    def test_deterministic_reconstruction_through_the_documents(self):
-        # Diagnostic journal facts (PIDs, descriptor numbers) differ; the pin
-        # and R/B/M/S, folded from semantic documents only, do not.
+    def test_isolated_journal_variance_never_changes_the_pin_or_documents(self):
+        # COMPONENT ISOLATION, S4a DOUBLES: the journal bytes below are FAKE,
+        # written by the test double, and are NOT claimed to come from the real
+        # bound child. The real journal holds only the ready and result lines
+        # and the schema and is byte-identical across real executions (see
+        # test_development_evidence_bridge). This proves only S4c's independence
+        # from J: differing J changes the journal object alone, never the pin
+        # or R/B/M/S, and the consumer still SKIPs on the first pin.
         self.doubles.journal = b'{"pid":101,"descriptor":7,"maps":"0x7f00"}'
         first = self.produce()
         self.doubles.journal = b'{"pid":202,"descriptor":9,"maps":"0x7e00"}'
@@ -374,21 +337,8 @@ class ActiveRoundTripTests(DevelopmentEvidenceTestCase):
         self.assertIs(decision.action, DispatchAction.SKIP)
         self.assertEqual(decision.scheduled.pin, first.documents.pin)
 
-    def test_changed_semantic_inputs_change_the_pin_and_run(self):
-        pin = self.produce().documents.pin
-        for change in (
-            lambda: setattr(self.project, "runtime_subject", b'{"runtime":"b"}'),
-            lambda: (self.project.root / "literate.project.json").write_bytes(
-                (self.project.root / "literate.project.json").read_bytes() + b"\n"
-            ),
-        ):
-            with self.subTest(change=change):
-                change()
-                decision = self.decide()
-                self.assertRuns(decision)
-                self.assertNotEqual(decision.scheduled.pin, pin)
-
     def test_second_runtime_check_must_match_and_never_rekeys(self):
+        # Isolated: the host runtime cannot be changed between two real probes.
         self.produce()
         self.doubles.hooks["recheck_subject"] = lambda: setattr(
             self.project, "runtime_subject", b'{"runtime":"changed"}'
@@ -603,11 +553,11 @@ class OperationDeadlineTests(DevelopmentEvidenceTestCase):
     def test_decision_and_fallback_share_one_deadline_and_start(self):
         seen = []
         observe, run_unit = self.doubles.observe, self.doubles.run_unit
-        self.doubles.observe = lambda deadline: (
-            seen.append(deadline) or observe(deadline)
+        self.doubles.observe = lambda deadline, handoff: (
+            seen.append(deadline) or observe(deadline, handoff)
         )
-        self.doubles.run_unit = lambda deadline: (
-            seen.append(deadline) or run_unit(deadline)
+        self.doubles.run_unit = lambda deadline, handoff: (
+            seen.append(deadline) or run_unit(deadline, handoff)
         )
         deadline = owner.DevelopmentEvidenceDeadline(60, clock=time.monotonic)
         expiry = deadline.monotonic
@@ -893,34 +843,13 @@ class ProducerOrderingTests(DevelopmentEvidenceTestCase):
 class MutatingCallbackTests(DevelopmentEvidenceTestCase):
     def mutations(self):
         project = self.project
-        manifest = project.root / "literate.project.json"
 
-        def contained_layout():
-            (project.root / "litai").mkdir()
-            (project.root / "litai" / "literate.project.json").write_bytes(
-                manifest.read_bytes()
-            )
-
+        # Isolated: the real host stdlib and native images cannot be mutated.
+        # Data, manifest, layout, trust, revocation and release-policy mutations
+        # run against the real bridge (test_development_evidence_bridge_callbacks).
         return {
-            "data": lambda: project.data.write_bytes(b"# changed\n"),
             "stdlib": lambda: project.stdlib.write_bytes(b"# changed stdlib\n"),
             "native-image": lambda: project.image.write_bytes(b"\x7fELF changed"),
-            "manifest": lambda: manifest.write_bytes(manifest.read_bytes() + b" "),
-            "layout": contained_layout,
-            "trust-policy": lambda: self.inputs.write_policy(
-                development_policy(
-                    self.inputs.signer.public_key,
-                    workflow=CONSUMER_CONTRACT,
-                    target=RUNTIME_TARGET,
-                    maximum_run_age_seconds=999,
-                )
-            ),
-            "release-policy": lambda: write_release_policy(
-                project.root, (self.inputs.signer.public_key,)
-            ),
-            "revocations": lambda: self.inputs.write_revocations(
-                EvidenceRevocations(int(time.time()) - 59, 10**10, (), (), ())
-            ),
         }
 
     def once(self, mutate):
@@ -1038,52 +967,6 @@ class MutatingCallbackTests(DevelopmentEvidenceTestCase):
                         decision = self.decide(**dict(arguments))
                     self.assertTrue(fire.fired, "mutation must happen in the callback")
                     self.assertRuns(decision)
-
-    def test_nested_entry_is_refused_on_both_paths(self):
-        nested = []
-
-        def producer_in(kind):
-            def hook():
-                if kind == "producer":
-                    nested.append(self.produce())
-                else:
-                    nested.append(self.decide())
-                write_release_policy(
-                    self.project.root, (self.inputs.signer.public_key,)
-                )
-
-            return hook
-
-        for outer, inner in (
-            ("producer", "producer"),
-            ("producer", "consumer"),
-            ("consumer", "producer"),
-            ("consumer", "consumer"),
-        ):
-            with self.subTest(outer=outer, inner=inner):
-                self.setUp()
-                nested.clear()
-                if outer == "producer":
-                    hook = self.once(producer_in(inner))
-                    real_sign = Ed25519EvidenceSigner.sign
-
-                    def sign(signer, *args, hook=hook, real_sign=real_sign, **kwargs):
-                        hook()
-                        return real_sign(signer, *args, **kwargs)
-
-                    with mock.patch.object(Ed25519EvidenceSigner, "sign", sign):
-                        self.assertNotPublished(self.produce())
-                else:
-                    self.assertPublished(self.produce())
-                    self.doubles.hooks["recheck_subject"] = producer_in(inner)
-                    self.assertRuns(self.decide())
-                (result,) = nested
-                if inner == "producer":
-                    self.assertFalse(result.published)
-                    self.assertEqual(result.reason, "development_evidence.reentrant")
-                else:
-                    self.assertRuns(result)
-                    self.assertEqual(result.reason, "development_evidence.reentrant")
 
 
 class ExceptionTranslationTests(DevelopmentEvidenceTestCase):

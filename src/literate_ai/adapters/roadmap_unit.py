@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import itertools
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+import weakref
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -399,6 +402,7 @@ def run_roadmap_unit(
     package_root: Path | None = None,
     timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    deadline_monotonic: float | None = None,
 ) -> RoadmapUnitObservation:
     """Execute the unit fresh in a child and observe its outcome, or Unknown.
 
@@ -410,6 +414,10 @@ def run_roadmap_unit(
     ``clock`` (monotonic). Each child receives only the remaining budget and the
     same absolute deadline, so restarts cannot extend the call; an exhausted
     budget is Unknown (``deadline_expired``). Time spent inside ``read`` counts.
+
+    ``deadline_monotonic`` is an enclosing operation's absolute expiry on
+    ``clock``; the call never runs past it, so a fallback cannot restart the
+    enclosing budget.
     """
 
     from literate_ai.adapters.builders._process import run_bounded_process
@@ -419,6 +427,12 @@ def run_roadmap_unit(
     if not timeout_seconds > 0:
         raise ValueError("roadmap unit timeout must be positive")
     deadline = clock() + timeout_seconds
+    if deadline_monotonic is not None:
+        if type(deadline_monotonic) not in (int, float):
+            raise ValueError("roadmap unit deadline must be a number")
+        deadline = min(deadline, deadline_monotonic)
+        if deadline - clock() <= 0:
+            return _unknown("deadline_expired")
     if sys.platform != SUPPORTED_PLATFORM:
         return _unknown("unsupported_platform")
     if roadmap_unit_bootstrap_digest() != APPROVED_BOOTSTRAP_DIGEST:
@@ -562,6 +576,8 @@ def observe_project_roadmap_unit(
     additional_queue: str | None = None,
     toolchain=None,
     timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    deadline_monotonic: float | None = None,
 ) -> tuple[RoadmapUnitObservation, str | None]:
     """Run the unit fresh over a project's files under ``PinnedInputClosure``.
 
@@ -612,6 +628,8 @@ def observe_project_roadmap_unit(
         additional_queue=additional_queue,
         toolchain=toolchain,
         timeout_seconds=timeout_seconds,
+        clock=clock,
+        deadline_monotonic=deadline_monotonic,
     )
     if observation.unknown:
         return observation, None
@@ -668,6 +686,7 @@ _BOUND_RESULT_LIMIT_BYTES = 8 * 1024 * 1024
 _BOUND_COORDINATE = "roadmap-dependencies"
 _BOUND_SUITE = "roadmap-dependencies-unit"
 _BOUND_CONSUMER_SCHEMA = "literate-ai/roadmap-bound-unit-consumer@1"
+_BOUND_TARGET_SCHEMA = "literate-ai/roadmap-bound-unit-target@1"
 _MODULE_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 
 # The bound child bootstrap. It runs after the execution-subject report in the
@@ -954,8 +973,13 @@ def _bound_unknown(reason: str, **values: object) -> BoundRoadmapUnitObservation
     )
 
 
-def _observation_scope_reason() -> str | None:
-    """Name an enclosing observation or writer scope, or None when there is none."""
+def _observation_scope_reason(outer: object = None) -> str | None:
+    """Name an enclosing observation or writer scope, or None when there is none.
+
+    With ``outer`` (an ``OuterObservationPass``) the ONE project observation
+    pass that may be active is exactly that token's open frame; any other pass,
+    and every other scope, is still named. Without it any pass is named.
+    """
 
     from literate_ai._atomic_publication import _scoped_atomic_writer
     from literate_ai.adapters.bounded_role_observation import (
@@ -966,7 +990,11 @@ def _observation_scope_reason() -> str | None:
         _PROJECT_OBSERVATION_PASS,
     )
 
-    if _PROJECT_OBSERVATION_PASS.get() is not None:
+    if outer is not None:
+        reason = _outer_pass_reason(outer)
+        if reason is not None:
+            return reason
+    elif _PROJECT_OBSERVATION_PASS.get() is not None:
         return "scope_active:project_observation_pass"
     if _MANIFEST_DECLARATION_METADATA.get() is not None:
         return "scope_active:manifest_declaration_metadata"
@@ -1164,6 +1192,343 @@ def run_bound_roadmap_unit(
         _BOUND_ACTIVE.reset(token)
 
 
+_OUTER_PASS: ContextVar[OuterObservationPass | None] = ContextVar(
+    "literate_ai_roadmap_bound_outer_pass", default=None
+)
+_OUTER_PASS_KEY = object()
+# Original issuance: serial -> the one token issued under it. A copy, a
+# deserialized or a forged holder is never the registered object.
+_ISSUED_OUTER_PASSES: weakref.WeakValueDictionary[int, OuterObservationPass] = (
+    weakref.WeakValueDictionary()
+)
+_ISSUE_SERIALS = itertools.count(1)
+
+
+class OuterPassRefused(RuntimeError):
+    """A token used outside the process or thread that was issued it."""
+
+
+def _run_cleanups(cleanups: list[Callable[[], None]]) -> None:
+    """Run every cleanup, newest first; re-raise the FIRST failure after all ran."""
+
+    failure: BaseException | None = None
+    while cleanups:
+        cleanup = cleanups.pop()
+        try:
+            cleanup()
+        except BaseException as exc:  # noqa: BLE001 - every cleanup still runs
+            if failure is None:
+                failure = exc
+    if failure is not None:
+        raise failure
+
+
+class OuterObservationPass:
+    """One project observation pass an outer owner opened and still owns.
+
+    Created only by ``outer_observation_pass``. It names, by object identity,
+    the exact ``project_observation_pass`` frame that context manager opened,
+    and the PROCESS and thread that opened it; it is registered under its
+    original issuance serial. States: ``open`` while the pass is open;
+    ``closing`` once the body has left it (and forever, if the frame's close
+    recheck or the body failed); ``closed`` only after that frame's own close
+    recheck passed; ``retired`` after ``retire``. A copied, deserialized,
+    forged, foreign-process (forked without exec) or foreign-thread holder is
+    refused. A token grants nothing by itself: the bound entry still makes
+    every one of its own checks.
+    """
+
+    __slots__ = (
+        "__weakref__",
+        "_cleanups",
+        "_frame",
+        "_pid",
+        "_serial",
+        "_state",
+        "_thread",
+    )
+
+    def __init__(self, key: object) -> None:
+        if key is not _OUTER_PASS_KEY:
+            raise TypeError("an outer observation pass comes from its owner")
+        self._frame: object = None
+        self._pid = os.getpid()
+        self._thread: int | None = None
+        self._state = "new"
+        self._cleanups: list[Callable[[], None]] = []
+        self._serial = next(_ISSUE_SERIALS)
+        _ISSUED_OUTER_PASSES[self._serial] = self
+
+    def __repr__(self) -> str:
+        return f"OuterObservationPass(state={self._state!r})"
+
+    def __copy__(self):
+        raise TypeError("an outer observation pass cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("an outer observation pass cannot be copied")
+
+    def __reduce__(self):
+        raise TypeError("an outer observation pass cannot be serialized")
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def _custody_reason(self) -> str | None:
+        """None only for the original issued token in its own process/thread."""
+
+        import threading
+
+        if _ISSUED_OUTER_PASSES.get(self._serial) is not self:
+            return "outer_pass_forged"
+        if self._pid != os.getpid():
+            return "outer_pass_foreign_process"
+        if self._thread is not None and self._thread != threading.get_ident():
+            return "outer_pass_foreign_thread"
+        return None
+
+    def _on_retire(self, cleanup: Callable[[], None]) -> None:
+        reason = self._custody_reason()
+        if reason is not None:
+            # A foreign process or thread (a fork without exec, for example)
+            # neither adopts nor releases: the resources are the original
+            # owner's, and its own unwinding releases them.
+            raise _BoundUnknown(reason)
+        if self._state != "open":
+            # Never adopt state into a token that cannot release it later.
+            cleanup()
+            raise _BoundUnknown(f"outer_pass_{self._state}")
+        self._cleanups.append(cleanup)
+
+    def retire(self) -> None:
+        """Release every held resource exactly once; idempotent.
+
+        Every cleanup runs even if an earlier one raises; the first failure is
+        re-raised afterwards. In a forked child (or another thread) it refuses
+        and touches nothing, so it can never remove the parent's state.
+        """
+
+        reason = self._custody_reason()
+        if reason is not None:
+            raise OuterPassRefused(reason)
+        self._state = "retired"
+        _run_cleanups(self._cleanups)
+
+
+@contextmanager
+def outer_observation_pass() -> Iterator[OuterObservationPass]:
+    """Open ONE new project observation pass and yield its ownership token.
+
+    The caller (S4c) owns the pass for its operation and hands the token to
+    the bound entry, which accepts that exact frame instead of refusing every
+    pass. Entry requires no active pass or other observation or writer scope;
+    a joined guard frame is refused. ``closed`` is reached only after the
+    frame's own close recheck passed. The caller must ``retire`` the token
+    when its operation ends.
+    """
+
+    import threading
+
+    from literate_ai.projects import (
+        _PROJECT_OBSERVATION_PASS,
+        ProjectError,
+        project_observation_pass,
+    )
+
+    scope = _observation_scope_reason()
+    if scope is not None or _OUTER_PASS.get() is not None:
+        raise ProjectError(
+            "project.observation_pass_unavailable",
+            "an outer observation pass needs a quiescent context",
+        )
+    handoff = OuterObservationPass(_OUTER_PASS_KEY)
+    with project_observation_pass():
+        frame = _PROJECT_OBSERVATION_PASS.get()
+        if frame is None or getattr(frame, "guard", True):
+            raise ProjectError(
+                "project.observation_pass_unavailable",
+                "the outer observation pass did not open its own frame",
+            )
+        handoff._frame = frame
+        handoff._thread = threading.get_ident()
+        handoff._state = "open"
+        token = _OUTER_PASS.set(handoff)
+        try:
+            yield handoff
+        finally:
+            _OUTER_PASS.reset(token)
+            if handoff._state == "open":
+                handoff._state = "closing"
+    if handoff._state == "closing":
+        handoff._state = "closed"
+
+
+def _outer_pass_reason(handoff: object) -> str | None:
+    """None only when ``handoff`` is the open token of the active owned pass."""
+
+    import threading
+
+    from literate_ai.projects import _PROJECT_OBSERVATION_PASS
+
+    if type(handoff) is not OuterObservationPass:
+        return "outer_pass_forged"
+    custody = handoff._custody_reason()
+    if custody is not None:
+        return custody
+    if _OUTER_PASS.get() is not handoff:
+        return "outer_pass_unowned"
+    if handoff._state != "open":
+        return f"outer_pass_{handoff._state}"
+    if (
+        _PROJECT_OBSERVATION_PASS.get() is not handoff._frame
+        or handoff._thread != threading.get_ident()
+    ):
+        return "outer_pass_unowned"
+    return None
+
+
+def _outer_current_reason(handoff: object) -> str | None:
+    """Scope rule for later currentness checks of an outer-pass observation.
+
+    Either the token is still open with exactly its frame active, or it is
+    ``closed`` (its frame's close recheck passed) and no pass at all is active.
+    Every other observation or writer scope is still refused.
+    """
+
+    from literate_ai.projects import _PROJECT_OBSERVATION_PASS
+
+    if type(handoff) is not OuterObservationPass:
+        return "outer_pass_forged"
+    custody = handoff._custody_reason()
+    if custody is not None:
+        return custody
+    if handoff._state == "open":
+        return _observation_scope_reason(handoff)
+    if handoff._state != "closed":
+        return f"outer_pass_{handoff._state}"
+    if _PROJECT_OBSERVATION_PASS.get() is not None or _OUTER_PASS.get() is not None:
+        return "scope_active:project_observation_pass"
+    return _observation_scope_reason()
+
+
+@dataclass(frozen=True, slots=True)
+class _OuterBoundResult:
+    """What the internal outer-pass entry returns to its one caller (the bridge).
+
+    ``state`` stays live (held archive, closures, owned directory) until the
+    handoff is retired. ``built`` is None when the result is Unknown.
+    """
+
+    reason: str
+    state: _BoundState | None
+    built: _BoundDocumentSet | None
+    handoff: OuterObservationPass | None
+
+
+def _run_bound_in_outer_pass(
+    root: Path,
+    *,
+    handoff: OuterObservationPass,
+    deadline,
+    additional_queue: str | None = None,
+    toolchain=None,
+    package_root: Path | None = None,
+) -> _OuterBoundResult:
+    """INTERNAL bound entry for the S4a/S4c bridge only.
+
+    The same bound execution and the same entry checks as
+    ``run_bound_roadmap_unit``, with exactly one difference: the refusal of any
+    enclosing project observation pass is replaced by the requirement that the
+    active pass is precisely the one ``handoff`` names (identity of token,
+    frame and thread). It opens no pass of its own; its context and snapshot
+    are recorded in the outer frame, whose close recheck covers them.
+
+    ``deadline`` is the outer operation's deadline object (``monotonic`` and
+    ``clock``); no new budget is created and its current expiry is read at
+    every check. The live state is released when ``handoff`` is retired.
+    """
+
+    from literate_ai.contracts.roadmap_unit import (
+        APPROVED_BOUND_BOOTSTRAP_DIGEST,
+        APPROVED_SUBJECT_REPORT_DIGEST,
+    )
+    from literate_ai.projects import ProjectError
+
+    def unknown(reason: str) -> _OuterBoundResult:
+        return _OuterBoundResult(reason, None, None, None)
+
+    clock = getattr(deadline, "clock", None)
+    expiry = getattr(deadline, "monotonic", None)
+    if not callable(clock) or type(expiry) not in (int, float):
+        raise TypeError("the outer deadline needs monotonic and clock")
+    if _BOUND_ACTIVE.get():
+        return unknown("reentrant")
+    token = _BOUND_ACTIVE.set(True)
+    try:
+        scope = _observation_scope_reason(handoff)
+        if scope is not None:
+            return unknown(scope)
+        if sys.platform != SUPPORTED_PLATFORM:
+            return unknown("unsupported_platform")
+        if (
+            roadmap_bound_unit_bootstrap_digest() != APPROVED_BOUND_BOOTSTRAP_DIGEST
+            or roadmap_subject_report_digest() != APPROVED_SUBJECT_REPORT_DIGEST
+        ):
+            return unknown("bootstrap_unapproved")
+        if additional_queue is not None and type(additional_queue) is not str:
+            return unknown("unsupported_argument")
+        state = _BoundState(
+            root=Path(os.path.abspath(root)),
+            deadline=expiry,
+            clock=clock,
+            outer_deadline=deadline,
+        )
+        state.toolchain = toolchain
+        kept = False
+        try:
+            state.remaining()
+            try:
+                _bound_inside_pass(
+                    state, package_root or _package_root(), additional_queue
+                )
+            except ProjectError as exc:
+                raise _BoundUnknown(
+                    f"project:{exc.code}", child_runs=state.runs
+                ) from exc
+            # In-pass rechecks: the outer frame's close recheck covers the
+            # context and snapshot; the owner's final checks follow later.
+            for name in ("data", "units", "startup", "stdlib_closure"):
+                try:
+                    getattr(state, name).require_unchanged()
+                except Exception as exc:  # noqa: BLE001 - every change is Unknown
+                    raise _BoundUnknown(
+                        f"{name}_changed", child_runs=state.runs
+                    ) from exc
+            from literate_ai.adapters.builders.python import _require_startup_archive
+
+            _require_startup_archive(state.archive)
+            scope = _observation_scope_reason(handoff)
+            if scope is not None:
+                raise _BoundUnknown(scope, child_runs=state.runs)
+            built = _bound_document_set(state)
+            handoff._on_retire(state.close)
+            kept = True
+            return _OuterBoundResult("residuals_open", state, built, handoff)
+        except _BoundUnknown as exc:
+            return unknown(exc.reason)
+        except Exception as exc:  # noqa: BLE001 - observation only: Unknown
+            code = getattr(exc, "code", None)
+            return unknown(
+                f"failed:{type(exc).__name__}" + (f":{code}" if code else "")
+            )
+        finally:
+            if not kept:
+                state.close()
+    finally:
+        _BOUND_ACTIVE.reset(token)
+
+
 @dataclass(slots=True)
 class _BoundState:
     """Everything one bound observation holds; closed in ``finally``."""
@@ -1171,6 +1536,11 @@ class _BoundState:
     root: Path
     deadline: float
     clock: Callable[[], float]
+    # An outer operation's deadline object (S4c): its CURRENT ``monotonic``
+    # expiry is read at every check, so the outer owner's tightening applies.
+    outer_deadline: object = None
+    # The process that created this state; only it may release the state.
+    owner_pid: int = field(default_factory=os.getpid)
     owned: Path | None = None
     archive: object = None
     toolchain: object = None
@@ -1192,10 +1562,31 @@ class _BoundState:
     outcome: RoadmapOutcome | None = None
 
     def remaining(self) -> float:
-        remaining = self.deadline - self.clock()
+        limit = self.deadline
+        if self.outer_deadline is not None:
+            limit = min(limit, self.outer_deadline.monotonic)
+        remaining = limit - self.clock()
         if remaining <= 0:
             raise _BoundUnknown("deadline_expired", child_runs=self.runs)
         return remaining
+
+    def close(self) -> None:
+        """Release the archive and owned directory, only in the owning process.
+
+        The final custody guard for every unwind path: in a child forked
+        without exec this does nothing at all, so a child can never remove the
+        parent's working directory or retire the parent's state.
+        """
+        if os.getpid() != self.owner_pid:
+            return
+        archive, self.archive = self.archive, None
+        owned, self.owned = self.owned, None
+        try:
+            if archive is not None:
+                archive.close()
+        finally:
+            if owned is not None:
+                shutil.rmtree(owned, ignore_errors=True)
 
 
 def _run_bound(
@@ -1246,10 +1637,7 @@ def _run_bound(
             child_runs=state.runs,
         )
     finally:
-        if state.archive is not None:
-            state.archive.close()
-        if state.owned is not None:
-            shutil.rmtree(state.owned, ignore_errors=True)
+        state.close()
 
 
 def _bound_values(values: Mapping[str, object]) -> dict[str, object]:
@@ -1507,8 +1895,12 @@ def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queu
         return
 
 
-def _bound_final_checks(state: _BoundState) -> None:
-    """Final LOCAL checks after the pass closed; no callback and no process."""
+def _bound_final_checks(state: _BoundState, *, outer: object = None) -> None:
+    """Final LOCAL checks after the pass closed; no callback and no process.
+
+    With ``outer`` the scope rule is the owned outer pass's (see
+    ``_outer_current_reason``) rather than "no pass at all".
+    """
 
     from literate_ai.projects import ProjectConfigurationStore
 
@@ -1522,7 +1914,9 @@ def _bound_final_checks(state: _BoundState) -> None:
         or again.directory_binding != state.snapshot.directory_binding
     ):
         raise _BoundUnknown("project_manifest_changed", child_runs=state.runs)
-    scope = _observation_scope_reason()
+    scope = (
+        _observation_scope_reason() if outer is None else _outer_current_reason(outer)
+    )
     if scope is not None:
         raise _BoundUnknown(scope, child_runs=state.runs)
     for name in ("data", "units", "startup", "stdlib_closure"):
@@ -1537,13 +1931,97 @@ def _bound_final_checks(state: _BoundState) -> None:
     state.remaining()
 
 
+@dataclass(frozen=True, slots=True)
+class _BoundDocumentSet:
+    """The live document objects and canonical bytes of one bound observation.
+
+    ``receipt``, ``binding`` and ``pin`` are the objects the bytes were
+    serialized FROM; nothing here is ever parsed back from bytes. They are None,
+    with no documents, unless the observed outcome is a PASS.
+    """
+
+    values: Mapping[str, object]
+    outcome: RoadmapOutcome | None
+    open_residuals: tuple[str, ...]
+    consumer: object = None
+    target: object = None
+    pin: object = None
+    plan: object = None
+    receipt: object = None
+    binding: object = None
+    documents: Mapping[str, bytes] = field(default_factory=dict)
+
+
+def roadmap_bound_unit_consumer_identity():
+    """The consumer contract identity (``C``) of the bound roadmap unit."""
+
+    from literate_ai.contracts.roadmap_unit import (
+        roadmap_bound_unit_contract_identity,
+    )
+
+    return _identity(
+        {
+            "schema": _BOUND_CONSUMER_SCHEMA,
+            "contract": roadmap_bound_unit_contract_identity(),
+            # The supported-runtime entry is S4b; the observed images are folded
+            # into the pin through the subject observation identity.
+            "supported_runtime": None,
+        }
+    )
+
+
+def roadmap_bound_unit_target_identity(toolchain):
+    """The runtime target (``T``) a bound observation ran on.
+
+    It names the exact runtime the toolchain selected. It is not the S4b
+    supported-runtime entry, which is not yet reconciled with the bound shape.
+    """
+
+    import platform
+
+    return _identity(
+        {
+            "schema": _BOUND_TARGET_SCHEMA,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "runtime_executable": toolchain.runtime_executable,
+            "runtime_digest": toolchain.runtime_digest,
+            "shared_runtime_libraries": [
+                list(item) for item in toolchain.shared_runtime_libraries
+            ],
+            "version": toolchain.version,
+            "cache_tag": toolchain.cache_tag,
+        }
+    )
+
+
 def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
+    """The public, ALWAYS-Unknown form of ``_bound_document_set``."""
+
+    built = _bound_document_set(state)
+    if built.pin is None:
+        return _bound_unknown("residuals_open", observed=built.outcome, **built.values)
+    return _bound_unknown(
+        "residuals_open",
+        observed=built.outcome,
+        pin_identity=built.pin.identity.uri,
+        documents=dict(built.documents),
+        **built.values,
+    )
+
+
+def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     """The deterministic R/B/M/S/J documents and the pin; nothing is published.
 
     The call's one deadline is checked before and after every identity and
     serialization phase and again before returning. Once it has expired the
     observation is ``deadline_expired`` with no pin and no documents. A phase
     already running is not interrupted; no further phase starts.
+
+    The pin folds every semantic dependency: the project observation, every
+    closure, the startup archive, the execution subject, the constructed
+    environment, the S and M document identities, the runtime target and the
+    native residual policy. J is diagnostic and is never folded.
     """
 
     from literate_ai.application.pinned_test_dispatch import (
@@ -1558,7 +2036,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         BOUND_ENVIRONMENT,
         CLOSED_BY_CONTRACT,
         ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
-        roadmap_bound_unit_contract_identity,
+        native_residual_policy_identity,
     )
     from literate_ai.contracts.testing import (
         PROJECT_TEST_SUITE_KIND,
@@ -1601,41 +2079,10 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
     if state.outcome != RoadmapOutcome("pass"):
         # A failed observation is never a receipt; only its outcome is reported.
         state.remaining()
-        return _bound_unknown("residuals_open", observed=state.outcome, **values)
-    consumer = _identity(
-        {
-            "schema": _BOUND_CONSUMER_SCHEMA,
-            "contract": roadmap_bound_unit_contract_identity(),
-            # The supported-runtime entry is S4b; the observed images are folded
-            # into the pin through the subject observation identity.
-            "supported_runtime": None,
-        }
-    )
+        return _BoundDocumentSet(values, state.outcome, open_residuals)
+    consumer = roadmap_bound_unit_consumer_identity()
+    target = roadmap_bound_unit_target_identity(state.toolchain)
     environment = _identity({"environment": [list(item) for item in BOUND_ENVIRONMENT]})
-    pin = Pin(
-        identity=pin_closure_identity(
-            kind=PinKind.DOCUMENTATION_AUTHORITY,
-            coordinate=_BOUND_COORDINATE,
-            own_identity=consumer,
-            dependencies=(
-                _role_identity("project-observation", project_observation.uri),
-                _role_identity("data-closure", state.data.identity),
-                _role_identity("unit-module-closure", state.units.identity),
-                _role_identity("served-stdlib-closure", state.stdlib_closure.identity),
-                _role_identity("startup-source-closure", state.startup.identity),
-                _role_identity("startup-archive", state.archive.digest),
-                _role_identity("execution-subject", subject.observation_identity),
-                _role_identity("constructed-environment", environment.uri),
-            ),
-        ),
-        kind=PinKind.DOCUMENTATION_AUTHORITY,
-        coordinate=_BOUND_COORDINATE,
-        pipeline=(_BOUND_COORDINATE,),
-        declared_inputs=(_BOUND_COORDINATE,),
-        own_identity=consumer,
-    )
-    state.remaining()
-    plan = pin_plan_identity(pin)
     observation_document = {
         "schema": "literate-ai/roadmap-bound-unit-subject@1",
         "subject_observation": subject.observation_identity,
@@ -1651,6 +2098,52 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         "outcome": state.outcome.to_dict(),
     }
     s_identity = _identity(observation_document)
+    manifests = {
+        "schema": "literate-ai/roadmap-bound-unit-closures@1",
+        "data": state.data.to_dict(),
+        "units": state.units.to_dict(),
+        "stdlib": state.stdlib_closure.to_dict(),
+        "startup": state.startup.to_dict(),
+        "startup_archive": {
+            "digest": state.archive.digest,
+            "size": state.archive.size,
+            "members": [list(item) for item in state.archive.members],
+        },
+        # The loader inputs of design section 2.3 are bound in S4b.
+        "loader_inputs": None,
+    }
+    m_identity = _identity(manifests)
+    state.remaining()
+    pin = Pin(
+        identity=pin_closure_identity(
+            kind=PinKind.DOCUMENTATION_AUTHORITY,
+            coordinate=_BOUND_COORDINATE,
+            own_identity=consumer,
+            dependencies=(
+                _role_identity("project-observation", project_observation.uri),
+                _role_identity("data-closure", state.data.identity),
+                _role_identity("unit-module-closure", state.units.identity),
+                _role_identity("served-stdlib-closure", state.stdlib_closure.identity),
+                _role_identity("startup-source-closure", state.startup.identity),
+                _role_identity("startup-archive", state.archive.digest),
+                _role_identity("execution-subject", subject.observation_identity),
+                _role_identity("constructed-environment", environment.uri),
+                _role_identity("semantic-subject", s_identity.uri),
+                _role_identity("closure-manifests", m_identity.uri),
+                _role_identity("runtime-target", target.uri),
+                _role_identity(
+                    "native-residual-policy", native_residual_policy_identity()
+                ),
+            ),
+        ),
+        kind=PinKind.DOCUMENTATION_AUTHORITY,
+        coordinate=_BOUND_COORDINATE,
+        pipeline=(_BOUND_COORDINATE,),
+        declared_inputs=(_BOUND_COORDINATE,),
+        own_identity=consumer,
+    )
+    state.remaining()
+    plan = pin_plan_identity(pin)
     project_id = snapshot.definition.project_id
     binding_document = TestedPinBinding(
         consumer_contract_identity=consumer,
@@ -1709,20 +2202,6 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         receipt, binding_document, subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN
     )
     state.remaining()
-    manifests = {
-        "schema": "literate-ai/roadmap-bound-unit-closures@1",
-        "data": state.data.to_dict(),
-        "units": state.units.to_dict(),
-        "stdlib": state.stdlib_closure.to_dict(),
-        "startup": state.startup.to_dict(),
-        "startup_archive": {
-            "digest": state.archive.digest,
-            "size": state.archive.size,
-            "members": [list(item) for item in state.archive.members],
-        },
-        # The loader inputs of design section 2.3 are bound in S4b.
-        "loader_inputs": None,
-    }
     ready, result = state.final.journal
     try:
         journal = {
@@ -1744,10 +2223,15 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         documents[name] = canonical_json_bytes(document())
         state.remaining()
     state.remaining()
-    return _bound_unknown(
-        "residuals_open",
-        observed=state.outcome,
-        pin_identity=pin.identity.uri,
+    return _BoundDocumentSet(
+        values,
+        state.outcome,
+        open_residuals,
+        consumer=consumer,
+        target=target,
+        pin=pin,
+        plan=plan,
+        receipt=receipt,
+        binding=binding_document,
         documents=documents,
-        **values,
     )

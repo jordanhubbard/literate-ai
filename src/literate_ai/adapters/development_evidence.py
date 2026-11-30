@@ -41,7 +41,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -76,7 +76,6 @@ from literate_ai.projects import (
     _MANIFEST_DECLARATION_METADATA,
     _PROJECT_OBSERVATION_PASS,
     ProjectError,
-    project_observation_pass,
 )
 from literate_ai.security.evidence.checks import EvidenceTrustError
 from literate_ai.security.evidence.dsse import DsseEnvelope, DsseError
@@ -121,7 +120,11 @@ from .development_evidence_store import (
     read_index_entry,
 )
 from .evidence_storage import FileSystemEvidenceStore
-from .roadmap_unit import DEFAULT_UNIT_TIMEOUT_SECONDS
+from .roadmap_unit import (
+    DEFAULT_UNIT_TIMEOUT_SECONDS,
+    OuterObservationPass,
+    outer_observation_pass,
+)
 
 UNIT_COORDINATE = "roadmap-dependencies"
 UNIT_PIPELINE = (UNIT_COORDINATE,)
@@ -162,6 +165,11 @@ class DevelopmentEvidenceDeadline:
         self._clock = clock
         self._start = clock()
         self.monotonic = self._start + seconds
+
+    @property
+    def clock(self) -> Callable[[], float]:
+        """The monotonic clock this deadline is measured on (read-only)."""
+        return self._clock
 
     def tighten(self, seconds: float) -> None:
         self.monotonic = min(self.monotonic, self._start + seconds)
@@ -231,7 +239,11 @@ class BoundUnitObservation(Protocol):
     def require_current(self) -> None: ...
 
 
-BoundUnitObserver = Callable[[DevelopmentEvidenceDeadline], BoundUnitObservation]
+# Called inside the operation's own observation pass with the operation's one
+# deadline and the ownership token of that pass (the S4a/S4c bridge handoff).
+BoundUnitObserver = Callable[
+    [DevelopmentEvidenceDeadline, OuterObservationPass], BoundUnitObservation
+]
 ResidualGate = Callable[[BoundUnitDocuments], frozenset[str]]
 
 
@@ -628,15 +640,64 @@ def _owned_local_checks(
     _key_purpose(key_purpose_gate, configuration)
 
 
+def _release(*stacks: ExitStack) -> BaseException | None:
+    """Close every stack in order; return the first failure, never raise it.
+
+    Every stack is closed even when an earlier one fails, so no held resource
+    is skipped; the caller decides how the first failure is reported.
+    """
+    failure: BaseException | None = None
+    for stack in stacks:
+        try:
+            stack.close()
+        except BaseException as exc:  # noqa: BLE001 - every stack still closes
+            if failure is None:
+                failure = exc
+    return failure
+
+
+def _release_under(primary: BaseException, *stacks: ExitStack) -> None:
+    """Release while ``primary`` propagates; a cleanup failure never masks it.
+
+    The cleanup failure is kept as a note on the primary exception.
+    """
+    failure = _release(*stacks)
+    if failure is not None:
+        primary.add_note(
+            "development evidence cleanup also failed: "
+            f"{type(failure).__name__}: {_code(failure)}"
+        )
+
+
+def _keep_outcome(failure: BaseException, outcome: object, summary: str) -> None:
+    """Keep the already decided outcome on a cleanup failure that propagates.
+
+    An unexpected cleanup failure still surfaces, but it never erases the
+    decision made before it: the outcome is kept as a note and, structured,
+    as ``development_evidence_outcome``.
+    """
+    failure.add_note(f"development evidence outcome before cleanup failed: {summary}")
+    try:
+        failure.development_evidence_outcome = outcome
+    except AttributeError:  # pragma: no cover - exceptions with fixed slots
+        pass
+
+
 @dataclass(frozen=True, slots=True)
 class DevelopmentEvidenceProduction:
-    """The fresh run's S4a result and whether development evidence was published."""
+    """The fresh run's S4a result and whether development evidence was published.
+
+    ``cleanup`` names a failure releasing the operation's held resources after
+    the outcome was decided. It never changes ``published``: evidence that was
+    published stays reported as published.
+    """
 
     published: bool
     reason: str | None
     result: Any
     documents: BoundUnitDocuments | None
     entry: DevelopmentEvidenceIndexEntry | None = None
+    cleanup: str | None = None
 
 
 def produce_development_evidence(
@@ -661,6 +722,7 @@ def produce_development_evidence(
             False, "development_evidence.reentrant", None, None
         )
     with _exclusive():
+        operation = ExitStack()
         stack = ExitStack()
         observation = None
         documents = None
@@ -669,10 +731,11 @@ def produce_development_evidence(
             # An expired operation starts no unit, probe or signing.
             deadline.remaining()
             _require_quiescent()
-            stack.enter_context(project_observation_pass())
+            handoff = stack.enter_context(outer_observation_pass())
+            operation.callback(handoff.retire)
             started_at = _now(clock)
             deadline.remaining()
-            observation = run_unit(deadline)
+            observation = run_unit(deadline, handoff)
             documents = _require_documents(observation.documents)
             if _residuals(residual_gate, documents):
                 raise DevelopmentEvidenceUnknown("residual_open")
@@ -762,24 +825,36 @@ def produce_development_evidence(
                 )
                 deadline.remaining()
                 staged.publish()
-            return DevelopmentEvidenceProduction(
+            production = DevelopmentEvidenceProduction(
                 True, None, observation.result, documents, prepared.entry
             )
-        except Exception as exc:
-            if not _expected(exc):
+        except BaseException as exc:
+            if not isinstance(exc, Exception) or not _expected(exc):
+                # The primary error propagates; cleanup failures are notes.
+                _release_under(exc, stack, operation)
                 raise
-            return DevelopmentEvidenceProduction(
+            production = DevelopmentEvidenceProduction(
                 False,
                 _code(exc),
                 None if observation is None else observation.result,
                 documents,
             )
-        finally:
-            try:
-                stack.close()
-            except Exception as exc:  # noqa: BLE001 - reported as not published
-                if not _expected(exc):
-                    raise
+        # The pass (if still open) closes first, then the bound observation's
+        # held state is released. Every step runs; the outcome stays truthful.
+        failure = _release(stack, operation)
+        if failure is None:
+            return production
+        if not isinstance(failure, Exception) or (
+            not production.published and not _expected(failure)
+        ):
+            _keep_outcome(
+                failure,
+                production,
+                f"published={production.published} reason={production.reason} "
+                f"result={production.result!r}",
+            )
+            raise failure
+        return replace(production, cleanup=_code(failure))
 
 
 def _locator_hint(envelope: bytes) -> EvidenceLocator:
@@ -797,6 +872,7 @@ class _ConsumptionSession:
         self,
         *,
         stack: ExitStack,
+        operation: ExitStack | None = None,
         markers: MemoryMarkerStore,
         project_id: str,
         project_root: Path,
@@ -810,6 +886,7 @@ class _ConsumptionSession:
     ):
         self._key_purpose_gate = key_purpose_gate
         self._stack = stack
+        self._operation = stack if operation is None else operation
         self._markers = markers
         self._project_id = project_id
         self._project_root = Path(project_root)
@@ -828,8 +905,9 @@ class _ConsumptionSession:
         """Collect the bound runtime observation, then derive the pin from it."""
         self._deadline.remaining()
         _require_quiescent()
-        self._stack.enter_context(project_observation_pass())
-        self.observation = self._observe(self._deadline)
+        handoff = self._stack.enter_context(outer_observation_pass())
+        self._operation.callback(handoff.retire)
+        self.observation = self._observe(self._deadline, handoff)
         self.documents = _require_documents(self.observation.documents)
         self._deadline.remaining()
         return self.documents.pin
@@ -982,6 +1060,7 @@ class DevelopmentEvidenceDecision:
     action: DispatchAction
     scheduled: ScheduledPin | None
     reason: str | None
+    cleanup: str | None = None
 
 
 def decide_development_evidence(
@@ -1004,49 +1083,108 @@ def decide_development_evidence(
         return DevelopmentEvidenceDecision(
             DispatchAction.RUN, None, "development_evidence.reentrant"
         )
-    with _exclusive(), ExitStack() as stack:
-        markers = _fresh_marker_store()
-        deadline = _operation_deadline(deadline, monotonic)
-        session = _ConsumptionSession(
-            stack=stack,
-            markers=markers,
-            project_id=project_id,
-            project_root=project_root,
-            observe=observe,
-            configuration_path=configuration_path,
-            clock=clock,
-            deadline=deadline,
-            load_configuration=load_configuration,
-            residual_gate=residual_gate,
-            key_purpose_gate=key_purpose_gate,
-        )
+    with _exclusive():
+        operation, stack = ExitStack(), ExitStack()
         try:
-            pin = session.open()
-        except Exception as exc:
-            if not _expected(exc):
-                raise
-            return DevelopmentEvidenceDecision(DispatchAction.RUN, None, _code(exc))
-        service = PinDispatchService(
-            markers=markers,
-            receipts=session,
-            trust=session,
-            clock=session.dispatch_clock,
-        )
-        (scheduled,) = service.evaluate((pin,))
-        if scheduled.action is DispatchAction.SKIP:
-            if not session.trusted or scheduled.receipt is not (
-                session.documents.receipt
-            ):
-                raise RuntimeError("development evidence skipped without trust")
-            return DevelopmentEvidenceDecision(DispatchAction.SKIP, scheduled, None)
-        if scheduled.action is not DispatchAction.RUN or scheduled.completed_steps:
-            # Never return an empty or partial remainder for this consumer.
-            return DevelopmentEvidenceDecision(
-                DispatchAction.RUN,
-                ScheduledPin(pin, DispatchAction.RUN, (), None),
-                "development_evidence.resume_refused",
+            decision = _decide_once(
+                stack=stack,
+                operation=operation,
+                project_id=project_id,
+                project_root=project_root,
+                observe=observe,
+                configuration_path=configuration_path,
+                clock=clock,
+                monotonic=monotonic,
+                load_configuration=load_configuration,
+                residual_gate=residual_gate,
+                deadline=deadline,
+                key_purpose_gate=key_purpose_gate,
             )
-        return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
+        except BaseException as exc:
+            # The primary error propagates; cleanup failures are notes.
+            _release_under(exc, stack, operation)
+            raise
+        # After a miss the session pass is still open; its close recheck runs
+        # here. An expected refusal there is a RUN, never a raise. The bound
+        # observation's held state is released after it either way.
+        closed = _release(stack)
+        released = _release(operation)
+        for failure in (closed, released):
+            if failure is not None and (
+                not isinstance(failure, Exception) or not _expected(failure)
+            ):
+                _keep_outcome(
+                    failure,
+                    decision,
+                    f"action={decision.action.value} reason={decision.reason} "
+                    f"pass_close={None if closed is None else _code(closed)}",
+                )
+                raise failure
+        if closed is not None:
+            decision = DevelopmentEvidenceDecision(
+                DispatchAction.RUN, None, _code(closed)
+            )
+        if released is not None:
+            decision = replace(decision, cleanup=_code(released))
+        return decision
+
+
+def _decide_once(
+    *,
+    stack: ExitStack,
+    operation: ExitStack,
+    project_id,
+    project_root,
+    observe,
+    configuration_path,
+    clock,
+    monotonic,
+    load_configuration,
+    residual_gate,
+    deadline,
+    key_purpose_gate,
+) -> DevelopmentEvidenceDecision:
+    markers = _fresh_marker_store()
+    deadline = _operation_deadline(deadline, monotonic)
+    session = _ConsumptionSession(
+        stack=stack,
+        operation=operation,
+        markers=markers,
+        project_id=project_id,
+        project_root=project_root,
+        observe=observe,
+        configuration_path=configuration_path,
+        clock=clock,
+        deadline=deadline,
+        load_configuration=load_configuration,
+        residual_gate=residual_gate,
+        key_purpose_gate=key_purpose_gate,
+    )
+    try:
+        pin = session.open()
+    except Exception as exc:
+        if not _expected(exc):
+            raise
+        return DevelopmentEvidenceDecision(DispatchAction.RUN, None, _code(exc))
+    service = PinDispatchService(
+        markers=markers,
+        receipts=session,
+        trust=session,
+        clock=session.dispatch_clock,
+    )
+    (scheduled,) = service.evaluate((pin,))
+    if scheduled.action is DispatchAction.SKIP:
+        if not session.trusted or scheduled.receipt is not (session.documents.receipt):
+            raise RuntimeError("development evidence skipped without trust")
+        return DevelopmentEvidenceDecision(DispatchAction.SKIP, scheduled, None)
+    if scheduled.action is not DispatchAction.RUN or scheduled.completed_steps:
+        # Never return an empty or partial remainder for this consumer.
+        return DevelopmentEvidenceDecision(
+            DispatchAction.RUN,
+            ScheduledPin(pin, DispatchAction.RUN, (), None),
+            "development_evidence.resume_refused",
+        )
+    return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
 
 
 @dataclass(frozen=True, slots=True)

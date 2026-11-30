@@ -930,6 +930,30 @@ REQUIRED_OPEN_RESIDUALS = (
 )
 
 
+NATIVE_RESIDUAL_POLICY_SCHEMA = (
+    "literate-ai/roadmap-bound-unit-native-residual-policy@1"
+)
+
+
+def native_residual_policy_document() -> dict[str, object]:
+    """The residual policy a bound pin was derived under.
+
+    The bound pin folds this identity, so evidence derived under one policy
+    (for example before a reviewed S4d closure) never matches a pin derived
+    under another.
+    """
+
+    return {
+        "schema": NATIVE_RESIDUAL_POLICY_SCHEMA,
+        "closed_by_contract": sorted(CLOSED_BY_CONTRACT),
+        "required_open": sorted(REQUIRED_OPEN_RESIDUALS),
+    }
+
+
+def native_residual_policy_identity() -> str:
+    return canonical_identity(native_residual_policy_document()).uri
+
+
 def open_residuals(residuals) -> tuple[str, ...]:
     """``residuals`` minus ``CLOSED_BY_CONTRACT``; non-empty means Unknown."""
 
