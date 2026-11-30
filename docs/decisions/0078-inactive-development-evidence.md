@@ -93,9 +93,24 @@ unit, both inactive:
 - **Native residual coupling.** The production residual gate names
   `native-residual-policy-mismatch` unless the S4c native constant equals the
   reviewed contract's required-open set minus its closed set, and those are
-  disjoint. A native residual leaves the gate only through that one reviewed
-  contract, for every consumer, not only bridge-issued observations. No native
-  residual is closed.
+  disjoint.
+- **Per-subject native closure (D61).** The two native residuals leave the
+  gate only for one mediated subject, through a `MediatedSubjectClosure` on
+  its documents. Only two owners issue one:
+  - the zero-child consumer, after rebuilding P, M, R and B and binding S;
+  - a mediated producer, after its authority verifies the child's live
+    witness for exactly S's `subject_observation`.
+  The gate re-derives the closure from the documents:
+  - the S bytes' identity;
+  - a mediation section carrying the closure's projection and the current
+    mediation policy identity (which folds the reviewed
+    `MEDIATED_SUBJECT_CLOSURES`);
+  - the consumer contract rebuilt from that section;
+  - S omitting every closed name;
+  - exactly the reviewed names.
+  A mismatch adds `mediated-subject-closure-invalid`. Unmediated subjects are
+  unchanged. `kernel-provided-inputs`, `consumer-subject-not-observed` and the
+  key-purpose gate still refuse, so production still runs fresh.
 - **Production selection-hint writer.** When the held configuration names a
   mediated profile, the producer derives the zero-child selection key K from
   its own signed documents (the reviewed profile, T, C rebuilt from S's
