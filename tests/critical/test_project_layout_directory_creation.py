@@ -1,0 +1,118 @@
+"""Directory creation custody: replay of the Codex same-mode swap counter
+(codex-directory-creating-witness-counter.json) against the ACTUAL helper.
+
+The fixture patches only ``mkdir`` so that, after the real ``mkdirat``
+returns and BEFORE the helper acquires the name, the created directory is
+swapped for a foreign same-mode directory. The helper must refuse typed,
+never chmod the foreign node, and both nodes must be preserved.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from literate_ai.adapters import project_layout_filesystem as filesystem
+
+_POSIX = os.name != "nt"
+
+
+@unittest.skipUnless(_POSIX, "POSIX creation custody; Windows is source shape")
+class DirectoryCreationCustodyTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(self._remove, self.base)
+        self.staging = self.base / "directories"
+        self.staging.mkdir(mode=0o700)
+        self.outside = self.base / "outside"
+        self.outside.mkdir(mode=0o700)
+        self.target = self.staging / "00000"
+
+    @staticmethod
+    def _remove(path):
+        import shutil
+
+        shutil.rmtree(path, ignore_errors=True)
+
+    def _swapping_mkdir(self, aside):
+        real, nodes = os.mkdir, {}
+
+        def mkdir(name, mode=0o777, *, dir_fd=None):
+            real(name, mode, dir_fd=dir_fd)
+            if name != self.target.name or "created" in nodes:
+                return
+            created = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            nodes["created"] = (created.st_dev, created.st_ino)
+            nodes["created_mode"] = stat.S_IMODE(created.st_mode)
+            aside(name, dir_fd)
+            real(name, nodes["created_mode"], dir_fd=dir_fd)
+            foreign = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            nodes["foreign"] = (foreign.st_dev, foreign.st_ino)
+
+        return mkdir, nodes
+
+    def _assert_refused_preserving(self, aside, original_path):
+        mkdir, nodes = self._swapping_mkdir(aside)
+        with mock.patch.object(filesystem.os, "mkdir", mkdir):
+            with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+                filesystem.create_witnessed_directory(self.target, 0o755)
+        self.assertEqual(
+            raised.exception.code, "project.layout.directory_creation_unproved"
+        )
+        self.assertIsInstance(raised.exception, ValueError)
+        self.assertNotEqual(nodes["created"], nodes["foreign"])
+        original = original_path.lstat()
+        foreign = self.target.lstat()
+        self.assertEqual((original.st_dev, original.st_ino), nodes["created"])
+        self.assertEqual((foreign.st_dev, foreign.st_ino), nodes["foreign"])
+        self.assertTrue(stat.S_ISDIR(original.st_mode))
+        self.assertTrue(stat.S_ISDIR(foreign.st_mode))
+        # No chmod before ownership was proved: neither node got 0755.
+        self.assertEqual(stat.S_IMODE(foreign.st_mode), nodes["created_mode"])
+        self.assertEqual(stat.S_IMODE(original.st_mode), nodes["created_mode"])
+
+    def test_codex_counter_rename_aside_swap_is_refused_with_both_nodes(self):
+        def aside(name, dir_fd):
+            os.rename(name, "original", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+        self._assert_refused_preserving(aside, self.staging / "original")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "kernel event custody")
+    def test_move_out_swap_is_refused_with_both_nodes(self):
+        moved = self.outside / "original"
+
+        def aside(name, dir_fd):
+            os.rename(name, moved, src_dir_fd=dir_fd)
+
+        self._assert_refused_preserving(aside, moved)
+
+    def test_non_private_parent_refuses_before_creation(self):
+        os.chmod(self.staging, 0o755)
+        with self.assertRaises(filesystem.DirectoryCreationCustodyError):
+            filesystem.create_witnessed_directory(self.target, 0o700)
+        self.assertFalse(os.path.lexists(self.target))
+
+    def test_existing_name_is_never_adopted(self):
+        self.target.mkdir(mode=0o700)
+        before = self.target.lstat()
+        with self.assertRaises(FileExistsError):
+            filesystem.create_witnessed_directory(self.target, 0o755)
+        after = self.target.lstat()
+        self.assertEqual((before.st_ino, before.st_mode), (after.st_ino, after.st_mode))
+
+    def test_owner_creation_returns_its_own_witness_at_the_planned_mode(self):
+        node, security = filesystem.create_witnessed_directory(self.target, 0o751)
+        live = self.target.lstat()
+        self.assertEqual(node, [live.st_dev, live.st_ino, live.st_mode])
+        self.assertEqual(stat.S_IMODE(live.st_mode), 0o751)
+        self.assertEqual(security["kind"], "posix")
+        self.assertEqual(sorted(os.listdir(self.staging)), ["00000"])
+
+
+if __name__ == "__main__":
+    unittest.main()

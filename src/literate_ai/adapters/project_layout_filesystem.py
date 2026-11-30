@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import stat
+import struct
+import sys
 from pathlib import Path
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
@@ -117,62 +119,293 @@ def _creation_witness(path: Path, descriptor: int):
     return [opened.st_dev, opened.st_ino, opened.st_mode], security
 
 
+class DirectoryCreationCustodyError(ValueError):
+    """Typed refusal: a staged directory's creation could not be proved.
+
+    Raised BEFORE any mode change of the node in question, and the helper
+    never removes, renames or rewrites either the created node or any
+    replacement: both are retained for inspection (``code`` is public)."""
+
+    code = "project.layout.directory_creation_unproved"
+
+    def __init__(self, detail: str):
+        super().__init__(f"{self.code}: {detail}")
+
+
+def _refuse_directory(detail):
+    raise DirectoryCreationCustodyError(detail)
+
+
+_IN_MOVED_FROM, _IN_MOVED_TO, _IN_CREATE, _IN_DELETE = 0x40, 0x80, 0x100, 0x200
+_IN_DELETE_SELF, _IN_MOVE_SELF, _IN_Q_OVERFLOW = 0x400, 0x800, 0x4000
+_IN_ISDIR, _IN_ONLYDIR = 0x40000000, 0x01000000
+_IN_NAMESPACE = (
+    _IN_MOVED_FROM
+    | _IN_MOVED_TO
+    | _IN_CREATE
+    | _IN_DELETE
+    | _IN_DELETE_SELF
+    | _IN_MOVE_SELF
+)
+
+
+class _NamespaceEvents:
+    """Linux kernel namespace-event custody of ONE held directory inode.
+
+    The watch is registered on the HELD descriptor's inode (``/proc/self/fd``)
+    BEFORE the owner's ``mkdirat``; the kernel queues every create, rename and
+    delete in that directory synchronously with the operation. The owner's
+    creation is proved only if the queue holds exactly its own
+    ``IN_CREATE|IN_ISDIR`` for the name: a swap (rename aside, move out,
+    delete, foreign create/move in) or a queue overflow is visible and
+    refused. Not a hostile-root defence; this is the owner's private staging."""
+
+    def __init__(self, descriptor: int):
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        init = getattr(libc, "inotify_init1", None)
+        add = getattr(libc, "inotify_add_watch", None)
+        if init is None or add is None:
+            _refuse_directory("kernel namespace events unavailable")
+        init.argtypes, init.restype = [ctypes.c_int], ctypes.c_int
+        add.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        add.restype = ctypes.c_int
+        self._fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self._fd < 0:
+            _refuse_directory("kernel namespace events unavailable")
+        target = f"/proc/self/fd/{descriptor}".encode()
+        self._wd = add(self._fd, target, _IN_NAMESPACE | _IN_ONLYDIR)
+        if self._wd < 0:
+            os.close(self._fd)
+            _refuse_directory("held staging parent cannot be watched")
+
+    def drain(self):
+        events, buffer = [], b""
+        while True:
+            try:
+                chunk = os.read(self._fd, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            buffer += chunk
+        offset = 0
+        while offset + 16 <= len(buffer):
+            wd, mask, cookie, length = struct.unpack_from("iIII", buffer, offset)
+            raw = buffer[offset + 16 : offset + 16 + length]
+            events.append((wd, mask, cookie, raw.split(b"\0", 1)[0]))
+            offset += 16 + length
+        if offset != len(buffer):
+            _refuse_directory("kernel namespace event record truncated")
+        return events
+
+    def require(self, expected):
+        events = self.drain()
+        if any(mask & _IN_Q_OVERFLOW for _wd, mask, _c, _n in events) or (
+            events != expected
+        ):
+            _refuse_directory(
+                "staging parent namespace changed around the owner's creation"
+            )
+
+    def close(self):
+        os.close(self._fd)
+
+
+def _private_staging_parent(descriptor: int):
+    """The held parent must be the OWNER's private staging directory."""
+    held = os.fstat(descriptor)
+    if (
+        not stat.S_ISDIR(held.st_mode)
+        or held.st_uid != os.geteuid()
+        or held.st_mode & 0o077
+    ):
+        _refuse_directory("staging parent is not the owner's private directory")
+    return held
+
+
+def _entries(descriptor: int):
+    names = []
+    for index, name in enumerate(os.listdir(descriptor)):
+        if index >= 16384:
+            _refuse_directory("staging parent entry limit exceeded")
+        names.append(name)
+    return frozenset(names)
+
+
 def create_witnessed_directory(path: Path, mode: int):
-    """Create a fresh owned directory and return ``(node, security)`` from a
-    descriptor/handle opened relative to the held parent right after
-    ``mkdir``.
+    """Create a fresh owned directory inside the owner's private staging and
+    return ``(node, security)`` of the node the owner PROVABLY created.
 
-    OPEN (Codex counter, codex-directory-creating-witness-counter.json): this
-    is NOT a creating witness. POSIX ``mkdir`` returns no descriptor, so a
-    same-mode directory swapped in between ``mkdir`` and the ``openat`` is
-    adopted. Owner-controlled publication that cannot adopt a replacement (or
-    a typed refusal preserving both nodes) is still required; until then the
-    directory witness is a held-descriptor capture, not creation proof.
+    Closes the Codex counter (codex-directory-creating-witness-counter.json):
+    the previous ``mkdir``-then-``open`` adopted a same-mode replacement.
 
-    POSIX: ``mkdir`` relative to the held parent descriptor, then the new
-    name is opened ``O_DIRECTORY|O_NOFOLLOW`` relative to that same held
-    parent, its mode set through that descriptor, and the witness read with
-    the path bound to the descriptor before and after (``_creation_witness``).
-    Windows: the new directory is opened as a reparse-aware held handle and
-    its security is read from that handle; the path must resolve to the held
-    native ID before and after."""
+    POSIX: the parent is held by descriptor and must be the owner's private
+    staging (owner uid, no group/other bits). ``mkdirat`` creates the name
+    with mode 0700 (never more open), the name is opened
+    ``O_DIRECTORY|O_NOFOLLOW`` relative to the held parent, and the node is
+    adopted only after the creation is PROVED: on Linux, the kernel's queued
+    namespace events for the held parent inode (registered before
+    ``mkdirat``) must be exactly this one ``IN_CREATE|IN_ISDIR``; elsewhere
+    the parent's entry set must grow by exactly this name (RESIDUAL, not
+    native-qualified: a writer of the owner's private staging moving the
+    original OUT of the parent is not detected there). Then the opened node
+    must be an empty directory owned by the owner whose ``..`` is the held
+    parent (link counts are not used: btrfs/APFS differ). Only then is
+    the planned mode applied through the descriptor, and the witness is read
+    with the path bound to the descriptor before and after. Any failure is a
+    typed ``DirectoryCreationCustodyError`` raised before any mode change of
+    the node; neither the created node nor a replacement is removed or moved.
+
+    Windows (SOURCE SHAPE; native proof pending): ``NtCreateFile`` with
+    ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent handle
+    returns the CREATING handle (no later open by name); the witness is read
+    from that handle and the path must resolve to its native ID."""
     path = Path(path)
     if _windows():
-        from literate_ai.adapters.project_layout_held_controls import _kernel
-        from literate_ai.adapters.project_layout_native_security import (
-            native_security_identity_of_handle,
-        )
-
-        path.mkdir(mode=mode)
-        kernel = _kernel()
-        handle = kernel.open_reparse_aware(str(path))
-        try:
-            identity = kernel.file_identity(handle)
-            before = path.lstat()
-            security = native_security_identity_of_handle(handle)
-            probe = kernel.open_reparse_aware(str(path))
-            try:
-                same = kernel.file_identity(probe) == identity
-            finally:
-                kernel.close(probe)
-            after = path.lstat()
-        finally:
-            kernel.close(handle)
-        if not same or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-            raise ValueError("migration staging directory changed")
-        return [after.st_dev, after.st_ino, after.st_mode], security
+        return _create_witnessed_directory_windows(path, mode)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open(path.parent, flags)
+    events = None
     try:
-        os.mkdir(path.name, mode, dir_fd=parent)
+        held = _private_staging_parent(parent)
+        linux = sys.platform.startswith("linux")
+        if linux:
+            events = _NamespaceEvents(parent)
+            events.require([])
+        else:
+            names = _entries(parent)
+        os.mkdir(path.name, 0o700, dir_fd=parent)
         descriptor = os.open(path.name, flags, dir_fd=parent)
         try:
+            name = os.fsencode(path.name)
+            if linux:
+                events.require([(events._wd, _IN_CREATE | _IN_ISDIR, 0, name)])
+            elif _entries(parent) != names | {path.name}:
+                _refuse_directory("staging parent changed around the creation")
+            opened = os.fstat(descriptor)
+            upward = os.stat("..", dir_fd=descriptor, follow_symlinks=False)
+            if (
+                not stat.S_ISDIR(opened.st_mode)
+                or opened.st_uid != os.geteuid()
+                or os.listdir(descriptor)
+                or (upward.st_dev, upward.st_ino) != (held.st_dev, held.st_ino)
+                or _private_staging_parent(parent).st_ino != held.st_ino
+            ):
+                _refuse_directory("opened node is not the owner's fresh directory")
+            # Ownership proved: only now may the planned mode be applied.
             os.fchmod(descriptor, mode)
-            return _creation_witness(path, descriptor)
+            witness = _creation_witness(path, descriptor)
+            if linux:
+                events.require([])
+            return witness
         finally:
             os.close(descriptor)
     finally:
+        if events is not None:
+            events.close()
         os.close(parent)
+
+
+_FILE_CREATE, _FILE_DIRECTORY_FILE = 2, 0x1
+_FILE_SYNCHRONOUS_IO_NONALERT, _FILE_OPEN_REPARSE_POINT = 0x20, 0x200000
+_FILE_OPEN_FOR_BACKUP_INTENT, _OBJ_CASE_INSENSITIVE = 0x4000, 0x40
+# FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL
+# | SYNCHRONIZE: enough to witness identity and security, never to write.
+_DIRECTORY_ACCESS = 0x1 | 0x20 | 0x80 | 0x20000 | 0x100000
+
+
+def _create_witnessed_directory_windows(path: Path, mode: int):
+    """SOURCE SHAPE (native Windows proof pending): one ``NtCreateFile``
+    with ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent
+    handle both creates the directory and returns its CREATING handle, shared
+    without delete so it cannot be renamed or removed while witnessed. The
+    native ID and security come from that handle; the path must resolve to
+    the same ID before and after. ``mode`` has no Windows meaning here."""
+    import ctypes
+    from ctypes import wintypes
+
+    from literate_ai.adapters.project_layout_held_controls import _kernel
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    class _Unicode(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.USHORT),
+            ("maximum", wintypes.USHORT),
+            ("buffer", wintypes.LPWSTR),
+        ]
+
+    class _Attributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.ULONG),
+            ("root", wintypes.HANDLE),
+            ("name", ctypes.POINTER(_Unicode)),
+            ("attributes", wintypes.ULONG),
+            ("security", ctypes.c_void_p),
+            ("quality", ctypes.c_void_p),
+        ]
+
+    class _Status(ctypes.Structure):
+        _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_void_p)]
+
+    kernel = _kernel()
+    parent = kernel.open_reparse_aware(str(path.parent), share_delete=False)
+    handle = None
+    try:
+        parent_identity = kernel.file_identity(parent)
+        text = ctypes.create_unicode_buffer(path.name)
+        size = len(path.name) * ctypes.sizeof(ctypes.c_wchar)
+        name = _Unicode(size, size + ctypes.sizeof(ctypes.c_wchar), text)
+        attributes = _Attributes(
+            ctypes.sizeof(_Attributes),
+            parent,
+            ctypes.pointer(name),
+            _OBJ_CASE_INSENSITIVE,
+            None,
+            None,
+        )
+        created, status = wintypes.HANDLE(), _Status()
+        create = ctypes.WinDLL("ntdll").NtCreateFile
+        result = create(
+            ctypes.byref(created),
+            _DIRECTORY_ACCESS,
+            ctypes.byref(attributes),
+            ctypes.byref(status),
+            None,
+            0,
+            0x1 | 0x2,  # FILE_SHARE_READ | FILE_SHARE_WRITE; never DELETE
+            _FILE_CREATE,
+            _FILE_DIRECTORY_FILE
+            | _FILE_SYNCHRONOUS_IO_NONALERT
+            | _FILE_OPEN_REPARSE_POINT
+            | _FILE_OPEN_FOR_BACKUP_INTENT,
+            None,
+            0,
+        )
+        if result != 0:
+            _refuse_directory(f"creating directory handle refused ({result:#x})")
+        handle = created.value
+        identity = kernel.file_identity(handle)
+        if kernel.file_identity(parent) != parent_identity:
+            _refuse_directory("held staging parent changed")
+        before = path.lstat()
+        security = native_security_identity_of_handle(handle)
+        probe = kernel.open_reparse_aware(str(path))
+        try:
+            same = kernel.file_identity(probe) == identity
+        finally:
+            kernel.close(probe)
+        after = path.lstat()
+        if not same or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            _refuse_directory("path does not resolve to the creating handle")
+        return [after.st_dev, after.st_ino, after.st_mode], security
+    finally:
+        if handle is not None:
+            kernel.close(handle)
+        kernel.close(parent)
 
 
 def write_witnessed_file(path: Path, build, mode: int = 0o600):
