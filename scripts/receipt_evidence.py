@@ -268,7 +268,13 @@ def sign(args, environ) -> int:
         workflow_path=".github/workflows/ci.yml",
         expected=expected_names(workflow, rows, planned),
     )
+    from literate_ai.adapters.release_evidence_publication import (
+        producer_revocation_floor,
+    )
+
     project = load_project(ROOT)
+    # D53: under a floor trust policy, sign the observed revocations floor.
+    floor = producer_revocation_floor(ROOT)
     prepared = sign_run(
         root=ROOT,
         listing=listing,
@@ -290,6 +296,7 @@ def sign(args, environ) -> int:
         signer=Ed25519EvidenceSigner(key),
         store_id=args.store_id,
         retained_until=args.retained_until,
+        revocation_floor=floor,
     )
     write_prepared(prepared, Path(args.out), receipt_evidence_plan_bytes(prepared))
     result = {"out": args.out, "objects": len(prepared.objects)}

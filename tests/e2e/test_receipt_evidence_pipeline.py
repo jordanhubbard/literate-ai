@@ -379,7 +379,7 @@ class PipelineEndToEndTests(unittest.TestCase):
             expected=expected_names(workflow(), [ROW], self.planned),
         )
 
-    def sign(self, listing):
+    def sign(self, listing, **extra):
         return sign_run(
             root=self.root,
             listing=listing,
@@ -391,6 +391,35 @@ class PipelineEndToEndTests(unittest.TestCase):
             signer=private_signer(),
             store_id=STORE_ID,
             retained_until=10_000,
+            **extra,
+        )
+
+    def test_a_floor_policy_needs_the_producer_signed_floor(self):
+        import dataclasses
+
+        from literate_ai.security.evidence.records import (
+            REVOCATION_FLOOR_VERSION,
+            RevocationFloor,
+        )
+
+        policy = dataclasses.replace(
+            trust_policy(private_signer()),
+            revocation_floor=REVOCATION_FLOOR_VERSION,
+        )
+        listing = self.verified()
+        # The real producer path without a floor: fails closed.
+        with self.assertRaisesRegex(ValueError, "revocation-floor-missing"):
+            verify_prepared_receipt_evidence(
+                self.sign(listing),
+                policy=policy,
+                current_state=verification_state,
+            )
+        # With the observed floor, signed inside the matrix: accepted.
+        floor = RevocationFloor("github:example/standard-project#rev", 1, "a" * 64)
+        verify_prepared_receipt_evidence(
+            self.sign(listing, revocation_floor=floor),
+            policy=policy,
+            current_state=verification_state,
         )
 
     def test_plan_covers_every_report_type(self):

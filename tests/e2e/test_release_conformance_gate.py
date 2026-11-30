@@ -16,6 +16,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,6 +54,7 @@ from literate_ai.project_releases import (
     _require_authenticated_release_receipt,
     load_release_policy,
 )
+from literate_ai.security.evidence.records import REVOCATION_FLOOR_VERSION
 from tests.e2e.test_sample_conformance_chain import (
     CONFORMANCE_POLICY,
     ROOT_POLICY,
@@ -141,8 +143,12 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
         super().setUpClass()
         cls.api = FakeGitHub()
         cls.addClassCleanup(cls.api.close)
+        # D53: the local revocation floors live in an isolated state root.
+        cls.state = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.state.cleanup)
         cls.environment = mock.patch.dict(
-            os.environ, {"SSL_CERT_FILE": str(cls.api.cert)}
+            os.environ,
+            {"SSL_CERT_FILE": str(cls.api.cert), "LITAI_STATE_DIR": cls.state.name},
         )
         cls.environment.start()
         cls.addClassCleanup(cls.environment.stop)
@@ -202,9 +208,13 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
     ) -> dict:
         """Step 0: reviewed configuration, committed before the release commit."""
 
+        # A new profile requires the D53 signed revocation floor.
         binding = provision_release_evidence(
             project,
-            policy=trust_policy(private_signer()),
+            policy=dataclasses.replace(
+                trust_policy(private_signer()),
+                revocation_floor=REVOCATION_FLOOR_VERSION,
+            ),
             repository=REPOSITORY_NAME,
             tag_prefix=tag_prefix,
             revocations_release=revocations_release,
@@ -246,6 +256,23 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
     def publish(cls, project: Path, head, authority, candidate, binding, **extra):
         """Steps 2-5: sign this exact head, store, read back, publish, re-verify."""
 
+        from literate_ai.adapters.revocation_floor import (
+            observe_revocation_floor,
+            revocation_store_key,
+        )
+        from literate_ai.project_releases import load_release_policy
+
+        # The producer signs the newest revocations version it observed.
+        revocations = load_release_policy(project)[1].authenticated_receipt[
+            "revocations_release"
+        ]
+        extra.setdefault(
+            "revocation_floor",
+            observe_revocation_floor(
+                cls.store(REPOSITORY_NAME, revocations),
+                revocation_store_key(REPOSITORY_NAME, revocations),
+            ),
+        )
         prepared = signed_chain(
             candidate,
             binding,
@@ -750,9 +777,18 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
         git("push", "-q", "origin", "main")
         head = git("rev-parse", "HEAD")
 
-        def sign(for_head=head, project_authority=authority):
+        def sign(for_head=head, project_authority=authority, **extra):
+            from literate_ai.adapters.release_evidence_publication import (
+                producer_revocation_floor,
+            )
+
             candidate, binding, handoff = self.conformance_receipt(
                 report(), revision=revision
+            )
+            # D53: the producer's own floor path, as scripts/receipt_evidence.py
+            # sign uses it (the tracked policy requires the floor).
+            extra.setdefault(
+                "revocation_floor", producer_revocation_floor(project, store=self.store)
             )
             return signed_chain(
                 candidate,
@@ -760,6 +796,7 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
                 project_authority=project_authority,
                 manifest=evidence_manifest(head=for_head),
                 conformance_handoff=handoff,
+                **extra,
             )
 
         return project, plan, plan_path, head, git, sign
@@ -845,6 +882,66 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
         )
         self.assertTrue(self.published(project, head))
         self.assertEqual(git("tag", "--list"), "")
+
+    def test_the_producer_floor_follows_the_tracked_policy(self):
+        from literate_ai.adapters.release_evidence_publication import (
+            producer_revocation_floor,
+        )
+        from literate_ai.adapters.revocation_floor import (
+            observe_revocation_floor,
+            revocation_store_key,
+        )
+
+        project = self.conformance_project("producer-floor")
+        self.configure(project, "v")
+        key = revocation_store_key(REPOSITORY_NAME, "evidence-revocations")
+        floor = producer_revocation_floor(project, store=self.store)
+        self.assertEqual(
+            floor,
+            observe_revocation_floor(
+                self.store(REPOSITORY_NAME, "evidence-revocations"), key
+            ),
+        )
+        # An old (pre-D53) profile keeps its bytes and behaviour: no floor, and
+        # the revocations store is not even read.
+        old = trust_policy(private_signer())
+        self.assertIsNone(old.revocation_floor)
+        policy_file = project / "release-evidence" / "policy.json"
+        policy_file.write_bytes(canonical_json_bytes(old.to_dict()) + b"\n")
+        path = _release_policy_path(project)
+        document = json.loads(path.read_text())
+        document["authenticated_receipt"]["policy_identity"] = old.identity.uri
+        path.write_text(json.dumps(document, indent=2) + "\n")
+        before = len(self.api.state["requests"])
+        self.assertIsNone(producer_revocation_floor(project, store=self.store))
+        self.assertEqual(len(self.api.state["requests"]), before)
+
+    def test_publication_refuses_a_signed_floor_the_store_rolled_back(self):
+        from literate_ai.adapters.revocation_floor import (
+            RevocationFloorError,
+            revocation_store_key,
+        )
+        from literate_ai.security.evidence.records import RevocationFloor
+
+        project, _plan, _plan_path, head, _git, sign = self.prepared_release(
+            "floor-rollback"
+        )
+        # The producer observed a version the store no longer holds.
+        ahead = RevocationFloor(
+            revocation_store_key(REPOSITORY_NAME, "evidence-revocations"),
+            99,
+            "0" * 64,
+        )
+        with self.assertRaises(RevocationFloorError) as caught:
+            publish_release_evidence(
+                project,
+                sign(revocation_floor=ahead),
+                token="test-token",
+                store=self.store,
+                clock=lambda: NOW,
+            )
+        self.assertEqual(caught.exception.code, "evidence.revocations.rolled-back")
+        self.assertFalse(self.published(project, head))
 
     def test_evidence_for_another_revision_is_never_published(self):
         project = self.conformance_project("other-revision")

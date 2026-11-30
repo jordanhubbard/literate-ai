@@ -1115,8 +1115,13 @@ def sign_run(
     store_id: str,
     retained_until: int,
     binding=None,
+    revocation_floor=None,
 ):
     """Admit every planned job from the verified run listing and sign the matrix.
+
+    ``revocation_floor`` (D53) is the revocations floor the producer observed
+    (``release_evidence_publication.producer_revocation_floor``); it is signed
+    into the matrix. A floor trust policy refuses a matrix without one.
 
     ``listing`` comes only from the provenance owner, which read job and artifact
     membership from the API and verified every downloaded archive's digest.
@@ -1252,6 +1257,7 @@ def sign_run(
         retained_until=retained_until,
         binding=binding,
         pytest_selections=tuple(collections),
+        revocation_floor=revocation_floor,
     )
 
 
