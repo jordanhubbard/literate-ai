@@ -5,8 +5,11 @@ evidence for exactly one consumer: the bound roadmap semantic unit (S4a). It is
 built inactive. Publication and SKIP happen only when the residual gate is
 empty, and the production gate always contains the native residuals that remain
 open until a separately reviewed mechanism closes them (S4d), so in production
-every decision is a fresh RUN and nothing is signed, written or published. No
-production code passes another gate; tests inject one explicitly. See ADR 0078.
+every decision is a fresh RUN and nothing is signed, written or published. A
+second, independent gate requires proven key-purpose isolation; its production
+form is never empty either, so closing the native residuals alone cannot enable
+reuse. No production code passes another gate; tests inject both explicitly.
+See ADR 0078.
 
 Producer order: entry guard and deadline; open the project observation pass; run
 the bound unit and build its documents once; refuse while residuals are open;
@@ -233,6 +236,36 @@ ResidualGate = Callable[[BoundUnitDocuments], frozenset[str]]
 def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
     """The only production gate: observed residuals plus the unreviewed natives."""
     return frozenset(documents.open_residuals) | NATIVE_RESIDUALS_PENDING_REVIEW
+
+
+# Purpose-key isolation is its own activation gate, independent of the native
+# residuals: a later S4d closure alone can never enable reuse. Isolation from
+# every worker-telemetry key is unproven because no closed inventory of those
+# keys exists (see design-s4c-key-purpose); until a reviewed mechanism proves
+# it, the production gate always names this residual.
+KEY_PURPOSE_RESIDUALS_PENDING_REVIEW = frozenset(
+    {"development-key-purpose-isolation-unproven"}
+)
+KeyPurposeGate = Callable[[HeldDevelopmentEvidenceConfiguration], frozenset[str]]
+
+
+def production_key_purpose_gate(
+    configuration: HeldDevelopmentEvidenceConfiguration,
+) -> frozenset[str]:
+    """The only production key-purpose gate; never empty while unproven."""
+    return KEY_PURPOSE_RESIDUALS_PENDING_REVIEW
+
+
+def _key_purpose(
+    gate: KeyPurposeGate, configuration: HeldDevelopmentEvidenceConfiguration
+) -> None:
+    residuals = gate(configuration)
+    if type(residuals) is not frozenset or any(
+        type(item) is not str for item in residuals
+    ):
+        raise DevelopmentEvidenceUnknown("key_purpose_gate_invalid")
+    if residuals:
+        raise DevelopmentEvidenceUnknown("key_purpose_unproven")
 
 
 def _residuals(gate: ResidualGate, documents: BoundUnitDocuments) -> frozenset[str]:
@@ -562,6 +595,7 @@ def _owned_local_checks(
     configuration: HeldDevelopmentEvidenceConfiguration,
     documents: BoundUnitDocuments,
     residual_gate: ResidualGate,
+    key_purpose_gate: KeyPurposeGate,
 ) -> None:
     """Owned local re-observation only: no resolver, provider, probe or signer."""
     observation.require_current()
@@ -571,6 +605,7 @@ def _owned_local_checks(
         raise DevelopmentEvidenceUnknown("context_not_quiescent")
     if _residuals(residual_gate, documents):
         raise DevelopmentEvidenceUnknown("residual_open")
+    _key_purpose(key_purpose_gate, configuration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,6 +633,7 @@ def produce_development_evidence(
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
     deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
 ) -> DevelopmentEvidenceProduction:
     """Run the bound unit fresh and, only with an empty residual gate, publish it."""
     if _ACTIVE.get():
@@ -631,6 +667,7 @@ def produce_development_evidence(
             )
             if configuration is None:
                 raise DevelopmentEvidenceUnknown("unconfigured")
+            _key_purpose(key_purpose_gate, configuration)
             policy = configuration.policy
             deadline.tighten(policy.maximum_run_duration_seconds)
             deadline.remaining()
@@ -656,7 +693,13 @@ def produce_development_evidence(
             deadline.remaining()
             stack.close()
             # Final local checks A, before any write.
-            _owned_local_checks(observation, configuration, documents, residual_gate)
+            _owned_local_checks(
+                observation,
+                configuration,
+                documents,
+                residual_gate,
+                key_purpose_gate,
+            )
             for reference, content in prepared.objects:
                 verify_evidence_bytes(reference, content)
             checked = recheck_retained_evidence_graph(
@@ -678,7 +721,11 @@ def produce_development_evidence(
                 read_back_evidence_objects(store, prepared.objects)
                 staged.read_back()
                 _owned_local_checks(
-                    observation, configuration, documents, residual_gate
+                    observation,
+                    configuration,
+                    documents,
+                    residual_gate,
+                    key_purpose_gate,
                 )
                 # Final decision: one clock sample, pure held trust and retention,
                 # the deadline, then the single owned rename and nothing else.
@@ -734,7 +781,9 @@ class _ConsumptionSession:
         deadline: DevelopmentEvidenceDeadline,
         load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
         residual_gate: ResidualGate,
+        key_purpose_gate: KeyPurposeGate,
     ):
+        self._key_purpose_gate = key_purpose_gate
         self._stack = stack
         self._markers = markers
         self._project_id = project_id
@@ -789,6 +838,7 @@ class _ConsumptionSession:
             )
             if configuration is None:
                 return self._miss()
+            _key_purpose(self._key_purpose_gate, configuration)
             self._deadline.tighten(configuration.policy.maximum_run_duration_seconds)
             self._deadline.remaining()
             raw = read_index_entry(
@@ -863,7 +913,11 @@ class _ConsumptionSession:
         try:
             self._stack.close()
             _owned_local_checks(
-                self.observation, configuration, documents, self._residual_gate
+                self.observation,
+                configuration,
+                documents,
+                self._residual_gate,
+                self._key_purpose_gate,
             )
             if binding != tested_pin_binding_identity(
                 documents.receipt, pin_plan_identity(documents.pin)
@@ -918,6 +972,7 @@ def decide_development_evidence(
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
     deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
 ) -> DevelopmentEvidenceDecision:
     """Consult the dispatcher once, through one session and fresh markers."""
     if _ACTIVE.get():
@@ -938,6 +993,7 @@ def decide_development_evidence(
             deadline=deadline,
             load_configuration=load_configuration,
             residual_gate=residual_gate,
+            key_purpose_gate=key_purpose_gate,
         )
         try:
             pin = session.open()
@@ -989,6 +1045,7 @@ def run_or_reuse_roadmap_unit(
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
     deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
 ) -> DevelopmentEvidenceRun:
     """SKIP only on current trusted evidence; otherwise actually run the unit.
 
@@ -1006,6 +1063,7 @@ def run_or_reuse_roadmap_unit(
         load_configuration=load_configuration,
         residual_gate=residual_gate,
         deadline=deadline,
+        key_purpose_gate=key_purpose_gate,
     )
     if decision.action is DispatchAction.SKIP:
         return DevelopmentEvidenceRun(decision, None)
@@ -1022,11 +1080,13 @@ def run_or_reuse_roadmap_unit(
             load_configuration=load_configuration,
             residual_gate=residual_gate,
             deadline=deadline,
+            key_purpose_gate=key_purpose_gate,
         ),
     )
 
 
 __all__ = [
+    "KEY_PURPOSE_RESIDUALS_PENDING_REVIEW",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
     "UNIT_COORDINATE",
     "UNIT_PIPELINE",
@@ -1038,10 +1098,12 @@ __all__ = [
     "DevelopmentEvidenceProduction",
     "DevelopmentEvidenceRun",
     "DevelopmentEvidenceUnknown",
+    "KeyPurposeGate",
     "ResidualGate",
     "decide_development_evidence",
     "git_revision",
     "produce_development_evidence",
+    "production_key_purpose_gate",
     "production_residual_gate",
     "run_or_reuse_roadmap_unit",
 ]

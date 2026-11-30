@@ -60,6 +60,11 @@ def _TEST_GATE(documents):
     return frozenset(documents.open_residuals)
 
 
+def _TEST_KEY_GATE(configuration):
+    """Explicit test-only key-purpose gate: treats isolation as proven."""
+    return frozenset()
+
+
 class _Clock:
     """Scripted wall clock: returns each value once, then repeats the last."""
 
@@ -95,6 +100,7 @@ class DevelopmentEvidenceTestCase(unittest.TestCase):
             project_root=self.project.root,
             configuration_path=self.inputs.path,
             residual_gate=_TEST_GATE,
+            key_purpose_gate=_TEST_KEY_GATE,
         )
         arguments.update(changes)
         return arguments
@@ -207,8 +213,11 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
-                if isinstance(node, ast.keyword) and node.arg == "residual_gate":
-                    offenders.append((path, "residual_gate"))
+                if isinstance(node, ast.keyword) and node.arg in (
+                    "residual_gate",
+                    "key_purpose_gate",
+                ):
+                    offenders.append((path, node.arg))
                 if isinstance(node, ast.Name | ast.Attribute):
                     name = node.id if isinstance(node, ast.Name) else node.attr
                     if name in entry_points:
@@ -216,6 +225,44 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                 if isinstance(node, ast.alias) and node.name in entry_points:
                     offenders.append((path, node.name))
         self.assertEqual(offenders, [])
+
+    def test_empty_native_gate_alone_never_enables_reuse_or_publication(self):
+        # A later S4d closure empties the native gate; key-purpose isolation is
+        # still unproven, so nothing is signed, published or skipped.
+        self.assertTrue(owner.KEY_PURPOSE_RESIDUALS_PENDING_REVIEW)
+        signer = mock.patch.object(
+            Ed25519EvidenceSigner, "sign", side_effect=AssertionError("signed")
+        )
+        with signer:
+            production = self.produce(
+                key_purpose_gate=owner.production_key_purpose_gate
+            )
+        self.assertNotPublished(production, "development_evidence.key_purpose_unproven")
+        self.assertEqual(self.doubles.runs, 1)
+        self.assertFalse(self.inputs.store_root.exists())
+        # Even with otherwise valid evidence present, the consumer runs fresh.
+        self.assertPublished(self.produce())
+        decision = self.decide(key_purpose_gate=owner.production_key_purpose_gate)
+        self.assertRuns(decision)
+        run = self.run_or_reuse(key_purpose_gate=owner.production_key_purpose_gate)
+        self.assertIs(run.decision.action, DispatchAction.RUN)
+        self.assertFalse(run.production.published)
+        self.assertEqual(
+            run.production.reason, "development_evidence.key_purpose_unproven"
+        )
+
+    def test_key_purpose_gate_is_rechecked_at_the_final_guard(self):
+        calls = []
+
+        def late(configuration):
+            calls.append(configuration)
+            return frozenset() if len(calls) == 1 else frozenset({"late"})
+
+        self.assertNotPublished(self.produce(key_purpose_gate=late))
+        self.assertGreater(len(calls), 1)
+        self.assertPublished(self.produce())
+        calls.clear()
+        self.assertRuns(self.decide(key_purpose_gate=late))
 
     def test_absent_configuration_is_fresh_even_with_the_test_gate(self):
         self.inputs.path.unlink()
@@ -942,6 +989,7 @@ class ExceptionTranslationTests(DevelopmentEvidenceTestCase):
             deadline=owner.DevelopmentEvidenceDeadline(120),
             load_configuration=owner.load_development_evidence_configuration,
             residual_gate=_TEST_GATE,
+            key_purpose_gate=_TEST_KEY_GATE,
         )
         from datetime import UTC, datetime
 

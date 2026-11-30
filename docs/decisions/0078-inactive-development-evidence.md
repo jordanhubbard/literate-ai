@@ -25,8 +25,11 @@ unit, both inactive:
   production gate always contains `transient-loader-activity-between-snapshots`
   and `unmapped-native-file-reads`, which stay open until a reviewed native-input
   argument or same-execution mediation closes them. Production therefore runs
-  fresh, reads no configuration and writes nothing. No production code passes
-  another gate; tests inject one explicitly.
+  fresh, reads no configuration and writes nothing. A second, independent gate
+  requires proven key-purpose isolation and its production form always names
+  `development-key-purpose-isolation-unproven`, so an S4d closure alone cannot
+  enable reuse. No production code passes another gate; tests inject both
+  explicitly.
 - **Configuration.** `development-evidence.json` under the user configuration
   root is opt-in and purpose-scoped. Absent, disabled or not naming the project
   means fresh. Nothing is created or activated. Inputs pass the shared
