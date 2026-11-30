@@ -17,10 +17,31 @@ Literate AI 1.4.0 in 12 slides with speaker notes:
 The deck is a status artifact, not release evidence. The
 [release-goal manifest](../../roadmap/release-goals.json), the
 [active roadmap](../../roadmap/active-work.md), exact-commit CI and release receipts
-remain the authority. Its readiness slide must be regenerated if the counts change
-before publication.
+remain the authority.
 
-## Rebuild
+The tracked deck and its [validation](validation.json) stay the dated snapshot at
+`cb9073b2c`; they are history and are not edited after the release commit. The final
+readiness rendering is made against the release commit with explicit inputs and
+produces publication artifacts only (the deck and a manifest with the candidate, the
+readiness input and the builder hash), written outside the repository:
+
+```sh
+_build/doc-toolchain/bin/python docs/presentations/literate-ai-1.4-release-briefing/build_deck.py \
+  --candidate <release commit> --readiness <readiness.json> \
+  --output <private path>/literate-ai-1.4-release-briefing.pptx \
+  --report <private path>/manifest.json
+```
+
+The builder refuses an explicit rendering whose output or report lies inside the
+repository. The readiness JSON is computed at that commit from the release-goal
+manifest and the active roadmap; its shape is documented in
+[`build_deck.py`](build_deck.py). The rendered review of the final artifact is
+recorded with the publication, not in this directory.
+
+## Rebuild the tracked snapshot
+
+Without `--candidate`/`--readiness` the builder reproduces the tracked snapshot's
+slide text and notes.
 
 ```sh
 make doc-toolchain-bootstrap

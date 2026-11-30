@@ -10,13 +10,28 @@ Run with the pinned document toolchain from ``make doc-toolchain-bootstrap``::
 
 Every slide's text and speaker notes live in ``SLIDES`` below. Facts must come
 from the sources named in each slide's notes; see ``deck-specification.md``.
+
+Without ``--candidate``/``--readiness`` the builder reproduces the tracked, dated
+snapshot at candidate ``cb9073b2c`` (the tracked deck and ``validation.json``). The
+final readiness rendering against the release commit passes both explicitly::
+
+    build_deck.py --candidate <sha> --readiness <readiness.json> \
+        --output <private path>/deck.pptx --report <private path>/manifest.json
+
+``readiness.json`` is ``{"candidate", "included", "complete", "open",
+"partly_complete", "open_goals"}``, computed from that commit's
+``docs/roadmap/release-goals.json`` and ``docs/roadmap/active-work.md``. Such a
+rendering is a publication artifact only: its output and report must lie outside
+this repository, so no tracked file is edited after the release commit.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from pptx import Presentation
@@ -292,6 +307,63 @@ SLIDES: list[dict] = [
 ]
 
 
+REPOSITORY = Path(__file__).resolve().parents[3]
+_NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def readiness_from(path: Path) -> dict:
+    """An explicit readiness input; every count is a non-negative integer."""
+
+    value = json.loads(Path(path).read_text(encoding="utf-8"))
+    counts = ("included", "complete", "open", "partly_complete")
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"candidate", *counts, "open_goals"}
+        or not isinstance(value["candidate"], str)
+        or not re.fullmatch(r"[0-9a-f]{9,40}", value["candidate"])
+        or any(type(value[k]) is not int or value[k] < 0 for k in counts)
+        or value["complete"] + value["open"] != value["included"]
+        or value["partly_complete"] > value["open"]
+        or not isinstance(value["open_goals"], list)
+        or len(value["open_goals"]) != value["open"]
+        or not all(isinstance(goal, str) and goal for goal in value["open_goals"])
+    ):
+        raise SystemExit(f"{path}: not a well-formed readiness input")
+    return value
+
+
+def slides_for(candidate: str, readiness: dict) -> list[dict]:
+    """``SLIDES`` with an explicit candidate and readiness (the final rendering)."""
+
+    slides = copy.deepcopy(SLIDES)
+    cover, status = slides[0], slides[-1]
+    for key in ("footer", "notes"):
+        cover[key] = cover[key].replace(CANDIDATE, candidate)
+    status["title"] = f"Readiness at candidate {candidate}"
+    included, complete, remaining = (
+        readiness["included"],
+        readiness["complete"],
+        readiness["open"],
+    )
+    partly = readiness["partly_complete"]
+    if remaining:
+        line = f"{included} goals are included in 1.4.0. {complete} are complete; {remaining} remain open"
+        line += f", {_NUMBERS[partly] if partly < 10 else partly} of them partly complete." if partly else "."
+    else:
+        line = f"{included} goals are included in 1.4.0. All {complete} are complete."
+    status["body"][0] = line
+    status["notes"] = (
+        "Counts are computed from docs/roadmap/release-goals.json and the parent "
+        "checkboxes in docs/roadmap/active-work.md at the candidate."
+        + (
+            " The open goals are " + ", ".join(readiness["open_goals"]) + "."
+            if readiness["open_goals"]
+            else " No included goal is open."
+        )
+    )
+    return slides
+
+
 def _text(frame, lines, *, size, color, bold=False, bullet=False, spacing=6):
     frame.word_wrap = True
     frame.margin_left = frame.margin_right = Inches(0.05)
@@ -332,11 +404,11 @@ def _header(slide, spec, number):
          [f"Literate AI 1.4.0 · {number}"], size=11, color=MUTED)
 
 
-def build(output: Path) -> None:
+def build(output: Path, slides: list[dict] | None = None) -> None:
     deck = Presentation()
     deck.slide_width, deck.slide_height = WIDTH, HEIGHT
     blank = deck.slide_layouts[6]
-    for number, spec in enumerate(SLIDES, 1):
+    for number, spec in enumerate(SLIDES if slides is None else slides, 1):
         slide = deck.slides.add_slide(blank)
         kind = spec["kind"]
         if kind == "cover":
@@ -465,9 +537,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--candidate", help="the release commit the rendering is for")
+    parser.add_argument("--readiness", type=Path, help="readiness JSON at that commit")
     args = parser.parse_args()
-    build(args.output)
+    slides = None
+    if (args.candidate is None) != (args.readiness is None):
+        parser.error("--candidate and --readiness go together")
+    if args.candidate is not None:
+        readiness = readiness_from(args.readiness)
+        if readiness["candidate"] != args.candidate:
+            parser.error("--readiness was computed at another candidate")
+        # A final rendering is a publication artifact, never a tracked edit.
+        for path in (args.output, args.report):
+            if path is not None and Path(path).resolve().is_relative_to(REPOSITORY):
+                parser.error(f"{path}: a final rendering is written outside the repository")
+        slides = slides_for(args.candidate, readiness)
+    build(args.output, slides)
     report = check(args.output)
+    if slides is not None:
+        report["source"] = {
+            "builder": "build_deck.py",
+            "builder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "candidate": args.candidate,
+            "readiness_sha256": hashlib.sha256(args.readiness.read_bytes()).hexdigest(),
+            "readiness": readiness,
+        }
     text = json.dumps(report, indent=2) + "\n"
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
