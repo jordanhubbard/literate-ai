@@ -3170,9 +3170,19 @@ def source_to_specification_skill_paths(
     )
 
 
+def documentation_total_byte_limit(project: object) -> int:
+    """Return the project's declared documentation budget or the 64 MiB default."""
+
+    limits = getattr(getattr(project, "definition", None), "documentation_limits", None)
+    if limits is None:
+        return DEFAULT_MAXIMUM_DOCUMENTATION_TOTAL_BYTES
+    return limits.total_bytes
+
+
 def documentation_files(project: LoadedProject) -> tuple[Path, ...]:
     """Return every bounded regular file admitted by documentation roots."""
 
+    maximum_total_bytes = documentation_total_byte_limit(project)
     configured_roots = project.roots("documentation")
     resolved_roots: list[Path] = []
     for configured_root in configured_roots:
@@ -3266,10 +3276,11 @@ def documentation_files(project: LoadedProject) -> tuple[Path, ...]:
                     "declared documentation file exceeds the per-file byte limit",
                 )
             total_bytes += size
-            if total_bytes > DEFAULT_MAXIMUM_DOCUMENTATION_TOTAL_BYTES:
+            if total_bytes > maximum_total_bytes:
                 raise ProjectError(
                     "project.documentation_limit",
-                    "declared documentation exceeds the total byte limit",
+                    "declared documentation exceeds the total byte limit: "
+                    f"observed at least {total_bytes}, allowed {maximum_total_bytes}",
                 )
             paths.add(resolved)
             if len(paths) > DEFAULT_MAXIMUM_DOCUMENTATION_FILES:
@@ -3455,6 +3466,7 @@ __all__ = [
     "documentation_asset_paths",
     "documentation_files",
     "documentation_paths",
+    "documentation_total_byte_limit",
     "load_project",
     "project_boundary",
     "source_to_specification_skill_paths",

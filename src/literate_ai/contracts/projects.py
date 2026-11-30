@@ -1230,6 +1230,45 @@ class ProjectScaleLimits:
         )
 
 
+PROJECT_DOCUMENTATION_LIMITS_SCHEMA = "literate-ai/project-documentation-limits@1"
+MINIMUM_PROJECT_DOCUMENTATION_TOTAL_BYTES = 2 * 1024**2
+MAXIMUM_PROJECT_DOCUMENTATION_TOTAL_BYTES = 1024**3
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentationLimits:
+    """Explicit finite aggregate byte budget for declared documentation roots."""
+
+    total_bytes: int
+
+    def __post_init__(self) -> None:
+        minimum = MINIMUM_PROJECT_DOCUMENTATION_TOTAL_BYTES
+        maximum = MAXIMUM_PROJECT_DOCUMENTATION_TOTAL_BYTES
+        if type(self.total_bytes) is not int or not (
+            minimum <= self.total_bytes <= maximum
+        ):
+            fail(
+                "ProjectDocumentationLimits.total_bytes",
+                f"must be an integer in {minimum}..{maximum}",
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": PROJECT_DOCUMENTATION_LIMITS_SCHEMA,
+            "total_bytes": self.total_bytes,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> ProjectDocumentationLimits:
+        data = contract_fields(
+            value,
+            path="ProjectDocumentationLimits",
+            schema_uri=PROJECT_DOCUMENTATION_LIMITS_SCHEMA,
+            required=frozenset({"total_bytes"}),
+        )
+        return cls(total_bytes=data["total_bytes"])
+
+
 @dataclass(frozen=True, slots=True)
 class ProjectDefinition:
     """One explicit project root and its portable catalog boundaries."""
@@ -1261,6 +1300,7 @@ class ProjectDefinition:
     html_render_requests: tuple[HtmlRenderRequest, ...] = ()
     repository_orchestration: RepositoryOrchestration | None = None
     scale_limits: ProjectScaleLimits | None = None
+    documentation_limits: ProjectDocumentationLimits | None = None
     framework_directory: str | None = None
     agent_entrypoints: tuple[str, ...] | None = None
     native_root_run_policy: NativeRootRunPolicy | None = None
@@ -1293,6 +1333,13 @@ class ProjectDefinition:
             self.scale_limits, ProjectScaleLimits
         ):
             fail("ProjectDefinition.scale_limits", "must be ProjectScaleLimits")
+        if self.documentation_limits is not None:
+            if type(self.documentation_limits) is not ProjectDocumentationLimits:
+                fail(
+                    "ProjectDefinition.documentation_limits",
+                    "must be ProjectDocumentationLimits",
+                )
+            self.documentation_limits.__post_init__()
         string_value(self.project_id, "ProjectDefinition.project_id")
         semantic_version(self.version, "ProjectDefinition.version")
         string_value(self.profile, "ProjectDefinition.profile")
@@ -1598,6 +1645,8 @@ class ProjectDefinition:
             value["repository_orchestration"] = self.repository_orchestration.to_dict()
         if self.scale_limits is not None:
             value["scale_limits"] = self.scale_limits.to_dict()
+        if self.documentation_limits is not None:
+            value["documentation_limits"] = self.documentation_limits.to_dict()
         if self.framework_directory is not None:
             value["framework_directory"] = self.framework_directory
         if self.agent_entrypoints is not None:
@@ -1619,6 +1668,11 @@ class ProjectDefinition:
                 )
             if "scale_limits" in value:
                 fail(path, "legacy project definitions do not admit scale limits")
+            if "documentation_limits" in value:
+                fail(
+                    path,
+                    "legacy project definitions do not admit documentation limits",
+                )
             if "repository_orchestration" in value:
                 fail(
                     path,
@@ -1706,6 +1760,7 @@ class ProjectDefinition:
                     "html_render_requests",
                     "repository_orchestration",
                     "scale_limits",
+                    "documentation_limits",
                     "framework_directory",
                     "agent_entrypoints",
                     "native_root_run_policy",
@@ -1726,6 +1781,11 @@ class ProjectDefinition:
             scale_limits=(
                 ProjectScaleLimits.from_dict(data["scale_limits"])
                 if "scale_limits" in data
+                else None
+            ),
+            documentation_limits=(
+                ProjectDocumentationLimits.from_dict(data["documentation_limits"])
+                if "documentation_limits" in data
                 else None
             ),
             project_id=string_value(data["project_id"], f"{path}.project_id"),
@@ -1902,6 +1962,7 @@ __all__ = [
     "PROJECT_TYPES",
     "PROJECT_TYPES_WITH_STARTER",
     "ProjectDefinition",
+    "ProjectDocumentationLimits",
     "ProjectScaleLimits",
     "ProjectLifecycleDriver",
     "ProjectLifecycleDriverBinding",

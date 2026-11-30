@@ -48,3 +48,39 @@ qualification. Issue #234 remains open until a real retained FreeBSD tree has
 measured load time, peak memory, lock resolution, project validation and
 `litai verify`, with exact source and runtime evidence. Input ownership and test
 receipt failures remain failures during that measurement.
+
+## Explicit documentation byte budget
+
+Documentation roots keep their own default bounds: 1,024 files, 4,096 traversed
+entries, 16 MiB per file, 1,024 UTF-8 path bytes, 32 path components and a 64 MiB
+aggregate, with symbolic links refused. A project whose reviewed documentation
+legitimately carries more literate media (for example editable decks and their
+rendered PDFs) may declare one finite, project-scoped aggregate budget instead of
+raising the framework-wide ceiling:
+
+```json
+"documentation_limits": {
+  "schema": "literate-ai/project-documentation-limits@1",
+  "total_bytes": 134217728
+}
+```
+
+`total_bytes` is a required integer from 2 MiB through 1 GiB inclusive; booleans,
+floats, strings, zero, negatives, values outside that range and unknown fields are
+refused. The object replaces only the aggregate documentation-byte ceiling. It
+does not change the per-file, file-count, entry-count, path-length, depth or
+no-follow checks, does not exclude, move or skip any asset, and does not alter
+`scale_limits`. Every admitted documentation file is still read, hashed and bound
+into the documentation authority review.
+
+Reaching the declared budget is valid; one byte beyond it refuses with
+`project.documentation_limit`. A project that omits `documentation_limits` keeps
+the 64 MiB default, and its manifest serialization and project identity are
+byte-identical to a manifest written before this field existed. Declaring the
+object is an authored manifest change: it alters the project identity and so
+makes the documentation authority review stale until it is recorded again. The
+legacy v1 reader does not admit this authority.
+
+Documentation enumeration and project validation's documentation capture consume
+the same declared budget; validation's pinned capture continues to reserve one
+additional per-file allowance for the onboarding skill.

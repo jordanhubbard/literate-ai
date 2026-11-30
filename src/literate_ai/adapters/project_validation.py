@@ -62,7 +62,6 @@ from literate_ai.project_source_index import (
 from literate_ai.projects import (
     DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES,
     DEFAULT_MAXIMUM_DOCUMENTATION_FILES,
-    DEFAULT_MAXIMUM_DOCUMENTATION_TOTAL_BYTES,
     PROJECT_FILENAME,
     PinnedInputClosure,
     PinnedInputClosureError,
@@ -70,6 +69,7 @@ from literate_ai.projects import (
     configured_catalog_path,
     discover_project,
     documentation_files,
+    documentation_total_byte_limit,
     project_observation_pass,
     read_only_project_configuration_parses,
     source_to_specification_skill_paths,
@@ -119,7 +119,7 @@ def _documentation_catalog(project: Any) -> dict[str, object]:
             maximum_files=DEFAULT_MAXIMUM_DOCUMENTATION_FILES + 1,
             maximum_file_bytes=DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES,
             maximum_total_bytes=(
-                DEFAULT_MAXIMUM_DOCUMENTATION_TOTAL_BYTES
+                documentation_total_byte_limit(project)
                 + DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES
             ),
         )
