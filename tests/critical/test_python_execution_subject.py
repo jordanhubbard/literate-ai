@@ -674,6 +674,52 @@ class SealedStartupArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             python_builder_module.sealed_startup_archive({})
 
+    def test_close_inside_the_context_then_exit_is_a_no_op(self) -> None:
+        archive = self._archive()
+        with archive as owned:
+            owned.close()
+            self.assertTrue(owned.closed)
+            spare = os.open(os.devnull, os.O_RDONLY)
+            self.addCleanup(os.close, spare)
+        # Context exit after the explicit close touched no descriptor.
+        os.fstat(spare)
+
+    def test_second_close_never_closes_a_recycled_descriptor(self) -> None:
+        archive = self._archive()
+        number = archive.descriptor
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        self.assertEqual(reused, number, "the kernel did not recycle the number")
+        archive.close()
+        with archive:
+            pass
+        # The unrelated /dev/null descriptor is still open and still /dev/null.
+        self.assertEqual(
+            (os.fstat(reused).st_rdev, os.fstat(reused).st_ino),
+            (os.stat(os.devnull).st_rdev, os.stat(os.devnull).st_ino),
+        )
+        self.assertEqual(os.read(reused, 1), b"")
+
+    def test_a_closed_archive_refuses_every_use(self) -> None:
+        archive = self._archive()
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        for use in (
+            lambda: archive.descriptor,
+            lambda: archive.path,
+            lambda: python_builder_module._require_startup_archive(archive),
+            lambda: python_builder_module._require_startup_archive(
+                archive, os.getpid()
+            ),
+        ):
+            with self.assertRaises(BuildError) as error:
+                use()
+            self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+            self.assertIn("closed", str(error.exception))
+        os.fstat(reused)
+
     def test_hosts_without_sealed_memfds_are_unsupported(self) -> None:
         unsupported = python_builder_module.PythonExecutionSubjectUnsupported
         with patch.object(python_builder_module.sys, "platform", "darwin"):
@@ -800,6 +846,20 @@ class StartupArchiveSubjectTests(unittest.TestCase):
         with self.assertRaises(BuildError) as error:
             self._subject(self._archive(partial))
         self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+
+    def test_closed_archive_is_refused_before_any_child(self) -> None:
+        archive = self._archive()
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("spawned")),
+            self.assertRaises(BuildError) as error,
+        ):
+            self._subject(archive)
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("closed", str(error.exception))
+        os.fstat(reused)
 
     def test_environment_cannot_also_set_pythonpath(self) -> None:
         with self.assertRaises(ValueError):

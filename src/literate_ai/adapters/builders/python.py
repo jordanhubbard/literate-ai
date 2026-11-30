@@ -1070,34 +1070,62 @@ _STARTUP_ARCHIVE_SEALS = ("F_SEAL_GROW", "F_SEAL_SEAL", "F_SEAL_SHRINK", "F_SEAL
 _STARTUP_ARCHIVE_DATE = (1980, 1, 1, 0, 0, 0)
 
 
-@dataclass(frozen=True, slots=True)
 class SealedStartupArchive:
     """One STORED zip of startup sources in a sealed, owner-held memfd.
 
     Produced only by ``sealed_startup_archive``. The descriptor is sealed against
     write, shrink, grow and further seal changes, so its bytes cannot change
     while any process holds it. The owner closes it with ``close``.
+
+    Closing is idempotent and retires the archive: it drops its descriptor
+    BEFORE closing it, so no later call can reach a recycled descriptor number.
+    Every later use of ``descriptor`` or ``path`` (and so every verification or
+    observation) refuses with ``builder.python_execution_subject_unknown``
+    without touching any descriptor.
     """
 
-    descriptor: int
-    size: int
-    digest: str
-    members: tuple[tuple[str, str], ...]
+    __slots__ = ("_descriptor", "digest", "members", "size")
 
-    def __post_init__(self) -> None:
-        if type(self.descriptor) is not int or self.descriptor < 0:
+    def __init__(
+        self,
+        descriptor: int,
+        size: int,
+        digest: str,
+        members: tuple[tuple[str, str], ...],
+    ) -> None:
+        if type(descriptor) is not int or descriptor < 0:
             raise ValueError("Startup archive descriptor must be a descriptor")
-        if type(self.size) is not int or self.size <= 0:
+        if type(size) is not int or size <= 0:
             raise ValueError("Startup archive size must be positive")
-        _require_digest(self.digest, "Startup archive digest")
-        if not isinstance(self.members, tuple) or not self.members:
+        _require_digest(digest, "Startup archive digest")
+        if not isinstance(members, tuple) or not members:
             raise ValueError("Startup archive members must be a non-empty tuple")
-        for member, digest in self.members:
+        for member, member_digest in members:
             _startup_archive_member(member)
-            _require_digest(digest, "Startup archive member digest")
-        names = [member for member, _digest in self.members]
+            _require_digest(member_digest, "Startup archive member digest")
+        names = [member for member, _digest in members]
         if names != sorted(set(names)):
             raise ValueError("Startup archive members must be unique and sorted")
+        self._descriptor: int | None = descriptor
+        self.size = size
+        self.digest = digest
+        self.members = members
+
+    def __repr__(self) -> str:
+        state = "closed" if self._descriptor is None else str(self._descriptor)
+        return f"SealedStartupArchive(descriptor={state}, digest={self.digest!r})"
+
+    @property
+    def closed(self) -> bool:
+        return self._descriptor is None
+
+    @property
+    def descriptor(self) -> int:
+        """The owned descriptor; refuses once the archive is closed."""
+
+        if self._descriptor is None:
+            raise BuildError(_SUBJECT_UNKNOWN, "Startup archive is closed")
+        return self._descriptor
 
     @property
     def path(self) -> str:
@@ -1106,7 +1134,11 @@ class SealedStartupArchive:
         return f"/proc/self/fd/{self.descriptor}"
 
     def close(self) -> None:
-        os.close(self.descriptor)
+        """Close once; every later call is a no-op that touches no descriptor."""
+
+        descriptor, self._descriptor = self._descriptor, None
+        if descriptor is not None:
+            os.close(descriptor)
 
     def __enter__(self) -> SealedStartupArchive:
         return self
@@ -1262,14 +1294,16 @@ def _require_startup_archive(
 
     if type(archive) is not SealedStartupArchive:
         raise TypeError("startup archive must come from sealed_startup_archive")
+    # A closed archive refuses here, before any descriptor is touched.
+    descriptor = archive.descriptor
     sealing = _startup_archive_sealing()
     if sealing is None:
         raise BuildError(_SUBJECT_UNKNOWN, "Startup archive sealing is unavailable")
     fcntl, mask = sealing
     try:
-        owned = os.fstat(archive.descriptor)
-        seals = fcntl.fcntl(archive.descriptor, fcntl.F_GET_SEALS)
-        content = _read_at(archive.descriptor, archive.size + 1, 0)
+        owned = os.fstat(descriptor)
+        seals = fcntl.fcntl(descriptor, fcntl.F_GET_SEALS)
+        content = _read_at(descriptor, archive.size + 1, 0)
     except OSError as exc:
         raise BuildError(_SUBJECT_UNKNOWN, "Startup archive is unreadable") from exc
     if seals & mask != mask:
@@ -1284,9 +1318,7 @@ def _require_startup_archive(
     if pid is None:
         return
     try:
-        inherited = os.stat(
-            os.path.join(_PROC_ROOT, str(pid), "fd", str(archive.descriptor))
-        )
+        inherited = os.stat(os.path.join(_PROC_ROOT, str(pid), "fd", str(descriptor)))
     except OSError as exc:
         raise BuildError(
             _SUBJECT_UNKNOWN, "Probe child startup archive descriptor is unreadable"
