@@ -448,10 +448,15 @@ clean run.
     (`CPU_AFFINITY_RULE`), so the emulated `MIDR_EL1`, the C library's cached
     copy, `CTR_EL0` and `DCZID_EL0` do not depend on scheduling; the
     inherited-state check requires that CPU set.
-  - Every CPU's MIDR and REVIDR, the affinity class and the boot parameters'
-    digest join the kernel-inputs identity (schema `@4`), which with uname and
-    the HWCAPs fixes the sanitized `ID_AA64*` values.
-  - SME and MTE hosts are outside the reviewed profile (Unknown).
+  - Every MRS of an identification register other than `MIDR_EL1` (all
+    `ID_*` registers, `REVIDR_EL1`, `MPIDR_EL1`) is refused by the scan; every
+    CPU's MIDR and REVIDR, the affinity class and the boot parameters' digest
+    also join the kernel-inputs identity (schema `@4`).
+  - Speculative store bypass is per-thread state inherited across exec: the
+    stage sets `PR_SPEC_STORE_BYPASS` to `PR_SPEC_DISABLE`, the inherited-state
+    check requires a `SPECULATION_STORE_BYPASS_STATES` status, and `MRS SSBS`
+    is refused by the scan.
+  - SME and MTE hosts are refused at the inherited-state check (Unknown).
   On the review host the native control showed `PACIA`, `PACGA` and
   `MIDR_EL1` differing between two children before this change. `KERNEL_SEMANTICS` names
 the exact kernel behaviour each binding relies on, with its control.

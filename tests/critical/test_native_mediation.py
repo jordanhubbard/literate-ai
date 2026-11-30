@@ -2974,6 +2974,17 @@ PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
                 "exec-stop-sve-vector-length",
                 patch.object(policy, "SVE_VECTOR_LENGTH_BYTES", 32),
             ),
+            (
+                # This host's default is "thread vulnerable" (a per-thread,
+                # inheritable state); without the stage's setting it reaches
+                # the child and is refused. No SSBS value is claimed here.
+                "inherited-speculation-store-bypass",
+                patch.object(
+                    m,
+                    "_STAGE",
+                    m._STAGE.replace("libc.prctl(L(53), L(0), L(4), L(0), L(0))\n", ""),
+                ),
+            ),
         )
         for reason, removal in removals:
             with self.subTest(reason=reason), removal:
@@ -3370,6 +3381,31 @@ class ExecStopUnitTests(unittest.TestCase):
         )
         image = b"".join(struct.pack("<I", word) for word, _label in words)
         image += b"".join(struct.pack("<I", word) for word in neighbours[:3])
+        identification = (
+            (0xD5380402, "mrs-id-register"),  # mrs x2, id_aa64pfr0_el1
+            (0xD5380601, "mrs-id-register"),  # mrs x1, id_aa64isar0_el1
+            (0xD5380100, "mrs-id-register"),  # mrs x0, id_pfr0_el1
+            (0xD53800C3, "mrs-revidr"),
+            (0xD53800A0, "mrs-mpidr"),
+            (0xD53B42C5, "mrs-ssbs"),
+        )
+        midr = struct.pack("<I", 0xD5380000)  # mrs x0, midr_el1: CPU class bound
+        second = os.memfd_create("litai-id-control")
+        self.addCleanup(os.close, second)
+        os.write(
+            second,
+            midr + b"".join(struct.pack("<I", w) for w, _label in identification),
+        )
+        self.assertEqual(
+            [
+                (label.split(":")[0], offset)
+                for label, offset in m._counter_read_sites(second)
+            ],
+            [
+                (label, 4 + 4 * index)
+                for index, (_w, label) in enumerate(identification)
+            ],
+        )
         descriptor = os.memfd_create("litai-rng-control")
         self.addCleanup(os.close, descriptor)
         os.write(descriptor, image)
@@ -3542,6 +3578,7 @@ class InheritedStateTests(unittest.TestCase):
                 "Umask": "0022",
                 "TracerPid": str(threading.get_native_id()),
                 "Cpus_allowed_list": "0-1",
+                "Speculation_Store_Bypass": "thread mitigated",
             },
             "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
@@ -3620,6 +3657,12 @@ class InheritedStateTests(unittest.TestCase):
     def test_cpu_affinity_and_hardware_profile_refuse(self) -> None:
         status = {**self.good["status"], "Cpus_allowed_list": "0-19"}
         self.refused("inherited-cpu-affinity", status=status)
+        for value in ("thread vulnerable", "vulnerable", "unknown", None):
+            status = {**self.good["status"], "Speculation_Store_Bypass": value}
+            if value is None:
+                del status["Speculation_Store_Bypass"]
+            with self.subTest(store_bypass=value):
+                self.refused("inherited-speculation-store-bypass", status=status)
         auxv = _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234), (26, 1 << 23))
         self.refused("unsupported-hardware:HWCAP2_SME", auxv=auxv)
 

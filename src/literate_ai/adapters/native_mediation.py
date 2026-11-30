@@ -1724,6 +1724,9 @@ os.sched_setaffinity(0, s["cpus"])
 # The SVE vector length the exec'd child starts with (reviewed); a host
 # without SVE refuses the call, and the exec stop then requires no SVE.
 libc.prctl(L(50), L(s["sve_vl"] | (1 << 18)), L(0), L(0), L(0))
+# PR_SET_SPECULATION_CTRL(PR_SPEC_STORE_BYPASS, PR_SPEC_DISABLE): a fixed
+# per-thread state that persists across exec; the inherited check requires it.
+libc.prctl(L(53), L(0), L(4), L(0), L(0))
 os.fchdir(s["cwd"])
 if s["exec"] != 3:
     os.dup2(s["exec"], 3, inheritable=False)
@@ -3172,6 +3175,11 @@ class _Supervisor:
         _chosen, cpus = _cpu_affinity()
         if _cpu_list(status.get("Cpus_allowed_list", "")) != cpus:
             raise MediationUnknown("inherited-cpu-affinity")
+        if (
+            status.get("Speculation_Store_Bypass")
+            not in policy.SPECULATION_STORE_BYPASS_STATES
+        ):
+            raise MediationUnknown("inherited-speculation-store-bypass")
         raw_auxv = _proc_read(f"/proc/{pid}/auxv", 65536)
         _require_hardware_profile(raw_auxv)
         auxv = _auxv_facts(pid, raw_auxv)

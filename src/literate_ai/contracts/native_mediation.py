@@ -658,16 +658,34 @@ HARDWARE_INPUTS: tuple[tuple[str, str, str, str], ...] = (
         "same CPU class (CPU_AFFINITY_RULE)",
     ),
     (
-        "REVIDR_EL1, sanitized ID_AA64*_EL1, SSBS default",
+        "ID_* registers (incl. ID_AA64*), REVIDR_EL1, MPIDR_EL1",
         "MRS (emulated, system-wide sanitized)",
-        "identity",
-        "every CPU's MIDR and REVIDR, the kernel release and version (uname), "
-        "the HWCAPs (auxv) and the boot parameters (BOOT_PARAMETERS_PATH "
-        "digest) are in the kernel-inputs identity",
+        "refused",
+        "COUNTER_READ_ENCODINGS refuses every such MRS in a sealed image; the "
+        "HWCAPs (auxv), every CPU's MIDR and REVIDR, uname and the boot "
+        "parameters' digest are also in the kernel-inputs identity",
+    ),
+    (
+        "speculative store bypass (PSTATE.SSBS)",
+        "MRS SSBS; the per-thread PR_SPEC_STORE_BYPASS state, inherited across exec",
+        "bound",
+        "the stage sets PR_SPEC_STORE_BYPASS to PR_SPEC_DISABLE; the "
+        "inherited-state check requires a SPECULATION_STORE_BYPASS_STATES "
+        "status; MRS SSBS is refused by the scan",
     ),
     ("TPIDR_EL0, TPIDRRO_EL0, FPCR, FPSR", "MRS", "own", "set by the child's own code"),
 )
 SVE_VECTOR_LENGTH_BYTES = 16
+# /proc/<pid>/status "Speculation_Store_Bypass" values after the stage's
+# PR_SPEC_DISABLE: a fixed state, or a CPU or kernel that is not per-thread
+# controllable. "thread vulnerable" (the stage's setting did not take) and
+# every other value are Unknown.
+SPECULATION_STORE_BYPASS_STATES = (
+    "globally mitigated",
+    "not vulnerable",
+    "thread force mitigated",
+    "thread mitigated",
+)
 PAC_KEY_SEED = "literate-ai/native-mediation-pac-keys@1"
 HWCAP_SVE = 1 << 22
 HWCAP_PACA = 1 << 30
@@ -750,6 +768,16 @@ COUNTER_READ_ENCODINGS: tuple[tuple[str, int, int], ...] = (
     ("mrs-pmu: op0=3 op1=3 CRn=9", 0xFFFFF000, 0xD53B9000),
     ("mrs-rndr: S3_3_C2_C4_0", 0xFFFFFFE0, 0xD53B2400),
     ("mrs-rndrrs: S3_3_C2_C4_1", 0xFFFFFFE0, 0xD53B2420),
+    # Identification registers other than MIDR_EL1 (which the CPU class binds):
+    # every ID_* register (op1=0 CRn=0 CRm=1..7), REVIDR_EL1 and MPIDR_EL1.
+    ("mrs-id-register: S3_0_C0_C1", 0xFFFFFF00, 0xD5380100),
+    ("mrs-id-register: S3_0_C0_C2", 0xFFFFFF00, 0xD5380200),
+    ("mrs-id-register: S3_0_C0_C3", 0xFFFFFF00, 0xD5380300),
+    ("mrs-id-register: S3_0_C0_C4..C7", 0xFFFFFC00, 0xD5380400),
+    ("mrs-revidr: S3_0_C0_C0_6", 0xFFFFFFE0, 0xD53800C0),
+    ("mrs-mpidr: S3_0_C0_C0_5", 0xFFFFFFE0, 0xD53800A0),
+    # PSTATE.SSBS (per-thread speculation control, SPECULATION_STORE_BYPASS).
+    ("mrs-ssbs: S3_3_C4_C2_6", 0xFFFFFFE0, 0xD53B42C0),
 )
 
 # Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
@@ -1179,6 +1207,7 @@ def native_mediation_policy_document() -> dict[str, object]:
                 "hwcap": [HWCAP_SVE, HWCAP_PACA, HWCAP_PACG],
                 "unsupported_hwcap2": [list(item) for item in UNSUPPORTED_HWCAP2],
                 "affinity": CPU_AFFINITY_RULE,
+                "store_bypass": list(SPECULATION_STORE_BYPASS_STATES),
                 "revision": CPU_REVISION_GLOB,
                 "boot_parameters": BOOT_PARAMETERS_PATH,
             },
