@@ -8,6 +8,7 @@ incomplete" guard), not from the XML. Skips are counted and never passes.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import shlex
 import xml.etree.ElementTree as ElementTree
@@ -94,50 +95,68 @@ def junit_requirement_from_step(
     return JUnitRequirement(junit_file, nodes, expected)
 
 
-def parse_pytest_collection(output: str) -> tuple[str, ...]:
-    """Node IDs from ``pytest --collect-only -q`` output, in collection order."""
+def selection_from_collection(document: bytes) -> tuple[str, ...]:
+    """The exact node IDs a structured ``--collect-only`` run recorded.
 
-    nodes = []
-    for line in output.splitlines():
-        text = line.strip()
-        if not text:
-            continue
-        if "::" not in text or " " in text:
-            if re.fullmatch(r"\d+ tests? collected.*|no tests collected.*", text):
-                continue
-            if text.startswith(("=", "-", "warnings summary")):
-                continue
-            continue
-        nodes.append(text)
-    if not nodes or len(set(nodes)) != len(nodes):
+    The collection must have exited 0 with no collection errors and at least one
+    unique node; a partial or failed collection refuses rather than being mined.
+    """
+
+    try:
+        value = json.loads(document)
+        nodes = value["nodeids"]
+        status = value["exitstatus"]
+        errors = value["collection_errors"]
+    except (ValueError, KeyError, TypeError, UnicodeError) as exc:
+        raise ReceiptEvidenceJUnitError(
+            "junit.selection_invalid", "collection record is not structured"
+        ) from exc
+    if status != 0 or errors != 0:
+        _error("junit.selection_invalid", "collection did not complete cleanly")
+    if (
+        not isinstance(nodes, list)
+        or not nodes
+        or any(not isinstance(node, str) or not node for node in nodes)
+        or len(set(nodes)) != len(nodes)
+    ):
         _error("junit.selection_invalid", "collection produced no unique nodes")
     return tuple(nodes)
 
 
 def junit_case_identity(node: str) -> tuple[str, str]:
-    """The (classname, name) pytest's JUnit writer records for one node ID."""
+    """The (classname, name) the pinned pytest JUnit writer records for a node.
 
-    path, separator, rest = node.replace("\\", "/").partition("::")
-    if not separator or not path.endswith(".py"):
+    Uses pytest's own address mangling, so parametrisation IDs stay opaque.
+    """
+
+    from _pytest.junitxml import mangle_test_address
+
+    try:
+        names = mangle_test_address(node)
+    except Exception as exc:  # noqa: BLE001 - any parse failure refuses
+        raise ReceiptEvidenceJUnitError(
+            "junit.selection_invalid", f"not a test node ID: {node}"
+        ) from exc
+    if len(names) < 2:
         _error("junit.selection_invalid", f"not a test node ID: {node}")
-    module = path.removesuffix(".py").replace("/", ".")
-    parts = rest.split("::")
-    return ".".join([module, *parts[:-1]]), parts[-1]
+    return ".".join(names[:-1]), names[-1]
 
 
 def _node_matches(node: str, classname: str, name: str) -> bool:
-    path, _, rest = node.replace("\\", "/").partition("::")
-    module = path.removesuffix(".py").replace("/", ".")
-    if not rest:
+    path, separator, _ = node.replace("\\", "/").partition("::")
+    if not separator:
         # A file or directory selection: any case beneath it.
+        module = path.removesuffix(".py").replace("/", ".")
         return classname == module or classname.startswith(module + ".")
-    parts = rest.split("::")
-    target_class = ".".join([module, *parts[:-1]])
-    wanted = parts[-1]
-    # An explicit node names one parametrization ("t[x]") or every one ("t").
-    if "[" in wanted:
-        return classname == target_class and name == wanted
-    return classname == target_class and name.split("[", 1)[0] == wanted
+    target_class, target_name = junit_case_identity(node)
+    if target_class != classname:
+        return False
+    # An explicit node names one parametrisation ("t[x]") or every one ("t").
+    if target_name.endswith("]") and "[" in target_name:
+        return name == target_name
+    return name == target_name or (
+        name.startswith(target_name + "[") and name.endswith("]")
+    )
 
 
 def junit_counts(content: bytes, requirement: JUnitRequirement) -> dict[str, int]:
@@ -229,5 +248,5 @@ __all__ = [
     "junit_expectation",
     "junit_case_identity",
     "junit_requirement_from_step",
-    "parse_pytest_collection",
+    "selection_from_collection",
 ]

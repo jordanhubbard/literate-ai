@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from literate_ai.application.receipt_evidence_junit import (
     ReceiptEvidenceJUnitError,
     junit_counts,
     junit_requirement_from_step,
-    parse_pytest_collection,
+    selection_from_collection,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,20 +99,54 @@ def _pytest(source: str, *arguments: str) -> bytes:
         return xml.read_bytes()
 
 
-def _collect(source: str, *arguments: str) -> tuple[str, ...]:
-    """The independent pre-execution selection: real ``--collect-only``."""
+def _collect_record(source: str, *arguments: str) -> bytes:
+    """The independent pre-execution selection: structured ``--collect-only``."""
 
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         _project(source, root)
-        completed = subprocess.run(
-            [sys.executable, "-m", "pytest", *_COMMON, "--collect-only", *arguments],
+        record = root / "selection.json"
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                *_COMMON,
+                "--collect-only",
+                "-p",
+                "literate_ai.adapters.pytest_selection_plugin",
+                f"--receipt-selection-out={record}",
+                *arguments,
+            ],
             cwd=root,
             capture_output=True,
-            text=True,
             check=False,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         )
-        return parse_pytest_collection(completed.stdout)
+        return record.read_bytes()
+
+
+def _collect(source: str, *arguments: str) -> tuple[str, ...]:
+    return selection_from_collection(_collect_record(source, *arguments))
+
+
+_ODD_IDS = """import pytest
+
+
+@pytest.mark.parametrize("value", ["a", "b"], ids=["alpha beta", "alpha::beta"])
+def test_odd(value):
+    assert value
+"""
+_BROKEN_COLLECTION = """import unittest
+
+
+class Fine(unittest.TestCase):
+    def test_ok(self):
+        self.assertTrue(True)
+
+
+raise RuntimeError("collection fails after defining a good test")
+"""
 
 
 class JUnitAdmissionTests(unittest.TestCase):
@@ -166,6 +201,37 @@ class JUnitAdmissionTests(unittest.TestCase):
             len(_collect(_OTHER, "tests/test_native.py")), len(self.selection)
         )
         self.refuse("junit.membership_mismatch", self.other)
+
+    def test_parametrisation_ids_are_opaque(self):
+        selection = _collect(_ODD_IDS, "tests/test_native.py")
+        self.assertEqual(
+            selection,
+            (
+                "tests/test_native.py::test_odd[alpha beta]",
+                "tests/test_native.py::test_odd[alpha::beta]",
+            ),
+        )
+        counts = junit_counts(
+            _pytest(_ODD_IDS, "tests/test_native.py"),
+            self.requirement(selection=selection),
+        )
+        self.assertEqual(counts["passed"], 2)
+
+    def test_failed_or_partial_collection_refuses(self):
+        with self.assertRaises(ReceiptEvidenceJUnitError) as caught:
+            selection_from_collection(
+                _collect_record(_BROKEN_COLLECTION, "tests/test_native.py")
+            )
+        self.assertEqual(caught.exception.code, "junit.selection_invalid")
+        for record in (
+            b"not json",
+            b'{"nodeids": ["tests/x.py::t"], "collection_errors": 0}',
+            b'{"nodeids": [], "collection_errors": 0, "exitstatus": 0}',
+            b'{"nodeids": ["a", "a"], "collection_errors": 0, "exitstatus": 0}',
+        ):
+            with self.subTest(record=record[:30]):
+                with self.assertRaises(ReceiptEvidenceJUnitError):
+                    selection_from_collection(record)
 
     def test_failures_skips_guards_and_tampering_refuse(self):
         self.refuse(
