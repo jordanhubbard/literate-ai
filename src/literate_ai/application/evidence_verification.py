@@ -30,7 +30,12 @@ from literate_ai.security.evidence.retention import (
     CheckedRetainedEvidenceGraph,
     SignedEvidenceRetention,
 )
-from literate_ai.security.evidence.storage import EvidenceResolver, EvidenceStorageError
+from literate_ai.security.evidence.storage import (
+    EvidenceResolver,
+    EvidenceStorageError,
+    ResolvedEvidence,
+    verify_evidence_bytes,
+)
 from literate_ai.security.evidence.trust import EvidenceTrustPolicy
 
 _DEFAULT_GRAPH_LIMITS = EvidenceGraphLimits()
@@ -108,21 +113,7 @@ def _assert_edges(predicate, requirement):
         raise EvidenceTrustError("evidence.graph.artifact-mismatch")
 
 
-def _verify_graph(
-    root: BlobRef,
-    *,
-    requirements: tuple[EvidenceRunRequirement, ...],
-    resolver: EvidenceResolver,
-    locators: tuple[EvidenceLocator, ...],
-    policy: EvidenceTrustPolicy,
-    current_state: Callable[[], EvidenceVerificationState],
-    limits: EvidenceGraphLimits,
-    retention: tuple[SignedEvidenceRetention, ...] | None,
-) -> tuple[CheckedRunEvidenceGraph, tuple[CheckedEvidenceRetention, ...]]:
-    """Share graph, optional retention and refreshed-state checks under one budget."""
-    if not isinstance(policy, EvidenceTrustPolicy) or not callable(current_state):
-        raise EvidenceTrustError("evidence.graph.configuration-invalid")
-    nodes, references = _plan(root, requirements, limits)
+def _require_locators(locators, references, limits):
     if (
         not isinstance(locators, tuple)
         or not 1 <= len(locators) <= limits.reads.maximum_objects
@@ -139,35 +130,50 @@ def _verify_graph(
             raise EvidenceStorageError("evidence.storage.locator-conflict")
     if {identity for identity, _ in locations} != set(references):
         raise EvidenceStorageError("evidence.storage.not-found")
+    return locations
 
-    claims = ()
-    if retention is not None:
-        claims = tuple(
-            sorted(
-                retention,
-                key=lambda item: (item.locator.subject.identity, item.locator.store_id),
-            )
+
+def _require_retention_claims(retention, limits):
+    if (
+        not isinstance(limits, EvidenceGraphLimits)
+        or not isinstance(retention, tuple)
+        or not 1 <= len(retention) <= limits.reads.maximum_objects
+        or any(not isinstance(item, SignedEvidenceRetention) for item in retention)
+    ):
+        raise EvidenceTrustError("evidence.retention.claims-invalid")
+
+
+def _ordered_claims(retention, references, limits):
+    claims = tuple(
+        sorted(
+            retention,
+            key=lambda item: (item.locator.subject.identity, item.locator.store_id),
         )
-        keys = tuple(
-            (item.locator.subject.identity, item.locator.store_id) for item in claims
-        )
-        if len(set(keys)) != len(keys):
-            raise EvidenceTrustError("evidence.retention.claim-duplicate")
-        bounded = dict(references)
-        total_bytes = sum(ref.size for ref in bounded.values())
-        for claim in claims:
-            reference = claim.reference
-            limits.reads.require_reference(reference)
-            previous = bounded.get(reference.identity)
-            if previous is not None and previous != reference:
-                raise EvidenceTrustError("evidence.graph.reference-conflict")
-            if previous is None:
-                if len(bounded) >= limits.reads.maximum_objects:
-                    raise EvidenceStorageError("evidence.storage.object-limit")
-                total_bytes += reference.size
-                if total_bytes > limits.reads.maximum_total_bytes:
-                    raise EvidenceStorageError("evidence.storage.total-limit")
-                bounded[reference.identity] = reference
+    )
+    keys = tuple(
+        (item.locator.subject.identity, item.locator.store_id) for item in claims
+    )
+    if len(set(keys)) != len(keys):
+        raise EvidenceTrustError("evidence.retention.claim-duplicate")
+    bounded = dict(references)
+    total_bytes = sum(ref.size for ref in bounded.values())
+    for claim in claims:
+        reference = claim.reference
+        limits.reads.require_reference(reference)
+        previous = bounded.get(reference.identity)
+        if previous is not None and previous != reference:
+            raise EvidenceTrustError("evidence.graph.reference-conflict")
+        if previous is None:
+            if len(bounded) >= limits.reads.maximum_objects:
+                raise EvidenceStorageError("evidence.storage.object-limit")
+            total_bytes += reference.size
+            if total_bytes > limits.reads.maximum_total_bytes:
+                raise EvidenceStorageError("evidence.storage.total-limit")
+            bounded[reference.identity] = reference
+    return claims
+
+
+def _owners(nodes, references):
     owners = {identity: set() for identity in references}
     for identity, requirement in nodes.items():
         for reference in (
@@ -176,6 +182,98 @@ def _verify_graph(
             *(ref for _, ref in requirement.artifacts),
         ):
             owners[reference.identity].add(identity)
+    return owners
+
+
+def _plan_identity(nodes):
+    return canonical_identity([nodes[key].to_dict() for key in sorted(nodes)])
+
+
+def _require_no_rollback(previous, current):
+    if (
+        current.now < previous.now
+        or current.revocations.issued_at < previous.revocations.issued_at
+    ):
+        raise EvidenceTrustError("evidence.graph.state-rollback")
+
+
+class _HeldChecks:
+    """The shared pure run, edge and retention rules over already held bytes.
+
+    One signature budget covers every configured key/signature pair this owner
+    checks, so first verification and every later recheck charge identically.
+    """
+
+    def __init__(self, nodes, owners, claims, policy, limits):
+        self.nodes = nodes
+        self.owners = owners
+        self.claims = claims
+        self.policy = policy
+        self.limits = limits
+        self.signature_checks = 0
+        self.claim_envelopes = tuple(
+            DsseEnvelope.from_bytes(claim.envelope) for claim in claims
+        )
+
+    def charge(self, envelope):
+        # One conservative budget for every configured key/signature pair in both
+        # passes, covering graph assertions and detached retention roots together.
+        self.signature_checks += len(envelope.signatures) * len(self.policy.signers)
+        if self.signature_checks > self.limits.maximum_signature_checks:
+            raise EvidenceTrustError("evidence.graph.signature-limit")
+
+    def run(self, identity, envelope, snapshot):
+        self.charge(envelope)
+        return check_run_evidence(
+            envelope,
+            expectation=self.nodes[identity].expectation,
+            policy=self.policy,
+            revocations=snapshot.revocations,
+            now=snapshot.now,
+        )
+
+    def retention(self, snapshot):
+        checked_claims = []
+        for claim, envelope in zip(self.claims, self.claim_envelopes, strict=True):
+            checked_runs = []
+            for identity in sorted(self.owners[claim.locator.subject.identity]):
+                self.charge(envelope)
+                checked = check_retention_evidence(
+                    envelope,
+                    subject=claim.locator.subject,
+                    store_id=claim.locator.store_id,
+                    expectation=self.nodes[identity].expectation,
+                    policy=self.policy,
+                    revocations=snapshot.revocations,
+                    now=snapshot.now,
+                )
+                if checked.authenticated.statement.predicate != claim.locator:
+                    raise EvidenceTrustError("evidence.retention.locator-mismatch")
+                checked_runs.append((self.nodes[identity].envelope, checked))
+            checked_claims.append(CheckedEvidenceRetention(claim, tuple(checked_runs)))
+        return tuple(checked_claims)
+
+
+def _verify_graph(
+    root: BlobRef,
+    *,
+    requirements: tuple[EvidenceRunRequirement, ...],
+    resolver: EvidenceResolver,
+    locators: tuple[EvidenceLocator, ...],
+    policy: EvidenceTrustPolicy,
+    current_state: Callable[[], EvidenceVerificationState],
+    limits: EvidenceGraphLimits,
+    retention: tuple[SignedEvidenceRetention, ...] | None,
+) -> tuple[CheckedRunEvidenceGraph, tuple[CheckedEvidenceRetention, ...]]:
+    """Share graph, optional retention and refreshed-state checks under one budget."""
+    if not isinstance(policy, EvidenceTrustPolicy) or not callable(current_state):
+        raise EvidenceTrustError("evidence.graph.configuration-invalid")
+    nodes, references = _plan(root, requirements, limits)
+    locations = _require_locators(locators, references, limits)
+    claims = ()
+    if retention is not None:
+        claims = _ordered_claims(retention, references, limits)
+    owners = _owners(nodes, references)
 
     def state():
         try:
@@ -194,8 +292,7 @@ def _verify_graph(
     session = EvidenceResolutionSession(resolver, limits=limits.reads)
     objects = {}
     envelopes = {}
-    signature_checks = 0
-    claim_envelopes = tuple(DsseEnvelope.from_bytes(claim.envelope) for claim in claims)
+    checks = _HeldChecks(nodes, owners, claims, policy, limits)
 
     def read(reference):
         item = session.resolve_many((reference,), locators=routing[reference.identity])[
@@ -204,47 +301,7 @@ def _verify_graph(
         objects[reference.identity] = item
         return item.content
 
-    def charge(envelope):
-        nonlocal signature_checks
-        # One conservative budget for every configured key/signature pair in both
-        # passes, covering graph assertions and detached retention roots together.
-        signature_checks += len(envelope.signatures) * len(policy.signers)
-        if signature_checks > limits.maximum_signature_checks:
-            raise EvidenceTrustError("evidence.graph.signature-limit")
-
-    def check(identity, snapshot):
-        envelope = envelopes[identity]
-        charge(envelope)
-        return check_run_evidence(
-            envelope,
-            expectation=nodes[identity].expectation,
-            policy=policy,
-            revocations=snapshot.revocations,
-            now=snapshot.now,
-        )
-
-    def check_claims(snapshot):
-        checked_claims = []
-        for claim, envelope in zip(claims, claim_envelopes, strict=True):
-            checked_runs = []
-            for identity in sorted(owners[claim.locator.subject.identity]):
-                charge(envelope)
-                checked = check_retention_evidence(
-                    envelope,
-                    subject=claim.locator.subject,
-                    store_id=claim.locator.store_id,
-                    expectation=nodes[identity].expectation,
-                    policy=policy,
-                    revocations=snapshot.revocations,
-                    now=snapshot.now,
-                )
-                if checked.authenticated.statement.predicate != claim.locator:
-                    raise EvidenceTrustError("evidence.retention.locator-mismatch")
-                checked_runs.append((nodes[identity].envelope, checked))
-            checked_claims.append(CheckedEvidenceRetention(claim, tuple(checked_runs)))
-        return tuple(checked_claims)
-
-    check_claims(initial)
+    checks.retention(initial)
     pending = [root.identity]
     while pending:
         identity = pending.pop()
@@ -253,7 +310,7 @@ def _verify_graph(
         requirement = nodes[identity]
         envelope = DsseEnvelope.from_bytes(read(requirement.envelope))
         envelopes[identity] = envelope
-        checked = check(identity, initial)
+        checked = checks.run(identity, envelope, initial)
         _assert_edges(checked.authenticated.statement.predicate, requirement)
         for _, reference in requirement.artifacts:
             read(reference)
@@ -261,18 +318,15 @@ def _verify_graph(
     if set(envelopes) != set(nodes) or set(objects) != set(references):
         raise EvidenceTrustError("evidence.graph.incomplete")
     final = state()
-    if (
-        final.now < initial.now
-        or final.revocations.issued_at < initial.revocations.issued_at
-    ):
-        raise EvidenceTrustError("evidence.graph.state-rollback")
+    _require_no_rollback(initial, final)
     runs = tuple(
-        (nodes[identity].envelope, check(identity, final)) for identity in sorted(nodes)
+        (nodes[identity].envelope, checks.run(identity, envelopes[identity], final))
+        for identity in sorted(nodes)
     )
-    checked_retention = check_claims(final)
+    checked_retention = checks.retention(final)
     graph = CheckedRunEvidenceGraph(
         root,
-        canonical_identity([nodes[key].to_dict() for key in sorted(nodes)]),
+        _plan_identity(nodes),
         policy.identity,
         initial,
         final,
@@ -328,13 +382,7 @@ def verify_retained_evidence_graph(
     metadata supplies all routing; no unsigned mirror can satisfy this verification.
     Availability is observed during this call, not guaranteed after it returns.
     """
-    if (
-        not isinstance(limits, EvidenceGraphLimits)
-        or not isinstance(retention, tuple)
-        or not 1 <= len(retention) <= limits.reads.maximum_objects
-        or any(not isinstance(item, SignedEvidenceRetention) for item in retention)
-    ):
-        raise EvidenceTrustError("evidence.retention.claims-invalid")
+    _require_retention_claims(retention, limits)
     graph, checked = _verify_graph(
         root,
         requirements=requirements,
@@ -346,3 +394,93 @@ def verify_retained_evidence_graph(
         retention=retention,
     )
     return CheckedRetainedEvidenceGraph(graph, checked)
+
+
+def recheck_retained_evidence_graph(
+    checked: CheckedRetainedEvidenceGraph,
+    *,
+    requirements: tuple[EvidenceRunRequirement, ...],
+    policy: EvidenceTrustPolicy,
+    state: EvidenceVerificationState,
+    limits: EvidenceGraphLimits = _DEFAULT_GRAPH_LIMITS,
+) -> CheckedRetainedEvidenceGraph:
+    """Recheck one held retained graph at a later trusted state, with no I/O.
+
+    ``checked`` is an in-memory result, never authority for a new plan or policy.
+    The supplied requirements must re-plan to exactly its root, plan identity,
+    reachable runs and reference set under ``limits``, and ``policy`` must be the
+    policy it was checked under. Every rule is then re-run over the held bytes
+    only: object digests, every run's qualified signer threshold and run window,
+    edges and roles, and every retention claim for every owning run, using the
+    same shared checks as first verification. ``state`` may not roll back from the
+    last checked state. Nothing is resolved, fetched, signed or called back, and
+    retrieval during the original verification remains observed availability.
+    """
+    if (
+        not isinstance(checked, CheckedRetainedEvidenceGraph)
+        or not isinstance(checked.graph, CheckedRunEvidenceGraph)
+        or not isinstance(checked.retention, tuple)
+        or not isinstance(policy, EvidenceTrustPolicy)
+        or not isinstance(state, EvidenceVerificationState)
+    ):
+        raise EvidenceTrustError("evidence.graph.configuration-invalid")
+    graph = checked.graph
+    nodes, references = _plan(graph.root, requirements, limits)
+    if _plan_identity(nodes) != graph.plan_identity:
+        raise EvidenceTrustError("evidence.graph.recheck-plan-mismatch")
+    if policy.identity != graph.policy_identity:
+        raise EvidenceTrustError("evidence.graph.recheck-policy-mismatch")
+    if not isinstance(graph.final_state, EvidenceVerificationState):
+        raise EvidenceTrustError("evidence.graph.state-invalid")
+    _require_no_rollback(graph.final_state, state)
+    retention = tuple(
+        item.claim if isinstance(item, CheckedEvidenceRetention) else None
+        for item in checked.retention
+    )
+    _require_retention_claims(retention, limits)
+    locations = _require_locators(
+        tuple(item.locator for item in retention), references, limits
+    )
+    claims = _ordered_claims(retention, references, limits)
+    if claims != retention:
+        raise EvidenceTrustError("evidence.graph.recheck-retention-mismatch")
+    objects = {}
+    for item in graph.objects:
+        if (
+            not isinstance(item, ResolvedEvidence)
+            or references.get(item.reference.identity) != item.reference
+            or locations.get((item.reference.identity, item.locator.store_id))
+            != item.locator
+            or objects.setdefault(item.reference.identity, item) is not item
+        ):
+            raise EvidenceTrustError("evidence.graph.recheck-object-mismatch")
+        verify_evidence_bytes(item.reference, item.content)
+    if set(objects) != set(references) or tuple(
+        objects[key] for key in sorted(objects)
+    ) != tuple(graph.objects):
+        raise EvidenceTrustError("evidence.graph.recheck-object-mismatch")
+    if tuple(ref for ref, _ in graph.runs) != tuple(
+        nodes[identity].envelope for identity in sorted(nodes)
+    ):
+        raise EvidenceTrustError("evidence.graph.recheck-run-mismatch")
+    checks = _HeldChecks(nodes, _owners(nodes, references), claims, policy, limits)
+    runs = []
+    for identity in sorted(nodes):
+        requirement = nodes[identity]
+        envelope = DsseEnvelope.from_bytes(objects[identity].content)
+        rechecked = checks.run(identity, envelope, state)
+        _assert_edges(rechecked.authenticated.statement.predicate, requirement)
+        runs.append((requirement.envelope, rechecked))
+    rechecked_retention = checks.retention(state)
+    return CheckedRetainedEvidenceGraph(
+        CheckedRunEvidenceGraph(
+            graph.root,
+            graph.plan_identity,
+            policy.identity,
+            graph.initial_state,
+            state,
+            tuple(runs),
+            graph.objects,
+        ),
+        rechecked_retention,
+    )
