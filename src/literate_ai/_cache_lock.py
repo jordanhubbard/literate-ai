@@ -288,12 +288,24 @@ def exclusive_cache_lock(
             raise CacheLockError(f"cache lock acquisition timed out: {lock_path}")
         yield
     finally:
+        # Close (and fork-private retirement) always follows release, even when
+        # release fails; the release error stays the primary error.
+        release_error: BaseException | None = None
         if locked:
-            _release(descriptor)
-        if fork_private:
-            fork_private_close(descriptor)
-        else:
-            os.close(descriptor)
+            try:
+                _release(descriptor)
+            except BaseException as error:
+                release_error = error
+        try:
+            if fork_private:
+                fork_private_close(descriptor)
+            else:
+                os.close(descriptor)
+        except OSError:
+            if release_error is None:
+                raise
+        if release_error is not None:
+            raise release_error
 
 
 _GENERIC_READ = 0x80000000
