@@ -203,6 +203,9 @@ def _emit_condition(
             asm.jump(BPF_JMP_JEQ_K, value, accepted, None)
         asm.always(refuse)
         asm.label(accepted)
+    elif condition.kind == "low-nonzero":
+        asm.load(low)
+        asm.jump(BPF_JMP_JEQ_K, 0, refuse, None)
     elif condition.kind == "nonzero":
         accepted = asm.fresh("nz")
         asm.load(low)
@@ -1726,6 +1729,11 @@ class _Supervisor:
     clock_reads: int = 0
     # Image keys whose every word was scanned for counter reads.
     counter_scanned: list[str] = field(default_factory=list)
+    # STDIN_DELIVERY: frames not yet delivered, end of file decided, and the
+    # one notified stdin read waiting for its delivery.
+    stdin_frames: list[bytes] = field(default_factory=list)
+    stdin_closed: bool = False
+    stdin_waiting: tuple[int, int] | None = None
     notifications: int = 0
     exec_done: bool = False
     state_checked: bool = False
@@ -2151,6 +2159,113 @@ class _Supervisor:
         self.write_answer(pid, identifier, args[0], _SYSINFO_ANSWER)
         return "sysinfo"
 
+    def h_fcntl(self, args: list[int]) -> str:
+        """fcntl notified on descriptor 0 or for an unlisted command."""
+
+        command = args[1]
+        if _int32(args[0]) == 0 and command in {
+            policy.F_GETFD,
+            policy.F_SETFD,
+            policy.F_GETFL,
+            policy.F_GET_SEALS,
+        }:
+            return "continue fcntl stdin query"
+        if _int32(args[0]) == 0 and command in {
+            policy.F_DUPFD,
+            policy.F_DUPFD_CLOEXEC,
+        }:
+            raise _Refusal(errno.EPERM, "stdin-descriptor")
+        raise _Refusal(errno.ENOSYS, policy.DEFAULT_REFUSAL[1], "nr25")
+
+    def stdin_is_pipe(self, pid: int) -> bool:
+        try:
+            return os.stat(f"/proc/{pid}/fd/0").st_ino == self.pipes[0]
+        except OSError:
+            return False
+
+    def h_stdin_read(
+        self, pid: int, identifier: int, args: list[int], number: int
+    ) -> str:
+        """A read or readv of descriptor 0: served by STDIN_DELIVERY."""
+
+        if not self.stdin_is_pipe(pid):
+            # Descriptor 0 now names another (namespace) file: a plain read.
+            return "continue read not-stdin"
+        if number == 63:
+            requested = args[2]
+        else:
+            count = args[2]
+            if count > policy.MAX_READV_SEGMENTS:
+                raise _Refusal(errno.EINVAL, "readv-bound", str(count))
+            try:
+                raw = _read_memory(pid, args[1], 16 * count) if count else b""
+            except OSError as exc:
+                raise _Emulated(-errno.EFAULT) from exc
+            requested = sum(
+                struct.unpack_from("<QQ", raw, 16 * index)[1] for index in range(count)
+            )
+        if self.stdin_waiting is not None:
+            raise MediationUnknown("stdin-second-reader")  # pragma: no cover
+        if requested == 0:
+            return "continue read stdin-empty"
+        self.stdin_waiting = (identifier, requested)
+        self.serve_stdin()
+        return "deferred"
+
+    def offer_stdin(self, data: bytes) -> None:
+        self.stdin_frames.append(data)
+        self.serve_stdin()
+
+    def close_stdin(self) -> None:
+        self.stdin_closed = True
+        self.serve_stdin()
+
+    def serve_stdin(self) -> None:
+        """Answer the waiting stdin read, if the next delivery is decided.
+
+        The pipe is empty (every earlier delivery was consumed whole by its
+        read), so writing min(requested, chunk) bytes of the current frame and
+        continuing makes the read return exactly those bytes.
+        """
+
+        if self.stdin_waiting is None or self.fatal:
+            return
+        identifier, requested = self.stdin_waiting
+        writer = self.process.stdin
+        if self.stdin_frames:
+            frame = self.stdin_frames[0]
+            chunk = frame[: min(requested, policy.STDIN_DELIVERY_CHUNK)]
+            try:
+                queued = struct.unpack(
+                    "<i", fcntl.ioctl(writer.fileno(), _FIONREAD, bytes(4))
+                )[0]
+                if queued != 0:
+                    raise MediationUnknown("stdin-not-drained")
+                written = os.write(writer.fileno(), chunk)
+            except OSError as exc:
+                self.refuse("stdin-broken", str(exc.errno), fatal=True)
+                return
+            except MediationUnknown as exc:
+                self.refuse(exc.reason, fatal=True)
+                return
+            if written != len(chunk):
+                self.refuse("stdin-short-delivery", fatal=True)
+                return
+            if len(chunk) == len(frame):
+                self.stdin_frames.pop(0)
+            else:
+                self.stdin_frames[0] = frame[len(chunk) :]
+            self.record("read", "stdin", str(len(chunk)))
+        elif self.stdin_closed:
+            if not writer.closed:
+                writer.close()
+            self.record("read", "stdin", "eof")
+        else:
+            return
+        self.stdin_waiting = None
+        if self.valid(identifier):
+            self.respond(identifier, 0, cont=True)
+
     def h_clock(self, pid: int, identifier: int, args: list[int], number: int) -> str:
         """Reviewed clocks (CLOCK_BASES): base + n * CLOCK_STEP_NS, in call order."""
 
@@ -2345,7 +2460,7 @@ class _Supervisor:
             self.refuse("supervisor-error", f"{name}:{exc.errno}", fatal=True)
             self.respond(identifier, -errno.EIO)
             return
-        if detail == "gone":
+        if detail in {"gone", "deferred"}:
             return
         if detail.startswith("addfd"):
             self.record(name, "addfd", detail)
@@ -2389,6 +2504,12 @@ class _Supervisor:
             return self.h_clock(pid, identifier, args, number)
         if number == 293:
             raise _Emulated(-errno.ENOSYS)
+        if number in {63, 65}:
+            return self.h_stdin_read(pid, identifier, args, number)
+        if number in {23, 24}:
+            raise _Refusal(errno.EPERM, "stdin-descriptor")
+        if number == 25:
+            return self.h_fcntl(args)
         if number == 261:
             return self.h_prlimit(pid, identifier, args)
         if number == 222:
@@ -2475,11 +2596,26 @@ class _Supervisor:
                 )
                 if result != 0:
                     raise MediationUnknown(f"exec-stop-unmap:{-result}")
-            after = _executable_layout(pid)
-            if after != [row for row in maps if row not in removed] or any(
-                row[6] in policy.EXEC_STOP_UNMAPPED for row in after
+            if any(
+                row[6] in policy.EXEC_STOP_UNMAPPED for row in _executable_layout(pid)
             ):
                 raise MediationUnknown("exec-stop-vdso-mapped")
+            guards = [
+                row for row in removed if row[6] == policy.EXEC_STOP_SIGRETURN_GUARD
+            ]
+            for start, end, *_rest in guards:
+                result = _inject_guard(
+                    self.process, saved, svc, start, end - start, deadline
+                )
+                if result != start:
+                    raise MediationUnknown("exec-stop-sigreturn-guard")
+            after = _executable_layout(pid)
+            expected = sorted(
+                [row for row in maps if row not in removed]
+                + [(start, end, "---p", 0, 0, 0, "") for start, end, *_r in guards]
+            )
+            if after != expected:
+                raise MediationUnknown("exec-stop-layout")
             _set_registers(pid, saved)
             if _get_registers(pid) != saved:
                 raise MediationUnknown("exec-stop-registers")
@@ -2491,6 +2627,7 @@ class _Supervisor:
             "cleared": len(cleared),
             "random": pointer,
             "unmapped": len(removed),
+            "guarded": len(guards),
         }
         self.at_random_bound = True
         self.record(
@@ -2534,6 +2671,13 @@ class _Supervisor:
         for number, inode in self.pipes.items():
             if os.stat(f"/proc/{pid}/fd/{number}").st_ino != inode:
                 raise MediationUnknown("inherited-stdio")
+            # Blocking descriptions only (F_SETFL is refused): no EAGAIN.
+            flags = None
+            for line in _proc_read(f"/proc/{pid}/fdinfo/{number}", 4096).splitlines():
+                if line.startswith(b"flags:"):
+                    flags = int(line.split()[1], 8)
+            if flags is None or flags & policy.O_NONBLOCK:
+                raise MediationUnknown("inherited-nonblocking-stdio")
         cwd = os.stat(f"/proc/{pid}/cwd")
         held = os.fstat(self.namespace.entries[self.namespace.cwd].dirfd)
         if (cwd.st_dev, cwd.st_ino) != (held.st_dev, held.st_ino):
@@ -2574,6 +2718,7 @@ class _Supervisor:
             "auxv": auxv,
             "limits": [list(row) for row in limits],
             "cpu": _cpu_identity(),
+            "memory": _memory_facts(),
         }
 
 
@@ -2593,6 +2738,9 @@ def _random_stream(offset: int, count: int) -> bytes:
     return blocks[start : start + count]
 
 
+_FIONREAD = 0x541B
+_F_GETPIPE_SZ = 1032
+_MAP_GUARD = 0x02 | 0x20 | 0x100000  # MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE
 _PTRACE_CONT = 7
 _PTRACE_DETACH = 17
 _PTRACE_SYSCALL = 24
@@ -2788,21 +2936,54 @@ def _loader_syscall_instruction(
     raise MediationUnknown("exec-stop-syscall-instruction")
 
 
+def _inject_syscall(
+    process, saved: list[int], svc: int, number: int, arguments, deadline
+) -> int:
+    """Run one syscall on the stopped child at ``svc``; its result.
+
+    Entry and exit stops are classified (number and first two arguments at
+    entry); the caller restores ``saved`` afterwards.
+    """
+
+    registers = list(saved)
+    for index, value in enumerate(arguments):
+        registers[index] = value
+    registers[8], registers[32] = number, svc
+    _set_registers(process.pid, registers)
+    entry = _syscall_stop(process, deadline)
+    if (
+        entry[0] != _SYSCALL_ENTRY
+        or entry[1] != number
+        or entry[4:6] != tuple(arguments[:2])
+    ):
+        raise MediationUnknown("exec-stop-inject-entry")
+    exit_ = _syscall_stop(process, deadline)
+    if exit_[0] != _SYSCALL_EXIT:
+        raise MediationUnknown("exec-stop-inject-exit")
+    return exit_[4]
+
+
 def _inject_munmap(
     process, saved: list[int], svc: int, start: int, length: int, deadline
 ) -> int:
-    """Run munmap(start, length) on the stopped child at ``svc``; its result."""
+    """munmap(start, length) on the stopped child."""
 
-    registers = list(saved)
-    registers[0], registers[1], registers[8], registers[32] = start, length, 215, svc
-    _set_registers(process.pid, registers)
-    entry = _syscall_stop(process, deadline)
-    if entry[0] != _SYSCALL_ENTRY or entry[1] != 215 or entry[4:6] != (start, length):
-        raise MediationUnknown("exec-stop-unmap-entry")
-    exit_ = _syscall_stop(process, deadline)
-    if exit_[0] != _SYSCALL_EXIT:
-        raise MediationUnknown("exec-stop-unmap-exit")
-    return exit_[4]
+    return _inject_syscall(process, saved, svc, 215, [start, length], deadline)
+
+
+def _inject_guard(
+    process, saved: list[int], svc: int, start: int, length: int, deadline
+) -> int:
+    """An anonymous PROT_NONE MAP_FIXED_NOREPLACE mapping at ``start``."""
+
+    return _inject_syscall(
+        process,
+        saved,
+        svc,
+        222,
+        [start, length, 0, _MAP_GUARD, 0xFFFFFFFFFFFFFFFF, 0],
+        deadline,
+    )
 
 
 def _initial_auxv(pid: int, sp: int) -> list[tuple[int, int, int]]:
@@ -3001,17 +3182,46 @@ def kernel_inputs_identity(facts: Mapping[str, object]) -> str:
     (``policy.UNBOUND_KERNEL_INPUTS``) are not in it and stay a residual.
     """
 
-    if set(facts) != {"uname", "auxv", "limits", "cpu"}:
-        raise ValueError("kernel-input facts are uname, auxv, limits and cpu")
+    if set(facts) != {"uname", "auxv", "limits", "cpu", "memory"}:
+        raise ValueError("kernel-input facts are uname, auxv, limits, cpu, memory")
     return canonical_identity(
         {
-            "schema": "literate-ai/native-mediation-kernel-inputs@2",
+            "schema": "literate-ai/native-mediation-kernel-inputs@3",
             "uname": list(facts["uname"]),
             "auxv": [list(item) for item in facts["auxv"]],
             "limits": [list(item) for item in facts["limits"]],
             "cpu": list(facts["cpu"]),
+            "memory": [list(item) for item in facts["memory"]],
         }
     ).uri
+
+
+def _memory_facts() -> list[list[object]]:
+    """The bound allocation-failure facts (``policy.MEMORY_FACTS``); else Unknown.
+
+    Overcommit modes other than ``policy.OVERCOMMIT_MODES`` make an anonymous
+    mapping's failure depend on every process's commit: Unknown.
+    """
+
+    facts: list[list[object]] = []
+    meminfo: dict[str, str] = {}
+    try:
+        for line in _proc_read("/proc/meminfo", 65536).decode("ascii").splitlines():
+            name, _sep, value = line.partition(":")
+            meminfo[name.strip()] = value.strip()
+        for name, path in policy.MEMORY_FACTS:
+            if path == "/proc/meminfo":
+                value = meminfo[name]
+                if not value.endswith(" kB"):
+                    raise ValueError(name)
+                facts.append([name, int(value[:-3])])
+            else:
+                facts.append([name, int(_proc_read(path, 64).strip())])
+    except (OSError, KeyError, ValueError, UnicodeDecodeError) as exc:
+        raise MediationUnknown("memory-facts") from exc
+    if dict(facts)["overcommit_memory"] not in policy.OVERCOMMIT_MODES:
+        raise MediationUnknown("overcommit-mode")
+    return facts
 
 
 def elf_interpreter(data: bytes) -> str | None:
@@ -3411,7 +3621,6 @@ class MediatedChild:
         child._consumed = 0
         child._frames: list[tuple[str, int, str]] = []
         child._stdin_total = 0
-        child._pending: memoryview | None = None
         child._eof = False
         child._streams: dict[int, tuple[bytearray, int, str]] = {}
         child._listening = False
@@ -3489,11 +3698,15 @@ class MediatedChild:
         self._listening = True
         self._writer = process.stdin.fileno()
         os.set_blocking(self._writer, False)
+        if fcntl.fcntl(self._writer, _F_GETPIPE_SZ) < policy.STDIN_DELIVERY_CHUNK:
+            raise MediationUnknown("stdin-pipe-capacity")
         if self._mode == _STDIN_PAYLOAD:
+            # One frame, end of file decided up front; bytes enter the pipe only
+            # in answer to the child's reads (STDIN_DELIVERY).
             if payload:
-                self._queue(payload)
-            else:
-                self._close_writer()
+                self._supervisor.stdin_frames.append(payload)
+            self._supervisor.stdin_closed = True
+            self._eof = True
 
     def _abandon(self) -> MediatedRun:
         """Launch failed after resources were taken: retire them, Unknown."""
@@ -3582,17 +3795,6 @@ class MediatedChild:
 
     # -- the service loop ------------------------------------------------------
 
-    def _queue(self, data: bytes) -> None:
-        self._pending = memoryview(data)
-        self._poller.register(self._writer, select.POLLOUT)
-
-    def _close_writer(self) -> None:
-        if self._pending is not None:
-            self._poller.unregister(self._writer)
-            self._pending = None
-        self._process.stdin.close()
-        self._eof = True
-
     def _satisfied(self, want: str, limit: int) -> bool:
         if want == "line":
             if self._stdout.find(b"\n", self._consumed) >= 0:
@@ -3602,8 +3804,6 @@ class MediatedChild:
             if self._process.stdout.fileno() not in self._streams:
                 raise self._fail("stdout-closed-early")
             return False
-        if want == "written":
-            return self._pending is None
         # "exit": the child's listener and both streams have closed.
         return not self._listening and not self._streams
 
@@ -3622,15 +3822,13 @@ class MediatedChild:
             if remaining <= 0:
                 supervisor.refuse("deadline:serve", fatal=True)
                 raise MediationUnknown("deadline:serve")
-            if not (self._listening or self._streams or self._pending is not None):
+            if not (self._listening or self._streams):
                 raise self._fail(f"{want}-unreachable")
             for descriptor, event in self._poller.poll(max(int(remaining * 1000), 1)):
                 if supervisor.fatal:
                     break
                 if descriptor == self._listener:
                     self._on_listener(event)
-                elif descriptor == self._writer and self._pending is not None:
-                    self._on_writable(event)
                 elif descriptor in self._streams:
                     self._on_readable(descriptor)
         self._deadline.require("serve")
@@ -3649,25 +3847,6 @@ class MediatedChild:
         elif event & (select.POLLHUP | select.POLLERR):
             self._poller.unregister(self._listener)
             self._listening = False
-
-    def _on_writable(self, event: int) -> None:
-        if event & (select.POLLERR | select.POLLHUP) and not event & select.POLLOUT:
-            raise self._fail("stdin-broken")
-        try:
-            written = os.write(self._writer, self._pending[:65536])
-        except BlockingIOError:
-            return
-        except OSError as exc:
-            raise self._fail("stdin-broken") from exc
-        if written <= 0:
-            raise self._fail("stdin-stalled")
-        self._pending = self._pending[written:]
-        if not self._pending:
-            self._poller.unregister(self._writer)
-            self._pending = None
-            if self._mode == _STDIN_PAYLOAD:
-                self._process.stdin.close()
-                self._eof = True
 
     def _on_readable(self, descriptor: int) -> None:
         sink, cap, reason = self._streams[descriptor]
@@ -3723,19 +3902,25 @@ class MediatedChild:
             raise self._fail("stdin-bound")
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         self._deadline.require("write")
-        self._queue(data)
-        self._service("written")
+        # Bound once accepted: the child sees it only through its own reads,
+        # each served whole from this frame (STDIN_DELIVERY).
         self._frames.append((kind, len(data), digest))
         self._stdin_total += len(data)
+        self._supervisor.offer_stdin(data)
+        if self._supervisor.fatal:
+            raise MediationUnknown("child-refused")
         self._deadline.require("write")
 
     def close_stdin(self) -> None:
         """Deliver end-of-file; bound in the transcript."""
 
         self._require_active("write")
-        if self._eof or self._pending is not None:
+        if self._eof:
             raise self._fail("stdin-closed")
-        self._close_writer()
+        self._eof = True
+        self._supervisor.close_stdin()
+        if self._supervisor.fatal:
+            raise MediationUnknown("child-refused")
 
     def require_running_loader(self) -> None:
         """``/proc/<pid>/exe`` must be exactly the supervisor's sealed loader."""
@@ -4128,6 +4313,7 @@ def kernel_projection(namespace: BoundNamespace, executable: str) -> dict[str, o
         "auxv": auxv,
         "limits": limits,
         "cpu": _cpu_identity(),
+        "memory": _memory_facts(),
     }
 
 

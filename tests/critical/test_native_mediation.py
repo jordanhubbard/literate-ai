@@ -73,6 +73,8 @@ def _reference_holds(condition: policy.ArgumentCondition, value: int) -> bool:
         return low & condition.mask == 0
     if condition.kind == "low-in":
         return high == 0 and low in condition.values
+    if condition.kind == "low-nonzero":
+        return low != 0
     if condition.kind == "nonzero":
         return value != 0
     if condition.kind == "zero":
@@ -106,7 +108,8 @@ class PolicyTableTests(unittest.TestCase):
             for second in groups[index + 1 :]:
                 self.assertEqual(first & second, set())
         # mmap is kernel-allowed without PROT_EXEC and checked with it; nothing else.
-        self.assertEqual(set(checked) & set(allow_if), {222})
+        # fcntl, read and readv are checked on the stdin pipe (descriptor 0).
+        self.assertEqual(set(checked) & set(allow_if), {222, 25, 63, 65})
         self.assertEqual(
             set(checked) & (set(allow) | set(emulated) | set(refused)), set()
         )
@@ -1469,7 +1472,10 @@ class S4d2PolicyTests(unittest.TestCase):
         self.assertNotIn("AT_RANDOM", bound)
         self.assertEqual(len(m._SYSINFO_ANSWER), 112)
         self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
-        self.assertTrue(policy.UNBOUND_KERNEL_INPUTS)
+        # Every former unbound input is bound or ends the run; the residual
+        # decision stays with review (OPEN_RESIDUALS unchanged).
+        self.assertEqual(policy.UNBOUND_KERNEL_INPUTS, ())
+        self.assertTrue(all(len(item) == 3 for item in policy.KERNEL_SEMANTICS))
 
     def test_namespace_specs_cannot_claim_virtual_keys(self) -> None:
         for path, kind in (
@@ -2268,6 +2274,8 @@ class S4d2MediatedTests(_Mediated):
             self.assertFalse(labels & set(policy.EXEC_STOP_UNMAPPED), labels)
             supervisor = child._supervisor
             self.assertEqual(supervisor.exec_stop["unmapped"], len(own))
+            # The former [vdso] range is reserved PROT_NONE (sigreturn guard).
+            self.assertEqual(supervisor.exec_stop["guarded"], 1)
             self.assertIn(child.loader_key, supervisor.counter_scanned)
             self.assertIn(self.runtime, supervisor.counter_scanned)
             self.assertEqual(m._status_fields(child.pid)["TracerPid"], "0")
@@ -2277,6 +2285,88 @@ class S4d2MediatedTests(_Mediated):
             child.write_frame("release", b"\n")
             child.close_stdin()
             child.close()
+
+    def _run(self, code: str, stdin: bytes = b"") -> m.MediatedRun:
+        with self.namespace(code) as namespace:
+            return m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+                stdin=stdin,
+            )
+
+    def test_stdin_reads_return_exactly_the_read_shaped_delivery(self) -> None:
+        code = (
+            "import os\n"
+            "print([os.read(0, n) for n in (3, 5, 1, 100, 4)])\n"
+            "print(os.readv(0, [bytearray(2)]))\n"
+        )
+        first, second = (self._run(code, b"abcdefghij") for _ in range(2))
+        self.assertEqual(first.refusals, (), first.refusals)
+        self.assertEqual(first.stdout, b"[b'abc', b'defgh', b'i', b'j', b'']\n0\n")
+        self.assertEqual(first.stdout, second.stdout)
+        answers = {(name, answer): count for name, answer, count in first.counts}
+        self.assertEqual(answers[("read", "stdin")], 6)
+
+    def test_exchange_frames_never_coalesce_whatever_the_write_timing(self) -> None:
+        code = (
+            "import os, sys\n"
+            "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+            "a = os.read(0, 100); b = os.read(0, 100)\n"
+            "sys.stdout.write('result:%d,%d\\n' % (len(a), len(b)))\n"
+            "sys.stdout.flush()\n"
+            "os.read(0, 100)\n"
+        )
+        with m.MediationAuthority(self.namespace(code)) as authority:
+            child = self.launch(authority.namespace, code, authority=authority)
+            self.assertEqual(child.read_line(64), b"ready")
+            # Both frames are accepted before the child can read the second:
+            # a pipe write would let one read see 8 bytes.
+            child.write_frame("payload", b"AAAA")
+            child.write_frame("payload", b"BBBB")
+            self.assertEqual(child.read_line(64), b"result:4,4")
+            child.write_frame("release", b"\n")
+            child.close_stdin()
+            run, _witness = child.finish(projection="p")
+        self.assertEqual(run.refusals, (), run.refusals)
+
+    def test_duplicating_stdin_is_refused(self) -> None:
+        run = self._run("import os\nos.dup(0)\n")
+        self.assertIn("stdin-descriptor", run.refusals)
+        self.assertTrue(run.unknown)
+
+    def test_an_asynchronous_signal_to_a_handler_ends_the_run_unknown(self) -> None:
+        import signal
+
+        for sent, ends in ((signal.SIGINT, True), (signal.SIGWINCH, False)):
+            with self.subTest(signal=sent.name):
+                with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+                    child = self.launch(authority.namespace, authority=authority)
+                    self.assertEqual(child.read_line(64), b"ready")
+                    # Python's SIGINT handler cannot return (no trampoline):
+                    # the run ends Unknown; an ignored SIGWINCH changes nothing.
+                    os.kill(child.pid, sent)
+                    if ends:
+                        with self.assertRaises(m.MediationUnknown):
+                            child.write_frame("payload", b"abc\n")
+                            child.read_line(64)
+                    else:
+                        child.write_frame("payload", b"abc\n")
+                        self.assertEqual(child.read_line(64), b"result:4")
+                        child.write_frame("release", b"\n")
+                        child.close_stdin()
+                    run, _witness = child.finish(projection="p")
+                if ends:
+                    self.assertTrue(
+                        any(item.startswith("exit:-") for item in run.refusals),
+                        run.refusals,
+                    )
+                    self.assertTrue(run.unknown)
+                else:
+                    self.assertEqual(run.refusals, (), run.refusals)
 
     def test_removing_the_exec_stop_or_a_binding_refuses(self) -> None:
         code = "print(1)\n"
@@ -2292,6 +2382,10 @@ class S4d2MediatedTests(_Mediated):
             (
                 "exec-stop-vdso-mapped",
                 patch.object(m, "_inject_munmap", lambda *args: 0),
+            ),
+            (
+                "exec-stop-layout",
+                patch.object(m, "_inject_guard", lambda _p, _s, _v, start, *_a: start),
             ),
             (
                 "counter-instruction:",
@@ -2620,6 +2714,7 @@ class InheritedStateTests(unittest.TestCase):
             "maps": self.maps.encode(),
             "limits": _limits_text(),
             "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
+            "fdinfo": b"pos:\t0\nflags:\t02000002\nmnt_id:\t15\n",
         }
         # What a taken exec stop records (bind_exec_stop).
         self.supervisor.exec_stop = {
@@ -2639,13 +2734,20 @@ class InheritedStateTests(unittest.TestCase):
             def __init__(self, ino, dev=0):
                 self.st_ino, self.st_dev = ino, dev
 
+        real_read = m._proc_read
+
         def fake_read(path, limit=policy.MAX_PROC_READ_BYTES):
+            if not path.startswith(prefix):
+                return real_read(path, limit)  # host memory facts
             name = path.removeprefix(prefix)
             return {
                 "personality": facts["personality"],
                 "maps": facts["maps"],
                 "limits": facts["limits"],
                 "auxv": facts["auxv"],
+                "fdinfo/0": facts["fdinfo"],
+                "fdinfo/1": facts["fdinfo"],
+                "fdinfo/2": facts["fdinfo"],
             }[name]
 
         def fake_stat(path, *args, **kwargs):
@@ -2678,7 +2780,7 @@ class InheritedStateTests(unittest.TestCase):
 
     def test_positive_path_binds_kernel_facts(self) -> None:
         facts = self.check()
-        self.assertEqual(set(facts), {"uname", "auxv", "limits", "cpu"})
+        self.assertEqual(set(facts), {"uname", "auxv", "limits", "cpu", "memory"})
         self.assertTrue(self.supervisor.at_random_bound)
         self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
         self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
@@ -2699,6 +2801,27 @@ class InheritedStateTests(unittest.TestCase):
         ):
             with self.subTest(case=line):
                 self.refused("inherited-vdso", maps=(self.maps + line).encode())
+        with self.subTest(case="nonblocking-stdio"):
+            self.refused(
+                "inherited-nonblocking-stdio",
+                fdinfo=b"pos:\t0\nflags:\t02004002\nmnt_id:\t15\n",
+            )
+        with self.subTest(case="overcommit-strict"):
+            real = m._proc_read
+            with (
+                patch.object(
+                    m,
+                    "_proc_read",
+                    lambda path, limit=0: (
+                        b"2\n"
+                        if path.endswith("overcommit_memory")
+                        else real(path, limit)
+                    ),
+                ),
+                self.assertRaises(m.MediationUnknown) as strict,
+            ):
+                m._memory_facts()
+            self.assertEqual(strict.exception.reason, "overcommit-mode")
         with self.subTest(case="other-random-pointer"):
             self.refused(
                 "inherited-auxv-random",

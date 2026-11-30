@@ -355,16 +355,38 @@ identity. Each is checked in every run.
   kernel's current CPU number into the child with no syscall, which is a
   scheduling input. libc treats `ENOSYS` as rseq being unavailable.
 
-Still unbound, and the only reason `kernel-provided-inputs` stays open:
-- timing and scheduling: for example, how stdin bytes split across `read`
-  calls, which transport scheduling decides;
-- kernel-enforced failures.
+- **Timing and scheduling.**
+  - **Stdin reads.** Reads and `readv` of descriptor 0 are notified. The
+    supervisor writes stdin into the pipe only for a waiting read, and only
+    `min(requested, 64 KiB)` bytes of the current frame. The pipe is empty at
+    that point, so every read returns exactly that count. It never returns
+    bytes of two frames, and never a count that depends on when the caller
+    wrote. With no frame pending the read waits. After close it returns end
+    of file.
+  - **No EAGAIN.** Duplicating stdin is refused, and `fcntl` on it continues
+    only for queries. `F_SETFL` and `FIONBIO` are refused, and the stdio
+    descriptions must be blocking.
+  - **Signals.** The child cannot signal itself or arm timers. An ignored
+    signal has no effect. libc on aarch64 never sets `SA_RESTORER`, so a
+    handled signal returns through the vDSO trampoline address. The former
+    `[vdso]` range is reserved `PROT_NONE` at the exec stop, so that return
+    always faults and the run is Unknown. A terminating signal is Unknown.
+- **Kernel-enforced failures.** Overcommit mode, `max_map_count`, `MemTotal`
+  and `SwapTotal` join the kernel-inputs identity (schema `@3`). Overcommit
+  mode 2 is Unknown. Under modes 0 and 1, an anonymous mapping fails only on
+  bound facts. Small in-kernel allocations reclaim or OOM-kill rather than
+  fail, and a kill is Unknown.
+
+`UNBOUND_KERNEL_INPUTS` is now empty. `KERNEL_SEMANTICS` names the exact
+kernel behaviour each binding relies on, with its control.
+`kernel-provided-inputs` remains in `OPEN_RESIDUALS`: closing it is the
+reviewer's decision.
 
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above narrow it to timing and scheduling, and
-kernel-enforced failures, which are passed through. Equal outcomes of repeated runs are controls, not proof that these are
+and enforced facts above leave no unbound kernel input. Each binding relies on
+the named kernel semantics, and the residual itself stays open for review. Equal outcomes of repeated runs are controls, not proof that these are
 irrelevant. A child that prints the time now prints the reviewed clock. A
 different reviewed clock changes both the policy identity and the output, and
 the run stays Unknown.
