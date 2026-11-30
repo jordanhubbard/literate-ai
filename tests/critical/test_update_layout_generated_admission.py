@@ -72,8 +72,10 @@ class GeneratedAdmissionTests(unittest.TestCase):
         inventory = plan_project_layout(self.root)
         self.assertEqual(inventory["application_partition"], "generated")
         members = {row["path"]: row for row in inventory["members"]}
-        self.assertEqual(members["docs/guide.md"]["role"], "application")
-        self.assertEqual(members["docs/guide.md"]["decision"], "keep")
+        # A product document without framework provenance is application by
+        # construction: it is never opened, only named in its parent census.
+        self.assertNotIn("docs/guide.md", members)
+        self.assertIn("docs/user", inventory["parent_census"])
         self.assertNotIn(
             "profile has no supported retained application partition",
             {row["reason"] for row in inventory["blockers"]},

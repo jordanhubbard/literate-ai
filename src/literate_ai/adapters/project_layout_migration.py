@@ -45,6 +45,8 @@ from literate_ai.adapters.project_layout_planning import (
     _fail,
     _git_state,
     _stamp,
+    census_excluded,
+    census_identity,
     plan_project_layout,
 )
 from literate_ai.adapters.repository_lineage import FilesystemRepositoryLineageStore
@@ -599,6 +601,9 @@ def _read_selection(
             item for item in inventory["blockers"] if item["path"] not in moves
         ],
         "topology": inventory["topology"],
+        "observed_scopes": inventory["observed_scopes"],
+        "opaque_scopes": inventory["opaque_scopes"],
+        "parent_census": inventory["parent_census"],
         "forward_skill_placements": {
             k: v
             for k, v in skill_coordinates.items()
@@ -713,8 +718,28 @@ def _inspect(root: Path, path: Path, files: dict) -> None:
         )
 
 
-def _guard_application(root: Path, plan: dict, *, placed: bool) -> None:
-    observed, _ = _capture(root)
+def _guard_application(
+    root: Path, plan: dict, *, placed: bool, before: dict | None = None
+) -> dict:
+    """Check scoped framework members and the bounded parent name censuses.
+
+    The observation covers only the plan's framework scopes (G3). Application
+    nodes outside them are never opened; their custody follows from the
+    exclusive owner moves and from each visited parent's complete name census
+    (design §9). Returns the census for the placed check.
+    """
+    census: dict[str, tuple[str, ...]] = {}
+    observed, _ = _capture(
+        root,
+        # Reviewed reference edits may target application documents that the
+        # scoped observation otherwise never opens; their exact bytes are
+        # bound by the plan, so they join the guarded set.
+        selected_scopes=tuple(
+            sorted({*plan["observed_scopes"], *plan["reference_edits"]})
+        ),
+        opaque_scopes=tuple(plan["opaque_scopes"]),
+        census=census,
+    )
     ignored_locks = {
         path.relative_to(root).as_posix() for path in _known_locks(root, root)
     }
@@ -728,26 +753,52 @@ def _guard_application(root: Path, plan: dict, *, placed: bool) -> None:
     def relevant(path: str) -> bool:
         return not (placed and (path == "litai" or path.startswith("litai/")))
 
+    def coordination(directory: str, name: str) -> bool:
+        path = name if directory == "." else f"{directory}/{name}"
+        return census_excluded(directory, name) or path in ignored_locks
+
     files = {
-        name: (item["mode"], item["identity"])
+        name: (item["mode"], item.get("identity"), item["kind"])
         for name, item in observed.items()
-        if item["kind"] == "file" and name not in ignored_locks and relevant(name)
+        if item["kind"] != "directory"
+        and name not in ignored_locks
+        and name not in ignored_parents
+        and relevant(name)
     }
     required = {
-        item["path"]: (item["mode"], item["identity"])
+        item["path"]: (
+            item["mode"],
+            item["identity"],
+            "file" if item["identity"] is not None else "opaque",
+        )
         for item in plan["held"]
         if item["path"] not in ignored_locks
+        and item["path"] not in ignored_parents
+        and item.get("role") != "nested project"
     }
+    required.update(
+        {
+            item["path"]: (item["mode"], None, "git-boundary")
+            for item in plan["held"]
+            if item.get("role") == "nested project"
+        }
+    )
     if placed:
         required.update(
             {
-                name: (item["mode"], item["to"])
+                name: (item["mode"], item["to"], "file")
                 for name, item in plan["reference_edits"].items()
             }
         )
     else:
         required.update(
-            {name: (item["mode"], item["from"]) for name, item in plan["move"].items()}
+            {
+                name: (item["mode"], item["from"], "file")
+                for name, item in (
+                    *plan["move"].items(),
+                    *plan["reference_edits"].items(),
+                )
+            }
         )
     directories = {
         name: item["mode"]
@@ -761,8 +812,56 @@ def _guard_application(root: Path, plan: dict, *, placed: bool) -> None:
         for item in plan["topology"]
         if item["path"] not in ignored_parents | {"."}
     }
-    if files != required or directories != required_directories:
-        _fail("plan_stale", "application bytes or topology changed during migration")
+    names = {
+        directory: frozenset(
+            name for name in entries if not coordination(directory, name)
+        )
+        for directory, entries in census.items()
+        if relevant(directory)
+    }
+    if placed:
+        moved: dict[str, set[str]] = {}
+        for path in plan["move"]:
+            parent, _, name = path.rpartition("/")
+            moved.setdefault(parent or ".", set()).add(name)
+        expected = {
+            directory: (entries - moved.get(directory, set()))
+            | ({"litai"} if directory == "." else set())
+            for directory, entries in (before or {}).items()
+        }
+        census_matches = names == expected
+        census_changed = sorted(
+            directory
+            for directory in {*names, *expected}
+            if names.get(directory) != expected.get(directory)
+        )
+    else:
+        observed_census = {
+            directory: census_identity(entries) for directory, entries in names.items()
+        }
+        census_matches = observed_census == plan["parent_census"]
+        census_changed = sorted(
+            set(observed_census.items()) ^ set(plan["parent_census"].items())
+        )
+    if files != required or directories != required_directories or not census_matches:
+        changed = sorted(
+            {
+                *(set(files.items()) ^ set(required.items())),
+                *(set(directories.items()) ^ set(required_directories.items())),
+            }
+        )[:1]
+        detail = (
+            changed[0][0]
+            if changed
+            else f"parent name census of {census_changed[0]}"
+            if census_changed
+            else "a parent name census"
+        )
+        _fail(
+            "plan_stale",
+            f"application bytes or topology changed during migration: {detail}",
+        )
+    return names
 
 
 def _move_file(source: Path, target: Path, item: dict, *, edited: bool = False) -> None:
@@ -1048,7 +1147,7 @@ def apply_legacy_layout_migration(
         try:
             with _reserve(root, future):
                 _guard_git(root, plan)
-                _guard_application(root, plan, placed=False)
+                census = _guard_application(root, plan, placed=False)
                 _require_worktree_members(root, (*intent["files"], *intent["edits"]))
                 _inspect(root, future, intent["files"])
                 for path in _ordered_sources(intent["files"]):
@@ -1065,7 +1164,7 @@ def apply_legacy_layout_migration(
                         journal / "edited" / path, root / path, item, edited=True
                     )
                 _inspect(root, root / "litai", intent["files"])
-                _guard_application(root, plan, placed=True)
+                _guard_application(root, plan, placed=True, before=census)
                 _guard_git(root, plan)
                 snapshot = ProjectConfigurationStore(root).read()
                 if snapshot.manifest_path != root / "litai" / PROJECT_FILENAME:

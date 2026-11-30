@@ -92,6 +92,143 @@ CONVERSION_INITIALIZED = frozenset(
     }
 )
 
+# Legacy-root framework locations (design §3.1, §3.2). These are observation
+# scopes and audit coordinates only; membership never authorizes an effect.
+LEGACY_FRAMEWORK_FILES = (
+    "SKILL.md",
+    "literate.project.json",
+    "literate.release.json",
+    "literate.test.example.json",
+    "literate.workers.example.json",
+    "literate.test.json",
+    "literate.workers.json",
+    "literate.worker-observations.json",
+    "litai.harness.mk",
+    "scripts/bootstrap_litai.py",
+    "scripts/_bootstrap_processes.py",
+    ".literate.project.json.write.lock",
+)
+LEGACY_FRAMEWORK_DIRECTORIES = (".literate", "verification")
+# Owned runtime/output roots are censused as whole nodes and never read: their
+# owners move or retire them (§3.2 rows 22-26).
+LEGACY_OUTPUT_SCOPES = (
+    "_build",
+    "generated",
+    "logs",
+    ".codegraph",
+    ".litai-locks",
+    ".litai-cache-locks",
+    "codegraph.db",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+    "codegraph.lock",
+    "errors.log",
+)
+
+
+# Transient layout coordination at the application root. It is created by its
+# owners during apply (the lease lock and the project-scoped journal of §4.3),
+# so a name census excludes it; owners validate it by native identity instead.
+ROOT_LAYOUT_COORDINATION = (".literate-layout.write.lock", ".literate-layout-migration")
+
+
+# Writer coordination the metadata owner reserves at the old root (L2-L4 of
+# design §8). Its owners create it on demand, so it is not application name
+# custody; each owner validates it by native identity.
+ROOT_LOCK_COORDINATION = (
+    ".litai-locks",
+    ".literate.project.json.write.lock",
+    ".literate/conversion-authority.lock",
+    ".literate/repository-lineage.lock",
+)
+
+
+def census_excluded(directory: str, name: str) -> bool:
+    """Return whether a parent census excludes this transient coordinate."""
+    path = name if directory == "." else f"{directory}/{name}"
+    return path in ROOT_LOCK_COORDINATION or (
+        directory == "." and name in ROOT_LAYOUT_COORDINATION
+    )
+
+
+def census_identity(names) -> str:
+    return (
+        "sha256:" + hashlib.sha256("\0".join(sorted(names)).encode("utf-8")).hexdigest()
+    )
+
+
+def legacy_framework_scopes(
+    definition,
+    *,
+    provenance: frozenset[str] = frozenset(),
+    application_subtrees: tuple[str, ...] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return (scopes, opaque scopes) for a legacy root observation (G3).
+
+    Scopes are the finite framework locations, the declared catalog roots, the
+    shared root integrations and the ``litai`` target. A documentation root
+    may mix product and framework documents, so only its members with
+    recorded framework provenance are scoped; the rest is visible only by
+    name in its parents' censuses. ``application_subtrees`` (the resolved
+    retained implementation) are recorded as whole nodes and never descended.
+    Application coordinates outside the scopes are never opened.
+    """
+    scopes = {
+        *LEGACY_FRAMEWORK_FILES,
+        *LEGACY_FRAMEWORK_DIRECTORIES,
+        *LEGACY_OUTPUT_SCOPES,
+        *_SHARED,
+        "litai",
+        definition.agent_skill,
+    }
+    documentation = tuple(definition.documentation_roots)
+    for field in _ROOT_FIELDS:
+        if field != "documentation_roots":
+            scopes.update(getattr(definition, field))
+    scopes.update(
+        path
+        for path in provenance
+        if any(path.startswith(root + "/") for root in documentation)
+    )
+    if definition.test_receipt is not None:
+        scopes.add(definition.test_receipt)
+    for scope in (*scopes, *application_subtrees):
+        canonical_relative_posix_path(scope, label="legacy layout scope")
+    opaque = tuple(sorted({*LEGACY_OUTPUT_SCOPES, *application_subtrees}))
+    return tuple(sorted(scopes)), opaque
+
+
+def _legacy_provenance(root: Path, definition) -> tuple[frozenset[str], str | None]:
+    """Read the small producer closure first, to prune the scoped capture.
+
+    Returns every coordinate with recorded framework provenance (baseline,
+    update bases, imports) and the retained implementation directory from the
+    existing structural resolver. Only ``.literate`` is read here; the main
+    capture re-reads it and must observe identical bytes.
+    """
+    _, contents = _capture(root, selected_scopes=(".literate",))
+    baseline = ProjectInitializationBaseline.from_dict(
+        _json(contents, ".literate/initialization-baseline.json")
+    )
+    paths = {row.path for row in baseline.files}
+    if ".literate/update-bases.json" in contents:
+        bases = UpdateBases.from_observed(root, contents[".literate/update-bases.json"])
+        for scope in bases.scopes.values():
+            paths.update(scope)
+    if CatalogImportsFile.PATH in contents:
+        imports = CatalogImportsFile.from_dict(_json(contents, CatalogImportsFile.PATH))
+        paths.update(row.path for item in imports.imports for row in item.files)
+    implementation = None
+    if ".literate/legacy-lift-shift.json" in contents:
+        from literate_ai.adapters.retained_layout import resolve_structural_layout
+
+        implementation = resolve_structural_layout(
+            root, _json(contents, ".literate/legacy-lift-shift.json")
+        ).implementation_directory
+    for path in paths:
+        canonical_relative_posix_path(path, label="recorded provenance")
+    return frozenset(paths), implementation
+
 
 class ProjectLayoutPlanError(ValueError):
     def __init__(self, suffix: str, message: str) -> None:
@@ -120,8 +257,16 @@ def _capture(
     root: Path,
     *,
     selected_scopes: tuple[str, ...] | None = None,
+    opaque_scopes: tuple[str, ...] = (),
+    census: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, bytes]]:
-    """Bound a no-follow observation, including unknown and special members."""
+    """Bound a no-follow observation, including unknown and special members.
+
+    ``opaque_scopes`` are recorded as whole nodes (kind ``opaque``) without
+    descending or reading them. ``census`` receives every scanned directory's
+    complete, bounded entry-name list, so a scoped observation still proves
+    the name custody of each parent it visits (design §9).
+    """
     if selected_scopes is not None:
         for scope in selected_scopes:
             canonical_relative_posix_path(scope, label="curated layout scope")
@@ -158,7 +303,9 @@ def _capture(
             children = []
             aliases: set[str] = set()
             scanned = 0
+            names: list[str] = []
             for entry in entries:
+                names.append(entry.name)
                 scanned += 1
                 if selected_scopes is not None and scanned > _MAX_ENTRIES:
                     _fail("entry_limit", "curated directory census exceeds entry limit")
@@ -175,6 +322,9 @@ def _capture(
                 relative = (directory / entry.name).relative_to(root).as_posix()
                 if selected(relative):
                     children.append(entry.name)
+        if census is not None:
+            key = "." if directory == root else directory.relative_to(root).as_posix()
+            census[key] = tuple(sorted(names))
         for name in sorted(children):
             path = directory / name
             relative = path.relative_to(root).as_posix()
@@ -187,7 +337,15 @@ def _capture(
                 "mode": stat.S_IMODE(named.st_mode),
                 "stamp": _stamp(named),
             }
-            if stat.S_ISDIR(named.st_mode):
+            if relative in opaque_scopes:
+                if not (stat.S_ISDIR(named.st_mode) or stat.S_ISREG(named.st_mode)):
+                    _fail("path_unsafe", f"unsupported output topology: {relative}")
+                record.update(
+                    kind="opaque",
+                    node_kind="directory" if stat.S_ISDIR(named.st_mode) else "file",
+                    size=None if stat.S_ISDIR(named.st_mode) else named.st_size,
+                )
+            elif stat.S_ISDIR(named.st_mode):
                 pending.append(path)
             elif stat.S_ISREG(named.st_mode) and named.st_nlink == 1:
                 if (
@@ -411,8 +569,29 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
     curated_scopes = None
     protected_application = frozenset()
     curated_implementation = None
+    legacy_scopes = legacy_opaque = None
+    legacy_application: tuple[str, ...] = ()
+    parent_census: dict[str, tuple[str, ...]] = {}
+    if context.framework_root == root:
+        # Scoped legacy observation (G3): framework locations only, with
+        # bounded parent name censuses instead of a whole-root capture.
+        provenance, retained = _legacy_provenance(root, snapshot.definition)
+        legacy_scopes, legacy_opaque = legacy_framework_scopes(
+            snapshot.definition,
+            provenance=provenance,
+            application_subtrees=() if retained in {None, "."} else (retained,),
+        )
+        legacy_application = () if retained in {None, "."} else (retained,)
 
     def capture():
+        if legacy_scopes is not None:
+            parent_census.clear()
+            return _capture(
+                root,
+                selected_scopes=legacy_scopes,
+                opaque_scopes=legacy_opaque,
+                census=parent_census,
+            )
         if curated_scopes is not None:
             return _capture(root, selected_scopes=curated_scopes)
         nodes, data = _capture(context.framework_root)
@@ -569,17 +748,16 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
     )
     # Generated admission (G2) is POSITIVE: the origin-bound initialization
     # baseline must record a generated initializer (no converter-owned
-    # coordinate), the manifest must carry no conversion receipt policy, and
-    # no conversion producer record may remain. Absence of live conversion
-    # records alone never selects this partition: a converted project that
-    # lost them stays converted and refuses (its parity stays mandatory).
+    # coordinate) and no conversion producer record may remain. A test
+    # receipt policy is generic project policy, not conversion evidence.
+    # Absence of live conversion records alone never selects this partition:
+    # a converted project that lost them stays converted and refuses (its
+    # parity stays mandatory).
     converted_provenance = sorted(
         path
         for path in (row.path for row in baseline.files)
         if path in CONVERSION_INITIALIZED
     )
-    if snapshot.definition.test_receipt_policy is not None:
-        converted_provenance.append(manifest + "#test_receipt_policy")
     generated_partition = (
         not native
         and implementation is None
@@ -615,6 +793,47 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         path for field in _ROOT_FIELDS for path in getattr(snapshot.definition, field)
     )
     for path, observation in sorted(observed.items()):
+        if observation["kind"] == "opaque" and path in legacy_application:
+            # The resolved retained implementation: application, never opened.
+            members.append(
+                {
+                    "path": path,
+                    "role": "application",
+                    "decision": "keep",
+                    "target": None,
+                    "mode": observation["mode"],
+                    "size": None,
+                    "identity": None,
+                    "provenance": None,
+                    "renewal": None,
+                }
+            )
+            continue
+        if observation["kind"] in {"opaque", "git-boundary"}:
+            output = observation["kind"] == "opaque"
+            members.append(
+                {
+                    "path": path,
+                    "role": "framework output" if output else "nested project",
+                    "decision": "owner move or retirement required"
+                    if output
+                    else "opaque; never descended",
+                    "target": None,
+                    "mode": observation["mode"],
+                    "size": observation.get("size"),
+                    "identity": None,
+                    "provenance": None,
+                    "renewal": "output owner" if output else None,
+                }
+            )
+            block(
+                path,
+                "output owner" if output else "git_boundary",
+                "owned runtime/output moves or retires only through its owner"
+                if output
+                else "independent nested project in a framework location",
+            )
+            continue
         if observation["kind"] != "file":
             continue
         provenance = {
@@ -859,6 +1078,18 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         "qualification": False,
         "planning_complete": contained and native and not blockers,
     }
+    if legacy_scopes is not None:
+        result.update(
+            inventory_scope="scoped-legacy-framework",
+            observed_scopes=list(legacy_scopes),
+            opaque_scopes=list(legacy_opaque),
+            parent_census={
+                name: census_identity(
+                    item for item in names if not census_excluded(name, item)
+                )
+                for name, names in sorted(parent_census.items())
+            },
+        )
     if curated_scopes is not None:
         result.update(
             inventory_scope="curated-contained-canonical",

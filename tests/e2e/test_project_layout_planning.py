@@ -127,11 +127,16 @@ class ProjectLayoutPlanningTests(unittest.TestCase):
         source.write_text("print('changed native')\n")
         before = snapshot(self.root)
         second = self.invoke()[1]["result"]
-        self.assertNotEqual(first["plan_identity"], second["plan_identity"])
-        member = next(item for item in second["members"] if item["path"] == source.name)
-        self.assertEqual(member["role"], "unresolved")
-        self.assertIsNone(member["target"])
+        # PROJECT-LAYOUT-001 G3: application coordinates outside the framework
+        # scopes are never opened. Their bytes cannot change the plan; only
+        # the root's bounded name census binds them, and nothing grants them
+        # a move.
+        self.assertEqual(first["plan_identity"], second["plan_identity"])
+        self.assertNotIn(source.name, {item["path"] for item in second["members"]})
         self.assertEqual(snapshot(self.root), before)
+        source.unlink()
+        third = self.invoke()[1]["result"]
+        self.assertNotEqual(third["parent_census"]["."], second["parent_census"]["."])
 
     def test_malformed_provenance_and_occupied_target_refuse_without_changes(self):
         path = self.root / ".literate/imports.json"
@@ -158,7 +163,11 @@ class ProjectLayoutPlanningTests(unittest.TestCase):
     def test_linked_application_member_refuses_instead_of_following_it(self):
         outside = self.base / "outside"
         outside.write_bytes(b"outside application boundary")
+        # A root application link is named but never opened (G3) ...
         (self.root / "linked").symlink_to(outside)
+        self.assertEqual(self.invoke()[0], 1)
+        # ... while a link inside a framework location refuses unfollowed.
+        (self.root / "skills/linked").symlink_to(outside)
         code, packet, _ = self.invoke()
         self.assertEqual(code, 2)
         self.assertEqual(packet["error"]["code"], "project.layout.path_unsafe")
@@ -182,14 +191,17 @@ class ProjectLayoutPlanningTests(unittest.TestCase):
 
     def test_empty_directory_and_evidence_requirements_are_bound(self):
         first = self.invoke()[1]["result"]
-        (self.root / "empty-authority").mkdir()
+        (self.root / "components/empty-authority").mkdir()
         evidence = self.root / "components/example/component.lock.json"
         evidence.parent.mkdir(parents=True)
         evidence.write_text('{"historical":"producer fixture"}\n')
         before = snapshot(self.root)
         second = self.invoke()[1]["result"]
         self.assertNotEqual(first["plan_identity"], second["plan_identity"])
-        self.assertIn("empty-authority", {item["path"] for item in second["topology"]})
+        self.assertIn(
+            "components/empty-authority",
+            {item["path"] for item in second["topology"]},
+        )
         member = next(
             item
             for item in second["members"]
@@ -206,11 +218,13 @@ class ProjectLayoutPlanningTests(unittest.TestCase):
         original = planning._capture
         calls = 0
 
-        def change_after_capture(root):
+        def change_after_capture(root, **scopes):
             nonlocal calls
-            result = original(root)
+            result = original(root, **scopes)
             calls += 1
-            if calls == 1:
+            # Call 1 reads only the producer closure that prunes the scoped
+            # capture (G3); call 2 is the framework-location capture.
+            if calls == 2:
                 (self.root / "AGENTS.md").write_text("changed concurrently\n")
             return result
 
