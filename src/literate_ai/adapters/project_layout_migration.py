@@ -30,6 +30,7 @@ from literate_ai.adapters.project_layout_filesystem import (
     flush_migration_directory,
     read_migration_file,
     write_migration_file,
+    write_witnessed_file,
 )
 from literate_ai.adapters.project_layout_held_controls import seal_dependencies
 from literate_ai.adapters.project_layout_native_identity import (
@@ -535,6 +536,11 @@ def _flush(directory: Path) -> None:
 
 def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
     write_migration_file(path, content, mode)
+
+
+def _write_witnessed(path: Path, build, mode: int = 0o600):
+    """A fresh owned leaf binding its creating descriptor's native witness."""
+    return write_witnessed_file(path, build, mode)
 
 
 def _reference_framework_base_transition(root, files, rewritten, edits, documents):

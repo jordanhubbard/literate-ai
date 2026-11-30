@@ -30,6 +30,7 @@ from literate_ai.adapters.project_layout_framework_ingress import (
 )
 from literate_ai.adapters.project_layout_framework_plan import (
     ACTION_GROUPS,
+    bound_plan_identity,
     decode_framework_authority_plan,
 )
 from literate_ai.adapters.project_layout_framework_result import (
@@ -49,7 +50,21 @@ _JOURNAL_V2 = "literate-ai/project-layout-framework-authority-journal@2"
 # directories (``journal_security``), so retained members are custody-bound
 # by mode AND owner/group/ACL, never by node and bytes alone.
 _JOURNAL_V3 = "literate-ai/project-layout-framework-authority-journal@3"
-_SCHEMA = _JOURNAL_V3
+# v4: v3 plus ``bound``: the composer's BOUND (prospective) step identity and
+# planned framework token when the update composer applies this owner as a
+# successor (else null). The journal is then named by the bound identity, so
+# recovery and archival locate it from the envelope's bound step; decoding
+# re-proves that the bound identity is EXACTLY this native plan with only its
+# ``framework_node`` replaced by the planned token and the identity recomputed.
+_JOURNAL_V4 = "literate-ai/project-layout-framework-authority-journal@4"
+# v4 also binds the owner's CONTROL files natively (Codex custody counter):
+# ``intent_node``/``intent_security`` are the creating descriptor's witness of
+# ``intent.json`` itself (the bytes carry their own node), and each terminal
+# marker is a canonical record binding its OWN creation witness and this
+# intent's identity. A same-bytes, same-policy substitute is another node.
+_SCHEMA = _JOURNAL_V4
+_WITNESSED = (_JOURNAL_V3, _JOURNAL_V4)
+_MARKER_SCHEMA = "literate-ai/project-layout-framework-journal-marker@1"
 _DIRECTORIES = ("before", "after", "directories", "coordination", "retired-source")
 _CATALOG_RESOLVER = projects.contained_catalog_coordinates
 _CATALOG_RESOLVER_CODE = _CATALOG_RESOLVER.__code__
@@ -88,7 +103,7 @@ def _verify_catalog_publication(root, plan):
 def _journal_directories(schema):
     if schema == _JOURNAL_V1:
         return ("before", "after", "directories", "coordination")
-    if schema in (_JOURNAL_V2, _JOURNAL_V3):
+    if schema in (_JOURNAL_V2, _JOURNAL_V3, _JOURNAL_V4):
         return ("before", "after", "directories", "coordination", "retired-source")
     _fail("unsupported framework journal version")
 
@@ -101,6 +116,80 @@ _MARKERS = {
 
 def _fail(message):
     raise ProjectLayoutPlanError("framework_transaction_conflict", message)
+
+
+def _native_witness(value):
+    from literate_ai.adapters.project_layout_predecessor import _security_shape
+
+    node, security = value
+    if (
+        type(node) is not list
+        or len(node) != 3
+        or any(type(item) is not int for item in node)
+        or not stat.S_ISREG(node[2])
+        or not _security_shape(security)
+    ):
+        _fail("framework control witness is malformed")
+    return node, security
+
+
+def _live_witness(path):
+    node = filesystem._file(path)[0]
+    return node, native_security_identity(path)
+
+
+def _write_marker(journal, intent, name):
+    """Publish one terminal marker; v4 binds its creation witness."""
+    if intent["schema"] != _JOURNAL_V4:
+        filesystem._write(journal / name, _MARKERS[name])
+        return
+    identity = canonical_identity(intent).uri
+
+    def build(node, security):
+        return (
+            canonical_json_bytes(
+                {
+                    "schema": _MARKER_SCHEMA,
+                    "marker": name,
+                    "intent": identity,
+                    "node": node,
+                    "security": security,
+                }
+            )
+            + b"\n"
+        )
+
+    filesystem._write_witnessed(journal / name, build)
+
+
+def marker_witness(journal, intent, name):
+    """Validate a PRESENT marker; return ``(node, security, content)``.
+
+    v4: the record is canonical, names this marker and intent, and its own
+    recorded creation witness IS the live node and security. Older journals:
+    exact owner bytes only (no native witness was ever recorded)."""
+    content = filesystem._file(journal / name)[1]
+    if intent["schema"] != _JOURNAL_V4:
+        if content != _MARKERS[name]:
+            _fail("framework journal marker changed")
+        return None, None, content
+    try:
+        record = json.loads(content, object_pairs_hook=native._unique)
+    except ValueError:
+        _fail("framework journal marker changed")
+    if (
+        type(record) is not dict
+        or set(record) != {"schema", "marker", "intent", "node", "security"}
+        or record["schema"] != _MARKER_SCHEMA
+        or record["marker"] != name
+        or record["intent"] != canonical_identity(intent).uri
+        or canonical_json_bytes(record) + b"\n" != content
+    ):
+        _fail("framework journal marker changed")
+    node, security = _native_witness((record["node"], record["security"]))
+    if [node, security] != list(_live_witness(journal / name)):
+        _fail("framework journal marker is not its owner-issued node")
+    return node, security, content
 
 
 def journal_path(root, expected):
@@ -117,6 +206,22 @@ def journal_path(root, expected):
     )
 
 
+def _bound(value, plan):
+    if value is None:
+        return None
+    if (
+        type(value) is not dict
+        or set(value) != {"plan_identity", "framework_node"}
+        or type(value["plan_identity"]) is not str
+        or bound_plan_identity(plan, value["framework_node"]) != value["plan_identity"]
+    ):
+        _fail("framework bound step identity is not this native plan's")
+    return {
+        "plan_identity": value["plan_identity"],
+        "framework_node": value["framework_node"],
+    }
+
+
 def _entries(plan):
     plan = decode_framework_authority_plan(plan)
     if type(plan["framework_node"]) is dict:
@@ -126,6 +231,16 @@ def _entries(plan):
             "a predecessor-bound framework plan never applies; re-plan natively "
             "after the predecessor is published",
         )
+    return _action_entries(plan)
+
+
+def _action_entries(plan):
+    """PURE validated action entries of a decoded plan, in slot order.
+
+    No native/prospective policy: the mutator's ``_entries`` adds the
+    native-only refusal; P_fw planning uses this over its prospective plan.
+    """
+    plan = decode_framework_authority_plan(plan)
     if not plan["applicable"]:
         _fail("original framework plan has unresolved required owners")
     result = {}
@@ -289,12 +404,14 @@ def _guard_intent(root, journal, intent):
         row["slot"] for row in intent["coordination"].values()
     }:
         _fail("framework journal gained unknown coordination")
-    for marker, content in _MARKERS.items():
-        if (
-            os.path.lexists(journal / marker)
-            and filesystem._file(journal / marker)[1] != content
-        ):
-            _fail("framework journal marker changed")
+    if intent["schema"] == _JOURNAL_V4 and [
+        intent["intent_node"],
+        intent["intent_security"],
+    ] != list(_live_witness(journal / "intent.json")):
+        _fail("framework intent is not its owner-issued node")
+    for marker in _MARKERS:
+        if os.path.lexists(journal / marker):
+            marker_witness(journal, intent, marker)
     from literate_ai.adapters import project_layout_framework_source_closure as closing
     from literate_ai.adapters import (
         project_layout_framework_source_controls as controls,
@@ -420,11 +537,14 @@ def _preserve_copy_security(source, staged, mode):
         )
 
 
-def _stage(selection, expected, components, lease, namespace):
+def _stage(selection, expected, components, lease, namespace, bound=None):
     root, plan = selection.context.root, selection.public_plan
     entries = _entries(plan)
+    bound = _bound(bound, plan)
     original, created = _directories(selection, entries)
-    destination = journal_path(root, expected)
+    destination = journal_path(
+        root, expected if bound is None else bound["plan_identity"]
+    )
     if os.path.lexists(destination):
         _fail("original framework intent is already pending")
     with native._parent_scope(namespace, destination.parent):
@@ -472,6 +592,7 @@ def _stage(selection, expected, components, lease, namespace):
     coordination = native._stage_coordination(root, incoming, components)
     intent = {
         "schema": _SCHEMA,
+        "bound": bound,
         "plan": plan,
         "entries": entries,
         "original_directories": original,
@@ -494,11 +615,18 @@ def _stage(selection, expected, components, lease, namespace):
     }
     _guard(root, plan, lease, namespace)
     require_current_observed_framework_selection(selection)
-    document = {**intent, "identity": canonical_identity(intent).uri}
-    encoded = canonical_json_bytes(document) + b"\n"
-    if len(encoded) > 16 * 1024 * 1024:
-        _fail("framework intent exceeds the original metadata byte bound")
-    filesystem._write(incoming / "intent.json", encoded)
+
+    def build(node, security):
+        # The intent binds its OWN creating descriptor's witness.
+        intent["intent_node"] = node
+        intent["intent_security"] = security
+        document = {**intent, "identity": canonical_identity(intent).uri}
+        encoded = canonical_json_bytes(document) + b"\n"
+        if len(encoded) > 16 * 1024 * 1024:
+            _fail("framework intent exceeds the original metadata byte bound")
+        return encoded
+
+    filesystem._write_witnessed(incoming / "intent.json", build)
     for directory, _, _ in os.walk(incoming, topdown=False):
         filesystem._flush(Path(directory))
     from literate_ai.adapters.exclusive_directory import (
@@ -519,7 +647,7 @@ def _stage(selection, expected, components, lease, namespace):
 
 
 def apply_framework_authority(
-    selection, expected, *, lock_custody=None, metadata_journal=None
+    selection, expected, *, lock_custody=None, metadata_journal=None, bound=None
 ):
     """Use only actual observed ownership under the original caller's live lease.
 
@@ -528,6 +656,10 @@ def apply_framework_authority(
     custody; no-Git root journal admission). The inner fresh re-read uses
     exactly them, so its plan identity is the reviewed one; nothing else is
     admitted.
+
+    ``bound``: the update composer's bound prospective step
+    ``{"plan_identity", "framework_node"}``; required to be exactly this
+    native plan under the declared normalization, and names the journal.
     """
 
     # S6 constraint 2: a predecessor-bound (prospective) selection never
@@ -542,6 +674,7 @@ def apply_framework_authority(
     if plan["plan_identity"] != expected:
         _fail("original acknowledged framework plan differs")
     entries = _entries(plan)
+    _bound(bound, plan)
     require_current_observed_framework_selection(selection)
     components = _component_records(selection, entries)
     # Reserving/creating known coordination can alter the source census. Retire
@@ -573,7 +706,9 @@ def apply_framework_authority(
             require_current_observed_framework_selection(selected)
             _component_records(selected, entries)
             source_fences()
-            journal, intent = _stage(selected, expected, components, lease, namespace)
+            journal, intent = _stage(
+                selected, expected, components, lease, namespace, bound
+            )
             for source, row in intent["entries"].items():
                 if _state(root, journal, source, row) != "original":
                     _fail("framework inputs changed before publication")
@@ -636,7 +771,7 @@ def apply_framework_authority(
                     _fail("framework action did not publish exactly")
                 _verify_catalog_publication(root, plan)
                 _current(root, journal, intent, lease, namespace)
-                filesystem._write(journal / "placed", _MARKERS["placed"])
+                _write_marker(journal, intent, "placed")
                 filesystem._flush(journal)
                 _current(root, journal, intent, lease, namespace)
         finally:
@@ -647,6 +782,7 @@ def apply_framework_authority(
             "operation": "apply",
             "plan": plan,
             "journal": str(journal),
+            **({} if bound is None else {"bound": _bound(bound, plan)}),
             "writes": True,
             "applied": True,
             "full_containment": False,
@@ -677,17 +813,27 @@ def _decode(root, expected):
                 "source_coordination",
                 "journal_node",
                 "journal_directories",
-                *(("journal_security",) if intent.get("schema") == _JOURNAL_V3 else ()),
+                *(("journal_security",) if intent.get("schema") in _WITNESSED else ()),
+                *(
+                    ("bound", "intent_node", "intent_security")
+                    if intent.get("schema") == _JOURNAL_V4
+                    else ()
+                ),
             }
-            or intent["schema"] not in (_JOURNAL_V1, _JOURNAL_V2, _JOURNAL_V3)
+            or intent["schema"]
+            not in (_JOURNAL_V1, _JOURNAL_V2, _JOURNAL_V3, _JOURNAL_V4)
             or canonical_identity(intent).uri != identity
         ):
             _fail("unsupported or changed original framework intent")
         plan = decode_framework_authority_plan(intent["plan"])
         public_entries = _entries(plan)
+        bound = _bound(intent.get("bound"), plan)
+        if intent["schema"] == _JOURNAL_V4:
+            _native_witness((intent["intent_node"], intent["intent_security"]))
         if (
             plan["project"] != str(root)
-            or plan["plan_identity"] != expected
+            or (plan["plan_identity"] if bound is None else bound["plan_identity"])
+            != expected
             or set(public_entries) != set(intent["entries"])
         ):
             _fail("framework intent differs from acknowledged project/plan")
@@ -701,7 +847,7 @@ def _decode(root, expected):
                     "node",
                     "after_node",
                     "slot",
-                    *(("security",) if intent["schema"] == _JOURNAL_V3 else ()),
+                    *(("security",) if intent["schema"] in _WITNESSED else ()),
                 }
                 or any(row[name] != value for name, value in public.items())
                 or row["slot"] != f"{index:05d}"
@@ -711,7 +857,7 @@ def _decode(root, expected):
                 if row["node"] is not None or row.get("security") is not None:
                     _fail("creation cannot acquire an original native source")
             else:
-                if intent["schema"] == _JOURNAL_V3 and not _security_shape(
+                if intent["schema"] in _WITNESSED and not _security_shape(
                     row["security"]
                 ):
                     _fail("framework preimage security witness is malformed")
@@ -764,7 +910,7 @@ def _decode(root, expected):
             }:
                 _fail("framework original coordination has unknown fields")
             _validate_coordination(row)
-        if intent["schema"] == _JOURNAL_V3 and (
+        if intent["schema"] in _WITNESSED and (
             type(intent["journal_security"]) is not dict
             or set(intent["journal_security"])
             != {".", *_journal_directories(intent["schema"])}
@@ -962,7 +1108,7 @@ def recover_framework_authority(root, expected):
             if _state(root, journal, source, row) != "original":
                 _fail("original framework input was not restored exactly")
         if not os.path.lexists(journal / "rolled-back"):
-            filesystem._write(journal / "rolled-back", _MARKERS["rolled-back"])
+            _write_marker(journal, intent, "rolled-back")
         filesystem._flush(journal)
         _current(root, journal, intent, lease, namespace)
     return decode_framework_authority_result(
@@ -971,6 +1117,7 @@ def recover_framework_authority(root, expected):
             "operation": "recover",
             "plan": intent["plan"],
             "journal": str(journal),
+            **({} if intent.get("bound") is None else {"bound": intent["bound"]}),
             "writes": True,
             "rolled_back": True,
             "retained_scaffolding": retained,

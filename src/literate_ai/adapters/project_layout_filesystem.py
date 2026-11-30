@@ -84,17 +84,73 @@ def read_migration_file(path: Path, *, maximum_bytes, fail, stamp):
             kernel.close(handle)
 
 
-def write_migration_file(path: Path, content: bytes, mode: int = 0o600) -> None:
-    """Create only a fresh owned journal leaf; keep failed originals for recovery."""
+def _creation_witness(path: Path, descriptor: int):
+    """The owner-issued NATIVE witness of a leaf, from its CREATING descriptor:
+    ``[dev, ino, st_mode]`` and the complete security identity.
+
+    Windows reads security from the ALREADY-HELD creating handle (no second
+    open, share flags unchanged); POSIX reads it by path. Either way the path
+    is bound to the creating descriptor's node before and after the read."""
+    from literate_ai._cache_lock import _identity_matches
+
+    opened = os.fstat(descriptor)
+    before = path.lstat()
+    if _windows():
+        import msvcrt
+
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity_of_handle,
+        )
+
+        security = native_security_identity_of_handle(msvcrt.get_osfhandle(descriptor))
+    else:
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        security = native_security_identity(path)
+    after = path.lstat()
+    if not all(
+        _identity_matches(path, value, descriptor, opened) for value in (before, after)
+    ):
+        raise ValueError("migration journal native file changed")
+    return [opened.st_dev, opened.st_ino, opened.st_mode], security
+
+
+def write_witnessed_file(path: Path, build, mode: int = 0o600):
+    """Create a fresh owned leaf whose bytes may bind its OWN creation witness.
+
+    ``build(node, security)`` returns the content after the creating
+    descriptor's ``fstat`` and security are taken; returns that witness. The
+    leaf is never replaced: the witness is of the node that holds the bytes.
+    """
+    return write_migration_file(path, build, mode)
+
+
+def write_migration_file(path: Path, content, mode: int = 0o600):
+    """Create only a fresh owned journal leaf; keep failed originals for recovery.
+
+    ``content`` is bytes, or a builder (see ``write_witnessed_file``); the
+    creating descriptor's witness is returned (POSIX: ``fstat`` + security).
+    """
     path = Path(path)
+    witness = None
     if not _windows():
         # Preserve the original POSIX order, flags and error behavior.
         with path.open("xb") as stream:
             os.fchmod(stream.fileno(), mode)
+            if callable(content):
+                # Only a witnessed write reads its creation witness.
+                witness = _creation_witness(path, stream.fileno())
+                content = content(*witness)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        return
+        if witness is not None:
+            live = path.lstat()
+            if [live.st_dev, live.st_ino] != witness[0][:2]:
+                raise ValueError("migration journal native file changed")
+        return witness
     import msvcrt
 
     from literate_ai._cache_lock import _Kernel32Windows
@@ -116,6 +172,10 @@ def write_migration_file(path: Path, content: bytes, mode: int = 0o600) -> None:
                 current()
                 # Windows chmod represents read-only, not POSIX ACL/mode bits.
                 os.chmod(path, mode)
+                if callable(content):
+                    # The held creating handle; never a second open.
+                    witness = _creation_witness(path, stream.fileno())
+                    content = content(*witness)
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -134,6 +194,7 @@ def write_migration_file(path: Path, content: bytes, mode: int = 0o600) -> None:
                 current()
             finally:
                 kernel.close(handle)
+    return witness
 
 
 def flush_migration_directory(directory: Path) -> None:

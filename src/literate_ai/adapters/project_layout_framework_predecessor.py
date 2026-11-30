@@ -37,6 +37,24 @@ def _created_policy(security, mode):
     return dict(security)
 
 
+_COORDINATION_BYTES = b"\0"
+
+
+def _coordination(selection, plan):
+    """The transaction's own Component coordination coordinates for ``plan``."""
+    import hashlib
+
+    from literate_ai.adapters import project_layout_continuation as native
+    from literate_ai.adapters import project_layout_framework_transaction as tx
+
+    records = tx._component_records(selection, tx._action_entries(plan))
+    identity = "sha256:" + hashlib.sha256(_COORDINATION_BYTES).hexdigest()
+    return {
+        path: {"source": source, "identity": identity}
+        for path, source in native._coordination_coordinates(records).items()
+    }
+
+
 def _view_security(previous, root, path):
     """The bound security of a view coordinate: a chain creation's planned
     policy, else the live node's CURRENT identity (re-proved by ``current``)."""
@@ -82,13 +100,6 @@ def framework_predecessor(public, selection):
         or plan["framework_node"].get("planned") != previous.identity
     ):
         _fail("P_fw requires the applicable prospective public plan it issues")
-    if selection.component_endpoints:
-        # The transaction also publishes producer coordination files staged
-        # at apply (native._stage_coordination); P_fw does not predict them.
-        raise ProjectLayoutPlanError(
-            "predecessor_unavailable",
-            "P_fw for Component coordination is not issued yet",
-        )
     root = Path(selection.context.root)
     observations = selection.observations
     created, contents, removed, rewritten = {}, {}, {}, {}
@@ -163,6 +174,38 @@ def framework_predecessor(public, selection):
                 "mode": mode,
                 "security": _created_policy(policy, mode),
             }
+    # Component coordination the transaction stages at apply
+    # (``native._stage_coordination``) and publishes by rename: every
+    # destination writer coordinate the planned view lacks is CREATED as the
+    # owner's fresh one-byte lock at 0o600. A destination coordinate already in
+    # the view is preexisting and unchanged; an empty one refuses, as apply
+    # does. Source coordination stays in place (its closure is the separate
+    # finalizer). The policy of a sourceless creation is the nearest bound
+    # parent's at the planned mode (fails closed under a default ACL).
+    for path, row in _coordination(selection, plan).items():
+        if path in created:
+            _fail(f"framework coordination is also a payload: {path}")
+        bound = observations.get(path)
+        if bound is not None:
+            if bound.get("kind") != "file" or not bound.get("size"):
+                _fail(f"destination coordination needs its owner: {path}")
+            continue
+        parent = next(
+            p for p in reversed(_parents(path)) if p in observations or p in created
+        )
+        policy = (
+            created[parent]["security"]
+            if parent in created
+            else _view_security(previous, root, parent)
+        )
+        created[path] = {
+            "kind": "file",
+            "mode": 0o600,
+            "identity": row["identity"],
+            "size": len(_COORDINATION_BYTES),
+            "security": _created_policy(policy, 0o600),
+        }
+        contents[path] = _COORDINATION_BYTES
     # P_fw owns its OWN planned snapshot/context (never a shared pair, so an
     # identity-based registry lookup is unambiguous). The manifest is the
     # framework plan's planned bytes when the plan rewrites it, else the
@@ -229,6 +272,15 @@ def framework_declarations(root, journal):
             "node": row["after_node"],
             "security": native_security_identity(root / destination),
         }
+    for path, row in intent["coordination"].items():
+        if row["preexisting"]:
+            continue
+        # The owner's fresh one-byte coordination, published by its node.
+        declared[path] = {
+            "kind": "created",
+            "node": row["node"],
+            "security": native_security_identity(root / path),
+        }
     for path, row in intent["new_directories"].items():
         declared[path] = {
             "kind": "created",
@@ -243,25 +295,12 @@ def framework_declarations(root, journal):
     def digest(data):
         return "sha256:" + hashlib.sha256(data).hexdigest()
 
-    if intent["schema"] != tx._JOURNAL_V3:
-        # Older journals carry no owner-recorded security witnesses.
-        _fail("framework journal lacks its members' security witnesses")
+    if intent["schema"] != tx._JOURNAL_V4:
+        # Older journals carry no owner-issued native witnesses of their
+        # control files (intent document, markers): no successor closure.
+        _fail("framework journal lacks its control files' native witnesses")
     witnesses = intent["journal_security"]
-    # The owner writes its own intent document and markers with 0o600 inside
-    # its private journal: their policy is the journal directory's owner and
-    # group at that mode, with no ACL. A journal whose directory carries an
-    # ACL has no such derivable file policy and refuses.
-    journal_policy = witnesses["."]
-    if journal_policy.get("kind") == "posix":
-        if any(value is not None for value in journal_policy["acl"].values()):
-            _fail("framework journal file policy is not derivable")
-        file_policy = {
-            **journal_policy,
-            "mode": 0o600,
-            "acl": dict.fromkeys(journal_policy["acl"]),
-        }
-    else:
-        file_policy = dict(journal_policy)
+    placed_node, placed_security, placed = tx.marker_witness(_journal, intent, "placed")
     base = _journal.relative_to(root).as_posix()
     members = {
         base: {
@@ -277,7 +316,10 @@ def framework_declarations(root, journal):
             }
             for name, node in intent["journal_directories"].items()
         },
+        # Control files: the owner-issued creation witnesses (node + complete
+        # security) AND the exact owner bytes.
         f"{base}/intent.json": {
+            "node": intent["intent_node"],
             "identity": digest(
                 canonical_json_bytes(
                     {**intent, "identity": canonical_identity(intent).uri}
@@ -285,12 +327,13 @@ def framework_declarations(root, journal):
                 + b"\n"
             ),
             "node_kind": "file",
-            "security": file_policy,
+            "security": intent["intent_security"],
         },
         f"{base}/placed": {
-            "identity": digest(tx._MARKERS["placed"]),
+            "node": placed_node,
+            "identity": digest(placed),
             "node_kind": "file",
-            "security": file_policy,
+            "security": placed_security,
         },
     }
     for row in intent["entries"].values():

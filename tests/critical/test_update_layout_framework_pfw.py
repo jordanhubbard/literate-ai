@@ -78,17 +78,22 @@ def _without(inventory, exempt):
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class FrameworkPredecessorClosureTests(LegacyFixture):
+    def origin(self):
+        return modeled_origin()
+
     def chain(self, *, git):
         if git:
             commit(self.root)
         meta, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
-        with modeled_origin():
+        with self.origin():
             public, selection = observe_existing_framework_authority(
                 observe_project_layout(self.root, predecessor=meta)
             )
-        self.addCleanup(close_observed_framework_selection, selection)
-        self.assertTrue(public["applicable"])
-        value = framework_predecessor(public, selection)
+            self.addCleanup(close_observed_framework_selection, selection)
+            self.assertTrue(public["applicable"])
+            # Issuance re-proves the selection (and any Component transition)
+            # under the SAME running initializer origin.
+            value = framework_predecessor(public, selection)
         self.assertIs(value.previous, meta)
         return meta, plan, value
 
@@ -116,7 +121,7 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
             options["metadata_journal"] = plan["plan_identity"]
         journal, intent = _load_journal(coordination, plan["plan_identity"])
         options["lock_custody"] = journal
-        with modeled_origin(), ProjectConfigurationStore.layout_lock(self.root):
+        with self.origin(), ProjectConfigurationStore.layout_lock(self.root):
             live, selection = read_existing_framework_authority(self.root, **options)
             self.addCleanup(close_observed_framework_selection, selection)
             result = apply_framework_authority(
@@ -130,7 +135,7 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
         scopes = tuple(sorted({*value.created, *meta.created}))
         # P_fw's currentness re-proves its selection, including the running
         # initializer origin the fixture models.
-        with modeled_origin():
+        with self.origin():
             prospective = observe_project_layout(self.root, predecessor=value)
             bound, bound_contents = _capture(
                 self.root, selected_scopes=scopes, predecessor=value
@@ -221,13 +226,62 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
         run = self.closure(git=True)
         framework_journal = journal_path(self.root, run["live"]["plan_identity"])
         slot = sorted((framework_journal / "before").iterdir())[0]
-        data = slot.read_bytes()
-        slot.unlink()
-        slot.write_bytes(data)
+        data, original = slot.read_bytes(), slot.stat()
+        # Keep the original node ALIVE elsewhere so its inode number cannot be
+        # reused: the substitute is provably a DIFFERENT native node with the
+        # same bytes and mode.
+        os.rename(slot, self.root.parent / "original-preimage")
+        descriptor = os.open(slot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(descriptor, data)
+            os.fchmod(descriptor, original.st_mode & 0o7777)
+        finally:
+            os.close(descriptor)
+        substitute = slot.stat()
+        self.assertNotEqual(
+            (substitute.st_dev, substitute.st_ino), (original.st_dev, original.st_ino)
+        )
+        self.assertEqual(substitute.st_mode, original.st_mode)
         after, _contents = _capture(self.root, selected_scopes=run["scopes"])
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             predecessor.normalize_declared(after, run["bound"], run["declared"])
         self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+
+    def test_same_bytes_control_file_substitution_refuses(self):
+        # Codex counter (codex-project-layout-pfw-e525-custody-replay.json): a
+        # same-bytes, same-policy substitute of the ``placed`` marker or the
+        # intent document is ANOTHER native node and refuses; the owner's
+        # creation witnesses bind them, never bytes/security alone.
+        run = self.closure(git=True)
+        framework_journal = journal_path(self.root, run["live"]["plan_identity"])
+        for name in ("placed", "intent.json"):
+            control = framework_journal / name
+            data, original = control.read_bytes(), control.stat()
+            aside = self.root.parent / ("original-" + name)
+            os.rename(control, aside)  # keep the original node alive
+            descriptor = os.open(control, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(descriptor, data)
+            finally:
+                os.close(descriptor)
+            substitute = control.stat()
+            self.assertNotEqual(substitute.st_ino, original.st_ino)
+            self.assertEqual(
+                native_security_identity(control), native_security_identity(aside)
+            )
+            after, _contents = _capture(self.root, selected_scopes=run["scopes"])
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                predecessor.normalize_declared(after, run["bound"], run["declared"])
+            self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+            with self.assertRaises(ProjectLayoutPlanError):
+                declared = chain_declarations(
+                    self.root, run["intent"], run["live"]["plan_identity"]
+                )
+                predecessor.normalize_declared(after, run["bound"], declared)
+            os.rename(control, self.root.parent / ("substitute-" + name))
+            os.rename(aside, control)
+        # Both originals restored by node: the closure holds again.
+        self.check(run)
 
     def test_changed_journal_preimage_security_refuses(self):
         # Codex counter (codex-project-layout-pfw-journal-security-counter.json):
@@ -264,7 +318,7 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
         journal, _intent = _load_journal(
             layout_coordination(self.root), plan["plan_identity"]
         )
-        with modeled_origin():
+        with self.origin():
             public, selection = read_existing_framework_authority(
                 self.root, lock_custody=journal
             )
@@ -277,7 +331,7 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
     def test_forged_public_plan_issues_no_pfw(self):
         commit(self.root)
         meta, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
-        with modeled_origin():
+        with self.origin():
             public, selection = observe_existing_framework_authority(
                 observe_project_layout(self.root, predecessor=meta)
             )
@@ -286,6 +340,98 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             framework_predecessor(forged, selection)
         self.assertEqual(raised.exception.code, "project.layout.predecessor_invalid")
+
+
+@unittest.skipUnless(os.name == "posix", "converted owner fixture")
+class FrameworkComponentCoordinationClosureTests(FrameworkPredecessorClosureTests):
+    """P_fw with Component endpoints (CURRENT-source converted e2e fixture,
+    recorded wrapper, Git; NOT published 1.3.1, NOT native-platform).
+
+    The transaction stages each destination writer coordinate at apply and
+    publishes it by rename; P_fw predicts it as a CREATED owner lock (one
+    ``\\0`` byte, 0o600, the nearest bound parent's policy). The step-10
+    closure must hold over P_fw.created, which includes those coordinates."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        from pathlib import Path
+
+        from tests.e2e import test_retained_harness_receipts as converted
+
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "template"
+        converted._legacy_project(cls.template)
+        converted._adapter().initialize(
+            cls.template,
+            flavor_selectors=converted._selectors(cls.template),
+            source_intelligence_provider="none",
+            convert=True,
+        )
+        cls.converted_origin = converted._origin()
+
+    def origin(self):
+        from literate_ai.adapters import project_layout_framework_resources as res
+
+        return patch.object(
+            res, "_read_current_origin", return_value=self.converted_origin
+        )
+
+    def test_component_coordination_is_predicted_and_closes(self):
+        run = self.closure(git=True)
+        framework = run["live"]["plan_identity"]
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            _decode,
+        )
+
+        _journal, framework_intent = _decode(self.root, framework)
+        created = {
+            path
+            for path, row in framework_intent["coordination"].items()
+            if not row["preexisting"]
+        }
+        self.assertTrue(created)
+        self.assertLessEqual(created, set(run["value"].created))
+        for path in created:
+            self.assertEqual(run["value"].created[path]["mode"], 0o600)
+            self.assertEqual(run["declared"][path]["kind"], "created")
+        self.check(run)
+
+    def test_substituted_component_coordination_refuses(self):
+        run = self.closure(git=True)
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            _decode,
+        )
+
+        _journal, framework_intent = _decode(self.root, run["live"]["plan_identity"])
+        path = next(
+            path
+            for path, row in sorted(framework_intent["coordination"].items())
+            if not row["preexisting"]
+        )
+        live = self.root / path
+        aside = self.root.parent / "original-coordination"
+        os.rename(live, aside)  # keep the original node alive: a NEW inode
+        descriptor = os.open(live, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(descriptor, b"\0")
+        finally:
+            os.close(descriptor)
+        after, _contents = _capture(self.root, selected_scopes=run["scopes"])
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            predecessor.normalize_declared(after, run["bound"], run["declared"])
+        self.assertEqual(raised.exception.code, "project.layout.closure_changed")
+
+    # The legacy-fixture counters run once in the base class.
+    test_pfw_closure_without_git = None
+    test_pfw_closure_in_git = None
+    test_undeclared_journal_member_differs = None
+    test_substituted_journal_preimage_refuses = None
+    test_changed_journal_preimage_security_refuses = None
+    test_native_selection_issues_no_pfw = None
+    test_forged_public_plan_issues_no_pfw = None
+    test_same_bytes_control_file_substitution_refuses = None
 
 
 def _setfacl():
@@ -342,6 +488,7 @@ class FrameworkCopyAccessControlTests(FrameworkPredecessorClosureTests):
     test_changed_journal_preimage_security_refuses = None
     test_native_selection_issues_no_pfw = None
     test_forged_public_plan_issues_no_pfw = None
+    test_same_bytes_control_file_substitution_refuses = None
 
 
 if __name__ == "__main__":

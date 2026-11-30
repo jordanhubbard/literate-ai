@@ -127,6 +127,18 @@ def _validated(directory: Path, root: Path) -> dict:
             or canonical_identity(value).uri != identity
             or value.get("project") != str(root)
             or not isinstance(value.get("update_plan_identity"), str)
+            or not isinstance(value.get("declared_application", []), list)
+            or any(
+                not isinstance(name, str)
+                for name in value.get("declared_application", [])
+            )
+            or not isinstance(value.get("lock_directories", {}), dict)
+            or any(
+                not isinstance(name, str)
+                or not isinstance(node, list)
+                or not all(isinstance(item, int) for item in node)
+                for name, node in value.get("lock_directories", {}).items()
+            )
             or not isinstance(steps, list)
             or any(
                 not isinstance(step, dict)

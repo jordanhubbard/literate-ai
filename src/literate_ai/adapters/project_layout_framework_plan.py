@@ -388,3 +388,22 @@ def decode_framework_authority_plan(value):
     if canonical_identity(body).uri != value["plan_identity"]:
         _fail("framework plan identity changed")
     return json.loads(json.dumps(value))
+
+
+def bound_plan_identity(plan, token):
+    """The prospective identity of native ``plan`` under the ONE declared
+    normalization: ``framework_node`` -> the predecessor's planned token, the
+    canonical plan identity RECOMPUTED (never copied)."""
+    plan = decode_framework_authority_plan(plan)
+    if type(plan["framework_node"]) is dict or type(token) is not dict:
+        _fail("bound framework identity needs a native plan and a planned token")
+    body = {
+        **{key: value for key, value in plan.items() if key != "plan_identity"},
+        "framework_node": token,
+    }
+    identity = canonical_identity(body).uri
+    # The reconstructed prospective plan must pass the canonical PUBLIC codec
+    # (exact planned framework directory token, every field); no weaker
+    # private format.
+    decode_framework_authority_plan({**body, "plan_identity": identity})
+    return identity

@@ -85,22 +85,45 @@
           }
         },
         "framework_node": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 3,
-          "items": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": -9223372036854775808,
-                "maximum": 9223372036854775807
-              },
-              {
-                "type": "string",
-                "pattern": "^-?[1-9][0-9]{18,38}$"
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^-?[1-9][0-9]{18,38}$"
+                  }
+                ]
               }
-            ]
-          }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "planned",
+                "mode"
+              ],
+              "properties": {
+                "planned": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4095
+                }
+              }
+            }
+          ]
         },
         "git_state": {
           "anyOf": [
