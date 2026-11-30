@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -33,6 +32,7 @@ from tests.support.fixtures_rust_library_harness import (
     GRAPH,
     NativeRustVerifierFixture,
 )
+from tests.support.rust_fixture_root import owned_rust_fixture_root
 
 
 @unittest.skipUnless(
@@ -40,9 +40,9 @@ from tests.support.fixtures_rust_library_harness import (
 )
 class RustHarnessGuardBudgetTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="rust guard protocol ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
+        # Bounded mock data only, outside any TMPDIR under an operator home
+        # whose ancestor Cargo configuration the real guard must refuse.
+        self.root = owned_rust_fixture_root(self, prefix="rust guard protocol ")
         self.clock = 0.0
         self.probes = []
         self.commands = []
