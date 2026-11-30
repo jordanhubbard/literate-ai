@@ -118,9 +118,16 @@ def _creation_witness(path: Path, descriptor: int):
 
 
 def create_witnessed_directory(path: Path, mode: int):
-    """Create a fresh owned directory and return its creation witness
-    ``(node, security)`` from a HELD descriptor/handle, never a later path
-    re-capture.
+    """Create a fresh owned directory and return ``(node, security)`` from a
+    descriptor/handle opened relative to the held parent right after
+    ``mkdir``.
+
+    OPEN (Codex counter, codex-directory-creating-witness-counter.json): this
+    is NOT a creating witness. POSIX ``mkdir`` returns no descriptor, so a
+    same-mode directory swapped in between ``mkdir`` and the ``openat`` is
+    adopted. Owner-controlled publication that cannot adopt a replacement (or
+    a typed refusal preserving both nodes) is still required; until then the
+    directory witness is a held-descriptor capture, not creation proof.
 
     POSIX: ``mkdir`` relative to the held parent descriptor, then the new
     name is opened ``O_DIRECTORY|O_NOFOLLOW`` relative to that same held
