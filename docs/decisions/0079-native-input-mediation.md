@@ -2,8 +2,9 @@
 
 - Status: Accepted for inactive observation under the independent TEST-CACHE-001
   S4d design review (slices S4d-0 and S4d-1); S4d-2a (incremental child, virtual
-  keys, normalized kernel facts, live authority) is inactive source under the
-  S4d-2/3 design review; grants no reuse authority and closes no residual
+  keys, normalized kernel facts, live authority) and S4d-2b (the bound unit's
+  same child under mediation) are inactive source under the S4d-2/3 design
+  review; grants no reuse authority and closes no residual
 - Date: 2026-11-29
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: TEST-CACHE-001 in `docs/roadmap/active-work.md`
@@ -162,6 +163,58 @@ MediationAuthority(namespace)         outer owner: namespace + witness registry
 A witness is evidence for `authority.verify(witness, projection)` only. It
 closes no residual, and no residual list, gate or decision reads it in this
 slice.
+
+### S4d-2b: the actual bound unit under mediation
+
+- **Reviewed namespace shape.** `runtime_namespace_specs` maps every S4b
+  loader input to a namespace key without loosening its binding: `pin` becomes
+  a sealed file whose digest must equal the approved one, `pin_absent` and the
+  shadow inputs become bound absences, each `held` input takes a reviewed kind
+  (`MEDIATED_RUNTIME_NAMESPACES` in `contracts/roadmap_unit.py`; symbolic links
+  are bound links whose chains must end at bound images), and `unbound_reads`
+  become the policy's reviewed synthetic absences. The reviewed additions are
+  what mediated discovery drafts of the actual bound child consulted beyond
+  the strace inventory: the link chains' targets, the RPATH and prefix
+  directories, and one missing RPATH directory. Discovery stays Unknown; the
+  additions are reviewed data, and the S4b runtime identity is unchanged. After
+  binding, the runtime executable, each `libpython` and every pinned input must
+  carry their approved digests.
+- **Same child, mediated.** `PythonToolchain.observed_execution(...,
+  mediation=authority, mediation_deadline=deadline)` launches the same child
+  through the sealed loader. At ready and at result `/proc/<pid>/exe` must be
+  exactly the sealed loader; every executable mapping must be a sealed image of
+  the namespace within the supervisor's executable history, and the mappings
+  must not change; the runtime image keyed by the toolchain's runtime path must
+  carry `runtime_digest` and the `libpython` images must equal
+  `shared_runtime_libraries`. Startup modules must come from the sealed archive
+  at its virtual key through `zipimporter`; interpreter configuration comes
+  from bound absences. The subject's new `mediation` section holds the
+  semantic projection (policy, namespace, launch and kernel-input identities,
+  the loader, images by key and digest, the history, data mappings by key);
+  physical descriptors and memfd inodes are never in it. The witness is issued
+  for the subject's observation identity only after a clean finish whose image
+  history is still the projected one. The unmediated path is unchanged.
+- **Bound unit.** `run_bound_roadmap_unit(..., mediation=True)` selects the S4b
+  runtime instead of running the archive-free probe child, pins the startup
+  sources at their approved digests, binds the namespace, the owned working
+  directory and the archive once under the call's one deadline and clock, and
+  holds the `MediationAuthority` until the call's outermost `finally`. The final
+  local checks require the final child's witness to be live for its subject
+  and every held object to be intact. The S document and the consumer identity
+  gain a `mediation` section only when mediated, so unmediated identities are
+  unchanged; `kernel-provided-inputs` is added to the open residuals and
+  nothing is closed. The unmediated runner is the parity oracle.
+- **Kernel semantics.** A path below a bound non-directory is answered from
+  bound facts as the kernel would (`ENOTDIR` below a sealed file or the archive,
+  `ENOENT` below a bound absence); the subject report's stat of an archived
+  module's origin relies on it.
+
+In the bound unit, `run_bound_roadmap_unit(mediation=True)` is the outer owner:
+its `MediationAuthority` opens after the archive is sealed, every child's
+witness is issued inside it, the project observation pass closes, the final
+local checks verify the final witness, the documents are built (a later slice's
+signing would happen here), and only then does its outermost `finally` close the
+authority, before the archive and the owned directory are released.
 
 ## Consequences
 

@@ -899,6 +899,94 @@ SUPPORTED_RUNTIMES = (
     ),
 )
 
+# ---------------------------------------------------------------------------
+# Mediated namespace of the bound unit (TEST-CACHE-001 S4d-2b). REVIEWED data,
+# separate from the S4b entry above so the S4b runtime identity is unchanged.
+#
+# Derived from mediated discovery drafts of the ACTUAL bound unit child (the
+# execution-subject report and the bound bootstrap, the unit flags, the
+# constructed environment, the sealed archive at its virtual key, the owned
+# working directory) on Homebrew 3.15.2: track-s4d2/s4d2b-draft-host315-*.
+# Discovery itself is always Unknown; these entries are the reviewed result.
+# Every S4b loader input keeps its binding: ``pin`` is a sealed file whose
+# digest must equal the approved one, ``pin_absent`` and the shadow inputs are
+# bound absences, a ``held`` input takes the kind named here (a symbolic link
+# is a bound link whose chain must end at a listed image), and ``unbound_reads``
+# are the reviewed synthetic absences of the mediation policy. The additions are
+# what the loader and getpath consulted beyond the S4b inventory: the link
+# chain's targets, the RPATH and prefix directories they stat, and the one
+# missing RPATH directory. Stdlib sources and bytecode are served through the
+# payload and never opened by the bound child, so they are not namespace keys.
+# ---------------------------------------------------------------------------
+
+MEDIATED_NAMESPACE_SCHEMA = "literate-ai/roadmap-unit-mediated-namespace@1"
+MEDIATED_NAMESPACE_KINDS = ("file", "image", "directory", "link", "absent")
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedRuntimeNamespace:
+    """The reviewed namespace shape of one supported runtime's bound child."""
+
+    runtime: str
+    held_kinds: tuple[tuple[str, str], ...]
+    additions: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        for path, kind in self.held_kinds + self.additions:
+            if kind not in MEDIATED_NAMESPACE_KINDS or not path.startswith("/"):
+                raise ValueError(f"invalid mediated namespace entry: {path} {kind}")
+
+
+_PY315_GCC = _BREW + "/opt/gcc/lib/gcc/current"
+MEDIATED_RUNTIME_NAMESPACES = (
+    MediatedRuntimeNamespace(
+        runtime="homebrew-python-3.15.2-linux-aarch64-shared",
+        held_kinds=(
+            ("/etc/ld.so.cache", "file"),
+            (_BREW + "/lib/ld.so", "link"),
+            (_PY315_BIN + "/python3.15", "image"),
+            (_BREW + "/lib/libpython3.15.so.1.0", "link"),
+            ("/lib/aarch64-linux-gnu/libc.so.6", "image"),
+            ("/lib/aarch64-linux-gnu/libm.so.6", "image"),
+            (_PY315_STDLIB + "/lib-dynload", "directory"),
+        ),
+        additions=(
+            # The interpreter link chain and the shared library it names.
+            ("/lib/ld-linux-aarch64.so.1", "link"),
+            ("/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", "image"),
+            (_PY315_LIBPYTHON, "image"),
+            # getpath's prefix and stdlib directories.
+            (_PY315_STDLIB, "directory"),
+            # The RPATH directories the loader stats; one does not exist.
+            *(
+                (directory, "absent" if directory == _PY315_GCC else "directory")
+                for directory in _PY315_RPATH
+            ),
+        ),
+    ),
+)
+
+
+def mediated_runtime_namespace(
+    runtime: SupportedRuntime,
+) -> MediatedRuntimeNamespace | None:
+    matches = [
+        item for item in MEDIATED_RUNTIME_NAMESPACES if item.runtime == runtime.name
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def mediated_runtime_namespace_document(
+    runtime: SupportedRuntime, shape: MediatedRuntimeNamespace
+) -> dict[str, object]:
+    return {
+        "schema": MEDIATED_NAMESPACE_SCHEMA,
+        "runtime": supported_runtime_identity(runtime),
+        "held_kinds": [list(item) for item in shape.held_kinds],
+        "additions": [list(item) for item in shape.additions],
+    }
+
+
 # What this binding does not establish; every item keeps the result Unknown.
 RUNTIME_BINDING_NOT_CLAIMED = (
     "the loader-input list is derived from finite traces of PASS runs; it is "

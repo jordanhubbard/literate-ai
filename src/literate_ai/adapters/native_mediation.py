@@ -1752,6 +1752,19 @@ class _Supervisor:
         entry = self.namespace.entries.get(key)
         if entry is not None:
             return entry
+        # A path below a bound non-directory is answered as the kernel would,
+        # from bound facts only: ENOTDIR below a sealed file or archive, ENOENT
+        # below a bound absence. Nothing below a link is followed here.
+        parts = key.split("/")
+        for depth in range(len(parts) - 1, 1, -1):
+            ancestor = self.namespace.entries.get("/".join(parts[:depth]))
+            if ancestor is None:
+                continue
+            if ancestor.is_file:
+                raise _Emulated(-errno.ENOTDIR)
+            if ancestor.is_absent:
+                raise _Emulated(-errno.ENOENT)
+            break
         if not self.discover:
             raise _Refusal(errno.EACCES, "unlisted-path", key)
         if key in _KERNEL_STATE_ROOTS or key.startswith(

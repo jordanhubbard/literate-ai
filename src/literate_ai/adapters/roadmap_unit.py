@@ -1134,6 +1134,7 @@ def run_bound_roadmap_unit(
     package_root: Path | None = None,
     timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    mediation: bool = False,
 ) -> BoundRoadmapUnitObservation:
     """Observe the unit bound to its exact inputs; the result is ALWAYS Unknown.
 
@@ -1143,10 +1144,21 @@ def run_bound_roadmap_unit(
     expires. Nested entry, or entry inside a project observation pass, a
     manifest declaration scope, an atomic writer or a role observation, is
     Unknown. Nothing is written outside an owned, emptied working directory.
+
+    With ``mediation`` (S4d-2b, inactive) every child runs under native-input
+    mediation: the supported runtime is selected from the S4b contract (no
+    archive-free probe child), its reviewed mediated namespace, the owned
+    working directory and the sealed archive are bound inside one
+    ``MediationAuthority`` held by this call until its outermost ``finally``,
+    and every child shares the call's one deadline and clock. Only the final
+    child's live witness is checked; nothing is closed and no residual changes.
+    The unmediated runner stays the parity oracle.
     """
 
     if not timeout_seconds > 0:
         raise ValueError("roadmap unit timeout must be positive")
+    if type(mediation) is not bool:
+        raise ValueError("roadmap unit mediation must be a bool")
     deadline = clock() + timeout_seconds
     if _BOUND_ACTIVE.get():
         return _bound_unknown("reentrant")
@@ -1159,6 +1171,7 @@ def run_bound_roadmap_unit(
             package_root=package_root or _package_root(),
             deadline=deadline,
             clock=clock,
+            mediation=mediation,
         )
     finally:
         _BOUND_ACTIVE.reset(token)
@@ -1190,6 +1203,10 @@ class _BoundState:
     result: dict = field(default_factory=dict)
     inventory: tuple = ()
     outcome: RoadmapOutcome | None = None
+    mediation: bool = False
+    runtime: object = None
+    authority: object = None
+    mediation_deadline: object = None
 
     def remaining(self) -> float:
         remaining = self.deadline - self.clock()
@@ -1206,6 +1223,7 @@ def _run_bound(
     package_root: Path,
     deadline: float,
     clock,
+    mediation: bool = False,
 ) -> BoundRoadmapUnitObservation:
     from literate_ai.contracts.roadmap_unit import (
         APPROVED_BOUND_BOOTSTRAP_DIGEST,
@@ -1227,6 +1245,7 @@ def _run_bound(
         return _bound_unknown("unsupported_argument")
     state = _BoundState(root=root, deadline=deadline, clock=clock)
     state.toolchain = toolchain
+    state.mediation = mediation
     try:
         try:
             with project_observation_pass():
@@ -1246,10 +1265,16 @@ def _run_bound(
             child_runs=state.runs,
         )
     finally:
-        if state.archive is not None:
-            state.archive.close()
-        if state.owned is not None:
-            shutil.rmtree(state.owned, ignore_errors=True)
+        # The outermost owner: every witness is retired and the namespace closed
+        # before the archive and the owned directory it holds are released.
+        try:
+            if state.authority is not None:
+                state.authority.close()
+        finally:
+            if state.archive is not None:
+                state.archive.close()
+            if state.owned is not None:
+                shutil.rmtree(state.owned, ignore_errors=True)
 
 
 def _bound_values(values: Mapping[str, object]) -> dict[str, object]:
@@ -1295,7 +1320,10 @@ def _bound_inside_pass(state: _BoundState, package_root: Path, additional_queue)
     if state.toolchain is None:
         state.toolchain = _default_toolchain(state.remaining())
     state.owned = Path(tempfile.mkdtemp(prefix="litai-bound-unit-"))
-    stdlib_dir = _bound_startup_archive(state)
+    if state.mediation:
+        stdlib_dir = _bound_mediated_namespace(state)
+    else:
+        stdlib_dir = _bound_startup_archive(state)
     _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queue)
     # Effectful rechecks while the pass is still open: the runtime itself.
     remaining = state.remaining()
@@ -1366,6 +1394,98 @@ def _bound_startup_archive(state: _BoundState) -> Path:
     return stdlib_path
 
 
+def _bound_mediated_namespace(state: _BoundState) -> Path:
+    """Mediated form: S4b runtime, approved startup sources, one authority.
+
+    No archive-free probe child runs: the stdlib directory and the startup
+    sources come from the selected S4b entry, pinned at their approved
+    digests. The reviewed mediated namespace, the owned working directory and
+    the sealed archive are bound once, under the call's one deadline and
+    clock, and owned by a ``MediationAuthority`` that ``_run_bound`` closes in
+    its outermost ``finally``.
+    """
+
+    from literate_ai.adapters import native_mediation as mediation
+    from literate_ai.adapters.builders.python import sealed_startup_archive
+    from literate_ai.adapters.roadmap_runtime import (
+        RuntimeInputsUnknown,
+        require_runtime_namespace,
+        runtime_namespace_specs,
+        select_supported_runtime,
+    )
+    from literate_ai.contracts import native_mediation as mediation_policy
+    from literate_ai.contracts.roadmap_unit import STARTUP_ARCHIVE_MODULES
+    from literate_ai.projects import PinnedInputClosure
+
+    runtime = select_supported_runtime(state.toolchain)
+    if runtime is None:
+        raise _BoundUnknown("mediation:runtime_unlisted")
+    state.runtime = runtime
+    approved = {
+        (item.module, item.relative_path): item.digest
+        for item in runtime.startup_modules
+    }
+    if set(approved) != set(STARTUP_ARCHIVE_MODULES):
+        raise _BoundUnknown("mediation:startup_modules_unlisted")
+    stdlib_path = Path(runtime.stdlib_dir)
+    state.startup = PinnedInputClosure()
+    sources = {}
+    for name, member in STARTUP_ARCHIVE_MODULES:
+        state.remaining()
+        sources[member] = state.startup.pin(
+            stdlib_path / member,
+            boundary=stdlib_path,
+            label=f"startup:{member}",
+            expected_identity=approved[(name, member)],
+        )
+    archive = sealed_startup_archive(sources)
+    if not hasattr(archive, "descriptor"):
+        raise _BoundUnknown(f"subject_unsupported:{archive.reason}")
+    state.archive = archive
+    state.stdlib_closure = PinnedInputClosure(
+        maximum_file_bytes=_MAXIMUM_DATA_FILE_BYTES,
+        maximum_total_bytes=_MAXIMUM_DATA_TOTAL_BYTES,
+    )
+    state.mediation_deadline = mediation.MediationDeadline(
+        state.deadline, clock=state.clock
+    )
+    try:
+        namespace = mediation.bind_namespace(
+            runtime_namespace_specs(runtime),
+            cwd=mediation_policy.OWNED_CWD_KEY,
+            owned_cwd=str(state.owned),
+            startup_archive=archive,
+            deadline=state.mediation_deadline,
+        )
+    except (RuntimeInputsUnknown, mediation.MediationUnknown) as exc:
+        raise _BoundUnknown(f"mediation:{exc.reason}", child_runs=state.runs) from exc
+    try:
+        state.authority = mediation.MediationAuthority(namespace)
+    except BaseException:
+        namespace.close()
+        raise
+    try:
+        require_runtime_namespace(runtime, namespace)
+    except RuntimeInputsUnknown as exc:
+        raise _BoundUnknown(f"mediation:{exc.reason}", child_runs=state.runs) from exc
+    state.remaining()
+    return stdlib_path
+
+
+def _bound_mediation_final_checks(state: _BoundState) -> None:
+    """The final child's witness is live for its subject; the namespace intact."""
+
+    from literate_ai.adapters.native_mediation import MediationUnknown
+
+    witness = getattr(state.final, "mediation_witness", None)
+    if not state.authority.verify(witness, state.final.subject.observation_identity):
+        raise _BoundUnknown("mediation_witness_not_live", child_runs=state.runs)
+    try:
+        state.authority.namespace.require_intact(state.mediation_deadline)
+    except MediationUnknown as exc:
+        raise _BoundUnknown(f"mediation:{exc.reason}", child_runs=state.runs) from exc
+
+
 def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queue):
     """Observed child runs until one completes with every input served."""
 
@@ -1409,6 +1529,14 @@ def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queu
             raise _BoundUnknown("input_limit", child_runs=state.runs)
         remaining = state.remaining()
         state.runs += 1
+        mediated = (
+            {
+                "mediation": state.authority,
+                "mediation_deadline": state.mediation_deadline,
+            }
+            if state.mediation
+            else {}
+        )
         try:
             execution = state.toolchain.observed_execution(
                 INTERPRETER_FLAGS,
@@ -1421,6 +1549,7 @@ def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queu
                 startup_archive=state.archive,
                 direct_runtime=True,
                 result_limit_bytes=_BOUND_RESULT_LIMIT_BYTES,
+                **mediated,
             )
         except BuildError as exc:
             raise _BoundUnknown(
@@ -1533,6 +1662,8 @@ def _bound_final_checks(state: _BoundState) -> None:
     from literate_ai.adapters.builders.python import _require_startup_archive
 
     _require_startup_archive(state.archive)
+    if state.mediation:
+        _bound_mediation_final_checks(state)
     # The deadline is checked after the final local checks.
     state.remaining()
 
@@ -1573,7 +1704,22 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
 
     state.remaining()
     subject = state.final.subject
-    open_residuals = tuple(sorted(set(subject.residuals) - set(CLOSED_BY_CONTRACT)))
+    residuals = set(subject.residuals)
+    mediation_section = None
+    if state.mediation:
+        from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
+        from literate_ai.contracts import native_mediation as mediation_policy
+
+        # Mediation adds its own open residual; it closes none.
+        residuals |= set(mediation_policy.OPEN_RESIDUALS)
+        mediation_section = {
+            "policy": subject.mediation.policy,
+            "namespace": subject.mediation.namespace,
+            "launch": subject.mediation.launch,
+            "kernel_inputs": subject.mediation.kernel_inputs,
+            "runtime_namespace": mediated_namespace_identity(state.runtime),
+        }
+    open_residuals = tuple(sorted(residuals - set(CLOSED_BY_CONTRACT)))
     context, snapshot = state.context, state.snapshot
     binding = context.directory_binding
     project_observation = _identity(
@@ -1602,15 +1748,17 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         # A failed observation is never a receipt; only its outcome is reported.
         state.remaining()
         return _bound_unknown("residuals_open", observed=state.outcome, **values)
-    consumer = _identity(
-        {
-            "schema": _BOUND_CONSUMER_SCHEMA,
-            "contract": roadmap_bound_unit_contract_identity(),
-            # The supported-runtime entry is S4b; the observed images are folded
-            # into the pin through the subject observation identity.
-            "supported_runtime": None,
-        }
-    )
+    consumer_document = {
+        "schema": _BOUND_CONSUMER_SCHEMA,
+        "contract": roadmap_bound_unit_contract_identity(),
+        # The supported-runtime entry is S4b; the observed images are folded
+        # into the pin through the subject observation identity.
+        "supported_runtime": None,
+    }
+    if mediation_section is not None:
+        # Present only when mediated, so the unmediated identity is unchanged.
+        consumer_document["mediation"] = mediation_section
+    consumer = _identity(consumer_document)
     environment = _identity({"environment": [list(item) for item in BOUND_ENVIRONMENT]})
     pin = Pin(
         identity=pin_closure_identity(
@@ -1650,6 +1798,8 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         "modules": [list(item) for item in state.inventory],
         "outcome": state.outcome.to_dict(),
     }
+    if mediation_section is not None:
+        observation_document["mediation"] = mediation_section
     s_identity = _identity(observation_document)
     project_id = snapshot.definition.project_id
     binding_document = TestedPinBinding(
@@ -1723,6 +1873,8 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         # The loader inputs of design section 2.3 are bound in S4b.
         "loader_inputs": None,
     }
+    if mediation_section is not None:
+        manifests["mediated_namespace"] = mediation_section["runtime_namespace"]
     ready, result = state.final.journal
     try:
         journal = {
