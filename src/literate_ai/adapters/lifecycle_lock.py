@@ -183,6 +183,62 @@ def borrow_project_lifecycle_lock(
         )
 
 
+@contextmanager
+def hold_project_lifecycle_lock(
+    project_root: Path, *, operation: str
+) -> Iterator[LifecycleLockOwner]:
+    """Borrow this context's live original owner, or acquire without waiting.
+
+    A writer owner that may run either inside an operation that already holds
+    the project's lifecycle lock or on its own uses this. Borrowing validates
+    the original owner on entry and exit. Otherwise the lock is acquired, and
+    contention refuses immediately.
+    """
+
+    if current_lifecycle_owner(project_root) is not None:
+        with borrow_project_lifecycle_lock(project_root, operation=operation) as lent:
+            yield lent
+        return
+    with project_lifecycle_lock(project_root, operation=operation):
+        yield require_lifecycle_owner(project_root)
+
+
+@contextmanager
+def hold_lifecycle_lock_coordinate(
+    lock_path: Path, *, operation: str
+) -> Iterator[LifecycleLockOwner]:
+    """Hold one exact lifecycle-lock coordinate as a live original owner.
+
+    For an owner that must reserve a coordinate it computes itself, such as a
+    layout migration's current and future framework coordinates. When this
+    context's live original owner already holds exactly that coordinate, it is
+    borrowed (validated on entry and exit). Otherwise it is acquired without
+    waiting, fork-private, with the same owner record, so nested writers can
+    borrow it. It takes no layout reservation.
+    """
+
+    coordinate = Path(lock_path)
+    for owner in reversed(_CONTEXT_OWNERS.get()):
+        if owner.lock_path == coordinate and _owner_live(owner):
+            # This context already holds the exact coordinate: borrow it.
+            yield owner
+            if not _owner_live(owner):
+                raise ProjectLifecycleLockError(
+                    "lifecycle.owner_lost",
+                    f"the borrowed lifecycle lock was lost during {operation!r}",
+                )
+            return
+    acquired: list[int] = []
+    with exclusive_cache_lock(
+        coordinate,
+        timeout_seconds=0,
+        on_locked=acquired.append,
+        fork_private=True,
+    ):
+        with _installed_owner(coordinate, operation, acquired):
+            yield _CONTEXT_OWNERS.get()[-1]
+
+
 def _owner_live(owner: LifecycleLockOwner) -> bool:
     if type(owner) is not LifecycleLockOwner:
         return False
@@ -410,6 +466,8 @@ __all__ = [
     "LifecycleLockHolder",
     "LifecycleLockOwner",
     "borrow_project_lifecycle_lock",
+    "hold_lifecycle_lock_coordinate",
+    "hold_project_lifecycle_lock",
     "current_lifecycle_owner",
     "require_lifecycle_owner",
     "ProjectLifecycleLockError",

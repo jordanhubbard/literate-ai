@@ -473,6 +473,65 @@ def _wait_for_any(*paths: Path, seconds: float = 60) -> None:
         time.sleep(0.02)
 
 
+class LifecycleCoordinateTests(unittest.TestCase):
+    """A self-computed coordinate is borrowed when this context holds it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "project"
+        self.root.mkdir()
+
+    def test_exact_held_coordinate_is_borrowed_never_reacquired_or_released(self):
+        from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            owner = require_lifecycle_owner(self.root)
+            with hold_lifecycle_lock_coordinate(
+                owner.lock_path, operation="layout.continuation"
+            ) as lent:
+                self.assertIs(lent, owner)
+            self.assertIs(require_lifecycle_owner(self.root), owner)
+            self.assertEqual(_probe(self.root)["code"], "lifecycle.project_locked")
+        self.assertTrue(_probe(self.root)["acquired"])
+
+    def test_unheld_coordinate_is_acquired_as_an_owner_and_released(self):
+        from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
+        path = project_lifecycle_lock_path(self.root)
+        with hold_lifecycle_lock_coordinate(
+            path, operation="layout.migration"
+        ) as owner:
+            self.assertIs(require_lifecycle_owner(self.root), owner)
+            self.assertEqual(_probe(self.root)["code"], "lifecycle.project_locked")
+        self.assertIsNone(current_lifecycle_owner(self.root))
+        self.assertTrue(_probe(self.root)["acquired"])
+
+    def test_coordinate_held_by_another_process_refuses_without_waiting(self):
+        from literate_ai._cache_lock import CacheLockError
+        from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
+        control = self.root.parent / "control"
+        control.mkdir()
+        holder = subprocess.Popen(
+            [sys.executable, "-c", _PEER, str(self.root), str(control)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            _wait_for(control / "peer-locked")
+            with self.assertRaises(CacheLockError):
+                with hold_lifecycle_lock_coordinate(
+                    project_lifecycle_lock_path(self.root), operation="layout.migration"
+                ):
+                    self.fail("a coordinate held elsewhere must not be granted")
+            self.assertIsNone(current_lifecycle_owner(self.root))
+        finally:
+            (control / "peer-release").write_text("1")
+            holder.wait(timeout=60)
+
+
 class NestedSdkAcquisitionTests(unittest.TestCase):
     """The multi-root member path validates the outer owner; it never reacquires."""
 

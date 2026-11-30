@@ -24,6 +24,7 @@ from literate_ai.adapters.component_namespace import (
     ComponentNamespaceError,
     bind_component_namespace,
     component_mutation_gate,
+    require_component_lifecycle_owner,
     require_component_mutation_current,
     require_component_physical_current,
 )
@@ -50,6 +51,16 @@ class ComponentLockStoreError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _require_lifecycle_owner(store) -> None:
+    """Refuse a project-bound mutation outside the live lifecycle owner."""
+    from literate_ai.adapters.lifecycle_lock import ProjectLifecycleLockError
+
+    try:
+        require_component_lifecycle_owner(store)
+    except ProjectLifecycleLockError as exc:
+        raise ComponentLockStoreError(exc.code, exc.message) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,10 +211,12 @@ class ComponentLockStore:
         expected = _lock_bytes(expected_current)
         replacement = snapshot.content
         try:
+            _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
                 exclusive_cache_lock(self.write_lock_path),
             ):
+                _require_lifecycle_owner(self)
                 self._require_root_current()
                 if self._read_bytes(required=False) != expected:
                     return False
@@ -437,10 +450,12 @@ class ComponentLockStore:
                 "Component lock exceeds the persisted byte limit",
             )
         try:
+            _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
                 exclusive_cache_lock(self.write_lock_path),
             ):
+                _require_lifecycle_owner(self)
                 self._require_root_current()
                 current = self._read_bytes(required=False)
                 if current == content:
@@ -453,6 +468,7 @@ class ComponentLockStore:
                         revalidate()
                     self._require_root_current()
                     require_component_mutation_current(self)
+                    _require_lifecycle_owner(self)
                     if self._read_bytes(required=False) != current:
                         raise ComponentLockStoreError(
                             "component_lock.concurrent_change",

@@ -292,6 +292,21 @@ def component_mutation_gate(store):
         require_component_mutation_current(store)
 
 
+def require_component_lifecycle_owner(store):
+    """Project-bound lock and audit mutation requires the live lifecycle owner.
+
+    Only the store's original bound project counts. A store bound with no
+    project has no lifecycle coordinate; the existing mutation gate already
+    refuses it if a project has appeared since. Raises ProjectLifecycleLockError.
+    """
+    state = _state(store)
+    if state.project is None:
+        return
+    from literate_ai.adapters.lifecycle_lock import require_lifecycle_owner
+
+    require_lifecycle_owner(state.project[0])
+
+
 def original_component_namespace_identity(store):
     """Return recorded original namespace data without I/O or currentness grants.
 

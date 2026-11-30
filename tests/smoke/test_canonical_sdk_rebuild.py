@@ -59,6 +59,7 @@ from literate_ai.storage import FileSystemCAS
 from tests.smoke import test_canonical_sdk_runtime as runtime_fixture
 from tests.smoke.test_node_sdk_cross_language import with_provider
 from tests.support.authored_coding_cli import AuthoredCodingCLI
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 
 REBUILD_EVIDENCE = None
 REBUILD_ATTEMPT = None
@@ -241,7 +242,8 @@ class AuthoredSDKRebuildSetup:
         ComponentResolutionAuditStore(component, target).update(
             resolution.catalog_audit
         )
-        ComponentLockStore(component).update(resolution.lock)
+        with cooperating_component_writer(component):
+            ComponentLockStore(component).update(resolution.lock)
         # All fixture inputs are authored/reviewed test data. Record their normal
         # review marker before capturing the generation authority; do not waive it.
         review = record_project_authority_review(root)
