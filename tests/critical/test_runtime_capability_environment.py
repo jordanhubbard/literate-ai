@@ -159,6 +159,43 @@ class RuntimeCapabilityEnvironmentTests(unittest.TestCase):
         )
         return json.loads(completed.stdout)
 
+    def test_operator_capability_values_never_reach_lifecycle_environments(self):
+        # Helper-level tripwire with an empty-provider adapter: no generated
+        # process is involved. Operator LITAI_CAPABILITY_* values are dropped
+        # from both base environments and the BUILD/TEST projection, while
+        # unrelated operator fields are preserved unchanged.
+        planted = {
+            "LITAI_CAPABILITY_REVIEW_HOSTILE": "/review-only/foreign-provider",
+            "litai_capability_review_lowercase": "/review-only/foreign-provider",
+            "LITAI_REVIEW_UNRELATED_FIELD": "kept",
+        }
+        revision = self.contract("application").component_revision
+        with mock.patch.dict("os.environ", planted):
+            base = self.ports._environment(())
+            packaged = self.ports._packaged_environment(
+                SimpleNamespace(artifact_paths={})
+            )
+            projected = {
+                phase: self.ports._runtime_capability_environment(
+                    dict(base), (), revision, phase
+                )
+                for phase in (ComponentCommandPhase.BUILD, ComponentCommandPhase.TEST)
+            }
+        for label, environment in (
+            ("base", base),
+            ("packaged", packaged),
+            *((phase.value, value) for phase, value in projected.items()),
+        ):
+            with self.subTest(environment=label):
+                self.assertFalse(
+                    [
+                        name
+                        for name in environment
+                        if name.casefold().startswith("litai_capability_")
+                    ]
+                )
+                self.assertEqual(environment["LITAI_REVIEW_UNRELATED_FIELD"], "kept")
+
     def test_public_binding_reaches_real_provider_process(self):
         result = self.invoke()
         self.assertEqual(result["outputs"], [{"provider": "service"}])

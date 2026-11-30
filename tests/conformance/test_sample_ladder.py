@@ -75,6 +75,28 @@ SAMPLES = REPO_ROOT / "samples"
 NATIVE_TOOLCHAIN_TEST_ENVIRONMENT = "LITERATE_AI_NATIVE_TOOLCHAIN_TESTS"
 
 
+# Operator-ambient runtime capability values are a hostile tripwire: lifecycle
+# commands must never receive them (LITAI_CAPABILITY_* is lifecycle-owned).
+HOSTILE_AMBIENT_CAPABILITIES = {
+    "LITAI_CAPABILITY_MONEY_CALCULATION": "/hostile/operator/money-calculation.py",
+    "LITAI_CAPABILITY_INVOICE_SERVICE": "/hostile/operator/invoice-service.py",
+    "LITAI_CAPABILITY_GHOST": "/hostile/operator/ghost.py",
+}
+
+
+def observed_capability_values(report: Mapping[str, object]) -> set[tuple[str, str]]:
+    """Every (name, value) capability pair any observed command received."""
+
+    return {
+        item
+        for entry in (
+            *report["capability_bindings"],
+            *report["packaged_capability_bindings"],
+        )
+        for item in entry[2].items()
+    }
+
+
 def native_toolchain_tests_enabled(
     environment: Mapping[str, str] = os.environ,
 ) -> bool:
@@ -435,28 +457,72 @@ class NeutralSampleLadderTests(unittest.TestCase):
         )[3:5]
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory).resolve()
-            result = execute_standard_service_stack(
-                authority=authority,
-                catalog=catalog,
-                scratch=temporary / "runtime",
-                object_root=temporary / "objects",
-                build_system="native",
-            )
+            with mock.patch.dict(os.environ, HOSTILE_AMBIENT_CAPABILITIES):
+                result = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=temporary / "runtime",
+                    object_root=temporary / "objects",
+                    build_system="native",
+                )
         self.assertEqual(
             sorted(result["generation_calls"]),
             ["invoice-service", "money-calculation", "service-stack"],
         )
         self.assertEqual(set(result["provider_artifact_edges"].values()), {()})
         assert_execute_capability_bindings(result)
+        self.assertFalse(
+            {
+                name
+                for name, value in observed_capability_values(result)
+                if name == "LITAI_CAPABILITY_GHOST"
+                or value in HOSTILE_AMBIENT_CAPABILITIES.values()
+            }
+        )
 
-        # Controls: a withheld, a foreign, or a pre-EXECUTE binding must fail.
-        def mutated(change):
+        # Controls: a withheld, a foreign, or a pre-EXECUTE binding must fail,
+        # for ordinary and for packaged-root commands alike.
+        def mutated(change, field="capability_bindings"):
             bindings = [
-                (name, phase, dict(values))
-                for name, phase, values in result["capability_bindings"]
+                (entry[0], entry[1], dict(entry[2]), *entry[3:])
+                for entry in result[field]
             ]
             change(bindings)
-            return {**result, "capability_bindings": tuple(bindings)}
+            return {**result, field: tuple(bindings)}
+
+        def packaged_withhold(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase == "execute":
+                    del values["LITAI_CAPABILITY_INVOICE_SERVICE"]
+
+        def packaged_ambient(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase == "execute":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = (
+                        HOSTILE_AMBIENT_CAPABILITIES[
+                            "LITAI_CAPABILITY_MONEY_CALCULATION"
+                        ]
+                    )
+
+        def packaged_ambient_at_test(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase != "execute":
+                    values["LITAI_CAPABILITY_GHOST"] = HOSTILE_AMBIENT_CAPABILITIES[
+                        "LITAI_CAPABILITY_GHOST"
+                    ]
+
+        for change, message in (
+            (packaged_withhold, "withheld packaged runtime capability binding"),
+            (packaged_ambient, "foreign packaged runtime capability binding"),
+            (packaged_ambient_at_test, "foreign packaged runtime capability"),
+        ):
+            with (
+                self.subTest(control=change.__name__),
+                self.assertRaisesRegex(AssertionError, message),
+            ):
+                assert_execute_capability_bindings(
+                    mutated(change, "packaged_capability_bindings")
+                )
 
         def withhold(bindings):
             for name, phase, values in bindings:
@@ -594,21 +660,22 @@ class NeutralSampleLadderTests(unittest.TestCase):
             scratch = temporary / "first"
             object_root = temporary / "objects"
             source_cache_root = temporary / "accepted-source-cache"
-            result = execute_standard_service_stack(
-                authority=authority,
-                catalog=catalog,
-                scratch=scratch,
-                object_root=object_root,
-                source_cache_root=source_cache_root,
-                include_lifecycle_result=True,
-            )
-            cached = execute_standard_service_stack(
-                authority=authority,
-                catalog=catalog,
-                scratch=temporary / "second",
-                object_root=object_root,
-                source_cache_root=source_cache_root,
-            )
+            with mock.patch.dict(os.environ, HOSTILE_AMBIENT_CAPABILITIES):
+                result = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=scratch,
+                    object_root=object_root,
+                    source_cache_root=source_cache_root,
+                    include_lifecycle_result=True,
+                )
+                cached = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=temporary / "second",
+                    object_root=object_root,
+                    source_cache_root=source_cache_root,
+                )
             lifecycle_result = result["_lifecycle_result"]
             standard_report = project_standard_sample_execution_report(
                 lifecycle_result,
@@ -749,6 +816,14 @@ class NeutralSampleLadderTests(unittest.TestCase):
                 },
             )
             assert_execute_capability_bindings(report)
+            self.assertFalse(
+                {
+                    name
+                    for name, value in observed_capability_values(report)
+                    if name == "LITAI_CAPABILITY_GHOST"
+                    or value in HOSTILE_AMBIENT_CAPABILITIES.values()
+                }
+            )
         self.assertEqual(
             result["tested_components"],
             ("invoice-service", "money-calculation", "service-stack"),

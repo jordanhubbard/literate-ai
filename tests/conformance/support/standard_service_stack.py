@@ -911,12 +911,31 @@ _EXPECTED_RUNTIME_CAPABILITIES = {
 }
 
 
-def _record_capability_bindings(ports, by_revision: dict[str, str]) -> list:
-    """Observe the final LITAI_CAPABILITY_* projection of every local command."""
+def _capabilities(environment: dict[str, str]) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in environment.items()
+        if name.casefold().startswith("litai_capability_")
+    }
+
+
+def _record_capability_bindings(
+    ports,
+    by_revision: dict[str, str],
+    provider_environment: dict[str, tuple[str, str]],
+) -> tuple[list, list]:
+    """Observe the final LITAI_CAPABILITY_* projection of every local command.
+
+    Ordinary commands and packaged-root commands are observed separately; each
+    packaged observation also derives the expected entrypoints independently
+    from the package's own materialized provider exports.
+    """
 
     observed: list[tuple[str | None, str | None, dict[str, str]]] = []
+    packaged: list[tuple[str, str, dict[str, str], dict[str, str], str]] = []
     lock = threading.Lock()
     project = ports._runtime_capability_environment
+    project_packaged = ports._packaged_runtime_environment
 
     def recording(environment, providers, component_revision, phase):
         result = project(environment, providers, component_revision, phase)
@@ -927,17 +946,48 @@ def _record_capability_bindings(ports, by_revision: dict[str, str]) -> list:
                     if component_revision is None
                     else by_revision.get(component_revision.uri, "<foreign>"),
                     None if phase is None else phase.value,
-                    {
-                        name: value
-                        for name, value in result.items()
-                        if name.casefold().startswith("litai_capability_")
-                    },
+                    _capabilities(result),
+                )
+            )
+        return result
+
+    def recording_packaged(environment, custody, phase, package_entrypoint=None):
+        result = project_packaged(environment, custody, phase, package_entrypoint)
+        consumer = (
+            custody.root_plan.component_revision
+            if package_entrypoint is None
+            else ports._exports_by_identity[
+                package_entrypoint.source_identity.uri
+            ].component_revision
+        )
+        expected: dict[str, str] = {}
+        for identity_uri, path in custody.artifact_paths.items():
+            export = ports._exports_by_identity[identity_uri]
+            if export.export_id not in provider_environment:
+                continue
+            relative = Path(provider_environment[export.export_id][1])
+            try:
+                target = path / relative.relative_to(export.export_id)
+            except ValueError:
+                target = path.parent / relative
+            expected[by_revision[export.component_revision.uri]] = str(
+                target.resolve(strict=True)
+            )
+        with lock:
+            packaged.append(
+                (
+                    by_revision.get(consumer.uri, "<foreign>"),
+                    phase.value,
+                    _capabilities(result),
+                    expected,
+                    str(custody.root.resolve(strict=True)),
                 )
             )
         return result
 
     ports._runtime_capability_environment = recording
-    return observed
+    ports._packaged_runtime_environment = recording_packaged
+    return observed, packaged
 
 
 def assert_execute_capability_bindings(report: dict[str, object]) -> None:
@@ -963,6 +1013,41 @@ def assert_execute_capability_bindings(report: dict[str, object]) -> None:
         executed[name] = executed.get(name, 0) + 1
     if set(executed) != set(_EXPECTED_RUNTIME_CAPABILITIES):
         raise AssertionError("not every Component executed with observed bindings")
+    packaged_executions = 0
+    for name, phase, bindings, packaged_entrypoints, root in report[
+        "packaged_capability_bindings"
+    ]:
+        if phase != "execute":
+            # Open question (recorded, not decided here): a packaged root's
+            # non-EXECUTE command currently receives the package's own
+            # lifecycle-owned provider bindings. Never accept anything else.
+            closure = {
+                variable: packaged_entrypoints[provider]
+                for pairs in _EXPECTED_RUNTIME_CAPABILITIES.values()
+                for variable, provider in pairs
+            }
+            if any(closure.get(key) != value for key, value in bindings.items()):
+                raise AssertionError(
+                    f"foreign packaged runtime capability binding ({phase}, {name})"
+                )
+            continue
+        expected = {
+            variable: packaged_entrypoints[provider]
+            for variable, provider in _EXPECTED_RUNTIME_CAPABILITIES[name]
+        }
+        if set(expected) - set(bindings):
+            raise AssertionError(
+                f"withheld packaged runtime capability binding for {name}"
+            )
+        if bindings != expected or any(
+            not Path(value).is_relative_to(root) for value in bindings.values()
+        ):
+            raise AssertionError(
+                f"foreign packaged runtime capability binding for {name}"
+            )
+        packaged_executions += 1
+    if not packaged_executions:
+        raise AssertionError("packaged root EXECUTE bindings were not observed")
 
 
 def assert_sources_reindexed_in_final_custody(
@@ -1145,8 +1230,8 @@ def execute_standard_service_stack(
         revisions,
         revisions,
     )
-    capability_bindings = _record_capability_bindings(
-        runtime.lifecycle_ports, by_revision
+    capability_bindings, packaged_capability_bindings = _record_capability_bindings(
+        runtime.lifecycle_ports, by_revision, provider_environment
     )
     executed = runtime.execute(
         snapshot,
@@ -1274,6 +1359,7 @@ def execute_standard_service_stack(
             if export.export_id in provider_environment
         },
         "capability_bindings": tuple(capability_bindings),
+        "packaged_capability_bindings": tuple(packaged_capability_bindings),
         "post_source_evidence": {
             name: {
                 "build": item.build_evidence.identity.uri,
