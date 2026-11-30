@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,11 @@ from tests.conformance.support.sample_runner import (
     main as sample_main,
 )
 from tests.conformance.support.standard_service_stack import (
+    _SOURCES as _SERVICE_STACK_SOURCES,
+)
+from tests.conformance.support.standard_service_stack import (
+    _generated_suite_cases,
+    _generated_test_source,
     execute_standard_service_stack,
 )
 
@@ -367,6 +373,76 @@ class NeutralSampleLadderTests(unittest.TestCase):
         self.assertEqual(executed.report["variant_id"], "rust")
         self.assertNotIn("lifecycle_steps", executed.report)
         self.assertNotIn("build_security_profile", executed.report)
+
+    def test_service_stack_generated_consumer_tests_stub_runtime_capabilities(self):
+        # Capability interfaces bind LITAI_CAPABILITY_* only when the consumer
+        # executes; generated tests must run against an in-test provider stub.
+        environment = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("LITAI_CAPABILITY_")
+        }
+        for name in ("invoice-service", "service-stack"):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                (root / "main.py").write_text(
+                    _SERVICE_STACK_SOURCES[name]["main.py"], encoding="utf-8"
+                )
+                cases = _generated_suite_cases(name, "interfaces/contract.md")
+                (root / "test_component.py").write_text(
+                    _generated_test_source(name, cases), encoding="utf-8"
+                )
+                completed = subprocess.run(
+                    [sys.executable, "test_component.py"],
+                    cwd=root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                results = json.loads(completed.stdout)["cases"]
+                self.assertEqual(
+                    [item["case_id"] for item in results],
+                    [case["case_id"] for case in cases],
+                )
+                self.assertTrue(all(item["outcome"] == "passed" for item in results))
+
+    def test_service_stack_uses_standard_three_node_lifecycle_natively(self):
+        sample = SAMPLES / "service-stack"
+        _metadata, definition, loaded, closures = _load_sample(sample)
+        contract, _document = _execution_contract(sample, definition, loaded)
+        variant = _ExecutionVariant(
+            "python",
+            (
+                ("build-system", "bazel"),
+                ("language", "python"),
+                ("os", "host"),
+            ),
+            ("python",),
+        )
+        authority, catalog = _sample_runtime_recipe(
+            sample,
+            definition,
+            loaded.specification_set,
+            contract,
+            variant,
+            closures.generation,
+        )[3:5]
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory).resolve()
+            result = execute_standard_service_stack(
+                authority=authority,
+                catalog=catalog,
+                scratch=temporary / "runtime",
+                object_root=temporary / "objects",
+                build_system="native",
+            )
+        self.assertEqual(
+            sorted(result["generation_calls"]),
+            ["invoice-service", "money-calculation", "service-stack"],
+        )
 
     @unittest.skipUnless(
         native_toolchain_tests_enabled()

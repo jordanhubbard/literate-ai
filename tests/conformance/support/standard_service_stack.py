@@ -581,6 +581,47 @@ def _generated_suite_cases(
     return cases
 
 
+def _generated_capability_stub(name: str, cases: list[dict[str, object]]) -> str:
+    """Stub the runtime provider in-test, as each capability interface requires.
+
+    The capability variable is bound only when the consumer executes; generated
+    tests exercise the consumer against an in-test stub of the process contract.
+    """
+
+    if name == "money-calculation":
+        return ""
+    if name == "invoice-service":
+        variable = "LITAI_CAPABILITY_MONEY_CALCULATION"
+        stub = (
+            "import json, sys\n"
+            "subtotal, basis_points = json.loads(sys.argv[1])\n"
+            "discount = (subtotal * basis_points + 5000) // 10000\n"
+            'print(json.dumps({"subtotal_cents": subtotal, '
+            '"discount_cents": discount, "total_cents": subtotal - discount}))\n'
+        )
+    else:
+        variable = "LITAI_CAPABILITY_INVOICE_SERVICE"
+        table = {
+            json.dumps(case["arguments"], sort_keys=True): case["expected_result"]
+            for case in cases
+        }
+        stub = (
+            "import json, sys\n"
+            f"TABLE = {table!r}\n"
+            "key = json.dumps(json.loads(sys.argv[1]), sort_keys=True)\n"
+            "print(json.dumps(TABLE[key]))\n"
+        )
+    return (
+        "import atexit, os, shutil, tempfile\n"
+        "_stub_root = tempfile.mkdtemp(prefix='litai-capability-stub-')\n"
+        "atexit.register(shutil.rmtree, _stub_root, True)\n"
+        "_stub = os.path.join(_stub_root, 'provider.py')\n"
+        "with open(_stub, 'w', encoding='utf-8') as handle:\n"
+        f"    handle.write({stub!r})\n"
+        f"os.environ[{variable!r}] = _stub\n"
+    )
+
+
 def _generated_test_source(name: str, cases: list[dict[str, object]]) -> str:
     callable_name = {
         "money-calculation": "calculate",
@@ -594,6 +635,7 @@ def _generated_test_source(name: str, cases: list[dict[str, object]]) -> str:
     )
     return (
         "import json\n"
+        f"{_generated_capability_stub(name, cases)}"
         f"from main import {callable_name}\n"
         f"CASES = {cases!r}\n"
         "results = []\n"
