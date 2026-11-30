@@ -11376,7 +11376,7 @@ slice here before implementation so this file always names the resumable frontie
   `src/literate_ai/adapters/native_project_removal.py:869,993`; explicit
   conversion initializes the contained scaffold by default
   (`src/literate_ai/adapters/project_initialization.py:2908-2940`). The
-  boxes do not need the deferred layout work: legacy-project migration
+  boxes do not need the remaining layout work: legacy-project migration
   (PROJECT-LAYOUT-001 implementation box 3), reparent (native profiles are
   refused at `src/literate_ai/adapters/project_reparenting.py:127`),
   generated-profile parent-chain updates, collateral (box 4), the retained
@@ -11390,8 +11390,10 @@ slice here before implementation so this file always names the resumable frontie
   32/32, `test_native_project_bootstrap` 10/10,
   `test_native_bootstrap_publication` 3/3, `test_onboard_plan_readonly` 9/9,
   `test_project_layout_root_updates` 7/7 and `test_conversion_tracked_ignored`
-  16/16. PROJECT-LAYOUT-001 itself stays deferred to 1.5.0 with all of its
-  requirements. Both open boxes below still need the changed-version
+  16/16. When this scope was recorded, PROJECT-LAYOUT-001 itself was deferred
+  to 1.5.0 (user approval, 2026-11-28); on 2026-11-30 the user moved it back
+  to 1.4.0 with all of its requirements, delivered through `litai update`.
+  That re-inclusion does not widen this item's dependency scope. Both open boxes below still need the changed-version
   installed pilot and the conversion/skills checks on the frozen candidate.
 - **Implementation:**
   - [x] Route the primary public adoption plan/apply path through native bootstrap and show every external integration file before acknowledgement.
@@ -29943,7 +29945,7 @@ implementation, policy weakening, qualification or issue closure is recorded her
 
 ### [ ] PROJECT-LAYOUT-001 — Contain derived-project Literate AI files under litai/
 
-- **Known 1.4 expected failure:** `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` is marked expected-failure: its fixture places the wrapper Component under `litai/` without baseline provenance, so mixed-catalog observation resolves the root wrapper first. Restore it with the fixture repair in 1.5.0.
+- **Expected-failure repair (open, 1.4.0):** `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` is still marked expected-failure: its fixture places the wrapper Component under `litai/` without baseline provenance, so mixed-catalog observation resolves the root wrapper first. The 2026-11-28 deferral planned that repair for 1.5.0; the 2026-11-30 re-inclusion below makes it 1.4.0 work. Repair the fixture so it records placed wrapper provenance, remove the expected-failure marker and restore the test with its original assertions unchanged. This repair is not done.
 
 - **Independent finite-reader repairs (source partial):** The source-review record
   retains real counterexamples for blocked FIFO catalog reads, uncapped metadata
@@ -31298,8 +31300,9 @@ Source partial: converted framework-resource observation now includes the origin
   layout consumer. Existing update protections remain intact. This implementation
   ordering changes no release target or migration acceptance requirement.
 
-- **Release target:** 1.5.0
-- **Deferral approval:** deferred from 1.4.0 with user approval on 2026-11-28; verification/1.4.0-approved-deferrals.json
+- **Release target:** 1.4.0
+- **Previous release target:** 1.5.0; deferred from 1.4.0 with user approval on 2026-11-28 (verification/1.4.0-approved-deferrals.json, original approval retained unchanged).
+- **Re-inclusion (user direction, 2026-11-30):** "move that back to 1.4 then - we need the file reorganization feature to work on update". PROJECT-LAYOUT-001 is again a plain included 1.4.0 goal and is no longer a 1.5.0 goal. The amendment is recorded in verification/1.4.0-approved-deferrals.json (`user_amendments`); the effective 1.4.0 manifest is 56 included and 28 deferred goals (84 total). All original requirements and acceptance below remain release blockers.
 - **Completion prerequisites:** none
 - **Accepted implementation direction:** [ADR 0071](../decisions/0071-derived-project-litai-directory.md) specifies the shared project context, finite root integrations and recoverable migration. [ADR 0074](../decisions/0074-existing-repository-delivery.md) records the subsequent explicit user delegation to implement the review recommendations in this release.
 - **Installed consumer repair (partial):** The existing installed-project smoke harness now resolves framework manifests, catalogs, Component selectors, lineage metadata, release staging and Git manifest selections through the actual contained project context. Application `CHANGELOG.md`, README and the required root agent delegate stay at the application root. Fixtures no longer share the outer Make runner's cache roots. The original root-scaffold oracle failed against real contained initializer output; five source regressions now cover that oracle, missing contained authority, ambiguous/root authority, application exceptions and the actual source-CLI model-scope plan. Those controls plus the existing release cohort total 22 distinct passes with zero skips/failures; lint, formatting, repository-layout and export checks pass. This is a source consumer correction, not installed-wheel or supported-platform qualification. The original seven acceptance items remain unchecked. Fresh immutable installed/public creation, adoption, migration, update/reparent, discovery and native lifecycle qualification remain required.
@@ -31346,10 +31349,13 @@ Source partial: converted framework-resource observation now includes the origin
   - [ ] Update shared path resolution, create/adopt/init/update/reparent, templates, inheritance, validation, CLI discovery, agent entrypoints and lifecycle/release consumers to use the canonical litai/ authority without duplicate root copies.
   - [ ] Provide reviewed plan/apply migration for existing derived projects with collision and stale-plan refusal, interruption recovery, preserved custom files and source custody, and explicit evidence invalidation/renewal where path-bound identities change.
   - [ ] Update generated-project guidance, examples and release collateral; retain framework-repository authoring layout separately from the derived-project requirement.
+  - [ ] Make `litai update` the front door for containing and migrating existing derived projects (2026-11-30 user direction): its read-only plan shows the complete layout migration, and acknowledged `litai update --apply` performs it with the same collision, stale-plan, recovery and custody guarantees. Do not require a separate manual layout migration; any lower-level migration command remains an internal or advanced surface that update composes.
+  - [ ] Repair the expected-failure fixture named above in 1.4.0 and restore `test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` with its original assertions.
 - **Evidence:**
   - [ ] Qualify fresh creation, adoption, existing-project migration, update and reparent through the installed public CLI on supported platforms; assert framework-owned files remain under litai/ except enumerated required root delegates.
   - [ ] Exercise verify, lock, plan, rebuild and release discovery from the repository root and subdirectories, inheritance and agent entrypoints; require fresh path-bound evidence after migration.
   - [ ] Prove collisions, aliases, stale plans and interrupted migration preserve application bytes, custom root instructions and recoverability; reject ambiguous dual authority and prevent migration from reusing invalid receipts.
+  - [ ] Qualify `litai update` (read-only plan, then acknowledged `--apply`) on real existing root-layout derived projects through the installed public CLI: containment completes, application bytes, custom files and source/Git custody are preserved, and no other migration command or manual step is required.
 
 ### [ ] QUALIFICATION-CASE-INVENTORY-001 — Canonicalize shared case inventory across qualified graph nodes
 
