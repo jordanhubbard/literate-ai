@@ -1096,11 +1096,14 @@ def _bind_original_ingress(imported_originals):
             git_pair = (inventory["git_state"], inventory["framework_git_state"])
 
             def current():
-                if wrapper is not None:
-                    _invoke(require_current_recorded_wrapper_source, wrapper)
+                # Original ingress boundary first: one resource and one retained
+                # currentness pass. The complete recorded-wrapper check follows
+                # before any Git, destination, capture or effect step.
                 _invoke(require_current_framework_resources, resources)
                 if retained is not None:
                     _invoke(require_current_bounded_retained_source, retained)
+                if wrapper is not None:
+                    _invoke(require_current_recorded_wrapper_source, wrapper)
                 if _git_pair(snapshot, context) != git_pair:
                     _fail("original project/framework Git pair changed")
                 _invoke(require_current_framework_resources, resources)
