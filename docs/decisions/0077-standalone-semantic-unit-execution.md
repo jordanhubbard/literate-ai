@@ -1,0 +1,80 @@
+# ADR 0077: Standalone semantic unit execution
+
+- Status: Accepted for fresh-only observation under the independent
+  TEST-CACHE-001 design review (slice S2); grants no reuse authority
+- Date: 2026-11-29
+- Decision owners: directing user and literate-ai maintainers
+- Roadmap: TEST-CACHE-001 in `docs/roadmap/active-work.md`
+- Governance: [ADR 0006](0006-significant-feature-request-governance.md)
+
+## Context
+
+TEST-CACHE-001 needs a first semantic unit whose outcome can later be bound to
+exact inputs. The candidate is roadmap dependency validation, the first recipe
+line of `documentation-check`. Its canonical form runs inside the
+`literate_ai` package: importing it runs package `__init__` modules, and its
+read selection checks coordinates with `PurePath`, which has platform-native
+semantics.
+
+Running the same bytes outside the package is a different execution contract.
+A module registered in `sys.modules` under its dotted name, with no parent
+package entries, supports `from package.module import name` from another
+registered module. A plain `import package.module` fails, and no package
+`__init__` runs. This ADR names that contract so it is never described as "the
+same gate".
+
+## Decision
+
+Add **standalone semantic unit execution** as a new, separately reviewed
+execution contract.
+
+- **Registration.** Unit modules are registered under their canonical dotted
+  names. No parent package object is created and no package `__init__` runs.
+  Unit modules import one another only with `from X import Y`.
+- **Reviewed contract.** `src/literate_ai/contracts/roadmap_unit.py` names the
+  exact approved bytes (SHA-256) of each unit module and of the child bootstrap,
+  the interpreter flags, the constructed environment, the expected runtime flags
+  and the APIs a reviewer confirmed on the PASS path. It is a reviewed record,
+  not an analyzer. It never qualifies a new or edited module automatically.
+  Served bytes that differ from the approved digests make the unit Unknown.
+  The file sits under the lifecycle-driver trusted computing base.
+- **Restricted Linux form.** The unit's read selection
+  (`application/roadmap_unit.py`) uses POSIX string checks instead of `PurePath`.
+  On Linux these equal `PurePosixPath`. The canonical `validate_project_roadmap`
+  keeps its `PurePath` platform semantics unchanged. Another platform is Unknown.
+  Inputs whose canonical message the unit cannot reproduce exactly are Unknown:
+  a non-string coordinate, and a JSON syntax error, because the unit's
+  pure-Python decoder may word errors differently from the native decoder.
+- **Fresh-only execution.** Each observation runs the unit in a new child process
+  of the toolchain's runtime executable. The child has the constructed environment
+  only, an empty owned working directory and the flags `-S -s -B -P`. Every
+  extension-module import in the child is refused. The parent serves the module
+  bytes through `PinnedInputClosure` custody. Roadmap data reaches the unit only
+  through its read port. For project files, present coordinates are pinned
+  regular files and absent ones are pinned `ENOENT` absences. A symlink, a
+  permission error, a non-directory ancestor or a change before close is Unknown.
+- **Observation only.** The outcome is compared with the canonical gate. It is
+  not coverage, not a marker, not a record, and not signed or trusted. It never
+  justifies a skip or reuse. No gate decision reads it. The only entry point is
+  the opt-in diagnostic `scripts/observe_roadmap_unit.py`.
+- **Fallback.** The canonical in-package gate stays authoritative and is the
+  fallback for every Unknown.
+
+## Consequences
+
+Parity tests compare canonical in-package and unit outcomes, codes and messages.
+They cover every call the `tests/critical/test_roadmap_dependencies.py` corpus
+makes, the repository's roadmap and a set of failing roadmaps. A double run that
+agrees is a sanity check, not proof of determinism.
+
+The following are not claimed and remain open:
+
+- The stdlib closure is imported from the runtime's own files. It is not served,
+  digested or reviewed per module.
+- Native images, startup sources and memory mappings are not held or compared.
+- The child is an ordinary process of the invoking user. This is no sandbox.
+- Bound coverage, result reuse, markers, records, keys, signing, trust and any
+  gate wiring each need a separate reviewed decision.
+
+Editing an approved unit module or the bootstrap makes the unit Unknown until
+the contract is re-reviewed and updated with the new bytes.
