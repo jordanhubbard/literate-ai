@@ -176,5 +176,114 @@ class MergedCustodyTests(unittest.TestCase):
                 pass
 
 
+class WindowsCoordinationPrivacyModelTests(unittest.TestCase):
+    """MODELLED Windows admission (injected NT reader); not a native run."""
+
+    USER = "S-1-5-21-1-2-3-1001"
+    FULL = 0x001F01FF
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.container = Path(temporary.name).resolve() / ROOT_COORDINATION
+        # An ordinary, world-readable directory: on Windows st_mode is no
+        # DACL proof, so the decision must come from the descriptor alone.
+        self.container.mkdir(mode=0o755)
+        os.chmod(self.container, 0o755)
+
+    def admit(self, owner, aces):
+        migration._require_private_coordination(
+            self.container, security=lambda path: (owner, aces), user_sid=self.USER
+        )
+
+    def test_private_dacl_is_admitted_regardless_of_st_mode(self):
+        self.admit(
+            self.USER,
+            [
+                (0, self.FULL, "S-1-5-18"),
+                (0, self.FULL, "S-1-5-32-544"),
+                (0, self.FULL, self.USER),
+            ],
+        )
+        self.admit("S-1-5-32-544", [(0, self.FULL, self.USER)])
+
+    def test_untrusted_writer_owner_or_null_dacl_refuses(self):
+        from literate_ai.adapters.project_layout_planning import (
+            ProjectLayoutPlanError,
+        )
+
+        cases = (
+            (self.USER, [(0, self.FULL, self.USER), (0, 0x0002, "S-1-5-32-545")]),
+            (self.USER, [(0, self.FULL, "S-1-5-11")]),  # Authenticated Users
+            # Read-only / list / traverse for Everyone or Users: still not
+            # private (the shared writer custody policy would pass these).
+            (self.USER, [(0, self.FULL, self.USER), (0, 0x00120089, "S-1-1-0")]),
+            # Codex counter (codex-project-layout-windows-read-privacy-counter):
+            # Everyone 0x001200A9 read/list/traverse was admitted by 5f158d0b1.
+            (self.USER, [(0, self.FULL, self.USER), (0, 0x001200A9, "S-1-1-0")]),
+            (self.USER, [(0, self.FULL, self.USER), (0, 0x00000001, "S-1-5-32-545")]),
+            (self.USER, [(0, self.FULL, self.USER), (0, 0x00000020, "S-1-5-32-545")]),
+            ("S-1-5-21-9-9-9-500", [(0, self.FULL, self.USER)]),  # foreign owner
+            (self.USER, None),  # NULL DACL
+        )
+        for owner, aces in cases:
+            with self.subTest(owner=owner, aces=aces):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    self.admit(owner, aces)
+                self.assertEqual(
+                    raised.exception.code, "project.layout.recovery_pending"
+                )
+
+    def test_shared_writer_policy_is_unchanged_and_differs(self):
+        from literate_ai.adapters.release_runner_channel import nt_untrusted_writers
+
+        read_only = [(0, self.FULL, self.USER), (0, 0x00120089, "S-1-1-0")]
+        self.assertEqual(
+            nt_untrusted_writers(self.USER, read_only, custodian_sid=self.USER), []
+        )
+        self.assertEqual(
+            migration.nt_private_violations(self.USER, read_only, user_sid=self.USER),
+            ["S-1-1-0"],
+        )
+        # A deny ACE grants nothing and does not violate privacy.
+        self.assertEqual(
+            migration.nt_private_violations(
+                self.USER, [(1, self.FULL, "S-1-1-0")], user_sid=self.USER
+            ),
+            [],
+        )
+
+    def test_posix_keeps_mode_and_uid_policy(self):
+        from literate_ai.adapters.project_layout_planning import (
+            ProjectLayoutPlanError,
+        )
+
+        if os.name != "posix":
+            self.skipTest("POSIX policy cell")  # platform cell, not an outcome
+        with self.assertRaises(ProjectLayoutPlanError):
+            migration._require_private_coordination(self.container)
+        os.chmod(self.container, 0o700)
+        migration._require_private_coordination(self.container)
+
+    def test_owner_admission_and_claim_use_the_platform_decision(self):
+        calls = []
+        with patch.object(
+            migration, "_require_private_coordination", side_effect=calls.append
+        ):
+            root = self.container.parent
+            coordination = migration.LayoutCoordination(
+                root, self.container, self.container / "journal", "no-git"
+            )
+            migration._require_owned_container(coordination)
+            fresh = root / "fresh" / ROOT_COORDINATION
+            fresh.parent.mkdir()
+            migration._claim_container(
+                migration.LayoutCoordination(
+                    fresh.parent, fresh, fresh / "journal", "no-git"
+                )
+            )
+        self.assertEqual(calls, [self.container, fresh])
+
+
 if __name__ == "__main__":
     unittest.main()

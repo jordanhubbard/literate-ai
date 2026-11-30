@@ -246,10 +246,143 @@ def _claim_container(
     try:
         os.mkdir(container, 0o700)
         _flush(container.parent)
-        return
     except FileExistsError:
-        pass
-    _require_owned_container(coordination, expected)
+        _require_owned_container(coordination, expected)
+        return
+    # A fresh container is admitted by the same platform-native decision: on
+    # Windows mkdir's mode sets no DACL, so the inherited descriptor decides.
+    _require_private_coordination(container)
+
+
+def _nt_current_user_sid() -> str:  # pragma: no cover - native Windows only
+    """String SID of this process token's user (TokenUser), via advapi32."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.LPWSTR),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(),
+        0x0008,
+        ctypes.byref(token),  # TOKEN_QUERY
+    ):
+        raise OSError(ctypes.get_last_error(), "OpenProcessToken failed")
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(  # TokenUser = 1
+            token, 1, buffer, size, ctypes.byref(size)
+        ):
+            raise OSError(ctypes.get_last_error(), "GetTokenInformation failed")
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise OSError(ctypes.get_last_error(), "ConvertSidToStringSidW failed")
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def nt_private_violations(owner: str | None, aces, *, user_sid: str) -> list[str]:
+    """Layout-local NT PRIVACY decision for the owner-private coordination.
+
+    Stricter than the shared release-runner writer custody (which is left
+    unchanged): the record may hold future and original copies of repo-local
+    operator configuration, so ANY allow ACE (read, list, traverse or write;
+    any non-zero mask) for a principal other than SYSTEM, Administrators or
+    this process's user is a violation, as is an owner outside that set or a
+    NULL DACL. Pure, so the policy is testable on any host.
+    """
+    from literate_ai.adapters.release_runner_channel import (
+        _NT_ALLOW_TYPES,
+        NT_TRUSTED_WRITERS,
+    )
+
+    trusted = NT_TRUSTED_WRITERS | {user_sid}
+    violations = set()
+    if owner not in trusted:
+        violations.add(f"owner {owner}")
+    if aces is None:
+        violations.add("<NULL DACL>")
+        return sorted(violations)
+    violations |= {
+        sid
+        for ace_type, mask, sid in aces
+        if ace_type in _NT_ALLOW_TYPES and mask and sid not in trusted
+    }
+    return sorted(violations)
+
+
+def _require_private_coordination(
+    container: Path, *, security=None, user_sid: str | None = None
+) -> None:
+    """Platform-native privacy admission of the project-scoped container.
+
+    POSIX: mode 0700-private (no group/other bits) and owned by this UID.
+    Windows: ``nt_private_violations`` over the node's owner and DACL as read
+    by the existing NT reader (``release_runner_channel._nt_security``): no
+    untrusted principal may read, list, traverse or write; owner and NULL DACL
+    refuse. ``st_mode`` is never a DACL privacy proof, and the full descriptor
+    identity (``native_security_identity``) is preservation evidence, not
+    privacy authorization. ``security``/``user_sid`` substitute the native
+    readers in modelled tests.
+    """
+    if os.name == "nt" or security is not None:
+        from literate_ai._filesystem import stat_is_link_or_reparse
+
+        node = container.lstat()
+        if stat_is_link_or_reparse(node) or not stat.S_ISDIR(node.st_mode):
+            _fail("recovery_pending", "the project-scoped layout coordinate is unsafe")
+        try:
+            if security is None:
+                from literate_ai.adapters.release_runner_channel import _nt_security
+
+                security = _nt_security
+            owner, aces = security(os.fspath(container))
+            user = user_sid if user_sid is not None else _nt_current_user_sid()
+        except OSError as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_pending",
+                "the project-scoped layout coordinate's descriptor is unreadable",
+            ) from exc
+        violations = nt_private_violations(owner, aces, user_sid=user)
+        if violations:
+            _fail(
+                "recovery_pending",
+                "the project-scoped layout coordinate is not private to this user: "
+                + ", ".join(violations),
+            )
+        return
+    observed = container.lstat()
+    if stat.S_IMODE(observed.st_mode) & 0o077 or observed.st_uid != os.getuid():
+        _fail("recovery_pending", "the project-scoped layout coordinate is foreign")
 
 
 def _require_owned_container(
@@ -257,11 +390,7 @@ def _require_owned_container(
 ) -> list[str]:
     container = coordination.container
     require_safe_directory(container)
-    observed = container.lstat()
-    if stat.S_IMODE(observed.st_mode) & 0o077 or (
-        hasattr(os, "getuid") and observed.st_uid != os.getuid()
-    ):
-        _fail("recovery_pending", "the project-scoped layout coordinate is foreign")
+    _require_private_coordination(container)
     names = sorted(os.listdir(container))
     for name in names:
         if name == "update" and expected is not None:
