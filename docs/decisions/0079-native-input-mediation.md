@@ -1,8 +1,9 @@
 # ADR 0079: Same-execution native-input mediation
 
 - Status: Accepted for inactive observation under the independent TEST-CACHE-001
-  S4d design review (slices S4d-0 and S4d-1); grants no reuse authority and
-  closes no residual
+  S4d design review (slices S4d-0 and S4d-1); S4d-2a (incremental child, virtual
+  keys, normalized kernel facts, live authority) is inactive source under the
+  S4d-2/3 design review; grants no reuse authority and closes no residual
 - Date: 2026-11-29
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: TEST-CACHE-001 in `docs/roadmap/active-work.md`
@@ -84,11 +85,102 @@ sandbox-class owner, Linux aarch64 only.
   marker, record, trust, signing, skip or reuse authority. A constructed or
   serialized record is not evidence that a run was mediated.
 
+### S4d-2a: incremental child, virtual keys, kernel facts, live authority
+
+- **Incremental child.** `MediatedChild.launch` starts the same launch and
+  returns an owner the caller drives step by step: `read_line` (one logical
+  stdout line), `write_frame` (one whole logical stdin frame, `payload` or
+  `release`), `close_stdin`, and `finish`. While it waits, the child's
+  notifications are answered by the same single-threaded loop; the loop waits
+  only for an owned protocol predicate, never a caller callback. `run_mediated`
+  is a thin wrapper that delivers one payload and end-of-file.
+- **Logical frames and caps.** An exchange binds its ordered frames (kind,
+  byte size, SHA-256; never the bytes) and whether end-of-file was delivered,
+  as the transcript identity; transport chunking is scheduling and is not
+  bound. Frames are strict `bytes`; the cumulative stdin cap and frame count are
+  checked before any copy or hash, and stdout and stderr reads never allocate
+  more than one byte past their cumulative caps. A zero-byte write, a broken
+  pipe, output after the last expected line, an early exit or a missing
+  `release` frame refuses the run.
+- **One deadline.** `MediationDeadline` carries the caller's original deadline
+  and its clock. Every phase (support, launch, each service step, write, read,
+  maps probe, finish, re-verification) checks the same object, which can only be
+  tightened.
+- **Virtual keys.** The owned working directory and the S1b sealed startup
+  archive have no stable host path or descriptor number, so they are bound at
+  fixed virtual keys (`/.litai-mediated/cwd`,
+  `/.litai-mediated/startup-archive.zip`). The owned directory must be a private,
+  empty directory of this user; it is served with a constant mode, mtime 0 and
+  an empty listing, and `getcwd` (now emulated) answers its virtual key. The
+  archive is accepted only as a `SealedStartupArchive`, checked by its owner, and
+  served as a new open description of a duplicate of its sealed memfd. Every
+  check after either object is taken, the final deadline check included, runs
+  under its retirement guard, so a refused bind holds no descriptor. Physical
+  custody stays separate from these semantic facts: the held directory's device,
+  inode and path are checked at the inherited-state check and at release, and
+  every sealed copy is re-read against its digest before the child's
+  observation is released. Two fresh owned directories and archive descriptors
+  give the same namespace, launch and policy identities.
+- **Kernel facts.** `sysinfo` answers one reviewed normalized structure;
+  `prlimit64` answers queries of the reviewed resources only, from the values
+  the stage set (stack, core, open files), and refuses other resources, changes
+  and other processes; fstat of a standard stream answers normalized pipe facts
+  (any other FIFO or character device is refused); `uname` serves a normalized
+  host name. The uname fields, the reviewed auxiliary-vector values with
+  `AT_PLATFORM` read as a bounded string (never its pointer) and the
+  `/proc/<pid>/limits` table form the kernel-inputs identity. Process-specific
+  auxiliary values (addresses, `AT_RANDOM`) are never bound; an unreviewed
+  auxiliary type or `AT_SECURE` is Unknown.
+- **Executable history.** Every image key ever mapped executable (the loader at
+  exec, then each checked `mmap`) is recorded apart from any snapshot of current
+  mappings. A snapshot's executable mappings must be sealed images or `[vdso]`;
+  several ranges of one image are one key.
+- **Original live authority.** A `MediationAuthority` is the explicit outer
+  owner of one bound namespace. `finish(projection=...)` issues a
+  `MediationWitness` only for a clean, complete exchange: exit 0, no refusal,
+  bootstrap exec and inherited state checked, no unread output, every held
+  object re-verified. It records the policy, namespace, launch, kernel-input
+  and transcript identities and the caller's canonical subject projection. It
+  is live only while its authority is open, in the issuing process and thread,
+  and only as the exact registered object; copies are refused and a forged or
+  field-copied object, one from another authority, one used after `close` or in
+  a forked process is never live. A child's cleanup never closes the namespace.
+  Ownership is the binding PID, the very thread object (never a reusable
+  thread ident) and a process token replaced in every forked child (so a
+  forked descendant holding a recycled PID is not the owner): only that owner
+  may close the namespace, adopt it into an authority, close the authority or
+  retire a witness. The same calls
+  from another thread or a forked process change nothing and return False, and
+  the owner's own close retires everything exactly once.
+
+Lifetime, all in one process and thread:
+
+```
+MediationAuthority(namespace)         outer owner: namespace + witness registry
+|  MediatedChild.launch(...)          child, pipes, pidfd, listener
+|  |  read_line / write_frame / ...   logical frames, one tightening deadline
+|  |  finish(projection=P)            child reaped, launch handles retired,
+|  |                                  sealed objects re-verified
+|  '-> MediatedRun + MediationWitness(child, transcript, identities, P)
+|  ... caller's later local checks (S1 close, S4a documents) ...
+|  ... a later slice's signing would happen here, still inside ...
+'- authority.close()                  outermost finally: witnesses retired,
+                                      namespace closed; never issues again
+```
+
+A witness is evidence for `authority.verify(witness, projection)` only. It
+closes no residual, and no residual list, gate or decision reads it in this
+slice.
+
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual: `getrandom`, clocks,
-`sysinfo`, the vDSO, the auxiliary vector (hardware capabilities and
-`AT_RANDOM`), resource limits and live standard-stream pipe facts. The kernel,
+Kernel-provided inputs stay an open, named residual. The bound and normalized
+facts above narrow it, but `getrandom`, `AT_RANDOM`, clocks and the vDSO,
+process identifiers, address-space layout, CPU microarchitecture, timing and
+scheduling, and kernel-enforced failures are passed through. Equal outcomes of
+repeated runs are controls, not proof that they are irrelevant: a counterfactual
+child that prints the time and random bytes produces different output under
+equal bound identities and stays Unknown. The kernel,
 root, LSMs, binfmt handlers and same-uid ancestors that may trace the child are
 trusted. The namespace is a model: `..` is accepted only across bound
 directories, host intermediate symbolic links are resolved at bind, and stat

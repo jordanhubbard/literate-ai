@@ -8,10 +8,12 @@ Unknown path, never an unmediated run.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import struct
@@ -1421,6 +1423,1323 @@ class SupportTests(unittest.TestCase):
             self.assertTrue(interpreter.startswith("/"))
         # A truncated image never yields an interpreter.
         self.assertIsNone(m.elf_interpreter(whole[:64]))
+
+
+# ---------------------------------------------------------------------------
+# S4d-2a: virtual keys, normalized kernel facts, deadline, protocol, authority
+# ---------------------------------------------------------------------------
+
+
+class S4d2PolicyTests(unittest.TestCase):
+    def test_kernel_inputs_are_emulated_not_kernel_allowed(self) -> None:
+        program = m.mediation_filter_program()
+        allow = {name for _nr, name in policy.KERNEL_ALLOW}
+        allow_if = {name for _nr, name, _c in policy.KERNEL_ALLOW_IF}
+        emulated = {name for _nr, name in policy.EMULATED}
+        for number, name in ((17, "getcwd"), (179, "sysinfo"), (261, "prlimit64")):
+            self.assertNotIn(name, allow | allow_if)
+            self.assertIn(name, emulated)
+            # Every argument shape reaches the supervisor.
+            for arguments in ((0,) * 6, (0, 3, 0, 1, 0, 0), (0, 9, 0, 0, 0, 0)):
+                self.assertEqual(m.evaluate_filter(program, number, arguments), NOTIFY)
+
+    def test_virtual_keys_and_normalized_facts_are_policy(self) -> None:
+        document = policy.native_mediation_policy_document()
+        self.assertEqual(document["namespace"], policy.NAMESPACE_EMULATION_VERSION)
+        self.assertTrue(policy.OWNED_CWD_KEY.startswith(policy.VIRTUAL_ROOT + "/"))
+        self.assertTrue(
+            policy.STARTUP_ARCHIVE_KEY.startswith(policy.VIRTUAL_ROOT + "/")
+        )
+        for name in ("sysinfo", "resource_limits", "auxv", "pipe", "uname", "stdin"):
+            self.assertIn(name, document)
+            with self.subTest(name=name):
+                changed = dict(document)
+                changed[name] = None
+                self.assertNotEqual(
+                    m.canonical_identity(changed).uri,
+                    policy.native_mediation_policy_identity(),
+                )
+        stage = m.STAGE_DIGEST
+        with patch.object(m, "_STAGE", m._STAGE + "\n"):
+            self.assertEqual(m.STAGE_DIGEST, stage)  # computed once, from _STAGE
+        self.assertIn('s["limits"]', m._STAGE)
+        bound = {name for _nr, name in policy.AUXV_BOUND}
+        skipped = {name for _nr, name in policy.AUXV_PROCESS_SPECIFIC}
+        self.assertIn("AT_RANDOM", skipped)
+        self.assertNotIn("AT_RANDOM", bound)
+        self.assertEqual(len(m._SYSINFO_ANSWER), 112)
+        self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
+        self.assertTrue(policy.UNBOUND_KERNEL_INPUTS)
+
+    def test_namespace_specs_cannot_claim_virtual_keys(self) -> None:
+        for path, kind in (
+            (policy.OWNED_CWD_KEY, "directory"),
+            (policy.STARTUP_ARCHIVE_KEY, "file"),
+            ("/x", "owned-directory"),
+            ("/x", "held-archive"),
+        ):
+            with self.subTest(path=path, kind=kind), self.assertRaises(ValueError):
+                m.NamespaceSpec(path, kind)
+
+
+class MediationDeadlineTests(unittest.TestCase):
+    def test_one_deadline_only_tightens_on_its_own_clock(self) -> None:
+        now = [10.0]
+        deadline = m.MediationDeadline(20.0, clock=lambda: now[0])
+        deadline.tighten(30.0)
+        self.assertEqual(deadline.value, 20.0)
+        deadline.tighten(15.0)
+        self.assertEqual(deadline.value, 15.0)
+        self.assertEqual(deadline.remaining(), 5.0)
+        # The module clock is irrelevant: only the deadline's own clock counts.
+        with patch.object(m.time, "monotonic", return_value=1e9):
+            deadline.require("phase")
+            self.assertEqual(m._remaining(deadline), 5.0)
+            m._require_deadline(deadline, "phase")
+        now[0] = 15.0
+        with self.assertRaises(m.MediationUnknown) as refused:
+            deadline.require("phase")
+        self.assertEqual(refused.exception.reason, "deadline:phase")
+        with self.assertRaises(TypeError):
+            m.MediationDeadline("soon")
+
+
+def _auxv(*pairs: tuple[int, int]) -> bytes:
+    return b"".join(struct.pack("<QQ", kind, value) for kind, value in pairs) + bytes(
+        16
+    )
+
+
+@unittest.skipUnless(LINUX, "kernel-input facts are Linux facts")
+class KernelInputTests(unittest.TestCase):
+    def facts(self, raw: bytes, platform: bytes = b"aarch64\0") -> list:
+        def read(pid, address, size):
+            self.assertEqual(address, 0x2A000)
+            return (platform + bytes(size))[:size]
+
+        with patch.object(m, "_read_memory", side_effect=read):
+            return m._auxv_facts(os.getpid(), raw)
+
+    def test_auxv_binds_values_and_platform_strings_never_pointers(self) -> None:
+        base = [(6, 4096), (16, 0xEFFFFFFF), (26, 0x3FF), (15, 0x2A000), (23, 0)]
+        first = self.facts(_auxv(*base, (25, 0xAAAA), (3, 0x5555), (33, 0x7777)))
+        again = self.facts(_auxv(*base, (25, 0xBBBB), (3, 0x6666), (33, 0x8888)))
+        self.assertEqual(first, again)  # AT_RANDOM and addresses never bound
+        self.assertIn(["AT_PLATFORM", "aarch64"], first)
+        self.assertNotIn(0x2A000, [value for _name, value in first])
+        other = self.facts(_auxv(*base), platform=b"aarch64x\0")
+        self.assertNotEqual(first, other)
+
+    def test_auxv_refusals(self) -> None:
+        cases = {
+            "inherited-auxv-unreviewed:99": _auxv((99, 1)),
+            "inherited-auxv-secure": _auxv((23, 1)),
+            "inherited-auxv-duplicate:6": _auxv((6, 4096), (6, 4096)),
+            "inherited-auxv-malformed": b"\0" * 15,
+        }
+        for reason, raw in cases.items():
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as e,
+            ):
+                self.facts(raw)
+            self.assertEqual(e.exception.reason, reason)
+        with self.assertRaises(m.MediationUnknown) as e:
+            self.facts(_auxv((15, 0x2A000)), platform=b"x" * 80)
+        self.assertEqual(e.exception.reason, "inherited-auxv-string")
+
+    def test_kernel_inputs_identity_follows_every_bound_input(self) -> None:
+        facts = {
+            "uname": ["Linux", "7.0", "#1", "aarch64"],
+            "auxv": [["AT_HWCAP", 1], ["AT_PLATFORM", "aarch64"]],
+            "limits": [["Max stack size", "8388608", "8388608", "bytes"]],
+        }
+        first = m.kernel_inputs_identity(facts)
+        self.assertEqual(first, m.kernel_inputs_identity(dict(facts)))
+        for name, value in (
+            ("uname", ["Linux", "7.1", "#1", "aarch64"]),
+            ("auxv", [["AT_HWCAP", 3], ["AT_PLATFORM", "aarch64"]]),
+            ("limits", [["Max stack size", "8388608", "unlimited", "bytes"]]),
+        ):
+            with self.subTest(name=name):
+                self.assertNotEqual(
+                    m.kernel_inputs_identity({**facts, name: value}), first
+                )
+        with self.assertRaises(ValueError):
+            m.kernel_inputs_identity({"uname": []})
+
+    def test_limits_table_parses_and_refuses(self) -> None:
+        raw = m._proc_read("/proc/self/limits", 65536)
+        rows = m._limits_table(raw)
+        self.assertIn("Max stack size", {row[0] for row in rows})
+        with self.assertRaises(m.MediationUnknown):
+            m._limits_table(b"garbage\n")
+
+
+def _private_directory(**kwargs) -> str:
+    path = tempfile.mkdtemp(prefix="litai-owned-", **kwargs)
+    os.chmod(path, 0o700)
+    return path
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class OwnedNamespaceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-ns2-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "a.py").write_bytes(b"print(1)\n")
+        self.deadline = time.monotonic() + 30
+
+    def owned(self) -> str:
+        path = _private_directory(dir=self.root)
+        return path
+
+    def bind(self, owned: str) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            [m.NamespaceSpec(str(self.root / "a.py"), "file")],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=owned,
+            deadline=self.deadline,
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def supervisor(self, namespace, **overrides) -> m._Supervisor:
+        class _Process:
+            pid = os.getpid()
+
+        values = {
+            "namespace": namespace,
+            "process": _Process(),
+            "pidfd": os.pidfd_open(os.getpid()),
+            "listener": -1,
+            "exec_memfd": -1,
+            "deadline": self.deadline,
+            "discover": False,
+            "pipes": {},
+        }
+        values.update(overrides)
+        self.addCleanup(os.close, values["pidfd"])
+        supervisor = m._Supervisor(**values)
+        supervisor.valid = lambda identifier: True
+        return supervisor
+
+    def test_fresh_owned_directories_are_one_semantic_input(self) -> None:
+        first_path = self.owned()
+        first = self.bind(first_path)
+        # Different parent descriptor allocation and a different physical name.
+        spare = [os.open(os.devnull, os.O_RDONLY) for _ in range(7)]
+        for descriptor in spare:
+            self.addCleanup(os.close, descriptor)
+        second_path = self.owned()
+        second = self.bind(second_path)
+        self.assertNotEqual(first_path, second_path)
+        a = first.entries[policy.OWNED_CWD_KEY]
+        b = second.entries[policy.OWNED_CWD_KEY]
+        self.assertNotEqual(a.physical, b.physical)
+        self.assertNotEqual(a.dirfd, b.dirfd)
+        self.assertEqual(first.identity, second.identity)
+        self.assertEqual(m._entry_facts(a), m._entry_facts(b))
+        facts = m._entry_facts(a)
+        self.assertEqual((facts[2], facts[9], facts[10]), (0o40700, 0, 0))
+        self.assertNotIn(
+            first_path, json.dumps([e.document() for e in first.entries.values()])
+        )
+
+    def test_owned_directory_refusals_and_custody(self) -> None:
+        listed = self.owned()
+        Path(listed, "x").write_text("x")
+        public = self.owned()
+        os.chmod(public, 0o755)
+        for path, reason in (
+            (listed, "owned-cwd-written"),
+            (public, "bind-owned-cwd-not-private"),
+            (str(self.root / "missing"), "bind-owned-cwd"),
+        ):
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as e,
+            ):
+                self.bind(path)
+            self.assertEqual(e.exception.reason, reason)
+        with self.assertRaises(m.MediationUnknown) as e:
+            m.bind_namespace(
+                [], cwd=str(self.root), owned_cwd=self.owned(), deadline=self.deadline
+            )
+        self.assertEqual(e.exception.reason, "namespace-cwd")
+        path = self.owned()
+        namespace = self.bind(path)
+        namespace.require_intact(self.deadline)
+        Path(path, "written").write_text("x")
+        with self.assertRaises(m.MediationUnknown) as e:
+            namespace.require_intact(self.deadline)
+        self.assertEqual(e.exception.reason, "owned-cwd-written")
+        os.unlink(Path(path, "written"))
+        namespace.require_intact(self.deadline)
+        os.rmdir(path)
+        os.mkdir(path, 0o700)
+        with self.assertRaises(m.MediationUnknown) as e:
+            namespace.require_intact(self.deadline)
+        self.assertEqual(e.exception.reason, "owned-cwd-replaced")
+
+    def test_require_intact_reverifies_sealed_bytes(self) -> None:
+        namespace = self.bind(self.owned())
+        entry = namespace.entries[str(self.root / "a.py")]
+        namespace.require_intact(self.deadline)
+        entry.digest = "sha256:" + "0" * 64
+        with self.assertRaises(m.MediationUnknown):
+            namespace.require_intact(self.deadline)
+        with self.assertRaises(m.MediationUnknown):
+            namespace.require_intact(time.monotonic() - 1)
+
+    def test_held_archive_needs_the_sealed_archive_owner(self) -> None:
+        with self.assertRaises(m.MediationUnknown) as e:
+            m.bind_namespace(
+                [],
+                cwd=policy.OWNED_CWD_KEY,
+                owned_cwd=self.owned(),
+                startup_archive=object(),
+                deadline=self.deadline,
+            )
+        self.assertIn(
+            e.exception.reason,
+            {"startup-archive-type", "startup-archive-owner-unavailable"},
+        )
+
+    def test_emulated_kernel_answers(self) -> None:
+        namespace = self.bind(self.owned())
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        supervisor = self.supervisor(
+            namespace, pipes={0: os.fstat(read).st_ino, 1: 1, 2: 2}
+        )
+        pid = os.getpid()
+        buffer = ctypes.create_string_buffer(512)
+        address = ctypes.addressof(buffer)
+
+        def answer(handler, *args):
+            with self.assertRaises(m._Emulated) as result:
+                handler(pid, 1, list(args) + [0] * (6 - len(args)))
+            return result.exception.value
+
+        # getcwd: the virtual key, never the physical directory.
+        value = policy.OWNED_CWD_KEY.encode() + b"\0"
+        self.assertEqual(answer(supervisor.h_getcwd, address, 512), len(value))
+        self.assertEqual(buffer.raw[: len(value)], value)
+        self.assertEqual(answer(supervisor.h_getcwd, address, 3), -errno.ERANGE)
+        # sysinfo: the reviewed normalized answer.
+        self.assertEqual(answer(supervisor.h_sysinfo, address), 0)
+        self.assertEqual(buffer.raw[:112], m._SYSINFO_ANSWER)
+        # prlimit64: reviewed queries only.
+        self.assertEqual(answer(supervisor.h_prlimit, 0, 3, 0, address), 0)
+        self.assertEqual(struct.unpack_from("<QQ", buffer.raw), (8 * 1024 * 1024,) * 2)
+        self.assertEqual(answer(supervisor.h_prlimit, 0, 7, 0, 0), 0)
+        for args, reason in (
+            ((0, 9, 0, address), "resource-query-unreviewed"),
+            ((0, 3, address, 0), "resource-limit-change"),
+            ((1, 3, 0, address), "resource-other-process"),
+        ):
+            with self.subTest(reason=reason), self.assertRaises(m._Refusal) as e:
+                supervisor.h_prlimit(pid, 1, list(args) + [0, 0])
+            self.assertEqual(e.exception.reason, reason)
+        # uname: bound fields, normalized host name.
+        self.assertEqual(answer(supervisor.h_uname, address), 0)
+        fields = [buffer.raw[i * 65 : i * 65 + 65].split(b"\0")[0] for i in range(6)]
+        self.assertEqual(fields[1], policy.NORMALIZED_NODENAME.encode())
+        self.assertEqual(fields[0], os.uname().sysname.encode())
+        # stdio pipe facts are normalized; another FIFO is refused.
+        self.assertEqual(supervisor.descriptor_facts(pid, read), m._pipe_facts(0))
+        other_read, other_write = os.pipe()
+        self.addCleanup(os.close, other_read)
+        self.addCleanup(os.close, other_write)
+        with self.assertRaises(m._Refusal):
+            supervisor.descriptor_facts(pid, other_read)
+
+
+# A child speaking the interactive protocol: ready, one payload line, a result
+# line, then it waits for the release line and exits.
+_EXCHANGE_CODE = (
+    "import sys\n"
+    "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+    "line = sys.stdin.buffer.readline()\n"
+    "sys.stdout.write('result:%d\\n' % len(line)); sys.stdout.flush()\n"
+    "sys.stdin.buffer.readline()\n"
+)
+
+
+class S4d2MediatedTests(_Mediated):
+    """Real mediated children (S4d-2a): owned cwd, protocol, authority."""
+
+    _items: dict[str, list] = {}
+
+    def items_for(self, code: str) -> list[tuple[str, str]]:
+        if code not in self._items:
+            drafted = self.draft(code)
+            self._items[code] = [
+                item for item in drafted if item != ("directory", self.cwd)
+            ]
+        return self._items[code]
+
+    def namespace(self, code: str, *, owned: str | None = None) -> m.BoundNamespace:
+        owned = owned or _private_directory()
+        self.addCleanup(shutil.rmtree, owned, True)
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.items_for(code)]
+        return m.bind_namespace(
+            specs,
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=owned,
+            deadline=time.monotonic() + 60,
+        )
+
+    def launch(self, namespace, code=_EXCHANGE_CODE, *, authority=None, deadline=None):
+        child = m.MediatedChild.launch(
+            namespace,
+            executable=self.runtime,
+            arguments=["-S", "-c", code],
+            environment=_ENVIRONMENT,
+            deadline=deadline or m.MediationDeadline(time.monotonic() + 60),
+            stage_python=sys.executable,
+            stdin=None,
+            exchange=True,
+            authority=authority,
+        )
+        self.assertIsInstance(child, m.MediatedChild, getattr(child, "refusals", None))
+        self.addCleanup(child.close)
+        return child
+
+    def exchange(self, child, payload=b"abc\n", release=b"\n"):
+        self.assertEqual(child.read_line(64), b"ready")
+        child.require_running_loader()
+        child.write_frame("payload", payload)
+        result = child.read_line(64)
+        child.write_frame("release", release)
+        child.close_stdin()
+        return result
+
+    def test_owned_cwd_and_normalized_facts_are_what_the_child_sees(self) -> None:
+        code = (
+            "import os, resource\n"
+            "s = os.stat('.'); p = os.fstat(0)\n"
+            "print(os.getcwd(), oct(s.st_mode), s.st_mtime_ns, s.st_uid)\n"
+            "print(p.st_ino, oct(p.st_mode), p.st_size)\n"
+            "print(os.uname().nodename, os.sysconf('SC_PHYS_PAGES') * "
+            "os.sysconf('SC_PAGE_SIZE'))\n"
+            "print(resource.getrlimit(resource.RLIMIT_STACK))\n"
+        )
+        runs = []
+        for _ in range(2):
+            with self.namespace(code) as namespace:
+                runs.append(
+                    m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                )
+        first, second = runs
+        self.assertEqual(first.refusals, (), first.refusals)
+        lines = first.stdout.decode().splitlines()
+        self.assertEqual(lines[0], f"{policy.OWNED_CWD_KEY} 0o40700 0 0")
+        self.assertEqual(lines[1], f"{policy.PIPE_INODE_BASE} 0o10600 0")
+        totalram = dict(policy.NORMALIZED_SYSINFO)["totalram"]
+        self.assertEqual(lines[2], f"{policy.NORMALIZED_NODENAME} {totalram}")
+        self.assertEqual(lines[3], str((8 * 1024 * 1024,) * 2))
+        # Fresh owned directories: equal semantic identities, equal output.
+        for name in (
+            "stdout",
+            "namespace_identity",
+            "launch_identity",
+            "policy_identity",
+            "kernel_inputs_identity",
+        ):
+            self.assertEqual(getattr(first, name), getattr(second, name), name)
+        self.assertIsNotNone(first.kernel_inputs_identity)
+        self.assertIn(self.runtime, first.executable_images)
+
+    def test_unreviewed_resource_queries_and_changes_are_refused(self) -> None:
+        code = (
+            "import resource\n"
+            "try:\n    resource.getrlimit(resource.RLIMIT_AS)\n"
+            "except OSError as e:\n    print('as', e.errno)\n"
+            "try:\n    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n"
+            "except (OSError, ValueError) as e:\n    print('set', type(e).__name__)\n"
+        )
+        with self.namespace(code) as namespace:
+            run = m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+            )
+        self.assertIn("resource-query-unreviewed:9", run.refusals)
+        self.assertIn("resource-limit-change:7", run.refusals)
+
+    def test_exchange_issues_a_live_witness_only_for_a_clean_run(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            self.assertEqual(self.exchange(child), b"result:4")
+            images = set(child.executable_images)
+            run, witness = child.finish(projection="sha256:subject")
+            self.assertEqual(run.refusals, ())
+            self.assertIn(child.loader_key, images)
+            self.assertTrue(witness.is_live())
+            self.assertTrue(authority.verify(witness, "sha256:subject"))
+            self.assertFalse(authority.verify(witness, "sha256:other"))
+            self.assertEqual(witness.identities["transcript"], run.transcript_identity)
+            self.assertFalse(authority.namespace.closed)
+            # Copies are refused; a forged or field-copied object is never live.
+            import copy
+            import pickle
+
+            for clone in (copy.copy, copy.deepcopy, pickle.dumps):
+                with self.subTest(clone=clone), self.assertRaises(TypeError):
+                    clone(witness)
+            forged = object.__new__(m.MediationWitness)
+            for name in m.MediationWitness.__slots__:
+                object.__setattr__(forged, name, getattr(witness, name))
+            self.assertFalse(forged.is_live())
+            self.assertFalse(authority.verify(forged, "sha256:subject"))
+            with self.assertRaises(TypeError):
+                m.MediationWitness(object(), authority, child, "p", {})
+            # Another thread and a forked process never see it live.
+            seen = []
+            import threading
+
+            worker = threading.Thread(target=lambda: seen.append(witness.is_live()))
+            worker.start()
+            worker.join()
+            self.assertEqual(seen, [False])
+            read, write = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - forked child
+                try:
+                    os.write(
+                        write,
+                        b"1" if authority.verify(witness, "sha256:subject") else b"0",
+                    )
+                    authority.close()
+                finally:
+                    os._exit(0)
+            os.close(write)
+            self.assertEqual(os.read(read, 1), b"0")
+            os.close(read)
+            os.waitpid(pid, 0)
+            self.assertTrue(witness.is_live())  # the fork's close touched nothing
+            self.assertFalse(authority.namespace.closed)
+            namespace = authority.namespace
+        self.assertFalse(witness.is_live())
+        self.assertTrue(namespace.closed)
+        self.assertFalse(authority.verify(witness, "sha256:subject"))
+        # A closed authority never issues again.
+        with self.assertRaises(m.MediationUnknown):
+            authority._issue(child, "sha256:subject", {})
+
+    def test_witness_from_another_authority_or_retired_is_not_live(self) -> None:
+        with (
+            m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as first,
+            m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as second,
+        ):
+            child = self.launch(first.namespace, authority=first)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            self.assertTrue(first.verify(witness, "p"))
+            self.assertFalse(second.verify(witness, "p"))
+            first.retire(witness)
+            self.assertFalse(witness.is_live())
+            self.assertFalse(first.verify(witness, "p"))
+            # A child launched against another authority's namespace: Unknown.
+            run = m.MediatedChild.launch(
+                first.namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", "pass"],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+                stdin=None,
+                exchange=True,
+                authority=second,
+            )
+            self.assertEqual(run.refusals, ("authority-not-live",))
+
+    def test_only_the_owner_retires_the_original_witness(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            namespace = authority.namespace
+            child = self.launch(namespace, authority=authority)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            for call in (
+                lambda: authority.retire(witness),
+                authority.close,
+                namespace.close,
+            ):
+                result, error = _in_thread(call)
+                self.assertEqual((result, error), (False, None))
+                self.assertTrue(authority.verify(witness, "p"))
+                self.assertFalse(namespace.closed)
+            self.assertEqual(_in_fork(lambda: authority.retire(witness)), b"0")
+            self.assertTrue(authority.verify(witness, "p"))
+            # The owner retires it exactly once.
+            self.assertTrue(authority.retire(witness))
+            self.assertFalse(authority.retire(witness))
+            self.assertFalse(authority.verify(witness, "p"))
+            self.assertFalse(namespace.closed)
+        self.assertTrue(namespace.closed)
+
+    def test_logical_frames_not_transport_chunks(self) -> None:
+        transcripts = []
+        real_write = os.write
+
+        def tiny(descriptor, data):
+            return real_write(descriptor, bytes(data[:3]))
+
+        for patcher in (contextlib.nullcontext(), patch.object(m.os, "write", tiny)):
+            with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+                child = self.launch(authority.namespace, authority=authority)
+                with patcher:
+                    self.assertEqual(
+                        self.exchange(child, payload=b"0123456789abcdef\n"),
+                        b"result:17",
+                    )
+                run, witness = child.finish(projection="p")
+                self.assertEqual(run.refusals, ())
+                self.assertIsNotNone(witness)
+                transcripts.append(run.transcript_identity)
+        self.assertEqual(transcripts[0], transcripts[1])
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            self.exchange(child, payload=b"0123456789abcdeg\n")
+            run, _witness = child.finish(projection="p")
+        self.assertNotEqual(run.transcript_identity, transcripts[0])
+
+    def test_protocol_faults_refuse_the_witness(self) -> None:
+        def zero(_descriptor, _data):
+            return 0
+
+        cases = {}
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            # Zero-byte write: refused, never counted as delivered.
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with (
+                patch.object(m.os, "write", zero),
+                self.assertRaises(m.MediationUnknown),
+            ):
+                child.write_frame("payload", b"abc\n")
+            cases["zero"] = child.finish(projection="p")
+            # Release never sent: the mandatory exchange is incomplete.
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            child.write_frame("payload", b"abc\n")
+            child.read_line(64)
+            child.close_stdin()
+            cases["no-release"] = child.finish(projection="p")
+            # Extra output after the result.
+            extra = _EXCHANGE_CODE + "print('extra')\n"
+        with m.MediationAuthority(self.namespace(extra)) as authority:
+            child = self.launch(authority.namespace, extra, authority=authority)
+            self.exchange(child)
+            cases["extra"] = child.finish(projection="p")
+        early = "import sys\nsys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+        with m.MediationAuthority(self.namespace(early)) as authority:
+            # The child exits before its result, then the release is broken.
+            child = self.launch(authority.namespace, early, authority=authority)
+            child.read_line(64)
+            with self.assertRaises(m.MediationUnknown) as refused:
+                child.read_line(64)
+            self.assertEqual(refused.exception.reason, "stdout-closed-early")
+            cases["early"] = child.finish(projection="p")
+            child = self.launch(authority.namespace, early, authority=authority)
+            child.read_line(64)
+            with self.assertRaises(m.MediationUnknown):
+                child.write_frame("payload", b"x" * (1 << 20))
+            cases["broken"] = child.finish(projection="p")
+        expected = {
+            "zero": "stdin-stalled",
+            "no-release": "exchange-incomplete",
+            "extra": "unexpected-output",
+            "early": "stdout-closed-early",
+            "broken": "stdin-broken",
+        }
+        for name, (run, witness) in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(witness)
+                self.assertIn(expected[name], run.refusals)
+                self.assertTrue(run.unknown)
+
+    def test_caps_apply_before_any_copy_or_hash(self) -> None:
+        class Spy(bytes):
+            touched: list[str] = []
+
+            def __len__(self):
+                Spy.touched.append("len")
+                raise AssertionError("measured")
+
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with patch.object(
+                m.hashlib, "sha256", side_effect=AssertionError("hashed")
+            ):
+                for data, reason in (
+                    (Spy(b"abc"), "stdin-type"),
+                    (bytearray(b"abc"), "stdin-type"),
+                    (memoryview(b"abc"), "stdin-type"),
+                ):
+                    with (
+                        self.subTest(reason=reason),
+                        self.assertRaises(m.MediationUnknown) as refused,
+                    ):
+                        child.write_frame("payload", data)
+                    # The first refusal is sticky; later calls report it.
+                    self.assertIn(refused.exception.reason, {reason, "child-refused"})
+            run, witness = child.finish(projection="p")
+            self.assertIsNone(witness)
+            self.assertIn("stdin-type", run.refusals)
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with (
+                patch.object(policy, "MAX_STDIN_BYTES", 3),
+                patch.object(m.hashlib, "sha256", side_effect=AssertionError("hashed")),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                child.write_frame("payload", b"abcd")
+            self.assertEqual(refused.exception.reason, "stdin-bound")
+            child.close()
+        self.assertEqual(Spy.touched, [])
+        # Cumulative stdout cap: never more than one byte past it is read.
+        noisy = "import sys\nsys.stdout.write('x' * 5000); sys.stdout.flush()\n"
+        with self.namespace(noisy) as namespace:
+            reads = []
+            real_read = os.read
+
+            def spy(descriptor, size):
+                reads.append(size)
+                return real_read(descriptor, size)
+
+            with (
+                patch.object(policy, "MAX_STDOUT_BYTES", 1000),
+                patch.object(m.os, "read", spy),
+            ):
+                run = m.run_mediated(
+                    namespace,
+                    executable=self.runtime,
+                    arguments=["-S", "-c", noisy],
+                    environment=_ENVIRONMENT,
+                    deadline=time.monotonic() + 60,
+                    stage_python=sys.executable,
+                )
+        self.assertIn("stdout-bound", run.refusals)
+        self.assertLessEqual(len(run.stdout), 1000)
+        self.assertLessEqual(max(reads), 65536)
+
+    def test_one_tightened_deadline_governs_every_step(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            deadline = m.MediationDeadline(time.monotonic() + 60)
+            child = self.launch(
+                authority.namespace, authority=authority, deadline=deadline
+            )
+            self.assertIs(child.deadline, deadline)
+            child.read_line(64)
+            deadline.tighten(time.monotonic() - 1)
+            started = time.monotonic()
+            with self.assertRaises(m.MediationUnknown) as refused:
+                child.write_frame("payload", b"abc\n")
+            self.assertEqual(refused.exception.reason, "deadline:write")
+            run, witness = child.finish(projection="p")
+            self.assertLess(time.monotonic() - started, 15)
+        self.assertIsNone(witness)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_child_cleanup_never_closes_the_authority_namespace(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            child.close()  # abandoned mid-exchange
+            self.assertFalse(authority.namespace.closed)
+            child = self.launch(authority.namespace, authority=authority)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            self.assertTrue(authority.verify(witness, "p"))
+
+    def test_current_mappings_are_sealed_images_within_the_history(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            executable, data = child.current_mappings()
+            self.assertIn(child.loader_key, executable)
+            self.assertIn(self.runtime, executable)
+            self.assertLessEqual(set(executable), set(child.executable_images))
+            self.assertEqual(data, ())
+            child.close()
+
+    def test_time_and_randomness_counterfactual_stays_unknown(self) -> None:
+        """Equal bound identities do NOT make clocks or randomness irrelevant."""
+
+        code = "import os, time\nprint(time.time_ns(), os.urandom(8).hex())\n"
+        runs = []
+        for _ in range(2):
+            with self.namespace(code) as namespace:
+                runs.append(
+                    m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                )
+        first, second = runs
+        self.assertEqual(first.refusals, (), first.refusals)
+        for name in (
+            "namespace_identity",
+            "launch_identity",
+            "policy_identity",
+            "kernel_inputs_identity",
+        ):
+            self.assertEqual(getattr(first, name), getattr(second, name))
+        self.assertNotEqual(first.stdout, second.stdout)
+        for run in runs:
+            self.assertTrue(run.unknown)
+            self.assertIn("kernel-provided-inputs", run.open_residuals)
+
+
+# ---------------------------------------------------------------------------
+# Inherited-state negative controls: every check refuses (Unknown) on its own
+# ---------------------------------------------------------------------------
+
+
+def _limits_text(overrides: dict[str, tuple[str, str]] | None = None) -> bytes:
+    rows = {
+        label: (str(soft), str(hard))
+        for _n, _r, label, soft, hard in policy.RESOURCE_LIMITS
+    }
+    rows.update(overrides or {})
+    lines = [
+        "Limit                     Soft Limit           Hard Limit           Units     "
+    ]
+    lines.append(f"{'Max cpu time':<26}{'unlimited':<21}{'unlimited':<21}seconds   ")
+    for label, (soft, hard) in rows.items():
+        lines.append(f"{label:<26}{soft:<21}{hard:<21}bytes     ")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+@unittest.skipUnless(LINUX, "inherited-state checks read Linux /proc facts")
+class InheritedStateTests(unittest.TestCase):
+    PID = 999_999_001
+
+    def setUp(self) -> None:
+        self.owned = _private_directory()
+        self.addCleanup(shutil.rmtree, self.owned, True)
+        self.namespace = m.bind_namespace(
+            [],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=self.owned,
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(self.namespace.close)
+        self.loader = os.memfd_create("litai-loader-control")
+        self.addCleanup(os.close, self.loader)
+        facts = os.fstat(self.loader)
+        self.maps = (
+            "aaaa-bbbb r-xp 00000000 "
+            f"{os.major(facts.st_dev):02x}:{os.minor(facts.st_dev):02x} "
+            f"{facts.st_ino} /memfd:litai-loader-control (deleted)\n"
+            "cccc-dddd r-xp 00000000 00:00 0 [vdso]\n"
+            "eeee-ffff rw-p 00000000 00:00 0 [heap]\n"
+        )
+
+        class _Process:
+            pid = self.PID
+
+        self.supervisor = m._Supervisor(
+            namespace=self.namespace,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=self.loader,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={0: 100, 1: 101, 2: 102},
+        )
+        self.good = {
+            "status": {
+                "NoNewPrivs": "1",
+                "Seccomp": "2",
+                "Seccomp_filters": "1",
+                "Threads": "1",
+                "SigBlk": "0000000000000000",
+                "SigIgn": "0000000000000000",
+                "Umask": "0022",
+            },
+            "personality": b"00000000\n",
+            "fds": ["0", "1", "2"],
+            "pipes": {"0": 100, "1": 101, "2": 102},
+            "cwd": os.fstat(self.namespace.entries[policy.OWNED_CWD_KEY].dirfd),
+            "maps": self.maps.encode(),
+            "limits": _limits_text(),
+            "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
+        }
+
+    def check(self, **changes) -> dict:
+        facts = {**self.good, **changes}
+        prefix = f"/proc/{self.PID}/"
+        real_stat, real_listdir = os.stat, os.listdir
+
+        class _Stat:
+            def __init__(self, ino, dev=0):
+                self.st_ino, self.st_dev = ino, dev
+
+        def fake_read(path, limit=policy.MAX_PROC_READ_BYTES):
+            name = path.removeprefix(prefix)
+            return {
+                "personality": facts["personality"],
+                "maps": facts["maps"],
+                "limits": facts["limits"],
+                "auxv": facts["auxv"],
+            }[name]
+
+        def fake_stat(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith(prefix):
+                name = path.removeprefix(prefix)
+                if name == "cwd":
+                    return facts["cwd"]
+                return _Stat(facts["pipes"][name.removeprefix("fd/")])
+            return real_stat(path, *args, **kwargs)
+
+        def fake_listdir(path):
+            if path == prefix + "fd":
+                return list(facts["fds"])
+            return real_listdir(path)
+
+        with (
+            patch.object(m, "_status_fields", return_value=dict(facts["status"])),
+            patch.object(m, "_proc_read", side_effect=fake_read),
+            patch.object(m.os, "stat", fake_stat),
+            patch.object(m.os, "listdir", fake_listdir),
+        ):
+            self.supervisor.check_inherited_state(self.PID)
+        return self.supervisor.kernel_facts
+
+    def refused(self, reason: str, **changes) -> None:
+        with self.assertRaises(m.MediationUnknown) as refusal:
+            self.check(**changes)
+        self.assertEqual(refusal.exception.reason, reason)
+
+    def test_positive_path_binds_kernel_facts(self) -> None:
+        facts = self.check()
+        self.assertEqual(set(facts), {"uname", "auxv", "limits"})
+        self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
+        self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
+
+    def test_every_status_check_refuses(self) -> None:
+        for name, bad in (
+            ("NoNewPrivs", "0"),
+            ("Seccomp", "0"),
+            ("Seccomp_filters", "2"),
+            ("Threads", "2"),
+        ):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: bad}
+                self.refused(f"inherited-{name}", status=status)
+        for name in ("SigBlk", "SigIgn"):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: "0000000000000400"}
+                self.refused(f"inherited-{name}", status=status)
+        with self.subTest(field="Umask"):
+            self.refused(
+                "inherited-umask", status={**self.good["status"], "Umask": "0077"}
+            )
+        with self.subTest(field="missing"):
+            status = dict(self.good["status"])
+            del status["Threads"]
+            self.refused("inherited-Threads", status=status)
+
+    def test_personality_descriptors_stdio_and_cwd_refuse(self) -> None:
+        self.refused("inherited-personality", personality=b"00040000\n")
+        self.refused("inherited-descriptors", fds=["0", "1", "2", "7"])
+        self.refused("inherited-descriptors", fds=["0", "1"])
+        many = [str(n) for n in range(policy.MAX_TARGET_DESCRIPTORS + 1)]
+        self.refused("inherited-descriptor-bound", fds=many)
+        for number in ("0", "1", "2"):
+            with self.subTest(stdio=number):
+                pipes = {**self.good["pipes"], number: 999}
+                self.refused("inherited-stdio", pipes=pipes)
+        self.refused("inherited-cwd", cwd=os.stat("/"))
+
+    def test_executable_mappings_refuse(self) -> None:
+        foreign = self.maps + "1111-2222 r-xp 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.refused("inherited-executable-mapping", maps=foreign.encode())
+        anonymous = self.maps + "1111-2222 rwxp 00000000 00:00 0 \n"
+        self.refused("inherited-executable-mapping", maps=anonymous.encode())
+        # A non-executable foreign mapping is not an executable-provenance fact.
+        data = self.maps + "1111-2222 r--p 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.check(maps=data.encode())
+
+    def test_every_resource_limit_refuses(self) -> None:
+        for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
+            for changed in ((str(soft + 1), str(hard)), (str(soft), "unlimited")):
+                with self.subTest(resource=resource, changed=changed):
+                    self.refused(
+                        f"inherited-limit:{resource}",
+                        limits=_limits_text({label: changed}),
+                    )
+        self.refused("inherited-limits-unreadable", limits=b"garbage\n")
+
+    def test_auxv_refuses(self) -> None:
+        self.refused("inherited-auxv-secure", auxv=_auxv((23, 1)))
+        self.refused("inherited-auxv-unreviewed:77", auxv=_auxv((77, 1)))
+        self.refused("inherited-auxv-malformed", auxv=struct.pack("<QQ", 6, 4096))
+
+    def test_a_failed_check_is_a_fatal_sticky_refusal(self) -> None:
+        responses = []
+        self.supervisor.exec_done = True
+        self.supervisor.respond = lambda identifier, value, **kw: responses.append(
+            value
+        )
+        with patch.object(
+            self.supervisor,
+            "check_inherited_state",
+            side_effect=m.MediationUnknown("inherited-umask"),
+        ):
+            self.supervisor.handle(
+                (1, self.PID, 0, 63, policy.AUDIT_ARCH_AARCH64, 0, 0, 0, 0, 0, 0, 0)
+            )
+        self.assertTrue(self.supervisor.fatal)
+        self.assertEqual(self.supervisor.refusals, ["inherited-umask"])
+        self.assertEqual(responses, [-errno.EPERM])
+        self.assertTrue(self.supervisor.state_checked)
+
+
+class InheritedStateNativeTests(_Mediated):
+    """The real stage, altered one inherited fact at a time: always Unknown."""
+
+    def test_altered_stage_state_is_refused_by_the_real_supervisor(self) -> None:
+        items = self.draft("pass")
+        stage = m._STAGE
+        variants = {
+            "inherited-umask": ("os.umask(0o022)", "os.umask(0o077)"),
+            "inherited-SigBlk": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, (signal.SIGUSR1,))",
+            ),
+            "inherited-SigIgn": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())\n"
+                "signal.signal(signal.SIGUSR2, signal.SIG_IGN)",
+            ),
+            "inherited-descriptors": (
+                "if libc.prctl(L(38)",
+                "os.dup2(0, 9)\nif libc.prctl(L(38)",
+            ),
+            "inherited-cwd": (
+                'os.fchdir(s["cwd"])',
+                'os.fchdir(s["cwd"]); os.chdir("/")',
+            ),
+            "inherited-personality": (
+                "if libc.prctl(L(38)",
+                "libc.personality(L(0x0040000))\nif libc.prctl(L(38)",
+            ),
+            "inherited-limit:RLIMIT_NOFILE": (
+                'for resource, soft, hard in s["limits"]:',
+                's["limits"] = [x for x in s["limits"] if x[0] != 7]\n'
+                'for resource, soft, hard in s["limits"]:',
+            ),
+        }
+        for reason, (old, new) in variants.items():
+            self.assertEqual(stage.count(old), 1, old)
+            with (
+                self.subTest(reason=reason),
+                patch.object(m, "_STAGE", stage.replace(old, new)),
+            ):
+                run = self.run_code(items, "pass")
+                self.assertIn(reason, run.refusals)
+                self.assertTrue(run.unknown)
+        # The unaltered stage passes the same checks.
+        run = self.run_code(items, "pass")
+        self.assertEqual(run.refusals, ())
+
+
+def _in_thread(call):
+    """Run ``call`` in another thread; return (result, error)."""
+
+    import threading
+
+    box: list = []
+
+    def run() -> None:
+        try:
+            box.append((call(), None))
+        except BaseException as exc:  # noqa: BLE001 - reported to the test
+            box.append((None, exc))
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    return box[0]
+
+
+def _in_fork(call) -> bytes:
+    """Run ``call`` in a forked child; return the one byte it reports."""
+
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - forked child
+        try:
+            os.write(write, b"1" if call() else b"0")
+        except BaseException:
+            os.write(write, b"E")
+        finally:
+            os._exit(0)
+    os.close(write)
+    try:
+        return os.read(read, 1)
+    finally:
+        os.close(read)
+        os.waitpid(pid, 0)
+
+
+def _retire_abandoned(namespace: m.BoundNamespace) -> None:
+    """Test fixture only: release a namespace whose owner thread has ended."""
+
+    for entry in namespace.entries.values():
+        m._retire(entry)
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class AuthorityOwnerTests(unittest.TestCase):
+    """Only the owning process and thread may close or retire (public API)."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-owner-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "a.py").write_bytes(b"print(1)\n")
+
+    def bind(self) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            [m.NamespaceSpec(str(self.root / "a.py"), "file")],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=_private_directory(dir=self.root),
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def held(self, namespace) -> list[int]:
+        return [
+            descriptor
+            for entry in namespace.entries.values()
+            for descriptor in (entry.memfd, entry.dirfd)
+            if descriptor >= 0
+        ]
+
+    def assert_intact(self, authority, namespace, held) -> None:
+        self.assertFalse(authority.closed)
+        self.assertFalse(namespace.closed)
+        self.assertIs(authority.namespace, namespace)
+        self.assertEqual(self.held(namespace), held)
+        for descriptor in held:
+            os.fstat(descriptor)
+        namespace.require_intact(time.monotonic() + 30)
+
+    def test_foreign_thread_cleanup_changes_nothing(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        for name, call in (
+            ("authority.close", authority.close),
+            ("authority.__exit__", lambda: authority.__exit__(None, None, None)),
+            ("namespace.close", namespace.close),
+            ("namespace.__exit__", lambda: namespace.__exit__(None, None, None)),
+            ("retire", lambda: authority.retire(object())),
+        ):
+            with self.subTest(call=name):
+                result, error = _in_thread(call)
+                self.assertIsNone(error)
+                self.assertIn(result, (False, None))
+                self.assert_intact(authority, namespace, held)
+        # The owner's own close retires exactly once.
+        self.assertTrue(authority.close())
+        self.assertTrue(authority.closed)
+        self.assertTrue(namespace.closed)
+        self.assertEqual(self.held(namespace), [])
+        self.assertFalse(authority.close())
+        self.assertFalse(namespace.close())
+
+    def test_forked_cleanup_changes_nothing_in_the_owner(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        self.assertEqual(_in_fork(authority.close), b"0")
+        self.assertEqual(_in_fork(namespace.close), b"0")
+        self.assert_intact(authority, namespace, held)
+        self.assertTrue(authority.close())
+
+    def test_recycled_pid_or_thread_ident_is_never_the_owner(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        owner_pid = os.getpid()
+
+        def as_recycled_pid(call):
+            # A forked descendant that was given the owner's (recycled) PID.
+            def run():
+                with patch.object(m.os, "getpid", return_value=owner_pid):
+                    return call()
+
+            return run
+
+        for call in (authority.close, namespace.close):
+            self.assertEqual(_in_fork(as_recycled_pid(call)), b"0")
+            self.assert_intact(authority, namespace, held)
+
+        self.assertTrue(authority.close())
+        self.assertFalse(authority.close())
+
+    def test_a_thread_reusing_the_owner_ident_is_not_the_owner(self) -> None:
+        import threading
+
+        bound: list = []
+
+        def owner() -> None:
+            bound.append((self.bind(), threading.get_ident()))
+
+        first = threading.Thread(target=owner)
+        first.start()
+        first.join()
+        namespace, ident = bound[0]
+        # The owner thread has ended, so no close can retire this fixture:
+        # release its descriptors privately before any skip or assertion.
+        self.addCleanup(_retire_abandoned, namespace)
+        reused = None
+        for _attempt in range(200):
+            seen: list = []
+
+            def probe(seen=seen) -> None:
+                seen.append((threading.get_ident(), namespace.close()))
+
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join()
+            if seen[0][0] == ident:
+                reused = seen[0]
+                break
+            self.assertFalse(seen[0][1])
+        if reused is None:
+            self.skipTest("the runtime did not reuse the finished thread ident")
+        self.assertEqual(reused, (ident, False))
+        self.assertFalse(namespace.closed)
+
+    def test_an_authority_never_adopts_a_foreign_namespace(self) -> None:
+        namespace, error = _in_thread(self.bind)
+        self.assertIsNone(error)
+        if namespace is not None:
+            # Bound in an ended thread: release it privately before asserting.
+            self.addCleanup(_retire_abandoned, namespace)
+        with self.assertRaises(m.MediationUnknown) as refused:
+            m.MediationAuthority(namespace)
+        self.assertEqual(refused.exception.reason, "authority-foreign-namespace")
+        self.assertFalse(namespace.closed)
+        self.assertFalse(namespace.close())  # not the binding thread either
+        # Its binding thread has ended; a new thread is never that owner, even
+        # when the runtime reuses the finished thread's ident.
+        result, error = _in_thread(namespace.close)
+        self.assertEqual((result, error), (False, None))
+        self.assertFalse(namespace.closed)
+
+
+def _descriptor_targets() -> dict[str, str]:
+    found = {}
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            found[name] = os.readlink(f"/proc/self/fd/{name}")
+        except OSError:
+            continue
+    return found
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class OwnedBindDeadlineTests(unittest.TestCase):
+    """A deadline passing after the owned directory is opened leaks nothing."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-owned-dl-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.owned = _private_directory(dir=self.root)
+
+    def bind(self, now: list[float]):
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        real_open = os.open
+
+        def advancing(path, flags, *args, **kwargs):
+            descriptor = real_open(path, flags, *args, **kwargs)
+            if path == self.owned:
+                now[0] = 2.0  # the caller's clock crosses the deadline here
+            return descriptor
+
+        with patch.object(m.os, "open", advancing):
+            return m.bind_namespace(
+                [], cwd=policy.OWNED_CWD_KEY, owned_cwd=self.owned, deadline=deadline
+            )
+
+    def test_deadline_after_the_open_refuses_with_zero_descriptor_growth(self) -> None:
+        baseline = _descriptor_targets()
+        with self.assertRaises(m.MediationUnknown) as refused:
+            self.bind([0.0])
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(_descriptor_targets(), baseline)
+        self.assertNotIn(self.owned, _descriptor_targets().values())
+
+    def test_positive_control_holds_then_releases_exactly_one_descriptor(self) -> None:
+        baseline = _descriptor_targets()
+        now = [0.0]
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        namespace = m.bind_namespace(
+            [], cwd=policy.OWNED_CWD_KEY, owned_cwd=self.owned, deadline=deadline
+        )
+        held = set(_descriptor_targets().items()) - set(baseline.items())
+        self.assertEqual([target for _fd, target in held], [self.owned])
+        self.assertTrue(namespace.close())
+        self.assertEqual(_descriptor_targets(), baseline)
+
+    def test_held_archive_deadline_refusal_leaks_nothing(self) -> None:
+        try:
+            from literate_ai.adapters.builders.python import sealed_startup_archive
+        except ImportError:
+            self.skipTest("Unsupported: the S1b sealed archive owner is not present")
+        archive = sealed_startup_archive({"encodings/__init__.py": b"# x\n"})
+        if not hasattr(archive, "descriptor"):
+            self.skipTest("Unsupported: sealed memfds unavailable")
+        self.addCleanup(archive.close)
+        baseline = _descriptor_targets()
+        now = [0.0]
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        real = m._verify_sealed
+
+        def verify_then_expire(*args, **kwargs):
+            result = real(*args, **kwargs)
+            now[0] = 2.0
+            return result
+
+        with (
+            patch.object(m, "_verify_sealed", verify_then_expire),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m.bind_namespace(
+                [],
+                cwd=policy.OWNED_CWD_KEY,
+                owned_cwd=self.owned,
+                startup_archive=archive,
+                deadline=deadline,
+            )
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(_descriptor_targets(), baseline)
 
 
 if __name__ == "__main__":
