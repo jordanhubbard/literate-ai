@@ -70,7 +70,10 @@ class SourceNamespaceClosingTests(unittest.TestCase):
                     pass
         self.expected_coordination = {}
         for path in self.paths:
-            descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+            descriptor = os.open(
+                path,
+                os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+            )
             try:
                 self.expected_coordination[path.relative_to(self.root).as_posix()] = (
                     closing._file_record(descriptor)
