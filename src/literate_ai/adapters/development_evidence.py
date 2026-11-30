@@ -420,39 +420,91 @@ def _native_policy_residuals() -> frozenset[str]:
     return NATIVE_RESIDUALS_PENDING_REVIEW
 
 
-def _mediated_native_residuals(documents: BoundUnitDocuments) -> frozenset[str]:
-    """The native residuals for THIS subject (D61).
+def _closure_valid(documents: BoundUnitDocuments) -> bool | None:
+    """None without a closure; else whether it re-derives from the documents.
 
-    Without a closure every native residual stays (unmediated subjects are
-    unchanged). With one, the gate re-derives it from the documents: the
-    issuer, the S bytes' identity, a mediation section with the closure's
+    The issuer, the S bytes' identity, a mediation section with the closure's
     projection and the CURRENT policy identity, the consumer contract rebuilt
     from that section, S omitting every closed name, and exactly the reviewed
-    ``MEDIATED_SUBJECT_CLOSURES`` names. Then only those names leave; any
-    mismatch adds ``mediated-subject-closure-invalid``.
+    ``MEDIATED_SUBJECT_CLOSURES`` names.
     """
-    base = _native_policy_residuals()
     closure = getattr(documents, "mediated_subject", None)
     if closure is None:
-        return base
+        return None
     if type(closure) is not MediatedSubjectClosure:
-        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
+        return False
     try:
         reason, subject = _closure_reason(
             closure.issuer, documents.subject_bytes, documents.consumer_contract
         )
         identity = "sha256:" + hashlib.sha256(documents.subject_bytes).hexdigest()
     except Exception:  # noqa: BLE001 - any failure keeps every residual
+        return False
+    return bool(
+        reason is None
+        and closure.subject == identity
+        and closure.projection == subject["mediation"]["projection"]
+        and closure.policy == subject["mediation"]["policy"]
+        and closure.closed == _reviewed_mediated_closures()
+    )
+
+
+def _mediated_native_residuals(documents: BoundUnitDocuments) -> frozenset[str]:
+    """The native residuals for THIS subject (D61).
+
+    Without a closure every native residual stays (unmediated subjects are
+    unchanged). With one that re-derives (``_closure_valid``), only the
+    reviewed names leave; any mismatch adds ``mediated-subject-closure-invalid``.
+    """
+    base = _native_policy_residuals()
+    valid = _closure_valid(documents)
+    if valid is None:
+        return base
+    if not valid:
         return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
-    if (
-        reason is not None
-        or closure.subject != identity
-        or closure.projection != subject["mediation"]["projection"]
-        or closure.policy != subject["mediation"]["policy"]
-        or closure.closed != _reviewed_mediated_closures()
-    ):
-        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
-    return base - closure.closed
+    return base - documents.mediated_subject.closed
+
+
+def _consumer_input_closure(documents: BoundUnitDocuments):
+    """The reviewed profile-scoped consumer-input closure that applies, or None (D71).
+
+    Only for documents of a profile listed in ``CONSUMER_INPUT_CLOSURES``
+    (their runtime target is that profile's), whose per-subject native
+    closure re-derives (D61), and whose open residuals no longer name
+    ``kernel-provided-inputs`` (closed only through the validated attestation,
+    D70). Anything else keeps the reuse barrier.
+    """
+    from literate_ai.contracts.mediated_consumer_closure import (
+        CONSUMER_INPUT_CLOSURES,
+    )
+    from literate_ai.contracts.native_mediation import KERNEL_INPUTS_RESIDUAL
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+    )
+
+    from .roadmap_unit import roadmap_mediated_profile_target_identity
+
+    if _closure_valid(documents) is not True:
+        return None
+    if KERNEL_INPUTS_RESIDUAL in documents.open_residuals:
+        return None
+    for closure in CONSUMER_INPUT_CLOSURES:
+        profile = mediated_consumer_profile(closure.profile)
+        if profile is None:
+            continue
+        runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+        if len(runtimes) == 1 and documents.target == (
+            roadmap_mediated_profile_target_identity(runtimes[0])
+        ):
+            return closure
+    return None
+
+
+# Reuse residuals pending review, held in the production gate for every
+# document (producer and consumer) unless the profile-scoped consumer-input
+# closure (contracts/mediated_consumer_closure, D71, FOR REVIEW) applies.
+REUSE_RESIDUALS_PENDING_REVIEW = frozenset({"consumer-subject-not-observed"})
 
 
 def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
@@ -462,7 +514,30 @@ def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
     closure (D61); every other residual (``kernel-provided-inputs``,
     ``consumer-subject-not-observed``, the key-purpose gate) is unchanged.
     """
-    return frozenset(documents.open_residuals) | _mediated_native_residuals(documents)
+    closure = _consumer_input_closure(documents)
+    if closure is not None and closure.unbound_execution_inputs:
+        # An actual unbound execution input keeps RUN; a profile match never
+        # overrides it.
+        return (
+            frozenset(documents.open_residuals)
+            | _mediated_native_residuals(documents)
+            | REUSE_RESIDUALS_PENDING_REVIEW
+            | {
+                f"consumer-input-unbound:{name}"
+                for name, _why in closure.unbound_execution_inputs
+            }
+        )
+    if closure is not None:
+        # D71: the reviewed consumer-input closure of this profile closes the
+        # consumer-subject residual and the reuse barrier, nothing else.
+        return (
+            frozenset(documents.open_residuals) - REUSE_RESIDUALS_PENDING_REVIEW
+        ) | _mediated_native_residuals(documents)
+    return (
+        frozenset(documents.open_residuals)
+        | _mediated_native_residuals(documents)
+        | REUSE_RESIDUALS_PENDING_REVIEW
+    )
 
 
 # Purpose-key isolation is its own activation gate, independent of the native
@@ -1564,6 +1639,7 @@ __all__ = [
     "MediatedSubjectClosure",
     "NATIVE_POLICY_MISMATCH_RESIDUAL",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
+    "REUSE_RESIDUALS_PENDING_REVIEW",
     "UNIT_COORDINATE",
     "UNIT_PIPELINE",
     "BoundUnitDocuments",

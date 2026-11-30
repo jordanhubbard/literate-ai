@@ -343,12 +343,17 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
 
         closed = SimpleNamespace(open_residuals=frozenset())
         gate = owner.production_residual_gate(closed)
-        self.assertEqual(gate, owner.NATIVE_RESIDUALS_PENDING_REVIEW)
+        self.assertEqual(
+            gate,
+            owner.NATIVE_RESIDUALS_PENDING_REVIEW
+            | owner.REUSE_RESIDUALS_PENDING_REVIEW,
+        )
         self.assertNotIn(owner.NATIVE_POLICY_MISMATCH_RESIDUAL, gate)
         with mock.patch.object(owner, "NATIVE_RESIDUALS_PENDING_REVIEW", frozenset()):
             self.assertEqual(
                 owner.production_residual_gate(closed),
-                frozenset({owner.NATIVE_POLICY_MISMATCH_RESIDUAL}),
+                frozenset({owner.NATIVE_POLICY_MISMATCH_RESIDUAL})
+                | owner.REUSE_RESIDUALS_PENDING_REVIEW,
             )
         with mock.patch.object(
             contract,
