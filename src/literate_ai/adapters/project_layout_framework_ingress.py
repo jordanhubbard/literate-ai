@@ -518,6 +518,35 @@ def _bind_original_ingress(imported_originals):
             for name in _PRODUCERS
         ) + (snapshot.manifest_path.relative_to(snapshot.root).as_posix(),)
 
+    def _header_inventory(snapshot, context, contents, git_pair):
+        """The ONE finite framework-header producer (native and prospective).
+
+        Built only from the SAME closed captures: the project definition and
+        manifest coordinate, the (live or predicted) Git pair and the
+        retained layout record's declared implementation directory.
+        """
+        layout_path = (
+            _invoke(context.framework_path, ".literate/legacy-lift-shift.json")
+            .relative_to(snapshot.root)
+            .as_posix()
+        )
+        implementation = None
+        if layout_path in contents:
+            lift = _invoke(json.loads, contents[layout_path])
+            if type(lift) is not dict:
+                _fail("original retained layout input must be an object")
+            implementation = lift.get("implementation_directory")
+        inventory = {
+            "domain": "existing-framework-header-v1",
+            "project_id": snapshot.definition.project_id,
+            "manifest": snapshot.manifest_path.relative_to(snapshot.root).as_posix(),
+            "git_state": git_pair[0],
+            "framework_git_state": git_pair[1],
+            "retained_implementation": implementation,
+        }
+        inventory["plan_identity"] = _invoke(canonical_identity, inventory).uri
+        return inventory
+
     def _git_pair(snapshot, context, predecessor=None):
         if predecessor is not None:
             # S6: the framework directory is the predecessor's CREATED
@@ -1078,7 +1107,22 @@ def _bind_original_ingress(imported_originals):
                         "creation bootstrap proof differs from actual captured source"
                     )
                 proofs[proofs.index(matches[0])] = attached
-            inventory = dict(observation.inventory)
+            if predecessor is None:
+                inventory = dict(observation.inventory)
+            else:
+                # S6 step 10: the prospective plan hashes the SAME finite
+                # header producer as the fresh native read, from the issued
+                # P's own captures and its predicted Git pair (Codex root
+                # cause of the header identity mismatch).
+                inventory = _header_inventory(
+                    snapshot,
+                    context,
+                    contents,
+                    (
+                        observation.inventory["git_state"],
+                        observation.inventory["framework_git_state"],
+                    ),
+                )
             creation_blockers = []
             selected_creations = {
                 creation.logical: creation for creation in creation_owners
@@ -1388,27 +1432,9 @@ def _bind_original_ingress(imported_originals):
         context = _invoke(ProjectConfigurationStore.context, snapshot.root)
         paths = _metadata_paths(snapshot, context)
         nodes, contents = _invoke(_capture, snapshot.root, selected_scopes=paths)
-        layout_path = (
-            _invoke(context.framework_path, ".literate/legacy-lift-shift.json")
-            .relative_to(snapshot.root)
-            .as_posix()
+        inventory = _header_inventory(
+            snapshot, context, contents, _git_pair(snapshot, context)
         )
-        implementation = None
-        if layout_path in contents:
-            lift = _invoke(json.loads, contents[layout_path])
-            if type(lift) is not dict:
-                _fail("original retained layout input must be an object")
-            implementation = lift.get("implementation_directory")
-        git_pair = _git_pair(snapshot, context)
-        inventory = {
-            "domain": "existing-framework-header-v1",
-            "project_id": snapshot.definition.project_id,
-            "manifest": snapshot.manifest_path.relative_to(snapshot.root).as_posix(),
-            "git_state": git_pair[0],
-            "framework_git_state": git_pair[1],
-            "retained_implementation": implementation,
-        }
-        inventory["plan_identity"] = _invoke(canonical_identity, inventory).uri
         observation = _invoke(
             ProjectLayoutObservation, snapshot, context, inventory, nodes, contents
         )
@@ -1522,6 +1548,7 @@ def _bind_original_ingress(imported_originals):
             "_fail",
             "_identity",
             "_metadata_paths",
+            "_header_inventory",
             "_reference_coordinates",
             "_reference_facts",
             "_git_pair",
@@ -1625,6 +1652,7 @@ def _bind_original_ingress(imported_originals):
                 "_fail",
                 "_identity",
                 "_metadata_paths",
+                "_header_inventory",
                 "_reference_coordinates",
                 "_reference_facts",
                 "_git_pair",
@@ -1662,6 +1690,7 @@ def _bind_original_ingress(imported_originals):
             "_fail",
             "_identity",
             "_metadata_paths",
+            "_header_inventory",
             "_reference_coordinates",
             "_reference_facts",
             "_git_pair",

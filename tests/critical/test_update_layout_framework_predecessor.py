@@ -559,13 +559,15 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
             )
 
     def roundtrip(self, *, git):
-        """Planned == native after the REAL metadata apply: ACTION/PROJECTION
-        equality under journal-declared root-lock admission (F3).
+        """Planned == native after the REAL metadata apply, the WHOLE public
+        plan: actions, projections, coordinate map, header inventory identity
+        (one shared framework-header producer) and the plan identity
+        recomputed after the ONLY declared normalization (the journal-
+        declared framework directory node -> its planned token), under
+        journal-issued root-lock admission (F3).
 
-        SCOPE (Codex): this is NOT full step-10 normalized-closure
-        verification. It ignores ``inventory_identity`` and ``plan_identity``;
-        the real P_fw/normalizer must account for every header and identity
-        under the declared effects and must not inherit this ignore."""
+        SCOPE: the framework selection's public plan only; P_fw issue and the
+        composer's normalize_declared closure over P_fw remain OPEN."""
         if git:
             commit(self.root)
         value, plan, planned, planned_selection = self.plan()
@@ -590,11 +592,11 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
         self.assertEqual(
             dict(live_selection.coordinate_map), dict(planned_selection.coordinate_map)
         )
-        ignored = {"inventory_identity", "plan_identity"}
-        self.assertEqual(
-            {k: v for k, v in normalized.items() if k not in ignored},
-            {k: v for k, v in planned.items() if k not in ignored},
-        )
+        from literate_ai.contracts import canonical_identity
+
+        del normalized["plan_identity"]
+        normalized["plan_identity"] = canonical_identity(normalized).uri
+        self.assertEqual(normalized, planned)
 
     def test_root_lock_residue_without_custody_is_never_admitted(self):
         commit(self.root)
