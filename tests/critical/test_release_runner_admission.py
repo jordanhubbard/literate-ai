@@ -137,29 +137,178 @@ class RunnerAdmissionTests(unittest.TestCase):
             ],
         )
 
-    def test_the_hook_admits_or_refuses_over_the_same_owner(self):
+    def test_the_hook_admits_or_fail_stops_over_the_same_owner(self):
         with tempfile.TemporaryDirectory() as temporary:
             record = Path(temporary) / "minted.json"
+            channel = Path(temporary) / "channel"
+            channel.mkdir()
+            acks = Path(temporary) / "acks"
+            acks.mkdir()
             record.write_text(json.dumps(replace(MINTED).to_dict()))
-            arguments = {"api": self.api.origin, "tls_context": self.api.client_context}
+            waited = []
+            arguments = {
+                "api": self.api.origin,
+                "tls_context": self.api.client_context,
+                "wait": lambda ack_dir, mint_id: waited.append((ack_dir, mint_id)),
+                # The launcher always provides the mint identity.
+                "environ": {"LITAI_RUNNER_MINT_ID": MINTED.runner_name},
+            }
+            argv = [
+                "--minted",
+                str(record),
+                "--request-dir",
+                str(channel),
+                "--ack-dir",
+                str(acks),
+            ]
             self.serve()
-            self.assertEqual(main(["--minted", str(record)], **arguments), 0)
-            self.serve(jobs=lambda job: [{**job, "name": "attacker / linux"}])
-            self.assertEqual(main(["--minted", str(record)], **arguments), 1)
+            self.assertEqual(main(argv, **arguments), 0)
+            self.assertEqual(waited, [])
+            self.assertFalse((channel / "stop-request.json").exists())
+            self.assertTrue((channel / "admitted.json").is_file())
+            for refuse in ("job", "record"):
+                with self.subTest(refuse):
+                    (channel / "stop-request.json").unlink(missing_ok=True)
+                    if refuse == "job":
+                        self.serve(
+                            jobs=lambda job: [{**job, "name": "attacker / linux"}]
+                        )
+                    else:
+                        record.write_text("{}")
+                        self.serve()
+                    # Returns only after waiting for the launcher's confirmation.
+                    self.assertEqual(main(argv, **arguments), 1)
+                    self.assertEqual(waited[-1], (acks, MINTED.runner_name))
+                    request = json.loads((channel / "stop-request.json").read_text())
+                    self.assertEqual(request["kind"], "request")
+
+    def test_a_refusal_without_any_mint_identity_never_returns(self):
+        class Blocked(BaseException):
+            pass
+
+        def never():
+            raise Blocked
+
+        with tempfile.TemporaryDirectory() as temporary:
+            record = Path(temporary) / "minted.json"
             record.write_text("{}")
-            self.serve()
-            self.assertEqual(main(["--minted", str(record)], **arguments), 1)
+            argv = ["--minted", str(record), "--request-dir", temporary]
+            with self.assertRaises(Blocked):
+                main([*argv, "--ack-dir", temporary], never=never, environ={})
+
+    def test_help_returns_without_a_fail_stop(self):
+        import contextlib
+        import io
+
+        class Blocked(BaseException):
+            pass
+
+        def never():
+            raise Blocked
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            main(["--help"], never=never)
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("--ack-dir", out.getvalue())
+        # A real admission failure still blocks (see the never-returns controls).
+        with self.assertRaises(Blocked):
+            main(["--minted", "m"], never=never)
+
+    def test_a_hook_without_a_usable_channel_never_returns(self):
+        class Blocked(BaseException):
+            pass
+
+        def never():
+            raise Blocked
+
+        for argv in (
+            ["--minted", "/nonexistent/minted.json"],
+            ["--minted", "m", "--request-dir", "r"],
+            ["--bogus"],
+            [],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(Blocked):
+                main(argv, never=never)
+
+    def test_every_non_admission_path_fail_stops(self):
+        from unittest import mock
+
+        from literate_ai.adapters import release_runner_admission as admission
+
+        for failure in (
+            RuntimeError("unexpected"),
+            KeyboardInterrupt(),
+            TypeError("shape"),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                with tempfile.TemporaryDirectory() as temporary:
+                    record = Path(temporary) / "minted.json"
+                    channel = Path(temporary) / "channel"
+                    channel.mkdir()
+                    record.write_text(json.dumps(MINTED.to_dict()))
+                    waited = []
+                    with mock.patch.object(
+                        admission, "admit_assigned_job", side_effect=failure
+                    ):
+                        status = main(
+                            [
+                                "--minted",
+                                str(record),
+                                "--request-dir",
+                                str(channel),
+                                "--ack-dir",
+                                str(Path(temporary)),
+                            ],
+                            wait=lambda ack_dir, mint_id, seen=waited: seen.append(
+                                mint_id
+                            ),
+                            environ={},
+                        )
+                    self.assertEqual((status, waited), (1, [MINTED.runner_name]))
+                    request = json.loads((channel / "stop-request.json").read_text())
+                    self.assertIn(type(failure).__name__, request["reason"])
 
     def test_the_installed_hook_command_runs_main(self):
+        import os
         import runpy
         from unittest import mock
 
-        with mock.patch("sys.argv", ["hook", "--minted", "/nonexistent/minted.json"]):
-            with self.assertRaises(SystemExit) as caught:
-                runpy.run_module(
-                    "literate_ai.adapters.release_runner_admission", run_name="__main__"
-                )
-        self.assertEqual(caught.exception.code, 1)
+        from literate_ai.adapters.release_runner_launcher import (
+            MINT_ENVIRONMENT,
+            STOP_SCHEMA,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            requests, acks = Path(temporary) / "r", Path(temporary) / "a"
+            requests.mkdir()
+            acks.mkdir()
+            os.chmod(acks, 0o755)
+            # The launcher's acknowledgement for this mint is already present.
+            (acks / "stopped.json").write_text(
+                json.dumps({"schema": STOP_SCHEMA, "kind": "stopped", "mint_id": "m"})
+            )
+            os.chmod(acks / "stopped.json", 0o644)
+            argv = [
+                "hook",
+                "--minted",
+                "/nonexistent/minted.json",
+                "--request-dir",
+                str(requests),
+                "--ack-dir",
+                str(acks),
+            ]
+            with (
+                mock.patch("sys.argv", argv),
+                mock.patch.dict(os.environ, {MINT_ENVIRONMENT: "m"}),
+            ):
+                with self.assertRaises(SystemExit) as caught:
+                    runpy.run_module(
+                        "literate_ai.adapters.release_runner_admission",
+                        run_name="__main__",
+                    )
+            self.assertEqual(caught.exception.code, 1)
+            self.assertTrue((requests / "stop-request.json").is_file())
 
 
 if __name__ == "__main__":

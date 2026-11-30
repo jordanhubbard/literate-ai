@@ -93,6 +93,12 @@ class InactiveTests(unittest.TestCase):
                 )
                 self.assertEqual((status, out), (2, ""))
                 self.assertIn("--release-plan and --check-output", err)
+        status, out, err = _run(
+            [*base, "--publish", "--check-target", "github", "--out", "o"],
+            {"LITAI_RECEIPT_EVIDENCE": "enabled"},
+        )
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("--check-target needs --release-plan", err)
 
 
 class ProvisionTests(unittest.TestCase):

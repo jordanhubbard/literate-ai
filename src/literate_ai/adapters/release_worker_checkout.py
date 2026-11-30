@@ -22,6 +22,12 @@ from literate_ai.adapters.ssh_transport import (
 GATE_LOG_STREAMS = ("stdout", "stderr")
 LOG_TAIL_BYTES = 32 * 1024
 MAXIMUM_GATE_LOG_BYTES = 512 * 1024 * 1024
+# D77: the native exit status travels in a sealed terminal marker, because a
+# worker's default SSH shell (e.g. Windows PowerShell -c) can collapse it.
+EXIT_MARKER = "litai-worker-exit@1"
+EXIT_STAGES = ("prepare", "apply", "gate", "discard")
+GATE_EXECUTABLE_REFUSED = "litai-gate-executable-refused"
+GATE_EXECUTABLE = "litai-gate-executable"
 UNSAFE_CHECKOUT = 73
 BUSY_CHECKOUT = 75
 DIRTY_CHECKOUT = 77
@@ -31,6 +37,10 @@ _NAMESPACE_OWNER = "literate-ai-static-release-v2"
 _POSIX = """
 set -e
 umask 077
+litai_marker() {
+    printf '\\n%s %s %s %s\\n' "$exit_marker" "$token" "$stage" "$1" >&2
+}
+trap 'litai_marker "$?"' EXIT
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
     GIT_ALTERNATE_OBJECT_DIRECTORIES
 owner=.git/litai-release-owner
@@ -92,6 +102,14 @@ reusable() {
 
 _PS = r"""
 $ErrorActionPreference = 'Stop'
+function Exit-Step([int]$code) {
+    [Console]::Error.Write("`n$exitMarker $token $stage $code`n")
+    exit $code
+}
+trap {
+    [Console]::Error.Write("`nlitai-worker-error $($_.FullyQualifiedErrorId)`n")
+    Exit-Step 1
+}
 foreach ($key in @('GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE',
                    'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES')) {
     [Environment]::SetEnvironmentVariable($key, $null, 'Process')
@@ -159,7 +177,7 @@ function Reserved {
 }
 function Release-Reservation {
     if (-not (Reserved) -or
-        @(Get-ChildItem -LiteralPath $reservation -Force).Count -ne 1) { exit 74 }
+        @(Get-ChildItem -LiteralPath $reservation -Force).Count -ne 1) { Exit-Step 74 }
     Remove-Item -LiteralPath "$reservation/token" -Force
     [IO.Directory]::Delete((Join-Path $d $reservation))
 }
@@ -253,6 +271,42 @@ def _windows_command(script: str) -> str:
     )
 
 
+def _windows_gate_binding(executable: str) -> str:
+    """W2: bind the gate interpreter FIRST to one absolute Application path.
+
+    ``executable`` is a PowerShell literal. A missing, non-regular,
+    reparse-point or WindowsApps-alias target is refused as custody 73 with
+    the reservation released; there is no fallback that could change the
+    selected interpreter. The bound path is reported as the FIRST stderr line.
+    """
+
+    return (
+        f"$gateCommand = Get-Command -Name {executable} -CommandType "
+        "Application -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+        "$gateRefusal = $null\n"
+        "if ($null -eq $gateCommand) { $gateRefusal = 'unresolved' } else {\n"
+        "  $gateExe = [IO.Path]::GetFullPath($gateCommand.Source)\n"
+        "  $gateItem = Get-Item -LiteralPath $gateExe -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "  if ($null -eq $gateItem -or $gateItem.PSIsContainer) "
+        "{ $gateRefusal = 'not-regular' }\n"
+        "  elseif ($gateItem.Attributes -band "
+        "[IO.FileAttributes]::ReparsePoint) { $gateRefusal = 'reparse-point' }\n"
+        "  elseif ($gateExe -match '\\\\Microsoft\\\\WindowsApps\\\\') "
+        "{ $gateRefusal = 'windowsapps-alias' }\n"
+        "}\n"
+        "if ($gateRefusal) {\n"
+        "  Release-Reservation\n"
+        f'  [Console]::Error.Write("`n{GATE_EXECUTABLE_REFUSED} $token '
+        '$gateRefusal`n")\n'
+        '  [Console]::Error.Write("`nlitai-release-reservation-released '
+        '$token`n")\n'
+        "  Exit-Step 73\n"
+        "}\n"
+        f'[Console]::Error.Write("{GATE_EXECUTABLE} $token $gateExe`n")\n'
+    )
+
+
 def _posix_path(value: str) -> str:
     if value.startswith("~/"):
         return '"$HOME"/' + shlex.quote(value[2:])
@@ -288,7 +342,16 @@ class ReleaseWorkerCheckout:
     def terminal_receipt(self) -> bytes:
         return f"\nlitai-release-reservation-released {self.token}\n".encode("ascii")
 
-    def _command(self, *, posix: str, windows: str) -> str:
+    def exit_marker(self, stage: str, code: int) -> bytes:
+        """The exact terminal marker the wrapper writes for ``stage``."""
+
+        if stage not in EXIT_STAGES:
+            raise ValueError("unknown worker step stage")
+        return f"\n{EXIT_MARKER} {self.token} {stage} {code}\n".encode("ascii")
+
+    def _command(self, *, posix: str, windows: str, stage: str) -> str:
+        if stage not in EXIT_STAGES:
+            raise ValueError("unknown worker step stage")
         if self.windows:
             workspace = powershell_home_path(self.workspace)
             return _windows_command(
@@ -297,15 +360,15 @@ class ReleaseWorkerCheckout:
                 f"$namespaceOwner = '{_NAMESPACE_OWNER}'; "
                 f"$d = [IO.Path]::GetFullPath({powershell_home_path(self.directory)}); "
                 f"$identity = '{self.identity}'; $token = '{self.token}'; "
-                + _PS
-                + windows
+                f"$stage = '{stage}'; $exitMarker = '{EXIT_MARKER}'; " + _PS + windows
             )
         return (
             f"workspace={_posix_path(self.workspace)}; "
             f'namespace="$workspace/{_NAMESPACE}"; '
             f"namespace_owner={_NAMESPACE_OWNER}; "
             f"d={_posix_path(self.directory)}; "
-            f"identity={self.identity}; token={self.token}; " + _POSIX + posix
+            f"identity={self.identity}; token={self.token}; "
+            f"stage={stage}; exit_marker={EXIT_MARKER}; " + _POSIX + posix
         )
 
     def prepare(self) -> str:
@@ -334,40 +397,41 @@ fi
 git rev-parse -q --verify 'refs/litai/release^{commit}' || true
 """,
             windows=r"""
-if (-not (Direct-Directory $workspace)) { exit 73 }
+if (-not (Direct-Directory $workspace)) { Exit-Step 73 }
 $createdNamespace = $false
 try {
     New-Item -ItemType Directory -Path $namespace | Out-Null
     $createdNamespace = $true
 } catch {}
 if ($createdNamespace) {
-    if (-not (Direct-Directory $namespace)) { exit 73 }
+    if (-not (Direct-Directory $namespace)) { Exit-Step 73 }
     Write-Admission (Join-Path $namespace '.owner') $namespaceOwner
 }
-if (-not (Namespace-Owned)) { exit 73 }
+if (-not (Namespace-Owned)) { Exit-Step 73 }
 $created = $false
 try {
     New-Item -ItemType Directory -Path $d | Out-Null
     $created = $true
 } catch {}
 if ($created) {
-    if (-not (Direct-Directory $d)) { exit 73 }
+    if (-not (Direct-Directory $d)) { Exit-Step 73 }
     Set-Location -LiteralPath $d
     git init -q --template=
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE) { Exit-Step $LASTEXITCODE }
     git config core.autocrlf false
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE) { Exit-Step $LASTEXITCODE }
     Write-Admission (Join-Path $d $owner) $identity
 }
-if (-not (Owned)) { exit 73 }
+if (-not (Owned)) { Exit-Step 73 }
 try { New-Item -ItemType Directory -Path $reservation | Out-Null }
-catch { exit 75 }
+catch { Exit-Step 75 }
 Write-Admission (Join-Path $d "$reservation/token") $token
-if (-not (Reserved)) { exit 74 }
-if (-not (Reusable)) { Release-Reservation; exit 77 }
+if (-not (Reserved)) { Exit-Step 74 }
+if (-not (Reusable)) { Release-Reservation; Exit-Step 77 }
 git rev-parse -q --verify 'refs/litai/release^{commit}'
-exit 0
+Exit-Step 0
 """,
+            stage="prepare",
         )
 
     def apply(self, revision: str, origin: str, *, uploaded: bool) -> str:
@@ -377,7 +441,7 @@ exit 0
         )
         config_ps = (
             f"git config remote.origin.url {powershell_literal(origin)}\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
+            "if ($LASTEXITCODE) { Exit-Step $LASTEXITCODE }\n"
             if origin
             else ""
         )
@@ -390,9 +454,9 @@ exit 0
             else ""
         )
         fetch_ps = (
-            f"if (-not (Direct-Item '{self.bundle}' $false)) {{ exit 73 }}\n"
+            f"if (-not (Direct-Item '{self.bundle}' $false)) {{ Exit-Step 73 }}\n"
             f"git fetch -q --no-tags --no-auto-maintenance '{self.bundle}' HEAD\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
+            "if ($LASTEXITCODE) { Exit-Step $LASTEXITCODE }\n"
             if uploaded
             else ""
         )
@@ -407,16 +471,18 @@ git -c advice.detachedHead=false checkout -q --detach --no-overwrite-ignore {rev
 git rev-parse HEAD
 """,
             windows=f"""
-if (-not (Reserved)) {{ exit 73 }}
-if (-not (Reusable)) {{ exit 77 }}
+if (-not (Reserved)) {{ Exit-Step 73 }}
+if (-not (Reusable)) {{ Exit-Step 77 }}
 {fetch_ps}
 git -c advice.detachedHead=false checkout -q --detach --no-overwrite-ignore {revision}
-if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+if ($LASTEXITCODE) {{ Exit-Step $LASTEXITCODE }}
 {config_ps}git update-ref refs/litai/release {revision}
-if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}
+if ($LASTEXITCODE) {{ Exit-Step $LASTEXITCODE }}
 {f"Remove-Item -LiteralPath '{self.bundle}' -Force" if uploaded else ""}
 git rev-parse HEAD
+Exit-Step ([int]$LASTEXITCODE)
 """,
+            stage="apply",
         )
 
     def discard(self, relative: str) -> str:
@@ -433,9 +499,21 @@ git rev-parse HEAD
         if self.windows:
             target = powershell_home_path(f"{self.directory}/{relative}")
             return _windows_command(
-                f"Remove-Item -LiteralPath {target} -Force -ErrorAction Stop"
+                f"$token = '{self.token}'; $stage = 'discard'; "
+                f"$exitMarker = '{EXIT_MARKER}'; "
+                "function Exit-Step([int]$code) { "
+                '[Console]::Error.Write("`n$exitMarker $token $stage $code`n"); '
+                "exit $code }; "
+                "trap { Exit-Step 1 }; "
+                f"Remove-Item -LiteralPath {target} -Force -ErrorAction Stop; "
+                "Exit-Step 0"
             )
-        return f"rm -f -- {_posix_path(self.directory)}/{shlex.quote(relative)}"
+        return (
+            f"token={self.token}; rm -f -- {_posix_path(self.directory)}/"
+            f"{shlex.quote(relative)}; litai_exit=$?; "
+            f"printf '\\n%s %s discard %s\\n' {EXIT_MARKER} \"$token\" "
+            '"$litai_exit" >&2; exit "$litai_exit"'
+        )
 
     def _posix_seal(self, handoff: str | None) -> str:
         if handoff is None:
@@ -579,19 +657,23 @@ git rev-parse HEAD
                 powershell_literal(_windows_argument(item)) for item in argv[1:]
             )
             executable = powershell_literal(argv[0])
+            windows_bind = _windows_gate_binding(executable)
             windows_run = (
                 "try {\n"
-                f"  $gateProcess = Start-Process -FilePath {executable} "
+                "  $gateProcess = Start-Process -FilePath $gateExe "
                 + (f"-ArgumentList @({arguments}) " if argv[1:] else "")
                 + "-WorkingDirectory $d -NoNewWindow -Wait -PassThru "
                 f"-RedirectStandardOutput (Join-Path $d {ps_out}) "
                 f"-RedirectStandardError (Join-Path $d {ps_err})\n"
-                "  $global:LASTEXITCODE = $gateProcess.ExitCode\n"
+                # A missing ExitCode is never 0 (it would read as a pass).
+                "  $global:LASTEXITCODE = if ($null -eq $gateProcess.ExitCode) "
+                "{ 127 } else { $gateProcess.ExitCode }\n"
                 "} catch { $global:LASTEXITCODE = 127 }"
             )
             posix_logs, windows_logs = self._posix_logs(), self._windows_logs()
         else:
             posix_run = f"( {shlex.join(argv)} )"
+            windows_bind = ""
             windows_run = f"& {ps_argv}"
             posix_logs = windows_logs = ""
         return self._command(
@@ -608,16 +690,17 @@ printf '\n%s %s\n' litai-release-reservation-released "$token" >&2
 exit "$gate_status"
 """,
             windows=f"""
-if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ exit 73 }}
+if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ Exit-Step 73 }}
 {ps_environment}
-$ErrorActionPreference = 'Continue'
+{windows_bind}$ErrorActionPreference = 'Continue'
 $global:LASTEXITCODE = 127
 {windows_run}
 $gateStatus = $global:LASTEXITCODE
 $ErrorActionPreference = 'Stop'
-if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ exit 73 }}
+if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ Exit-Step 73 }}
 {windows_logs}{self._windows_seal(handoff)}Release-Reservation
 [Console]::Error.Write("`nlitai-release-reservation-released $token`n")
-exit $gateStatus
+Exit-Step $gateStatus
 """,
+            stage="gate",
         )

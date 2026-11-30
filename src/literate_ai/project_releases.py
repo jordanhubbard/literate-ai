@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -3109,14 +3110,41 @@ def _sync_worker_checkout(
                 "release.worker_unreachable",
                 f"worker {worker.worker_id!r} is unreachable: {exc.message}",
             ) from exc
+        from literate_ai.worker_evidence_handoff import (
+            resolve_worker_exit,
+            split_worker_exit,
+        )
+
+        stage = "prepare" if step == "prepare" else "apply"
+        native, _rest, reason = split_worker_exit(
+            completed.stderr, checkout.token, stage
+        )
+        status = resolve_worker_exit(native, completed.returncode)
         stdout = completed.stdout.decode("utf-8", errors="replace")
         stderr = completed.stderr.decode("utf-8", errors="replace")
-        transcript.append(f"{step} exit={completed.returncode}\n{stdout}{stderr}")
+        transcript.append(
+            f"{step} exit={completed.returncode} marker={native} ({reason})\n"
+            f"{stdout}{stderr}"
+        )
+        if status is None:
+            # D77: no consistent sealed exit status. UNKNOWN, never a pass.
+            if evidence_node is not None:
+                evidence_node.add_pins(
+                    **{
+                        f"worker_{stage}_exit_marker": native,
+                        f"worker_{stage}_ssh_rc": completed.returncode,
+                    }
+                )
+            raise ProjectReleaseError(
+                "release.worker_exit_unknown",
+                f"worker {worker.worker_id!r} {step} exit status is unknown "
+                f"(marker {reason}, native {native}, ssh rc {completed.returncode})",
+            )
         custody_error = {
             UNSAFE_CHECKOUT: "release.worker_checkout_unsafe",
             BUSY_CHECKOUT: "release.worker_checkout_busy",
             DIRTY_CHECKOUT: "release.worker_checkout_dirty",
-        }.get(completed.returncode)
+        }.get(status)
         if custody_error is not None:
             if step == "prepare" and evidence_node is not None:
                 evidence_node.add_pins(checkout_state="refused")
@@ -3124,10 +3152,11 @@ def _sync_worker_checkout(
                 custody_error,
                 f"worker {worker.worker_id!r} checkout custody requires review",
             )
-        if completed.returncode:
+        if status:
             raise ProjectReleaseError(
                 "release.worker_sync_failed",
-                f"worker {worker.worker_id!r} could not {step} its release checkout",
+                f"worker {worker.worker_id!r} could not {step} its release checkout "
+                f"(exit status {status})",
             )
         lines = [line.strip() for line in stdout.splitlines() if line.strip()]
         return lines[-1] if lines else ""
@@ -3233,6 +3262,40 @@ def _worker_evidence_requested() -> bool:
 _WORKER_EVIDENCE_FILE = "worker-evidence-handoff.tar.gz"
 
 
+def _read_fetched(path: Path, maximum_bytes: int) -> bytes:
+    """Read one fetched handoff file only after a POST-SCP bound.
+
+    On the SSH-kind route scp writes the final name itself, and the transport
+    applies no bound while it transfers. This is therefore a post-scp check,
+    not an in-flight one: BEFORE any read, the file must be one regular,
+    single-link, non-symlink file of at most ``maximum_bytes``. The digest is
+    checked against the seal by the transport (``expected_digest``) and again
+    by the caller.
+    """
+
+    # O_NONBLOCK: a FIFO (or other special file) at the fetched name must be
+    # refused by the fstat check below, never block the open (D78).
+    descriptor = os.open(
+        path,
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
+    try:
+        node = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(node.st_mode)
+            or node.st_nlink != 1
+            or node.st_size > maximum_bytes
+        ):
+            raise OSError("fetched handoff file exceeds its regular-file allowance")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            content = stream.read(maximum_bytes + 1)
+    finally:
+        os.close(descriptor)
+    if len(content) > maximum_bytes:
+        raise OSError("fetched handoff file grew while it was read")
+    return content
+
+
 def _collect_worker_evidence(
     root: Path,
     worker: ExecutionWorker,
@@ -3245,6 +3308,8 @@ def _collect_worker_evidence(
     evidence_node: EvidenceNode | None,
     runner: BoundedRemoteProcessRunner,
     timeout_seconds: float,
+    bound_executable: str | None = None,
+    binding_required: bool = False,
 ):
     """Seal, exact-name retrieval, verification and readback for ONE reservation.
 
@@ -3286,10 +3351,15 @@ def _collect_worker_evidence(
             timeout_seconds=timeout_seconds,
             runner=runner,
             maximum_bytes=MAXIMUM_COMPRESSED_BYTES,
-            expected_digest=digest,
+            expected_digest=digest.removeprefix("sha256:"),
         )
-        content = destination.read_bytes()
-    except (SshTransportError, OSError):
+        content = _read_fetched(destination, MAXIMUM_COMPRESSED_BYTES)
+    except SshTransportError as exc:
+        if exc.code == "execution.remote_download_digest_mismatch":
+            # The transport saw bytes other than the sealed ones: refused.
+            return WorkerEvidence("refused:digest", digest)
+        return WorkerEvidence("unknown:download", digest)
+    except OSError:
         return WorkerEvidence("unknown:download", digest)
     suite, gates = _worker_evidence_route(root, worker) or ("", ())
     pins = reviewed_gate_pins(root, suite, gates)
@@ -3321,6 +3391,19 @@ def _collect_worker_evidence(
         outcome = reverify_attached_evidence(
             Path(evidence_run.root).parent, outcome.to_record(), **expectations
         )
+    if outcome.verified and binding_required:
+        # W2 (Windows): the interpreter that actually ran (the manifest's
+        # sys.executable) must be the absolute path the wrapper bound before
+        # launching it. A missing, foreign or malformed binding is refused.
+        actual = (outcome.manifest.get("actual_invocation") or {}).get("executable")
+
+        def _norm(value):
+            return str(value).replace("/", "\\").casefold()
+
+        if bound_executable is None:
+            outcome = WorkerEvidence("refused:binding", outcome.digest)
+        elif not isinstance(actual, str) or _norm(actual) != _norm(bound_executable):
+            outcome = WorkerEvidence("refused:invocation", outcome.digest)
     if outcome.verified:
         # Only a verified archive may be removed from the worker, by exact name.
         try:
@@ -3353,6 +3436,7 @@ def _collect_gate_logs(
     evidence_node: EvidenceNode | None,
     runner: BoundedRemoteProcessRunner,
     timeout_seconds: float,
+    handoff_sealed: bool = False,
 ) -> tuple[str, dict[str, bytes], dict[str, dict[str, object]]]:
     """D74: the gate's retained full logs, by exact name, digest-verified.
 
@@ -3372,7 +3456,7 @@ def _collect_gate_logs(
     )
     from literate_ai.worker_evidence_handoff import parse_log_seal
 
-    seal = parse_log_seal(stderr, checkout.token)
+    seal = parse_log_seal(stderr, checkout.token, handoff_sealed=handoff_sealed)
     if seal is None:
         return "unknown:seal-missing", {}, {}
     for stream in GATE_LOG_STREAMS:
@@ -3398,10 +3482,15 @@ def _collect_gate_logs(
                 timeout_seconds=timeout_seconds,
                 runner=runner,
                 maximum_bytes=MAXIMUM_GATE_LOG_BYTES,
-                expected_digest=digest,
+                expected_digest=digest.removeprefix("sha256:"),
             )
-            content = destination.read_bytes()
-        except (SshTransportError, OSError):
+            content = _read_fetched(destination, MAXIMUM_GATE_LOG_BYTES)
+        except SshTransportError as exc:
+            if exc.code == "execution.remote_download_digest_mismatch":
+                # The transport saw bytes other than the sealed ones: refused.
+                return "refused:digest", {}, {}
+            return "unknown:download", {}, {}
+        except OSError:
             return "unknown:download", {}, {}
         observed = "sha256:" + hashlib.sha256(content).hexdigest()
         if evidence_node is not None:
@@ -3525,10 +3614,23 @@ def _run_release_gate_on_one_worker(
                 f"release gate dispatch to worker {worker.worker_id!r} failed: "
                 f"{exc.message}",
             ) from exc
+        from literate_ai.worker_evidence_handoff import (
+            parse_gate_executable,
+            parse_gate_executable_refusal,
+            resolve_worker_exit,
+            split_worker_exit,
+        )
+
         stdout_text = completed.stdout.decode("utf-8", errors="replace")
+        # D77: the sealed terminal marker carries the native exit status; the
+        # SSH rc is only a cross-check (a default shell may collapse it to 1).
+        gate_native, sealed_stderr, exit_reason = split_worker_exit(
+            completed.stderr, checkout.token, "gate"
+        )
+        gate_status = resolve_worker_exit(gate_native, completed.returncode)
         receipt = checkout.terminal_receipt
-        released = completed.stderr.endswith(receipt)
-        stderr = completed.stderr.removesuffix(receipt)
+        released = sealed_stderr.endswith(receipt)
+        stderr = sealed_stderr.removesuffix(receipt)
         stderr_text = stderr.decode("utf-8", errors="replace")
         if isinstance(evidence_node, EvidenceNode):
             evidence_node.attach_text(
@@ -3544,12 +3646,24 @@ def _run_release_gate_on_one_worker(
             evidence_node.add_pins(
                 control_envelope_bytes=len(completed.stdout) + len(completed.stderr),
                 checkout_state="released" if released else "uncertain",
+                worker_gate_exit_marker=gate_native,
+                worker_gate_ssh_rc=completed.returncode,
             )
         if not released:
             raise ProjectReleaseError(
                 "release.worker_checkout_uncertain",
                 f"worker {worker.worker_id!r} did not confirm the reservation closed",
             )
+        refusal = parse_gate_executable_refusal(stderr, checkout.token)
+        if refusal is not None and gate_status == UNSAFE_CHECKOUT:
+            # W2: the wrapper refused to bind the gate interpreter (custody 73).
+            raise ProjectReleaseError(
+                "release.worker_checkout_unsafe",
+                f"worker {worker.worker_id!r} refused the gate executable: {refusal}",
+            )
+        bound_executable = parse_gate_executable(stderr, checkout.token)
+        if bound_executable is not None and isinstance(evidence_node, EvidenceNode):
+            evidence_node.add_pins(worker_gate_executable=bound_executable)
         handoff_outcome = None
         if requested:
             handoff_outcome = _collect_worker_evidence(
@@ -3567,6 +3681,8 @@ def _run_release_gate_on_one_worker(
                 timeout_seconds=min(
                     _WORKER_SYNC_TIMEOUT_SECONDS, policy.gate_timeout_seconds
                 ),
+                bound_executable=bound_executable,
+                binding_required=windows,
             )
             if isinstance(evidence_node, EvidenceNode):
                 evidence_node.add_pins(
@@ -3584,6 +3700,7 @@ def _run_release_gate_on_one_worker(
             ),
             runner=runner,
             timeout_seconds=sync_timeout,
+            handoff_sealed=handoff is not None,
         )
         if log_state == "verified":
             # The FULL retained logs, not the channel's bounded tails.
@@ -3592,8 +3709,10 @@ def _run_release_gate_on_one_worker(
         if isinstance(evidence_node, EvidenceNode):
             evidence_node.add_pins(worker_gate_logs=log_state)
         passed_and_verified = (
-            not completed.returncode
+            gate_status == 0
             and log_state == "verified"
+            # W2: a Windows pass is verified only with a valid interpreter binding.
+            and (not windows or bound_executable is not None)
             and (handoff_outcome is None or handoff_outcome.verified)
         )
         triage = []
@@ -3620,16 +3739,35 @@ def _run_release_gate_on_one_worker(
         if triage and isinstance(evidence_node, EvidenceNode):
             evidence_node.add_pins(worker_gate_logs_triage=triage)
         duration_ms = round((time.monotonic() - started) * 1000)
-        if completed.returncode:
-            # The ORIGINAL gate failure is what is raised; the handoff state is
-            # only a note and never masks it.
+        if windows and gate_status == 0 and bound_executable is None:
+            # W2: a Windows gate must report the interpreter it bound; without
+            # a valid binding the pass is not attributable: UNKNOWN.
+            raise ProjectReleaseError(
+                "release.worker_gate_executable_unknown",
+                f"worker {worker.worker_id!r} did not report a valid gate "
+                "executable binding",
+            )
+        if gate_status is None:
+            # D77: no consistent sealed exit status; never a pass. The native
+            # marker and the SSH rc are kept as diagnostics.
+            unknown = ProjectReleaseError(
+                "release.worker_exit_unknown",
+                f"release gate on worker {worker.worker_id!r} has no consistent exit "
+                f"status (marker {exit_reason}, native {gate_native}, "
+                f"ssh rc {completed.returncode})",
+            )
+            unknown.add_note(f"worker gate logs: {log_state}")
+            raise unknown
+        if gate_status:
+            # The ORIGINAL gate failure (its exact native code) is what is raised;
+            # the handoff state is only a note and never masks it.
             failure = ProjectReleaseError(
                 "release.gate_failed",
                 f"release gate on worker {worker.worker_id!r} failed with exit "
-                f"status {completed.returncode}: "
+                f"status {gate_status}: "
                 + _release_gate_failure_detail(
                     subprocess.CompletedProcess(
-                        gate_command, completed.returncode, stdout_text, stderr_text
+                        gate_command, gate_status, stdout_text, stderr_text
                     )
                 ),
             )
@@ -3670,7 +3808,7 @@ def _run_release_gate_on_one_worker(
             ),
             "gate": {
                 "argv": list(argv),
-                "exit_status": completed.returncode,
+                "exit_status": gate_status,
                 "stdout_digest": _digest_text(stdout_text),
                 "stderr_digest": _digest_text(stderr_text),
             },

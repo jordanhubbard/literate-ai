@@ -226,6 +226,8 @@ def sign(args, environ) -> int:
         raise ReceiptEvidenceScriptError(
             "--release-plan and --check-output go together, with --publish"
         )
+    if args.check_target and not args.release_plan:
+        raise ReceiptEvidenceScriptError("--check-target needs --release-plan")
     if not args.key_file:
         raise ReceiptEvidenceScriptError("signing requires an explicit --key-file")
     token = environ.get("GITHUB_TOKEN")
@@ -312,6 +314,7 @@ def sign(args, environ) -> int:
             prepared,
             token=token,
             output=Path(args.check_output),
+            target=args.check_target,
         )
     elif args.publish:
         # The coordinator path: separate store, readbacks and the gate's own
@@ -453,6 +456,11 @@ def parser() -> argparse.ArgumentParser:
     item.add_argument("--publish", action="store_true")
     item.add_argument("--release-plan", help="run the release check after publishing")
     item.add_argument("--check-output", help="the release check's prepared record")
+    item.add_argument(
+        "--check-target",
+        help="explicit release-check target (for example github), as litai "
+        "release check --target",
+    )
     item.set_defaults(handler=sign)
     item = commands.add_parser("publish-revocations")
     item.add_argument("--revocations", required=True)

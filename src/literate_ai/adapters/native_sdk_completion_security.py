@@ -2,6 +2,7 @@
 
 import stat
 
+from literate_ai.adapters.native_sdk_revocation_file import SdkRevocationError
 from literate_ai.contracts import BlobRef, ContentIdentity, canonical_identity
 from literate_ai.contracts._validation import fields
 from literate_ai.security import (
@@ -75,7 +76,9 @@ def require_security_records(
         entry.authorization_id == grant.authorization_id
         for entry in revocations.entries
     ):
-        raise ValueError("SDK source build authorization is revoked")
+        raise SdkRevocationError(
+            "sdk.authorization_revoked", "SDK source build authorization is revoked"
+        )
     origin = OriginAttestation.from_dict(store.get_manifest(refs["origin"]))
     lock = resolution.lock
     if (

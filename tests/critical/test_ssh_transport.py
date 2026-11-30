@@ -231,6 +231,71 @@ class SshTransportTests(unittest.TestCase):
                     self.assertEqual(command[interval - 1], "-o")
                     self.assertEqual(command[count - 1], "-o")
 
+    def test_scp_download_accepts_only_exact_token_named_handoff_files(self):
+        """Worker evidence handoff (A/B): only the reserved checkout's token names.
+
+        A home-relative name is given to scp without its ``~/`` (as the upload
+        path already does); anything else is still refused.
+        """
+
+        checkout = "~/.litai/.litai-release-v2/" + "c" * 32
+        token = "d" * 32
+        accepted = {
+            f"{checkout}/.git/litai-evidence-{token}.tar.gz",
+            f"{checkout}/.git/litai-gate-{token}.stdout.log",
+            f"{checkout}/.git/litai-gate-{token}.stderr.log",
+            "~/literate-ai/.litai-release-v2/"
+            + "c" * 32
+            + f"/.git/litai-gate-{token}.stderr.log",
+        }
+        refused = (
+            f"{checkout}/.git/litai-evidence-{token}.tar",
+            f"{checkout}/.git/litai-evidence-{'D' * 32}.tar.gz",
+            f"{checkout}/.git/litai-evidence-{token[:-1]}.tar.gz",
+            f"{checkout}/.git/litai-gate-{token}.combined.log",
+            f"{checkout}/.git/litai-sync-{token}.bundle",
+            f"{checkout}/.git/litai-release-owner",
+            f"{checkout}/litai-evidence-{token}.tar.gz",
+            f"~/.litai/../.litai-release-v2/{'c' * 32}"
+            f"/.git/litai-gate-{token}.stdout.log",
+            f"~/./.litai-release-v2/{'c' * 32}/.git/litai-gate-{token}.stdout.log",
+            f"~/.litai/.litai-release-v2/{'c' * 32}/../{'e' * 32}"
+            f"/.git/litai-gate-{token}.stdout.log",
+            f"/home/u/.litai/.litai-release-v2/{'c' * 32}"
+            f"/.git/litai-gate-{token}.stdout.log",
+            f"/etc/.litai-release-v2/{'c' * 32}/.git/litai-evidence-{token}.tar.gz",
+            f"C:/.litai-release-v2/{'c' * 32}/.git/litai-evidence-{token}.tar.gz",
+            f"~\\.litai\\.litai-release-v2\\{'c' * 32}"
+            f"\\.git\\litai-evidence-{token}.tar.gz",
+            f"{checkout}/.git/litai-evidence-{token}.tar.gz\n",
+            "~/" + "/".join(["x"] * 3),
+            "/etc/passwd",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "new"
+            for source in sorted(accepted):
+                with self.subTest(accepted=source):
+                    argv = scp_download_arguments(
+                        "user@host.example", source, destination, 9
+                    )
+                    self.assertEqual(
+                        argv[-2], "user@host.example:" + source.removeprefix("~/")
+                    )
+            # The transport-defined bundle is unchanged (absolute, as before).
+            argv = scp_download_arguments(
+                "user@host.example", "/job/remote-evidence.tar.gz", destination, 9
+            )
+            self.assertEqual(argv[-2], "user@host.example:/job/remote-evidence.tar.gz")
+            for source in refused:
+                with self.subTest(refused=source):
+                    with self.assertRaises(SshTransportError) as caught:
+                        scp_download_arguments(
+                            "user@host.example", source, destination, 9
+                        )
+                    self.assertEqual(
+                        caught.exception.code, "execution.scp_source_invalid"
+                    )
+
     def test_scp_routes_upload_and_download_through_the_selected_ssh_program(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

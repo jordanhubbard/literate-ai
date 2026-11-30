@@ -266,10 +266,12 @@ durable command: the SDK exists only inside an authorized scope. A root whose
 SDKs serve only its build or other Components keeps its ordinary durable command
 plus the completion reference, and a library root keeps its library export. `litai run` of such a product requires
 `--sdk-revocations PATH`, the operator's current revocation set (refusals:
-`run.sdk_revocations_required`, `run.sdk_revocations_invalid`). It replays the
+`run.sdk_revocations_required`, `run.sdk_revocations_invalid`). This is a
+behaviour change: every SDK-built product now needs that file to run. It replays the
 recorded lock without fetching or building, reopens the SDK completion against
 current authority, tools and revocations (`run.native_sdk_completion_invalid`,
-`run.native_sdk_authorization_revoked`), re-derives the command and tool from
+`run.native_sdk_authorization_revoked`, chosen from the typed revocation
+outcome and never from message text), re-derives the command and tool from
 current locked authority (`run.native_sdk_command_changed`,
 `run.native_sdk_tool_changed`) and runs once in a fresh SDK scope under a new
 short-lived grant.

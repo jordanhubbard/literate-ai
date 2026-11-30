@@ -341,6 +341,29 @@ def _revocation_file(args: Any):
     return revocations
 
 
+def completion_failure(exc: BaseException) -> CliFailure:
+    """D38-4: classify a failed SDK completion reopen by TYPED code, never text.
+
+    Only an ``SdkRevocationError`` with ``sdk.authorization_revoked`` or
+    ``sdk.revocation_lost`` is a revocation; every other failure (including a
+    message that merely mentions "revoked") is an invalid completion.
+    """
+
+    from literate_ai.adapters.native_sdk_revocation_file import SdkRevocationError
+
+    revoked = isinstance(exc, SdkRevocationError) and exc.code in {
+        "sdk.authorization_revoked",
+        "sdk.revocation_lost",
+    }
+    return CliFailure(
+        "run.native_sdk_authorization_revoked"
+        if revoked
+        else "run.native_sdk_completion_invalid",
+        "the product's locked SDK custody is missing, changed or no longer "
+        f"authorized: {exc}",
+    )
+
+
 def reopen_native_sdk_export(project, export, args: Any) -> ReopenedNativeSdkProduct:
     """Reopen the export's SDK completion against current authority; no fetch/build.
 
@@ -456,14 +479,7 @@ def reopen_native_sdk_export(project, export, args: Any) -> ReopenedNativeSdkPro
             revocation_file=revocations,
         )
     except (ValueError, OSError, KeyError, TypeError, StorageError) as exc:
-        revoked = "revoked" in str(exc) or "lost an SDK revocation" in str(exc)
-        raise CliFailure(
-            "run.native_sdk_authorization_revoked"
-            if revoked
-            else "run.native_sdk_completion_invalid",
-            "the product's locked SDK custody is missing, changed or no longer "
-            f"authorized: {exc}",
-        ) from exc
+        raise completion_failure(exc) from exc
     return ReopenedNativeSdkProduct(owner, snapshot, record)
 
 

@@ -1102,6 +1102,47 @@ class CiActionPinTests(unittest.TestCase):
                 with self.subTest(version=version, module=path.relative_to(ROOT)):
                     self.assertEqual(selected, expected)
 
+    def test_macos_311_former_group_3_is_split_exactly_into_three_parts(self):
+        """D66: the former 3.11 "3 of 4" set, split into whole-module parts."""
+
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        job = workflow["jobs"]["macos-qualification"]
+        cells = [
+            cell
+            for cell in job["strategy"]["matrix"]["include"]
+            if cell["python"] == "3.11" and cell["group"] in (3, 11, 12)
+        ]
+        self.assertEqual(sorted(cell["group"] for cell in cells), [3, 11, 12])
+        for cell in cells:
+            self.assertEqual(cell.get("gates"), "tests")
+            self.assertNotIn("worker_timeout", cell)
+        (run_step,) = [
+            step
+            for step in job["steps"]
+            if step.get("name") == "Run full macOS conformance partition"
+        ]
+        self.assertEqual(int(run_step["timeout-minutes"]), 120)
+        former = ("test_re[!p]*.py", "test_repository_[!r]*.py")
+        names = [
+            path.name
+            for path in (ROOT / "tests").rglob("test*.py")
+            if (path.parent / "__init__.py").is_file()
+        ]
+        expected = {n for n in names if any(fnmatchcase(n, p) for p in former)}
+        self.assertTrue(expected)
+        owners: dict[str, list[int]] = {}
+        for cell in cells:
+            for pattern in cell["test_patterns"].split():
+                matched = [n for n in names if fnmatchcase(n, pattern)]
+                self.assertTrue(matched, f"empty part pattern: {pattern}")
+                for name in matched:
+                    owners.setdefault(name, []).append(cell["group"])
+        self.assertEqual(set(owners), expected)  # no omission, nothing extra
+        duplicated = {
+            name: groups for name, groups in owners.items() if len(groups) > 1
+        }
+        self.assertEqual(duplicated, {})  # no duplicates
+
     def test_macos_authored_native_families_have_separate_whole_module_owners(self):
         workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
         cells = workflow["jobs"]["macos-qualification"]["strategy"]["matrix"]["include"]

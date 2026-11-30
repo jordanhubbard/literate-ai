@@ -5,7 +5,7 @@ prove which job a self-hosted runner is about to run. This owner sits outside
 job-controlled code: the coordinator mints one single-use runner for one exact
 release-gate job and records what it minted; the worker's runner runs
 :func:`admit_assigned_job` as its job-started hook (``ACTIONS_RUNNER_HOOK_JOB_STARTED``,
-configured on the host, not in the workflow) before any job step. It asks the
+configured on the host, not in the workflow) as the first pre-job step. It asks the
 GitHub API which job is actually assigned to this runner and refuses unless that
 job is exactly the minted one:
 
@@ -14,9 +14,25 @@ job is exactly the minted one:
   the reviewer computed from the reviewed checkout;
 * exactly one job assigned to this runner name, with the minted job name.
 
-A refusal exits non-zero (the runner fails the job before its steps) and the
-coordinator tears the runner down. Public-repository reads need no credential,
-so no token lives on the worker for admission.
+A refusal is a FAIL-STOP, not an exit status (D79). The runner (v2.338.2,
+``StepsRunner``) treats a failing job-started hook as a failed step and then still
+evaluates every later step's condition, so a workflow step with ``if: always()``
+would run after a hook that merely exited non-zero. On refusal the hook therefore
+asks the per-mint launcher (:mod:`literate_ai.adapters.release_runner_launcher`),
+through its job-writable request directory, to stop the runner, and waits for the
+launcher's acknowledgement for this exact mint, read from the custodian-only ACK
+directory, that the runner's WHOLE tree has been killed and reaped before it
+returns (if the hook itself is in that tree it simply dies with it). Every
+non-admission path does this: a refusal, a malformed record, an API, transport
+or unexpected error, an interrupt. Without a confirmation, or
+without a usable launcher channel, it never returns. What is guaranteed is
+exactly that: no job step starts after a refusal, provided the launcher owns the
+runner's tree (a POSIX process group or a systemd unit; on Windows the
+custodian-owned Job Object, native proof pending) and the root-owned hook wrapper
+(``release_runner_channel.py hook``, standard library only) runs this hook, so
+a crash, timeout, startup or import failure of this module also stops the mint.
+The coordinator then retires the runner. Public-repository reads need no
+credential, so no token lives on the worker for admission.
 """
 
 from __future__ import annotations
@@ -147,26 +163,116 @@ def admit_assigned_job(
     return job
 
 
-def main(arguments=None, *, api: str = API, tls_context=None) -> int:
-    """The job-started hook: admit or refuse before any job step runs.
+def _never_return() -> None:
+    """No launcher channel is known, so no stop can be confirmed: never return."""
 
-    The host installs it as ``ACTIONS_RUNNER_HOOK_JOB_STARTED`` running
-    ``python -m literate_ai.adapters.release_runner_admission --minted <record>``.
+    import time
+
+    while True:
+        time.sleep(3600)
+
+
+def main(
+    arguments=None,
+    *,
+    api: str = API,
+    tls_context=None,
+    wait=None,
+    never=_never_return,
+    environ=None,
+) -> int:
+    """The job-started hook: admit (exit 0) or FAIL-STOP.
+
+    Installed behind the root-owned hook wrapper as ``python -I -m
+    literate_ai.adapters.release_runner_admission --minted <record>
+    --request-dir <job-writable request dir> --ack-dir <custodian-only ACK dir>``.
+    EVERY path other than an explicit admission (a refusal, a malformed record,
+    an API, transport or unexpected error, an interrupt) requests the stop and
+    returns only after the launcher acknowledged, for this exact mint, that the
+    runner's whole tree is gone. Without usable arguments or a mint identity it
+    never returns. Returning a non-zero status earlier would let ``if: always()``
+    steps run (D79).
     """
 
     import argparse
+    import os
     import sys
+    from pathlib import Path
 
+    from .release_runner_channel import (
+        MINT_ENVIRONMENT,
+        record_admitted,
+        request_stop,
+        wait_for_stopped,
+    )
+
+    environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(description="release runner admission hook")
     parser.add_argument("--minted", required=True, help="host-owned minted record")
-    args = parser.parse_args(arguments)
+    parser.add_argument("--request-dir", required=True, help="job-writable requests")
+    parser.add_argument("--ack-dir", required=True, help="custodian-only ACKs")
+    parser.add_argument(
+        "--ack-owner-uid", type=int, default=None, help="the launcher's uid (POSIX)"
+    )
+    parser.add_argument(
+        "--ack-custodian-sid", default=None, help="the custodian's SID (Windows)"
+    )
+    try:
+        args = parser.parse_args(arguments)
+        request_dir, ack_dir = Path(args.request_dir), Path(args.ack_dir)
+        owner_uid = args.ack_owner_uid
+        custodian_sid = args.ack_custodian_sid
+    except SystemExit as exc:
+        if exc.code == 0:
+            # --help: administrative, before any admission; never a fail-stop.
+            # The installed hook's fixed arguments never take this path.
+            raise
+        never()
+        raise AssertionError("an unusable hook must not return") from None
+    except BaseException:  # noqa: BLE001 - any other unusable invocation
+        never()
+        raise AssertionError("an unusable hook must not return") from None
+    mint_id = environ.get(MINT_ENVIRONMENT)
     try:
         with open(args.minted, encoding="utf-8") as stream:
             minted = MintedRunner.from_dict(json.load(stream))
+        mint_id = mint_id or minted.runner_name
         job = admit_assigned_job(minted, api=api, tls_context=tls_context)
-    except (OSError, ValueError) as exc:
-        print(f"release-runner admission refused: {exc}", file=sys.stderr)
+        if not isinstance(job, dict) or job.get("id") is None:
+            raise ValueError("admission returned no job")
+    except BaseException as exc:  # noqa: BLE001 - every refusal path fail-stops
+        reason = f"release-runner admission refused: {type(exc).__name__}: {exc}"
+        try:
+            print(reason[:500], file=sys.stderr, flush=True)
+        except BaseException:  # noqa: BLE001 - a diagnostic never skips the stop
+            pass
+        if not mint_id:
+            never()  # no mint identity: no acknowledgement can be matched
+            raise AssertionError("an unidentified refusal must not return") from None
+        try:
+            request_stop(request_dir, mint_id=mint_id, reason=reason)
+        except BaseException as failure:  # noqa: BLE001 - still wait below
+            try:
+                print(f"release-runner stop request failed: {failure}", file=sys.stderr)
+            except BaseException:  # noqa: BLE001
+                pass
+        # Returns only once the launcher acknowledged this mint's tree is gone;
+        # otherwise it never returns.
+        if wait is not None:
+            wait(ack_dir, mint_id)
+        else:
+            wait_for_stopped(
+                ack_dir,
+                mint_id=mint_id,
+                owner_uid=owner_uid,
+                custodian_sid=custodian_sid,
+            )
         return 1
+    try:
+        record_admitted(request_dir, mint_id=mint_id)
+    except OSError as exc:
+        # Without the record the launcher's admission deadline stops the mint.
+        print(f"release-runner admitted record failed: {exc}", file=sys.stderr)
     print(f"release-runner admission: job {job.get('id')} admitted")
     return 0
 
