@@ -53,6 +53,18 @@ against and what happens when it fails. It must also make the release evidence
 boundary visible: execution leaves a hierarchical, pointer-bearing
 ledger, but that ledger indexes evidence rather than authorizing or accepting a release.
 
+## Current status
+
+While a release is in progress, the deck SHALL say so plainly and SHALL NOT read as a
+completed release. The cover carries a dated status label that points to a clearly
+labelled status slide ("Status as of DATE: release in progress"). That slide lists what
+is done and every open release obligation, each traced in `source-notes.md`: the
+TEST-CACHE-001 rows, exact-head CI, platform qualification, the release film, and
+publication and readback. It carries no performance timing and no private host name or
+routing. For the 2026-11-29 current-status edition this is slide 24, which replaces the
+image-led end-state slide; the portfolio destination stays on slides 6 and 26. The deck
+keeps 26 slides.
+
 ## Release Policy
 
 The release-engineering sequence SHALL state that `main` stays writable for ordinary new
@@ -115,7 +127,9 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
 19. Release checks fail fast, then rerun from gate one. Draw every name in the current
     Makefile `RELEASE_GATES` list (15 as of 1.3.0) for both the failed run and the
     repair run, which invokes every gate again with no outer checkpoint prefix skipped;
-    pins identify a run and prove no coverage.
+    pins identify a run and prove no coverage. The nested `installed-e2e` gate executes
+    on every invocation and never reads its legacy sentinel; `release-check` requires a
+    clean source for it, and its coverage remains unqualified.
 20. Release Policy: writable `main`, exact-main RCs, and locked release lines. Preserve
     the one-gate target diagram while making the policy explicit: only README Release
     Engineers merge or create/publish major/minor; configured loose writers get only a
@@ -139,7 +153,8 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
     reference and archive to the importer. Checking the archive identifies missing packages. Materializing supplies
     those packages. Admission requires the consumer's ordered gates and reviewed
     per-target tests. Identify the independent provider and consumer run as pending.
-24. The end state is a living portfolio of intent.
+24. Status as of 2026-11-29: release in progress. List what is done and what is still
+    open (see "Current status"). The end-state framing moves to slide 26's notes.
 25. Start with one demanding application. Build for the portfolio.
 26. Build the system that builds the software.
 

@@ -58,3 +58,8 @@ Author speaker notes for every slide stating its supporting authority and its re
 Foundational framing: readable specification is durable authority; generated source is a candidate; guarded build, tests, execution, independent acceptance, and evidence receipts establish promotion. Do not invent ROI statistics, do not present roadmap outcomes as already shipped, and do not present a design intent as a measured result.
 
 For the 1.4 candidate, use slide 23 to follow the importer from locked SDK preparation to consumer admission. Preserve the distinction between verified package bytes and a completed independent provider and consumer run.
+
+While the release is in progress, label the deck as a current-status edition: a dated
+status label on the cover and a "Status as of DATE: release in progress" slide (slide 24)
+that lists what is done and every open release obligation from `source-notes.md`. Never
+call the release complete, quote performance timings, or name private hosts.

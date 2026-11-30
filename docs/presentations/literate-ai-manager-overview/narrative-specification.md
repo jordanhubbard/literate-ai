@@ -21,8 +21,9 @@ model-egress trust boundary — none abbreviated for time the way a deck must ab
 ## Heading hierarchy (H1 → H4, no skipped levels)
 
 1. Literate-AI: the application foundry
-   1.1. What problem this solves
-   1.2. Who this document is for
+   1.1. Status as of 2026-11-29: release in progress
+   1.2. What problem this solves
+   1.3. Who this document is for
 2. The control model
    2.1. Readable intent as the durable product
    2.2. Implementation as a renewable candidate
@@ -102,6 +103,14 @@ source is out of scope for this narrative, not merely under-cited — remove it 
 soften it. The two-week horizon and portfolio destination sections SHALL be explicitly
 labeled as forward-looking, matching the deck's investment-horizon framing in
 `deck-specification.md`.
+
+## Current status
+
+While a release is in progress, the narrative SHALL say so plainly in a clearly labelled,
+dated status section placed first (1.1). It lists what is done and every open release
+obligation traced in `source-notes.md` (TEST-CACHE-001 rows, exact-head CI, platform
+qualification, the release film, publication and readback). It SHALL NOT call the release
+complete, quote performance timings, or name private hosts or routing.
 
 ## Release Policy
 

@@ -1,5 +1,81 @@
 # Factual claim ledger
 
+## Current status edition (2026-11-29): release in progress
+
+Frozen source snapshot: `0ff9de1e0` (integration tree carrying TEST-CACHE slice 1a
+`d50eb5845`, the deck correction `f334e9792`, the installed-e2e no-reuse slice
+`6d65dba27`, the Ubuntu 3.11 bytecode-oracle fix `8babd215f`, and the reviewed roadmap
+read port and absence custody `8a9f1d076`). This edition updates the 1.4.0 candidate pair
+to say plainly that the release is **not complete**. What changed and why:
+
+- **Slide 19, its notes, narrative 7.2.2.** The caveat that the nested installed-e2e
+  sentinel "can still skip (open)" was removed because `6d65dba27` made that false. They
+  now state the current fact (release-engineering entry below): installed-e2e executes on
+  every invocation, the legacy sentinel is never read, `release-check` requires a clean
+  source, and coverage remains unqualified. The `e2e *` footnote marker on the gate row is
+  removed.
+- **Slide 22 and narrative 7.5.1.** Both read the recorded lifecycle-driver pin from
+  `literate.project.json` of the built source:
+  `sha256:24bb4456e27b5adec7b0b1fc341bf909b7a489d8043ddf8ed29fd079ad90441d` at
+  `0ff9de1e0` (the slide shows its first 12 hex digits; its notes and the narrative show it
+  in full). The documentation-authority marker value is deliberately not printed in the
+  pair: it covers the documentation roots, including this package, so any printed value is
+  stale by construction once this edition is recorded. At the snapshot it was
+  `sha256:7f15cfaa4e0b7f1eb92a4483fdd08be83dfa8a88f16d60a6c49ab4708792b1ae`; this
+  edition's final commit re-records it.
+- **Slide 1 (status label), slide 24 (status slide) and narrative 1.1 (status
+  section).** Slide 24 replaces the image-led end-state slide so the deck keeps 26
+  slides (the publisher's export check requires 26); the end-state framing moves to slide
+  26's notes, and the portfolio destination stays on slides 6 and 26 and narrative 8.2.
+
+Status claims and their sources (each is a status as of 2026-11-29, not a release claim):
+
+- *1.4.0 is not released; the release is in progress.* `verification/release-collateral-1.4-review.json`
+  (`result`: publication steps pending; `open_items`); no `v1.4.0` tag or release exists.
+- *Unsafe reuse removed (done).* TEST-CACHE slice 1a (`d50eb5845`) and the installed-e2e
+  no-reuse slice (`6d65dba27`): `docs/roadmap/pinned-test-dispatch.md` "Source development
+  progress (2026-11-29)", `docs/user/troubleshooting.md`, `scripts/installed_e2e_gate.py`,
+  Makefile `INSTALLED_E2E_REQUIRE_CLEAN`.
+- *TEST-CACHE-001: all nine rows open; qualified development reuse not yet delivered.*
+  `docs/roadmap/pinned-test-dispatch.md` ("All nine rows stay open"; nine unchecked
+  acceptance rows; "Reuse needs a real bounded consumer ... No such consumer exists").
+- *Foundations in review; the two integrated foundations bind nothing.*
+  `docs/roadmap/pinned-test-dispatch.md` ("Two reviewed foundations exist and bind
+  nothing": roadmap read port, `PinnedInputClosure.pin_absent`) and the driver/reviewer
+  review record for 2026-11-29 (checkpoint 8 lists the consumer design revision and its
+  prerequisite slices as open, pending independent review before integration).
+- *Exact-head CI not green: Windows 3.12 shard failure under triage.* GitHub Actions run
+  `46324867138` at integration head `a73ca5d9b` (the first head carrying the oracle fix):
+  job "Windows / Python 3.12 / tests (2 of 3)" concluded `failure`, the other jobs were
+  cancelled; the reviewer's CI triage record for that run. No CI result exists for
+  `0ff9de1e0` in this edition's sources.
+- *Ubuntu 3.11 oracle fix integrated.* Commit `8babd215f` ("Compile exact-byte bytecode
+  oracles in a fresh isolated interpreter"), merged by `a73ca5d9b` and contained in
+  `0ff9de1e0`; review record checkpoint 8 addendum.
+- *Platform qualification open: full macOS on hosted qualification, Windows native,
+  installed and model-backed runs; worker readiness gaps.* `docs/roadmap/pinned-test-dispatch.md`
+  (open row "Run the complete installed framework and native platform qualification";
+  "Windows has no installed-e2e run"); the release driver's track table (candidate track:
+  hosted macOS full qualification, installed and model-backed runs; PR smoke is not full
+  acceptance) and the reviewer's read-only worker refresh (several workers unreachable or
+  missing prerequisites; no aligned POSIX worker for the SSH cache fixture). Host names
+  are not recorded here.
+- *Release film: narration credential blocked; human listening and viewing approval
+  pending.* `verification/release-collateral-1.4-review.json` (film surface `open: true`;
+  approved-voice recording blocked by HTTP 401; human approval required) and
+  `docs/user/instructional-videos.md`.
+- *Publication and readback pending.* `verification/release-collateral-1.4-review.json`
+  `open_items` (publish the pair, then README latest-release readback, website rebuild,
+  verify-published and v1.4.0 link readback).
+- *No performance timing.* `verification/performance-observations-1.4.json`
+  (`claim_boundary`); the pair adds no timing. Slide 21's recorded spans are diagnostic
+  telemetry from 2026-11-10, unchanged, and are not a release speed claim.
+
+Still must not be claimed: that 1.4.0 is released, qualified or published; that exact-head
+CI is green; that any TEST-CACHE-001 row is closed; that the film is recorded or approved;
+that the stable Google pair carries this edition before publication and export-back
+verification; any performance improvement.
+
 ## 1.4.0 candidate edition
 
 The reference revision for this draft is `9e4299d9457ce636b407946a26667b7effb58d17`.
@@ -785,9 +861,28 @@ duplicate, or stale" section (the documentation-authority marker).
 everything after a small edit" section documents the same checkpoint mechanics for
 users, not only this ledger.
 
+- **Current (2026-11-29, after the installed-e2e no-reuse slice, approved exact
+  `6d65dba27`; against `scripts/installed_e2e_gate.py`, the Makefile's `installed-e2e`
+  and `release-check` recipes, `docs/user/troubleshooting.md` and
+  `docs/roadmap/pinned-test-dispatch.md`):** the nested `installed-e2e` gate
+  (`scripts/installed_e2e_gate.py`) executes its proof on every invocation and never
+  reads, writes or removes the legacy `.literate-ai-installed-e2e.json` sentinel. It
+  resolves `HEAD` once to a full commit, exports that commit, checks the export, and
+  records the commit, its tree, the execution stage and the observed source match on its
+  `installed/e2e` evidence node. `make release-check` sets `INSTALLED_E2E_REQUIRE_CLEAN`
+  so its recursive `installed-e2e` passes `--require-clean-source`, and a command-line
+  override is refused; a change to `HEAD` or the working tree seen during the run fails
+  the gate. Coverage remains unqualified: this is execution under unknown input coverage,
+  not qualification; the before/after observation is not a mutation guard (row 6); no
+  release acceptance owner yet checks that a passing `installed/e2e` subject equals the
+  release candidate commit; Windows has no installed-e2e run (row 8). This supersedes
+  the earlier statement below that the nested gate "still keeps an unqualified success
+  sentinel and can skip its proof"; slide 19's code panel, its notes and narrative 7.2.2
+  no longer carry that caveat.
 - **Current (corrected 2026-11-29, after TEST-CACHE slice 1a; against
   `docs/user/troubleshooting.md`, `src/literate_ai/test_checkpointing.py` and
-  `docs/roadmap/pinned-test-dispatch.md`):** `release-check` and `python-check` are
+  `docs/roadmap/pinned-test-dispatch.md`; its installed-e2e sentence is superseded by the
+  entry above):** `release-check` and `python-check` are
   fail-fast runners and no longer resume a repair. A Make recipe or Python test can read
   any file, environment variable, tool or remote state, and nothing verifies those
   reads, so their input coverage is unknown, and unknown means execution. Every run
@@ -801,9 +896,9 @@ users, not only this ledger.
   is still propagated). A complete pass returns 0, which is an observed outcome of a fresh run, not
   acceptance of a qualified candidate: guards against inputs changing during a run are
   not implemented, a pass never clears retained debt, and final release acceptance
-  remains open (TEST-CACHE-001). The nested `installed-e2e` gate
-  (`scripts/installed_e2e_gate.py`) still keeps an unqualified success sentinel and can
-  skip its proof inside an otherwise fresh `release-check`; that is open work. The
+  remains open (TEST-CACHE-001). *Historical, superseded by `6d65dba27`:* the nested
+  `installed-e2e` gate then kept an unqualified success sentinel and could skip its
+  proof inside an otherwise fresh `release-check`. The
   separate sample fan-out runner (`scripts/fanout_samples.py`) is unchanged by slice 1a:
   it still resumes provisional target checkpoints and exits 2, asking for a
   from-the-beginning rerun before release evidence. The gate order is the Makefile

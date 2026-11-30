@@ -307,9 +307,14 @@ def build() -> Path:
     text(s, "A path from isolated code generation to governed creation of complete applications and software portfolios.", 74, 360, 370, 110, 18, C["fog"])
     line(s, 74, 490, 112, 7, C["orange"])
     text(s, "THE APPLICATION FOUNDRY VISION", 74, 512, 370, 28, 15, C["orange2"], True)
+    # Current-status label: this edition must never read as a completed release.
+    shape(s, "roundRect", 74, 566, 370, 74, C["code"], radius="rounded-lg", stroke=C["orange"], strokeWidth=2)
+    text(s, "STATUS AS OF 2026-11-29", 92, 578, 334, 20, 13, C["orange"], True)
+    text(s, "1.4.0 release in progress, not complete. See slide 24.", 92, 602, 334, 24, 14, C["white"], True, fit=True)
     text(s, "2026", 1160, 668, 50, 18, 12, C["muted"], True, align="right")
     notes(s, [
         "Opening frame. This deck argues for a focused application-layer investment; it is not a product-completion announcement.",
+        "Current status (2026-11-29): this is a current-status edition of the 1.4.0 candidate. The 1.4.0 release is in progress and not complete; slide 24 lists what is still open. Nothing in this deck claims that 1.4.0 is released, qualified or published.",
         "Slides 7 through 11 are the technical sequence and slides 19 through 22 are the release-engineering sequence; point engineering reviewers there, a decision audience can move past them.",
         "Every quantified figure in this deck traces to source-notes.md. Nothing here is a modeled ROI or productivity estimate.",
     ])
@@ -776,7 +781,7 @@ def build() -> Path:
     s = add_slide(C["white"])
     title(s, "Release checks fail fast, then rerun from gate one.", "Not selective testing: a gate can read anything, so no earlier pass, stored receipt or known-failure note lets the outer runner skip a gate or test. Pins name the run; they prove no coverage.", False, 19, "RELEASE ENGINEERING · 1/4")
     # Order is the Makefile RELEASE_GATES order.
-    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e *", "wheel", "install", "proj-e2e", "samples", "receipt"]
+    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
     gate_w = 71
     start_x = 70
     y0 = 316
@@ -797,13 +802,14 @@ def build() -> Path:
         text(s, g, x, 432 + 15, gate_w, 20, 8, C["ink"], True, align="center")
     text(s, "REPAIR RUN — all 15 gates are invoked again from gate one; no passed prefix is skipped", 70, 484, 900, 20, 13, C["green"], True)
     shape(s, "roundRect", 70, 524, 1140, 116, C["code"], radius="rounded-lg")
-    mono(s, "python-check:  starts at test one; known-failure tests still run\nrelease-check: starts at gate one; a stored receipt never skips a gate\npins:          identify the run; they do not prove what it read\nfull pass:     exit 0 is an observed fresh run, not release acceptance\n* e2e:         its nested installed-e2e sentinel can still skip (open)", 92, 536, 1096, 98, 13, C["fog"])
+    mono(s, "python-check:  starts at test one; known-failure tests still run\nrelease-check: starts at gate one; a stored receipt never skips a gate\npins:          identify the run; they do not prove what it read\nfull pass:     exit 0 is an observed fresh run under unqualified coverage, not acceptance\ninstalled-e2e: runs every invocation, never reads the legacy sentinel; release-check needs clean source", 92, 536, 1096, 98, 13, C["fog"])
     footer(s, 19)
     notes(s, [
-        "Authority: scripts/run_checkpointed_gates.py, scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, docs/user/troubleshooting.md's \"make python-check/make release-check reruns everything after a small edit\" section, and docs/roadmap/pinned-test-dispatch.md (TEST-CACHE-001 slice 1a).",
+        "Authority: scripts/run_checkpointed_gates.py, scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, scripts/installed_e2e_gate.py, the Makefile's release-check recipe, docs/user/troubleshooting.md's \"make python-check/make release-check reruns everything after a small edit\" section, and docs/roadmap/pinned-test-dispatch.md (TEST-CACHE-001 slice 1a and the installed-e2e no-reuse slice).",
         "Gate names abbreviated for slide width; the real 15-gate list, in order, is repository-layout-check, public-export-check, lint, format-check, openspec-check, documentation-check, python-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (the Makefile's RELEASE_GATES).",
         "Current behaviour (after TEST-CACHE slice 1a): a Make recipe or Python test can read any file, environment variable, tool or remote state, and nothing verifies those reads, so input coverage is unknown and unknown means execution. release-check and python-check therefore start at gate one or test one on every run, stop at the first failure, discard progress from an earlier failed run, never skip a gate or suite because a stored receipt is trusted, and execute every test that carries a known-failure annotation. The lifecycle-driver TCB, documentation-authority and suite pins identify the run; they are report coordinates, not coverage. This is outer-runner behaviour only: native build caches and the selected-wheel artifact sharing inside the release sequence are kept intentionally, so a re-invoked gate does not necessarily start cold.",
-        "Limits: a complete pass returns 0, but that is an observed outcome of a fresh run, not acceptance of a qualified candidate. Guards against inputs changing during a run are not implemented, retained known-failure debt is never cleared by a pass, and final release acceptance remains open (TEST-CACHE-001). The nested installed-e2e gate (scripts/installed_e2e_gate.py) still keeps its own success sentinel and can skip its proof inside an otherwise fresh release-check; that is open work.",
+        "Limits: a complete pass returns 0, but that is an observed outcome of a fresh run, not acceptance of a qualified candidate. Guards against inputs changing during a run are not implemented, retained known-failure debt is never cleared by a pass, and final release acceptance remains open (TEST-CACHE-001).",
+        "installed-e2e (scripts/installed_e2e_gate.py): the nested gate now executes its proof on every invocation and never reads, writes or removes the legacy success sentinel. It resolves HEAD once, exports that commit, and records the commit, its tree and the observed source match on its installed/e2e evidence node. make release-check requires a clean source for it and refuses a command-line override; a change to HEAD or the working tree seen during the run fails the gate. Coverage remains unqualified: this is execution under unknown input coverage, not qualification, the before/after observation is not a mutation guard, and no release acceptance owner yet checks that the passing installed-e2e subject is the release candidate commit. Windows has no installed-e2e run yet.",
         "Historical: earlier editions of this slide showed release-check reusing an exact gate prefix and python-check reusing passed tests under unchanged pins, with a resumed repair exiting 2. Slice 1a removed that diagnostic resume and the special exit status 2 for a completed resumed repair from both runners; a failing gate's own exit code, which may be 2, is still propagated. The separate sample fan-out runner (scripts/fanout_samples.py, slide 15) is unchanged: it still resumes provisional target checkpoints and exits 2, asking for a from-the-beginning rerun before release evidence.",
     ])
 
@@ -905,7 +911,8 @@ def build() -> Path:
     notes(s, [
         "Authority: src/literate_ai/adapters/project_lifecycle_driver.py (lifecycle_driver_implementation_identity, the TCB pin), scripts/review_lifecycle_driver.py, and docs/user/troubleshooting.md.",
         "The recorded pin and the declared implementation paths are read from literate.project.json of the source revision this deck was built from; they are not a claim about any other revision. make driver-review (scripts/review_lifecycle_driver.py) recomputes the digest over those paths and refuses when it differs from the recorded pin.",
-        "The documentation-authority marker (docs/architecture/design-traceability.md) is the same fail-closed pattern applied to the documentation surface instead of the source closure.",
+        f"Full recorded lifecycle-driver pin in this source: sha256:{pinned}.",
+        "The documentation-authority marker (docs/architecture/design-traceability.md) is the same fail-closed pattern applied to the documentation surface instead of the source closure. Its digest is deliberately not printed here: the marker covers the documentation roots, which include this deck's own source, so any value printed in the deck would be stale by construction once this edition is recorded.",
         "Evidence authority: src/literate_ai/evidence_ledger.py, src/literate_ai/project_releases.py, and src/literate_ai/step_harness.py. The ledger indexes and points; it does not authorize a build or accept a release.",
         "Failure custody retains failed sample scratch, installed workspaces, and diagnostics; successful steps still clean up. The sample scratch remains external to the checkout.",
     ])
@@ -936,18 +943,35 @@ def build() -> Path:
         "Admission requires the reviewed source roots to be absent and runs the ordered consumer gates and independently reviewed per-target tests. The release still needs a genuine independent provider archive and matching consumer run.",
     ])
 
-    # 24 - end state
+    # 24 - CURRENT STATUS - the release is in progress, not complete
     s = add_slide(C["ink"])
-    add_image_cover(s, "living-portfolio")
-    wash(s, 0, 0, 575, H, 0.35)
-    pill(s, "THE END STATE", 70, 50, 145, C["white"], C["ink"])
-    text(s, "A living portfolio\nof intent.", 70, 136, 430, 104, 42, C["white"], True)
-    text(s, "Shared capabilities evolve once. Products compose them independently. Every change carries its dependency path and proof forward.", 72, 294, 420, 118, 21, C["fog"])
-    text(s, "Software becomes a regeneratable knowledge system.", 72, 506, 440, 64, 25, C["orange2"], True)
+    title(s, "Status as of 2026-11-29: release in progress", "1.4.0 is not released. This edition reports the candidate's current state; it is not a completion announcement.", True, 24, "CURRENT STATUS")
+    rows24 = [
+        ("DONE", C["green2"], "Unsafe reuse removed", "release-check, python-check and installed-e2e execute on every run; release-check needs a clean source"),
+        ("OPEN", C["red"], "TEST-CACHE-001", "All nine rows open. Qualified development reuse not yet delivered; foundations in review"),
+        ("OPEN", C["red"], "Exact-head CI", "Not green: Windows 3.12 shard failure under triage; Ubuntu 3.11 oracle fix integrated"),
+        ("OPEN", C["red"], "Platform qualification", "Full macOS on hosted qualification, Windows native, installed and model-backed runs; worker readiness gaps"),
+        ("BLOCKED", C["orange"], "Release film", "Narration credential blocked; human listening and viewing approval pending"),
+        ("PENDING", C["orange"], "Publication", "Publication and readback obligations pending"),
+    ]
+    for i, (state, color, label, detail) in enumerate(rows24):
+        y = 270 + i * 60
+        shape(s, "roundRect", 70, y, 1140, 52, C["panel"], radius="rounded-lg")
+        shape(s, "roundRect", 82, y + 11, 104, 30, color, radius="rounded-full")
+        text(s, state, 88, y + 17, 92, 18, 12, C["ink"], True, align="center")
+        text(s, label, 204, y + 15, 250, 22, 15, C["white"], True, fit=True)
+        text(s, detail, 466, y + 8, 728, 38, 13, C["fog"], fit=True)
+    caption_bar(s, "No claim of release, qualification or publication until every open row closes.", 648, C["code"], C["orange2"], True)
     footer(s, 24, True)
     notes(s, [
-        "Explicitly the long-term destination, not near-term investment. Keep that distinction audible.",
-        "\"Carries its dependency path forward\" is the blast-radius rule from slide 8 stated as an outcome.",
+        "Current status, labelled as of 2026-11-29. The 1.4.0 release is in progress and is not complete. This slide replaces the earlier image-led end-state slide for this current-status edition; the portfolio destination remains on slides 6 and 26 and in the narrative.",
+        "Done: TEST-CACHE slice 1a removed outer repair resume from release-check and python-check, and the installed-e2e no-reuse slice makes scripts/installed_e2e_gate.py execute on every invocation without reading the legacy sentinel; make release-check requires a clean source for it. Coverage remains unqualified: these are executions under unknown input coverage, not qualification (docs/roadmap/pinned-test-dispatch.md, docs/user/troubleshooting.md).",
+        "TEST-CACHE-001: all nine acceptance rows in docs/roadmap/pinned-test-dispatch.md remain open. Removing unsafe reuse is done; qualified development reuse, which needs a real bounded consumer whose reads are enforced or verified, is not yet delivered. Foundation work is in review; the two foundations already integrated (the roadmap read port and PinnedInputClosure absence custody) bind nothing.",
+        "Exact-head CI is not green. At the integration head that carries the Ubuntu 3.11 bytecode-oracle fix, the Windows Python 3.12 test shard 2 of 3 failed and the remaining jobs were cancelled; that failure is under triage. The Ubuntu 3.11 oracle fix (exact-byte bytecode oracles compiled in a fresh isolated interpreter) is integrated.",
+        "Platform qualification is open: full macOS qualification on hosted runners (PR smoke is not release qualification), native Windows, and installed and model-backed runs. Worker readiness has gaps: several workers are unreachable or missing prerequisites, and no aligned POSIX worker exists yet for the SSH cache fixture. Windows has no installed-e2e run.",
+        "Release film: approved-voice narration is blocked because the configured narration credential is rejected; human listening, viewing, factual and accessibility approval is still required before publication (docs/courses/release-1.4, verification/release-collateral-1.4-review.json).",
+        "Publication: the stable Google Slides and Doc pair, the release itself, and the post-publication readbacks (README latest-release update, website rebuild, verify-published and v1.4.0 link readback) are pending (verification/release-collateral-1.4-review.json open items).",
+        "No performance timing is claimed for this release: earlier figures were withdrawn and measured improvements will come only from fresh qualified measurements (verification/performance-observations-1.4.json).",
     ])
 
     # 25 - the ask
@@ -984,6 +1008,7 @@ def build() -> Path:
     text(s, "26", 1162, 698, 48, 16, 12, C["muted"], True, align="right")
     notes(s, [
         "Close on the decision from slide 25, not on the vision.",
+        "The end state is a living portfolio of intent: shared capabilities evolve once, products compose them independently, and every change carries its dependency path and proof forward. This is the long-term destination, not near-term investment, and not a claim about the 1.4.0 release, which slide 24 shows is still in progress.",
         "For follow-up questions on mechanism, return to slides 7 through 11 and 19 through 22. The full authority is docs/architecture/component-execution-plans.md, production-containment-threat-model.md, and source-notes.md's release-engineering section.",
     ])
 

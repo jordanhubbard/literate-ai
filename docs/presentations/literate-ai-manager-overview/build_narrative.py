@@ -82,6 +82,12 @@ def code(doc: Document, text: str) -> None:
     _set_run_font(run, name="Courier New", size=Pt(9), color=STEEL)
 
 
+def _driver_pin() -> str:
+    """Read the recorded lifecycle-driver pin from this source revision."""
+    project = json.loads((REPO / "literate.project.json").read_text(encoding="utf-8"))
+    return project["lifecycle_driver"]["implementation_identity"]["digest"]
+
+
 def _access() -> dict[str, object]:
     return {
         "audience": "organization",
@@ -150,7 +156,63 @@ def build() -> Path:
         "This 1.4.0 candidate edition accompanies the 26-slide overview. It explains how "
         "an importing team prepares a locked SDK, checks a provider archive, provisions "
         "a retained Cargo library, and tests the consumer. Qualification of an independent "
-        "provider and consumer pair remains open.",
+        "provider and consumer pair remains open. It is a current-status edition: the 1.4.0 "
+        "release is in progress and not complete, as the next section states.",
+    )
+
+    heading(doc, 2, "Status as of 2026-11-29: release in progress")
+    body(
+        doc,
+        "1.4.0 is not released. This edition reports the candidate's current state; it is "
+        "not a completion announcement, and nothing in it claims that 1.4.0 is released, "
+        "qualified or published. No performance timing is claimed for this release: earlier "
+        "figures were withdrawn, and measured improvements will be reported only from fresh "
+        "qualified measurements (verification/performance-observations-1.4.json).",
+    )
+    body(
+        doc,
+        "Done. Unsafe reuse has been removed from the outer release runners. release-check "
+        "and python-check start at gate one or test one on every run (TEST-CACHE slice 1a). "
+        "The nested installed-e2e gate now executes its proof on every invocation and never "
+        "reads the legacy sentinel, and release-check requires a clean source for it. These "
+        "are executions under unqualified input coverage, not qualification "
+        "(docs/roadmap/pinned-test-dispatch.md, docs/user/troubleshooting.md).",
+    )
+    body(
+        doc,
+        "TEST-CACHE-001: all nine acceptance rows remain open. Removing unsafe reuse is done; "
+        "qualified development reuse, which needs a real bounded consumer whose reads are "
+        "enforced or verified, is not yet delivered. Foundation work is in review; the two "
+        "foundations already integrated, the roadmap read port and PinnedInputClosure "
+        "absence custody, bind nothing.",
+    )
+    body(
+        doc,
+        "Exact-head CI is not green. At the integration head that carries the Ubuntu 3.11 "
+        "bytecode-oracle fix, a Windows Python 3.12 test shard failed and the remaining jobs "
+        "were cancelled; that failure is under triage. The Ubuntu 3.11 oracle fix is "
+        "integrated.",
+    )
+    body(
+        doc,
+        "Platform qualification is open: full macOS qualification on hosted runners (pull-"
+        "request smoke is not release qualification), native Windows, and installed and "
+        "model-backed runs. Worker readiness has gaps: several workers are unreachable or "
+        "missing prerequisites, no aligned POSIX worker exists yet for the SSH cache "
+        "fixture, and Windows has no installed-e2e run.",
+    )
+    body(
+        doc,
+        "Release film: approved-voice narration is blocked because the configured narration "
+        "credential is rejected, and human listening, viewing, factual and accessibility "
+        "approval is still pending (docs/courses/release-1.4).",
+    )
+    body(
+        doc,
+        "Publication: updating the stable Google Slides and Doc pair, publishing the release, "
+        "and the post-publication readbacks (README latest-release update, website rebuild, "
+        "verify-published and readback of the v1.4.0 links) are all pending "
+        "(verification/release-collateral-1.4-review.json).",
     )
 
     heading(doc, 2, "What problem this solves")
@@ -592,10 +654,23 @@ def build() -> Path:
         "A run that passes completely returns 0. That status is an observed outcome of a "
         "fresh execution, not acceptance of a qualified candidate. The runners do not yet "
         "detect inputs that change while they run, so a run can observe a mixed candidate; "
-        "for the same reason a pass never clears retained known-failure debt. One nested "
-        "limit also remains: the installed-e2e gate (scripts/installed_e2e_gate.py) still "
-        "keeps its own success sentinel and can skip its proof inside an otherwise fresh "
-        "release-check. Both are open TEST-CACHE-001 work.",
+        "for the same reason a pass never clears retained known-failure debt. Both remain "
+        "open TEST-CACHE-001 work.",
+    )
+    body(
+        doc,
+        "The nested installed-e2e gate (scripts/installed_e2e_gate.py) now executes its "
+        "proof on every invocation. It never reads, writes or removes the legacy success "
+        "sentinel. It resolves HEAD once to a full commit, exports that commit, and records "
+        "the commit, its tree and the observed source match on its installed/e2e evidence "
+        "node. make release-check requires a clean source for it and refuses a command-line "
+        "override, and a change to HEAD or the working tree observed during the run fails "
+        "the gate. Its coverage remains unqualified: this is execution under unknown input "
+        "coverage, not qualification. The before-and-after observation is not a mutation "
+        "guard, and no release acceptance owner yet checks that a passing installed-e2e "
+        "subject is the release candidate commit. Windows has no installed-e2e run yet. "
+        "Authority: scripts/installed_e2e_gate.py, the Makefile's release-check recipe, "
+        "docs/user/troubleshooting.md, and docs/roadmap/pinned-test-dispatch.md.",
     )
     body(
         doc,
@@ -681,13 +756,20 @@ def build() -> Path:
         "driver-review-record. Authority: src/literate_ai/adapters/project_lifecycle_driver.py "
         "and scripts/review_lifecycle_driver.py.",
     )
+    body(
+        doc,
+        "The recorded pin in literate.project.json of the source revision this edition was "
+        f"built from is sha256:{_driver_pin()}. It is not a claim about any other revision.",
+    )
     heading(doc, 3, "The documentation-authority marker")
     body(
         doc,
         "docs/architecture/design-traceability.md carries a literate-ai:authority-reviewed "
         "sha256 marker. The same fail-closed pattern applies to the declared documentation "
         "surface: a stale marker blocks litai project validate until a human re-reviews and "
-        "re-records it with make documentation-review-record.",
+        "re-records it with make documentation-review-record. Its digest is not printed "
+        "here: the marker covers the documentation roots, which include this narrative's "
+        "own source, so a printed value would be stale by construction.",
     )
     heading(doc, 3, "What happens when either goes stale")
     body(
