@@ -177,10 +177,17 @@ class DevelopmentEvidenceInputs:
 
 
 # ---------------------------------------------------------------------------
-# S4a test doubles. S4a (observed_execution, run_bound_roadmap_unit and the
-# R/B/M/S/J builders) is built separately; these doubles produce documents with
-# the same shapes and hold real project, data and image inputs through the real
-# owners so the S4c final checks are exercised against actual mutation.
+# COMPONENT-ISOLATION DOUBLES (S4a replaced on purpose).
+#
+# The real path is the S4a/S4c bridge: ``RealBoundUnit`` below, used by
+# tests/critical/test_development_evidence_bridge*.py. These doubles remain ONLY
+# for tests that deliberately isolate the S4c owner from S4a: exact scripted
+# wall-clock and monotonic sequences, publication ordering and interruption,
+# storage, competing committers, marker semantics, exception translation, and
+# the host stdlib / native-image / runtime-subject drift that cannot be made
+# against the real host runtime. They produce documents with the real shapes
+# and hold stand-in project, data and image inputs through the real owners.
+# Each test module that uses them says so in its docstring.
 # ---------------------------------------------------------------------------
 
 import hashlib  # noqa: E402
@@ -399,7 +406,7 @@ class UnitDoubles:
             residuals=self.residuals,
         )
 
-    def run_unit(self, deadline):
+    def run_unit(self, deadline, handoff=None):
         """Actual fresh execution of the unit (S4a run_bound_roadmap_unit)."""
         deadline.remaining()
         self.runs += 1
@@ -409,7 +416,7 @@ class UnitDoubles:
         )
         return self.last
 
-    def observe(self, deadline):
+    def observe(self, deadline, handoff=None):
         """Consumer observation (S4a probe) collected before the pin is frozen."""
         deadline.remaining()
         self.observations += 1
@@ -478,3 +485,66 @@ def write_release_policy(
     policy_path = base / "literate.release.json"
     policy_path.write_bytes(json.dumps(policy).encode())
     return policy_path, trust_path
+
+
+# ---------------------------------------------------------------------------
+# REAL BRIDGE. The S4a bound unit through the S4a/S4c bridge, inside the
+# observation pass S4c owns. Only the callable boundary is observed (counts and
+# optional hooks that run BEFORE the real call); nothing is replaced.
+# ---------------------------------------------------------------------------
+
+BOUND_QUEUE = "docs/roadmap/active-work.md"
+BOUND_CLEAN_ROADMAP = (
+    "### [ ] AAA-001 \u2014 Work\n\n- **Completion prerequisites:** none\n"
+).encode()
+
+
+def bound_project_files(root: Path, files=None, *, contained: bool = False) -> Path:
+    """A real project the bound unit can run on (the repository manifest)."""
+
+    root = Path(root)
+    authority = root / "litai" if contained else root
+    authority.mkdir(mode=0o700, parents=True, exist_ok=True)
+    manifest = json.loads(REPOSITORY_MANIFEST.read_bytes())
+    if contained:
+        manifest["framework_directory"] = "litai"
+    (authority / "literate.project.json").write_text(
+        json.dumps(manifest) + "\n", encoding="utf-8"
+    )
+    for relative, content in (files or {BOUND_QUEUE: BOUND_CLEAN_ROADMAP}).items():
+        path = authority / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return root
+
+
+def bound_project_id() -> str:
+    return json.loads(REPOSITORY_MANIFEST.read_bytes())["project_id"]
+
+
+class RealBoundUnit:
+    """The real ``BoundUnitBridge`` observers with counts and boundary hooks."""
+
+    def __init__(self, root: Path, toolchain):
+        from literate_ai.adapters.roadmap_unit_bridge import BoundUnitBridge
+
+        self.bridge = BoundUnitBridge(Path(root), toolchain=toolchain)
+        self.runs = 0
+        self.observations = 0
+        self.hooks = {}
+        self.last = None
+        self.deadlines = []
+
+    def run_unit(self, deadline, handoff):
+        self.runs += 1
+        self.deadlines.append(deadline)
+        self.hooks.get("run_unit", lambda: None)()
+        self.last = self.bridge.run_unit(deadline, handoff)
+        return self.last
+
+    def observe(self, deadline, handoff):
+        self.observations += 1
+        self.deadlines.append(deadline)
+        self.hooks.get("observe", lambda: None)()
+        self.last = self.bridge.observe(deadline, handoff)
+        return self.last

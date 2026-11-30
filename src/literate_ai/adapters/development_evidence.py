@@ -76,7 +76,6 @@ from literate_ai.projects import (
     _MANIFEST_DECLARATION_METADATA,
     _PROJECT_OBSERVATION_PASS,
     ProjectError,
-    project_observation_pass,
 )
 from literate_ai.security.evidence.checks import EvidenceTrustError
 from literate_ai.security.evidence.dsse import DsseEnvelope, DsseError
@@ -121,7 +120,11 @@ from .development_evidence_store import (
     read_index_entry,
 )
 from .evidence_storage import FileSystemEvidenceStore
-from .roadmap_unit import DEFAULT_UNIT_TIMEOUT_SECONDS
+from .roadmap_unit import (
+    DEFAULT_UNIT_TIMEOUT_SECONDS,
+    OuterObservationPass,
+    outer_observation_pass,
+)
 
 UNIT_COORDINATE = "roadmap-dependencies"
 UNIT_PIPELINE = (UNIT_COORDINATE,)
@@ -162,6 +165,11 @@ class DevelopmentEvidenceDeadline:
         self._clock = clock
         self._start = clock()
         self.monotonic = self._start + seconds
+
+    @property
+    def clock(self) -> Callable[[], float]:
+        """The monotonic clock this deadline is measured on (read-only)."""
+        return self._clock
 
     def tighten(self, seconds: float) -> None:
         self.monotonic = min(self.monotonic, self._start + seconds)
@@ -231,7 +239,11 @@ class BoundUnitObservation(Protocol):
     def require_current(self) -> None: ...
 
 
-BoundUnitObserver = Callable[[DevelopmentEvidenceDeadline], BoundUnitObservation]
+# Called inside the operation's own observation pass with the operation's one
+# deadline and the ownership token of that pass (the S4a/S4c bridge handoff).
+BoundUnitObserver = Callable[
+    [DevelopmentEvidenceDeadline, OuterObservationPass], BoundUnitObservation
+]
 ResidualGate = Callable[[BoundUnitDocuments], frozenset[str]]
 
 
@@ -661,6 +673,7 @@ def produce_development_evidence(
             False, "development_evidence.reentrant", None, None
         )
     with _exclusive():
+        operation = ExitStack()
         stack = ExitStack()
         observation = None
         documents = None
@@ -669,10 +682,11 @@ def produce_development_evidence(
             # An expired operation starts no unit, probe or signing.
             deadline.remaining()
             _require_quiescent()
-            stack.enter_context(project_observation_pass())
+            handoff = stack.enter_context(outer_observation_pass())
+            operation.callback(handoff.retire)
             started_at = _now(clock)
             deadline.remaining()
-            observation = run_unit(deadline)
+            observation = run_unit(deadline, handoff)
             documents = _require_documents(observation.documents)
             if _residuals(residual_gate, documents):
                 raise DevelopmentEvidenceUnknown("residual_open")
@@ -780,6 +794,9 @@ def produce_development_evidence(
             except Exception as exc:  # noqa: BLE001 - reported as not published
                 if not _expected(exc):
                     raise
+            finally:
+                # Releases the bound observation's held state after the pass.
+                operation.close()
 
 
 def _locator_hint(envelope: bytes) -> EvidenceLocator:
@@ -797,6 +814,7 @@ class _ConsumptionSession:
         self,
         *,
         stack: ExitStack,
+        operation: ExitStack | None = None,
         markers: MemoryMarkerStore,
         project_id: str,
         project_root: Path,
@@ -810,6 +828,7 @@ class _ConsumptionSession:
     ):
         self._key_purpose_gate = key_purpose_gate
         self._stack = stack
+        self._operation = stack if operation is None else operation
         self._markers = markers
         self._project_id = project_id
         self._project_root = Path(project_root)
@@ -828,8 +847,9 @@ class _ConsumptionSession:
         """Collect the bound runtime observation, then derive the pin from it."""
         self._deadline.remaining()
         _require_quiescent()
-        self._stack.enter_context(project_observation_pass())
-        self.observation = self._observe(self._deadline)
+        handoff = self._stack.enter_context(outer_observation_pass())
+        self._operation.callback(handoff.retire)
+        self.observation = self._observe(self._deadline, handoff)
         self.documents = _require_documents(self.observation.documents)
         self._deadline.remaining()
         return self.documents.pin
@@ -1004,49 +1024,66 @@ def decide_development_evidence(
         return DevelopmentEvidenceDecision(
             DispatchAction.RUN, None, "development_evidence.reentrant"
         )
-    with _exclusive(), ExitStack() as stack:
-        markers = _fresh_marker_store()
-        deadline = _operation_deadline(deadline, monotonic)
-        session = _ConsumptionSession(
-            stack=stack,
-            markers=markers,
-            project_id=project_id,
-            project_root=project_root,
-            observe=observe,
-            configuration_path=configuration_path,
-            clock=clock,
-            deadline=deadline,
-            load_configuration=load_configuration,
-            residual_gate=residual_gate,
-            key_purpose_gate=key_purpose_gate,
-        )
+    with _exclusive(), ExitStack() as operation:
         try:
-            pin = session.open()
+            with ExitStack() as stack:
+                markers = _fresh_marker_store()
+                deadline = _operation_deadline(deadline, monotonic)
+                session = _ConsumptionSession(
+                    stack=stack,
+                    operation=operation,
+                    markers=markers,
+                    project_id=project_id,
+                    project_root=project_root,
+                    observe=observe,
+                    configuration_path=configuration_path,
+                    clock=clock,
+                    deadline=deadline,
+                    load_configuration=load_configuration,
+                    residual_gate=residual_gate,
+                    key_purpose_gate=key_purpose_gate,
+                )
+                try:
+                    pin = session.open()
+                except Exception as exc:
+                    if not _expected(exc):
+                        raise
+                    return DevelopmentEvidenceDecision(
+                        DispatchAction.RUN, None, _code(exc)
+                    )
+                service = PinDispatchService(
+                    markers=markers,
+                    receipts=session,
+                    trust=session,
+                    clock=session.dispatch_clock,
+                )
+                (scheduled,) = service.evaluate((pin,))
+                if scheduled.action is DispatchAction.SKIP:
+                    if not session.trusted or scheduled.receipt is not (
+                        session.documents.receipt
+                    ):
+                        raise RuntimeError("development evidence skipped without trust")
+                    return DevelopmentEvidenceDecision(
+                        DispatchAction.SKIP, scheduled, None
+                    )
+                if (
+                    scheduled.action is not DispatchAction.RUN
+                    or scheduled.completed_steps
+                ):
+                    # Never return an empty or partial remainder for this consumer.
+                    return DevelopmentEvidenceDecision(
+                        DispatchAction.RUN,
+                        ScheduledPin(pin, DispatchAction.RUN, (), None),
+                        "development_evidence.resume_refused",
+                    )
+                return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
+
         except Exception as exc:
+            # The pass's own close recheck runs when the session stack exits
+            # after a miss; an expected refusal there is a RUN, never a raise.
             if not _expected(exc):
                 raise
             return DevelopmentEvidenceDecision(DispatchAction.RUN, None, _code(exc))
-        service = PinDispatchService(
-            markers=markers,
-            receipts=session,
-            trust=session,
-            clock=session.dispatch_clock,
-        )
-        (scheduled,) = service.evaluate((pin,))
-        if scheduled.action is DispatchAction.SKIP:
-            if not session.trusted or scheduled.receipt is not (
-                session.documents.receipt
-            ):
-                raise RuntimeError("development evidence skipped without trust")
-            return DevelopmentEvidenceDecision(DispatchAction.SKIP, scheduled, None)
-        if scheduled.action is not DispatchAction.RUN or scheduled.completed_steps:
-            # Never return an empty or partial remainder for this consumer.
-            return DevelopmentEvidenceDecision(
-                DispatchAction.RUN,
-                ScheduledPin(pin, DispatchAction.RUN, (), None),
-                "development_evidence.resume_refused",
-            )
-        return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
 
 
 @dataclass(frozen=True, slots=True)

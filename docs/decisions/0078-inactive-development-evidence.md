@@ -83,5 +83,19 @@ unit, both inactive:
   `CurrentEvidenceMap` acceptance.
 - The host wall clock is trusted across processes, as in release evidence
   verification. Retrieval is observed availability, not a retention guarantee.
-- Integration with S4a replaces the test doubles with its observed execution,
-  bound runner and document builders.
+- The S4a/S4c bridge (`adapters/roadmap_unit_bridge.py`) supplies the real
+  observers, still inactive. S4c opens its pass through
+  `outer_observation_pass`, whose token names that exact frame, process,
+  thread and original issuance. An internal S4a entry runs the same bound
+  execution and entry checks, accepting only that frame instead of refusing
+  every pass, under the operation's one deadline object. Its documents are the
+  live S4a objects. `require_current` makes owned local checks only and
+  recomputes the issued documents; `recheck_subject` probes the runtime once
+  and must match. A forked child, another thread, a copy or a retired token is
+  refused, and retirement releases every held resource exactly once. With no
+  observed outcome the caller falls back to the existing fresh runner on the
+  same expiry. The doubles remain only for labelled isolation tests.
+- The bound pin also folds the S and M documents, the runtime target and the
+  native residual policy. The target is not yet the S4b supported-runtime
+  entry, and the consumer still executes the unit to derive the pin, so the
+  measured saving is about zero and is no row 9 evidence.
