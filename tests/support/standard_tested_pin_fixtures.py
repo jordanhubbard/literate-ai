@@ -7,6 +7,7 @@ the package/release contract tests; nothing here signs with a real key.
 from __future__ import annotations
 
 import functools
+import hashlib
 from types import SimpleNamespace
 
 from literate_ai.application.artifact_graph import (
@@ -25,6 +26,7 @@ from literate_ai.contracts import (
     TestedPinBindingParticipant,
     VersionedContentRef,
     canonical_identity,
+    canonical_json_bytes,
     rebuild_project_authority_identity,
 )
 from literate_ai.contracts.executable_components.packages import (
@@ -275,3 +277,211 @@ __all__ = [
     "receipt_arguments",
     "synthetic_root",
 ]
+
+
+# --- signed receipt-root chain with a private test key (never a real key) ---
+
+REPOSITORY = "https://github.com/example/standard-project"
+REVISION = "a" * 40
+STORE_ID = "receipt-evidence"
+CELLS = ("linux", "macos", "windows")
+STARTED, FINISHED, NOW = 1_000, 2_000, 2_100
+
+
+def private_signer(seed=0):
+    from literate_ai.security.evidence import Ed25519EvidenceSigner
+
+    return Ed25519EvidenceSigner(bytes((seed + index) % 256 for index in range(32)))
+
+
+HEAD = REVISION
+RUN_ID, RUN_ATTEMPT = "4242", "1"
+REQUIRED_JOBS = (
+    ("linux", ("conformance-3.11-0", "conformance-3.11-1")),
+    ("macos", ("macos-qualification-3.11-1",)),
+    ("windows", ("windows-tests-3.12-1",)),
+)
+
+
+def unittest_report(passed=3, *, skipped=0, failed=0, known=0, suite="python-unittest"):
+    """A real KnownTestFailureReport document as run_checkpointed_unittests writes."""
+
+    from literate_ai.contracts.known_test_failures import (
+        KnownTestFailureOutcome,
+        KnownTestFailureReport,
+        KnownTestFailureSummary,
+        TestOutcomeStatus,
+    )
+
+    outcomes = []
+    for status, count in (
+        (TestOutcomeStatus.PASSED, passed),
+        (TestOutcomeStatus.SKIPPED, skipped),
+        (TestOutcomeStatus.FAILED, failed),
+        (TestOutcomeStatus.KNOWN_FAILURE, known),
+    ):
+        outcomes.extend(
+            KnownTestFailureOutcome(
+                f"tests.g.case_{status.value}_{index}",
+                status,
+                canonical_identity(("failure", index))
+                if status in (TestOutcomeStatus.KNOWN_FAILURE, TestOutcomeStatus.FAILED)
+                else None,
+                canonical_identity(("annotation", index))
+                if status is TestOutcomeStatus.KNOWN_FAILURE
+                else None,
+            )
+            for index in range(count)
+        )
+    total = passed + skipped + failed + known
+    report = KnownTestFailureReport(
+        suite,
+        canonical_identity("g-report-pin"),
+        None,
+        False,
+        KnownTestFailureSummary(total, passed + failed, passed, failed, known, skipped),
+        tuple(outcomes),
+    )
+    return canonical_json_bytes(report.to_dict())
+
+
+def evidence_manifest(*, head=HEAD, attempt=RUN_ATTEMPT, required=REQUIRED_JOBS):
+    from literate_ai.application.receipt_evidence_matrix import (
+        ReceiptEvidenceManifest,
+    )
+
+    return ReceiptEvidenceManifest(
+        REPOSITORY,
+        RUN_ID,
+        attempt,
+        head,
+        "example/standard-project/.github/workflows/ci.yml@refs/heads/main",
+        "b" * 40,
+        required,
+        STARTED,
+        FINISHED,
+    )
+
+
+def evidence_jobs(*, required=REQUIRED_JOBS, head=HEAD, attempt=RUN_ATTEMPT, **edits):
+    from literate_ai.application.receipt_evidence_matrix import ReceiptEvidenceJob
+
+    jobs = []
+    number = 100
+    for cell, names in required:
+        for name in names:
+            number += 1
+            report = unittest_report()
+            jobs.append(
+                ReceiptEvidenceJob(
+                    cell,
+                    name,
+                    str(number),
+                    RUN_ID,
+                    attempt,
+                    head,
+                    "success",
+                    str(number + 1000),
+                    f"{name}-reports",
+                    "sha256:" + hashlib.sha256(report).hexdigest(),
+                    (("python-test-report", report),),
+                )
+            )
+    return tuple(jobs)
+
+
+def trust_policy(signer, *, valid_until=10_000, issuer="local:test"):
+    from literate_ai.application.receipt_evidence_matrix import (
+        receipt_evidence_target,
+        receipt_evidence_workflow,
+    )
+    from literate_ai.security.evidence import (
+        EvidenceSignerRule,
+        EvidenceTrustPolicy,
+    )
+    from literate_ai.security.evidence.records import PREDICATE_TYPES
+
+    targets = [receipt_evidence_target("derive", "derive")]
+    targets.append(receipt_evidence_target("matrix", "matrix"))
+    targets.extend(receipt_evidence_target("cell", name) for name in CELLS)
+    return EvidenceTrustPolicy(
+        (
+            EvidenceSignerRule(
+                signer.public_key,
+                issuer,
+                (REPOSITORY,),
+                (receipt_evidence_workflow(REPOSITORY),),
+                tuple(sorted(targets, key=lambda item: item.uri)),
+                tuple(sorted(PREDICATE_TYPES)),
+                (STORE_ID,),
+                0,
+                valid_until,
+            ),
+        ),
+        1,
+        600,
+        3_600,
+        60,
+        600,
+        90,
+    )
+
+
+def verification_state(now=NOW, **revoked):
+    from literate_ai.security.evidence import EvidenceRevocations
+    from literate_ai.security.evidence.graph import EvidenceVerificationState
+
+    return EvidenceVerificationState(
+        now,
+        EvidenceRevocations(
+            revoked.pop("issued_at", 2_050),
+            revoked.pop("expires_at", 3_000),
+            tuple(revoked.pop("keys", ())),
+            tuple(revoked.pop("issuers", ())),
+            tuple(revoked.pop("invocations", ())),
+        ),
+    )
+
+
+def bound_root(fixture=None):
+    """The real lifecycle's bound receipt, finalized candidate and binding."""
+
+    from literate_ai.application.standard_test_receipts import (
+        project_standard_project_test_receipt,
+        standard_project_test_receipt_binding,
+    )
+
+    fixture = fixture or accepted()
+    lock = fixture.lock.identity
+    receipt = project_standard_project_test_receipt(
+        fixture.lifecycle,
+        **receipt_arguments(fixture),
+        tested_pin_binding_lock=lock,
+    )
+    binding = standard_project_test_receipt_binding(
+        fixture.lifecycle,
+        **receipt_arguments(fixture),
+        tested_pin_binding_lock=lock,
+    )
+    return finalize(receipt, lock), binding
+
+
+def signed_chain(
+    candidate, binding, *, signer=None, manifest=None, jobs=None, **kwargs
+):
+    from literate_ai.application.receipt_evidence_matrix import (
+        prepare_receipt_evidence_matrix,
+    )
+
+    return prepare_receipt_evidence_matrix(
+        candidate,
+        project_authority=kwargs.pop("project_authority", VALIDATED),
+        receipt_policy=RECEIPT_POLICY,
+        manifest=manifest or evidence_manifest(),
+        jobs=evidence_jobs() if jobs is None else jobs,
+        signer=signer or private_signer(),
+        store_id=STORE_ID,
+        retained_until=kwargs.pop("retained_until", 10_000),
+        binding=binding,
+        **kwargs,
+    )
