@@ -1413,9 +1413,10 @@ jobs:
     if: needs.profile.outputs.full_qualification == 'true' && vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
     name: release-gate / ${{ matrix.platform }}
     # The raw E4 gate needs inputs no hosted runner has: the live coding CLI and
-    # its authentication for the samples gate. It runs on the reviewed release
-    # workers (literate.worker-template.json), registered at activation.
-    runs-on: [self-hosted, litai-release-worker, "${{ matrix.platform }}"]
+    # its authentication for the samples gate. It runs only on a just-in-time,
+    # single-use runner the coordinator mints for exactly this run and platform
+    # (repository JIT endpoint); no other run's job can match its label.
+    runs-on: [self-hosted, "litai-e4-${{ github.run_id }}-${{ matrix.platform }}"]
     timeout-minutes: 360
     env:
       # The gate runners record their E4 gate nodes only with this flag.
@@ -1428,9 +1429,25 @@ jobs:
           - platform: macos
           - platform: windows
     steps:
+      - name: Require the run this runner was minted for
+        # The minting coordinator records the exact run, head and ref in the
+        # runner's environment; any other job refuses before checkout.
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${LITAI_E4_EXPECTED_RUN_ID:-}" = "${{ github.run_id }}"
+          test "${LITAI_E4_EXPECTED_RUN_ATTEMPT:-}" = "${{ github.run_attempt }}"
+          test "${LITAI_E4_EXPECTED_SHA:-}" = "${{ github.sha }}"
+          test "${LITAI_E4_EXPECTED_REF:-}" = "${{ github.ref }}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Require the checkout to be the minted head
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${LITAI_E4_EXPECTED_SHA}"
+          test -z "$(git status --porcelain --untracked-files=all)"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
