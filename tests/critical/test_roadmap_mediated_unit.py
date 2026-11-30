@@ -611,7 +611,14 @@ class MediatedBoundUnitTests(_MediatedHost):
         section = subject["mediation"]
         self.assertEqual(
             set(section),
-            {"policy", "namespace", "launch", "kernel_inputs", "runtime_namespace"},
+            {
+                "policy",
+                "namespace",
+                "launch",
+                "kernel_inputs",
+                "runtime_namespace",
+                "projection",
+            },
         )
         self.assertEqual(
             section["runtime_namespace"], mediated_namespace_identity(self.runtime)

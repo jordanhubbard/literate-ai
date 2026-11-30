@@ -1578,6 +1578,7 @@ class _BoundState:
     runtime: object = None
     authority: object = None
     mediation_deadline: object = None
+    projection: object = None
 
     def remaining(self) -> float:
         limit = self.deadline
@@ -1872,7 +1873,80 @@ def _bound_mediated_namespace(state: _BoundState) -> Path:
     except RuntimeInputsUnknown as exc:
         raise _BoundUnknown(f"mediation:{exc.reason}", child_runs=state.runs) from exc
     state.remaining()
+    state.projection = _bound_projection(state, runtime, namespace)
+    state.remaining()
     return stdlib_path
+
+
+def roadmap_mediated_profile_target_identity(runtime):
+    """The runtime target (``T``) a reviewed profile names: contract fields only.
+
+    The same document as ``roadmap_bound_unit_target_identity`` with every
+    value taken from the S4b entry and this host's platform and machine, so a
+    zero-child consumer can derive it without a probe.
+    """
+
+    import platform
+
+    return _identity(
+        {
+            "schema": _BOUND_TARGET_SCHEMA,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "runtime_executable": runtime.runtime_executable,
+            "runtime_digest": runtime.runtime_digest,
+            "shared_runtime_libraries": [
+                list(item) for item in runtime.shared_runtime_libraries
+            ],
+            "version": runtime.version,
+            "cache_tag": runtime.cache_tag,
+        }
+    )
+
+
+def _bound_projection(state: _BoundState, runtime, namespace):
+    """S4d-3a: the zero-child input projection, computed once before any child.
+
+    The producer's toolchain target must equal the reviewed profile's target,
+    then the projection is computed from the bound namespace and this process,
+    under the call's one deadline, with exactly the launch inputs every child
+    will use. Every child must agree with it (``observed_execution``).
+    """
+
+    from literate_ai.adapters import native_mediation as mediation
+    from literate_ai.adapters.builders.python import (
+        _EXECUTION_SUBJECT_REPORT,
+        mediated_launch_inputs,
+    )
+    from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
+    from literate_ai.contracts.roadmap_unit import (
+        mediated_consumer_profile_for_runtime,
+    )
+
+    profile = mediated_consumer_profile_for_runtime(runtime)
+    if profile is None:
+        raise _BoundUnknown("mediation:profile_unlisted", child_runs=state.runs)
+    if roadmap_bound_unit_target_identity(
+        state.toolchain
+    ) != roadmap_mediated_profile_target_identity(runtime):
+        raise _BoundUnknown("mediation:target_profile_mismatch", child_runs=state.runs)
+    arguments, environment = mediated_launch_inputs(
+        INTERPRETER_FLAGS,
+        dict(CONSTRUCTED_ENVIRONMENT),
+        _EXECUTION_SUBJECT_REPORT + ROADMAP_BOUND_UNIT_BOOTSTRAP,
+    )
+    try:
+        return mediation.mediated_input_projection(
+            namespace,
+            executable=runtime.runtime_executable,
+            arguments=arguments,
+            environment=environment,
+            runtime_namespace=mediated_namespace_identity(runtime),
+        )
+    except mediation.MediationUnknown as exc:
+        raise _BoundUnknown(
+            f"mediation:projection:{exc.reason}", child_runs=state.runs
+        ) from exc
 
 
 def _bound_mediation_final_checks(state: _BoundState) -> None:
@@ -1936,6 +2010,7 @@ def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queu
             {
                 "mediation": state.authority,
                 "mediation_deadline": state.mediation_deadline,
+                "mediation_projection": state.projection,
             }
             if state.mediation
             else {}
@@ -2219,7 +2294,13 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
             "launch": subject.mediation.launch,
             "kernel_inputs": subject.mediation.kernel_inputs,
             "runtime_namespace": mediated_namespace_identity(state.runtime),
+            "projection": subject.mediation.projection,
         }
+        if (
+            subject.mediation.projection is None
+            or subject.mediation.projection != state.projection.identity
+        ):
+            raise _BoundUnknown("mediation:projection_missing", child_runs=state.runs)
     open_residuals = tuple(sorted(residuals - set(CLOSED_BY_CONTRACT)))
     context, snapshot = state.context, state.snapshot
     binding = context.directory_binding
@@ -2306,6 +2387,17 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
                 _role_identity("runtime-target", target.uri),
                 _role_identity(
                     "native-residual-policy", native_residual_policy_identity()
+                ),
+                # Present only when mediated, so unmediated pins are unchanged.
+                *(
+                    ()
+                    if mediation_section is None
+                    else (
+                        _role_identity(
+                            "mediated-input-projection",
+                            mediation_section["projection"],
+                        ),
+                    )
                 ),
             ),
         ),
