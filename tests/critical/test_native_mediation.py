@@ -1230,6 +1230,96 @@ class MediatedRunTests(_Mediated):
                 m.run_mediated(namespace, **arguments)
             self.assertEqual(targets(), baseline)
 
+    def test_stdin_is_bound_into_the_launch_identity(self) -> None:
+        code = "import sys; d = sys.stdin.buffer.read(); print(len(d), d[:4])"
+        items = self.draft(code)
+        specs = [m.NamespaceSpec(path, kind) for kind, path in items]
+        runs = {}
+        large = bytes(range(256)) * 1200
+        for label, payload in (
+            ("a", b"A"),
+            ("a-again", b"A"),
+            ("b", b"B"),
+            ("empty", b""),
+            ("large", large),
+        ):
+            deadline = time.monotonic() + 60
+            with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+                runs[label] = m.run_mediated(
+                    namespace,
+                    executable=self.runtime,
+                    arguments=["-S", "-c", code],
+                    environment=_ENVIRONMENT,
+                    stdin=payload,
+                    deadline=deadline,
+                    stage_python=sys.executable,
+                )
+            self.assertEqual(runs[label].refusals, (), label)
+            expected = f"{len(payload)} {payload[:4]!r}\n".encode()
+            self.assertEqual(runs[label].stdout, expected, label)
+        identity = {label: run.launch_identity for label, run in runs.items()}
+        self.assertEqual(identity["a"], identity["a-again"])
+        self.assertEqual(len(set(identity.values())), 4)
+        for run in runs.values():
+            self.assertEqual(run.namespace_identity, runs["a"].namespace_identity)
+
+    def test_launch_checks_the_outer_deadline_before_any_launch(self) -> None:
+        def targets() -> dict[str, str]:
+            found = {}
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    found[name] = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+            return found
+
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        supported = m.MediationSupport(True, "injected")
+        now = [100.0]
+        from literate_ai.adapters import _processes
+
+        def advancing(real):
+            def call(*args, **kwargs):
+                result = real(*args, **kwargs)
+                now[0] = 102.0
+                return result
+
+            return call
+
+        stages = (
+            ("deadline:resolve", m, "elf_interpreter_of_descriptor"),
+            ("deadline:prepare", m, "canonical_identity"),
+            ("deadline:launch", _processes, "create_process_tree_ownership"),
+        )
+        with m.bind_namespace(
+            specs, cwd=self.cwd, deadline=time.monotonic() + 60
+        ) as namespace:
+            baseline = targets()
+            for reason, owner, name in stages:
+                now[0] = 100.0
+                with (
+                    self.subTest(stage=name),
+                    patch.object(m.time, "monotonic", lambda: now[0]),
+                    patch.object(m, "mediation_support", return_value=supported),
+                    patch.object(owner, name, advancing(getattr(owner, name))),
+                    patch.object(
+                        m.subprocess, "Popen", side_effect=AssertionError("spawned")
+                    ),
+                ):
+                    run = m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", "pass"],
+                        environment=_ENVIRONMENT,
+                        deadline=101.0,
+                        stage_python=sys.executable,
+                    )
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals), run.refusals
+                )
+                self.assertIsNone(run.returncode)
+                self.assertEqual(targets(), baseline)
+
     def test_unsupported_is_unknown_without_a_child(self) -> None:
         unsupported = m.MediationSupport(False, "injected")
         with (

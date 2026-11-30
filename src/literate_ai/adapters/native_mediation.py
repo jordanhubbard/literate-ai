@@ -324,6 +324,8 @@ _MFD_CLOEXEC = 1
 _MFD_ALLOW_SEALING = 2
 _MFD_EXEC = 0x10
 _STAGE_LISTENER = 4
+# Standard input is a pipe carrying exactly the caller's payload, then closed.
+_STDIN_MODE = "pipe-payload-then-eof"
 _STAGE_EXEC_FD = 3
 _LISTENER_LINK = "anon_inode:seccomp notify"
 _COPY_CHUNK = 1024 * 1024
@@ -2041,6 +2043,11 @@ def run_mediated(
         loader = namespace.entries.get(_normalize(target))
     if loader is None or loader.kind != "image":
         return _unknown_run("interpreter-not-image", namespace)
+    if time.monotonic() >= deadline:
+        return _unknown_run("deadline:resolve", namespace)
+    if not isinstance(stdin, bytes | bytearray | memoryview):
+        return _unknown_run("stdin-type", namespace)
+    stdin = bytes(stdin)
     argv = [interpreter_key, "--argv0", executable, executable, *arguments]
     env = [f"{key}={value}" for key, value in sorted(environment.items())]
     if sum(len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env) > (
@@ -2058,6 +2065,13 @@ def run_mediated(
             "executable_digest": entry.digest,
             "arguments": list(arguments),
             "environment": env,
+            # The payload is an input: its delivery mode, size and digest are
+            # bound; the bytes themselves are not recorded.
+            "stdin": {
+                "mode": _STDIN_MODE,
+                "size": len(stdin),
+                "digest": "sha256:" + hashlib.sha256(stdin).hexdigest(),
+            },
         }
     ).uri
     spec = json.dumps(
@@ -2070,6 +2084,9 @@ def run_mediated(
             "flags": _FILTER_FLAGS,
         }
     )
+    if time.monotonic() >= deadline:
+        # Validation, hashing and spec construction consumed the budget.
+        return _unknown_run("deadline:prepare", namespace)
     ownership = process = supervisor = None
     pidfd = listener = -1
     stdout = bytearray()
@@ -2078,6 +2095,7 @@ def run_mediated(
     returncode = None
     body_failed = False
     try:
+        _require_deadline(deadline, "launch")
         ownership = create_process_tree_ownership()
         _require_deadline(deadline, "launch")
         process = subprocess.Popen(
