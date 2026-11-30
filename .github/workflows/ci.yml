@@ -764,20 +764,20 @@ jobs:
         shell: pwsh
         run: |
           $boundaryTemporary = Join-Path $env:RUNNER_TEMP "b${{ matrix.group }}"
-          python scripts/profile_pytest.py logs/profile-${{ matrix.group }}-boundary.ndjson logs/profile-report-${{ matrix.group }}-boundary.json -- -q -rA -o addopts='' --randomly-seed=12345 --basetemp="$boundaryTemporary" --junitxml=logs/test-results-${{ matrix.group }}-boundary.xml tests/critical/test_windows_gate_isolation.py tests/critical/test_windows_lock_observation.py tests/critical/test_windows_job_observation.py tests/critical/test_windows_exit_cache.py tests/critical/test_windows_job_fallback.py tests/conformance/test_self_hosting.py::SnapshotReplicationConformanceTests::test_isolated_candidate_timeout_terminates_descendant_process_tree tests/smoke/test_retained_cargo_tree_currentness.py tests/e2e/test_native_template_update.py::NativeTemplateUpdateTests::test_late_lifecycle_boundary_keeps_child_owner_diagnostic tests/e2e/test_native_project_removal.py::NativeProjectRemovalTests::test_profile_git_boundary_added_during_patch_keeps_manifest_lock tests/e2e/test_native_ci.py::NativeCIJourneyTests::test_missing_promised_objects_never_fetch_or_become_absent_policy
+          python scripts/profile_pytest.py --failure-log=logs/failures-${{ matrix.group }}-boundary.ndjson logs/profile-${{ matrix.group }}-boundary.ndjson logs/profile-report-${{ matrix.group }}-boundary.json -- -q -rA -o addopts='' --randomly-seed=12345 --basetemp="$boundaryTemporary" --junitxml=logs/test-results-${{ matrix.group }}-boundary.xml tests/critical/test_windows_gate_isolation.py tests/critical/test_windows_lock_observation.py tests/critical/test_windows_job_observation.py tests/critical/test_windows_exit_cache.py tests/critical/test_windows_job_fallback.py tests/conformance/test_self_hosting.py::SnapshotReplicationConformanceTests::test_isolated_candidate_timeout_terminates_descendant_process_tree tests/smoke/test_retained_cargo_tree_currentness.py tests/e2e/test_native_template_update.py::NativeTemplateUpdateTests::test_late_lifecycle_boundary_keeps_child_owner_diagnostic tests/e2e/test_native_project_removal.py::NativeProjectRemovalTests::test_profile_git_boundary_added_during_patch_keeps_manifest_lock tests/e2e/test_native_ci.py::NativeCIJourneyTests::test_missing_promised_objects_never_fetch_or_become_absent_policy
       - name: Run this shard's tests
         if: matrix.task == 'windows-tests'
         shell: pwsh
         run: |
           $testTemporary = Join-Path $env:RUNNER_TEMP "p${{ matrix.group }}"
-          python scripts/profile_pytest.py logs/profile-${{ matrix.group }}.ndjson logs/profile-report-${{ matrix.group }}.json -- --basetemp="$testTemporary" --junitxml=logs/test-results-${{ matrix.group }}.xml --deselect=tests/smoke/test_remote_standard_toolchains.py::RemoteStandardToolchainTests::test_actual_admitted_receiver_supplies_discovery_and_live_profile_guard --splits 3 --group ${{ matrix.group }} --durations-path=.test_durations tests/e2e tests/smoke tests/critical tests/conformance
+          python scripts/profile_pytest.py --failure-log=logs/failures-${{ matrix.group }}.ndjson logs/profile-${{ matrix.group }}.ndjson logs/profile-report-${{ matrix.group }}.json -- --basetemp="$testTemporary" --junitxml=logs/test-results-${{ matrix.group }}.xml --deselect=tests/smoke/test_remote_standard_toolchains.py::RemoteStandardToolchainTests::test_actual_admitted_receiver_supplies_discovery_and_live_profile_guard --splits 3 --group ${{ matrix.group }} --durations-path=.test_durations tests/e2e tests/smoke tests/critical tests/conformance
       - name: Qualify the native receiver without xdist contention
         if: matrix.task == 'windows-tests' && matrix.group == 3
         timeout-minutes: 45
         shell: pwsh
         run: |
           $testTemporary = Join-Path $env:RUNNER_TEMP "r${{ matrix.group }}"
-          python scripts/profile_pytest.py logs/profile-${{ matrix.group }}-receiver.ndjson logs/profile-report-${{ matrix.group }}-receiver.json -- --basetemp="$testTemporary" -o addopts='' --junitxml=logs/test-results-${{ matrix.group }}-receiver.xml tests/smoke/test_remote_standard_toolchains.py::RemoteStandardToolchainTests::test_actual_admitted_receiver_supplies_discovery_and_live_profile_guard
+          python scripts/profile_pytest.py --failure-log=logs/failures-${{ matrix.group }}-receiver.ndjson logs/profile-${{ matrix.group }}-receiver.ndjson logs/profile-report-${{ matrix.group }}-receiver.json -- --basetemp="$testTemporary" -o addopts='' --junitxml=logs/test-results-${{ matrix.group }}-receiver.xml tests/smoke/test_remote_standard_toolchains.py::RemoteStandardToolchainTests::test_actual_admitted_receiver_supplies_discovery_and_live_profile_guard
       - name: Upload the profiling trace and hotspot report
         if: matrix.task == 'windows-tests' && (always())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -794,6 +794,9 @@ jobs:
             logs/test-results-${{ matrix.group }}-receiver.xml
             logs/test-results-${{ matrix.group }}-boundary.xml
             logs/test-scaffold-boundary.xml
+            logs/failures-${{ matrix.group }}.ndjson
+            logs/failures-${{ matrix.group }}-receiver.ndjson
+            logs/failures-${{ matrix.group }}-boundary.ndjson
           if-no-files-found: warn
 
       # cpp-native
