@@ -10,6 +10,7 @@ is unchanged.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import tempfile
 import unittest
@@ -27,6 +28,11 @@ from tests.support import (
 )
 
 TOOLS = ("cmake", "ctest")
+
+
+def _native_suffix(path: Path) -> str:
+    """The executable suffix PATHEXT needs on Windows; POSIX names stay bare."""
+    return path.suffix if os.name == "nt" else ""
 
 
 def _two_tool_recipe(fixture) -> None:
@@ -75,14 +81,15 @@ class OriginalSdkInputToolBindingTests(unittest.TestCase):
     def tool_path(self, bindings: dict[str, Path]) -> str:
         """A private PATH directory binding each tool name to a copy of a tool.
 
-        Copies keep the exact content identity without symbolic-link privilege
-        and carry the original's native suffix (for example ``.exe``), so
-        ``shutil.which`` resolves them through PATHEXT on Windows.
+        Copies keep the exact content identity without symbolic-link privilege.
+        Each copy is named exactly as requested on POSIX, and with the source's
+        native suffix (for example ``.exe``) on Windows, so ``shutil.which``
+        resolves it through PATHEXT there.
         """
         directory = Path(tempfile.mkdtemp(prefix="sdk-tools-"))
         self.addCleanup(shutil.rmtree, directory)
         for name, original in bindings.items():
-            shutil.copy2(original, directory / (name + original.suffix))
+            shutil.copy2(original, directory / (name + _native_suffix(original)))
         return str(directory)
 
     def test_original_bindings_are_accepted(self):
@@ -90,6 +97,33 @@ class OriginalSdkInputToolBindingTests(unittest.TestCase):
         self.assertIs(
             require_original_native_sdk_inputs(
                 self.inputs, self.snapshot, environment=environment
+            ),
+            self.inputs,
+        )
+
+    def test_suffixed_tool_sources_bind_under_their_requested_names(self):
+        staged = Path(tempfile.mkdtemp(prefix="sdk-tool-sources-"))
+        self.addCleanup(shutil.rmtree, staged)
+        sources = {}
+        for name, original in self.paths.items():
+            # A byte-identical source whose file name is not the tool name,
+            # for example cmake.real on POSIX.
+            source = staged / f"{name}.real{_native_suffix(original)}"
+            shutil.copy2(original, source)
+            sources[name] = source
+        path = self.tool_path(sources)
+        for name in TOOLS:
+            resolved = shutil.which(name, path=path)
+            self.assertIsNotNone(resolved, name)
+            self.assertEqual(
+                LocalComponentToolBinding(
+                    str(Path(resolved).resolve(strict=True))
+                ).toolchain_identity,
+                self.identities[name],
+            )
+        self.assertIs(
+            require_original_native_sdk_inputs(
+                self.inputs, self.snapshot, environment={"PATH": path}
             ),
             self.inputs,
         )
