@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,7 +16,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING
 
 from literate_ai.adapters.builders._process import run_bounded_process
@@ -41,6 +43,9 @@ from literate_ai.adapters.model_selection_stack import (
 )
 from literate_ai.adapters.models.native_sdk_recipe import RecipeNativeSdkDependency
 from literate_ai.adapters.models.node_sdk_recipe import RecipeNodeSDKProvider
+from literate_ai.adapters.models.opencode_profile import (
+    _API_ENV as _OPENCODE_API_ENV,
+)
 from literate_ai.adapters.models.opencode_profile import (
     OpenCodeProfileError,
     OpenCodeV1Profile,
@@ -5071,10 +5076,245 @@ def _configure_opencode_interface(
     # whose settings outrank inline configuration. Refuse rather than silently
     # allow those sources to weaken the owned tool policy.
     _require_no_opencode_managed_configuration(environment)
+    profile = _selected_opencode_profile(environment, model, operator_environment)
     environment["OPENCODE_CONFIG_CONTENT"] = _OPENCODE_V2_CONFIG_CONTENT
     environment.pop("OPENCODE_PERMISSION", None)
     _configure_opencode_private_state(environment)
-    _require_opencode_v2_configuration(selection, workspace, environment)
+    _write_opencode_v2_provider(environment, profile)
+    _require_opencode_v2_configuration(selection, workspace, environment, profile)
+    return profile
+
+
+def _selected_opencode_profile(
+    environment: Mapping[str, str],
+    model: str | None,
+    operator_environment: Mapping[str, str] | None,
+) -> OpenCodeV1Profile:
+    """The closed selected API profile, with the same refusals as V1."""
+    try:
+        return selected_v1_profile(operator_environment or {}, environment, model)
+    except OpenCodeProfileError as exc:
+        if exc.reason == "model_required":
+            raise CodingCliError(
+                "coding_cli.model_required",
+                "OpenCode requires a provider/model selection or a local "
+                "configured model for its isolated API profile",
+            ) from None
+        if exc.reason == "authentication_required":
+            raise CodingCliError(
+                "coding_cli.authentication_required",
+                "OpenCode requires API credentials for the selected model; "
+                "configure an API key or a supported saved API login",
+            ) from None
+        raise CodingCliError(
+            "coding_cli.configuration_unsupported",
+            "OpenCode cannot import this selected configuration or "
+            f"credential profile ({exc.reason}); stored refresh/integration "
+            "and unsupported SDK profiles require native ownership support. "
+            "Existing configuration and logins were not changed",
+        ) from None
+
+
+_OPENCODE_V2_KEY_PLACEHOLDER = "@litai-opencode-v2-api-key@"
+
+
+def _selected_api_key(
+    profile: OpenCodeV1Profile, environment: Mapping[str, str]
+) -> str | None:
+    """The selected provider's API key through an already-supported route.
+
+    In order: the configured ``options.apiKey``, the provider-keyed saved API
+    login (``authentication[provider] = {type: api, key}``), then the first
+    non-empty declared/well-known environment key. ``selected_v1_profile``
+    already refused refreshing or unsupported credentials.
+    """
+    provider_id = profile.model.split("/", 1)[0]
+    provider = profile.configuration["provider"].get(provider_id, {})
+    options = provider.get("options", {}) if isinstance(provider, dict) else {}
+    authentication = profile.authentication.get(provider_id, {})
+    key = options.get("apiKey") or authentication.get("key")
+    if key:
+        return key
+    declared = (
+        provider.get("env") if isinstance(provider, dict) else None
+    ) or _OPENCODE_API_ENV.get(provider_id, ())
+    values = (
+        {k.upper(): v for k, v in environment.items()}
+        if os.name == "nt"
+        else environment
+    )
+    for name in declared:
+        value = values.get(name.upper() if os.name == "nt" else name)
+        if value:
+            return value
+    return None
+
+
+def _opencode_file_reference(path: PurePath) -> str:
+    """A native ``{file:}`` reference to an absolute task-private path.
+
+    OpenCode substitutes the reference textually inside a JSON string before
+    parsing, so the path is normalized to forward slashes (valid on Windows) and
+    must need no JSON escaping and contain no closing brace.
+    """
+    posix = path.as_posix()
+    if (
+        not path.is_absolute()
+        or json.dumps(posix, ensure_ascii=False)[1:-1] != posix
+        or "}" in posix
+    ):
+        raise _opencode_incompatible_error()
+    return f"{{file:{posix}}}"
+
+
+def _write_exclusive_private(path: Path, content: str) -> None:
+    descriptor = os.open(
+        path,
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0),
+        0o600,
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        stream.write(content)
+
+
+def _write_opencode_v2_provider(
+    environment: Mapping[str, str], profile: OpenCodeV1Profile
+) -> None:
+    """Install ONLY the selected provider in the private V2 configuration root.
+
+    The key is written once to a task-private 0600 file and referenced as
+    ``{file:<absolute path>}``; it never appears in argv, an environment value,
+    the inline (public) configuration or a receipt. Every other provider value
+    is written literally (no native substitution). The V1 closure
+    ``enabled_providers=[selected]`` is kept, so built-in or ambient providers
+    stay unavailable (native ``provider.use`` deny-all, allow-selected).
+    """
+    key = _selected_api_key(profile, environment)
+    root = Path(environment["OPENCODE_CONFIG_DIR"])
+    try:
+        if key:
+            keys = root / "keys"
+            keys.mkdir(mode=0o700)
+            if keys.is_symlink() or not keys.is_dir():
+                raise _opencode_incompatible_error()
+            key_path = _opencode_v2_key_path(root)
+            reference = _opencode_file_reference(key_path)
+            _write_exclusive_private(key_path, key)
+        document = _opencode_literal_configuration(
+            _opencode_v2_provider_document(
+                profile, _OPENCODE_V2_KEY_PLACEHOLDER if key else None
+            )
+        )
+        if key:
+            placeholder = json.dumps(_OPENCODE_V2_KEY_PLACEHOLDER)
+            if document.count(placeholder) != 1:
+                raise _opencode_incompatible_error()
+            document = document.replace(
+                placeholder, json.dumps(reference, ensure_ascii=False)
+            )
+        _write_exclusive_private(root / "opencode.json", document)
+    except OSError:
+        raise _opencode_incompatible_error() from None
+
+
+def _opencode_v2_key_path(root: Path) -> Path:
+    # A fixed name: provider ids need not be filesystem-safe.
+    return root / "keys" / "selected.key"
+
+
+def _opencode_v2_provider_document(
+    profile: OpenCodeV1Profile, key_reference: str | None
+) -> dict:
+    """The owned document: only the selected provider/model and the V1 closure."""
+    provider_id = profile.model.split("/", 1)[0]
+    provider = dict(profile.configuration["provider"].get(provider_id, {}))
+    if key_reference is not None:
+        provider["options"] = {
+            **provider.get("options", {}),
+            "apiKey": key_reference,
+        }
+    return {"enabled_providers": [provider_id], "provider": {provider_id: provider}}
+
+
+def _opencode_v2_real_directory(path: Path, root: Path) -> bool:
+    """``path`` is a real directory (no link/junction) on the private root's volume.
+
+    lstat of a file follows a linked parent, so the owned ``keys`` directory is
+    checked itself: a junction or symlink there could redirect the key file.
+    """
+    try:
+        status, owner = os.lstat(path), os.lstat(root)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(status.st_mode)
+        and not stat.S_ISLNK(status.st_mode)
+        and not getattr(status, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        and not (hasattr(os.path, "isjunction") and os.path.isjunction(path))
+        and status.st_dev == owner.st_dev
+        and path.parent == root
+    )
+
+
+def _read_owned_private_file(path: Path) -> bytes | None:
+    """A regular, non-reparse, owner-only file's bytes, or None (never logged)."""
+    try:
+        status = os.lstat(path)
+        if not stat.S_ISREG(status.st_mode) or getattr(
+            status, "st_file_attributes", 0
+        ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            return None
+        if os.name != "nt" and (
+            stat.S_IMODE(status.st_mode) != 0o600 or status.st_uid != os.geteuid()
+        ):
+            return None
+        descriptor = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(descriptor, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != (status.st_dev, status.st_ino):
+                return None
+            return stream.read(_OPENCODE_PREFLIGHT_OUTPUT_BYTES + 1)
+    except OSError:
+        return None
+
+
+def _opencode_v2_owned_artifacts_confirmed(
+    root: Path, profile: OpenCodeV1Profile, key: str | None
+) -> bool:
+    """Our on-disk binding: exactly the expected document and owned key file.
+
+    The document must reference exactly the fixed private key file and hold only
+    the selected provider/model and closure; the key file must be a private
+    regular file whose content equals the selected key (compared, never printed).
+    """
+    key_path = _opencode_v2_key_path(root)
+    document = _read_owned_private_file(root / "opencode.json")
+    if document is None or len(document) > _OPENCODE_PREFLIGHT_OUTPUT_BYTES:
+        return False
+    try:
+        actual = json.loads(document.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return False
+    if not key:
+        return actual == _opencode_v2_provider_document(profile, None) and not (
+            os.path.lexists(key_path.parent)
+        )
+    if actual != _opencode_v2_provider_document(
+        profile, _opencode_file_reference(key_path)
+    ):
+        return False
+    if not _opencode_v2_real_directory(key_path.parent, root):
+        return False
+    content = _read_owned_private_file(key_path)
+    return content is not None and hmac.compare_digest(content, key.encode("utf-8"))
 
 
 def _require_no_opencode_managed_configuration(environment: Mapping[str, str]) -> None:
@@ -5167,7 +5407,10 @@ def _require_opencode_v1_configuration(
 
 
 def _require_opencode_v2_configuration(
-    selection: CodingCliSelection, workspace: Path, environment: Mapping[str, str]
+    selection: CodingCliSelection,
+    workspace: Path,
+    environment: Mapping[str, str],
+    profile: OpenCodeV1Profile | None = None,
 ) -> None:
     """Refuse ambient integration/config documents before supplying a prompt.
 
@@ -5197,14 +5440,34 @@ def _require_opencode_v2_configuration(
         # The public V2 normalization omits an empty MCP server map.
         expected = json.loads(_OPENCODE_V2_CONFIG_CONTENT)
         expected.pop("mcp")
-        valid = (
-            result.returncode == 0
-            and isinstance(entries, list)
-            and len(entries) == 2
-            and entries[0]
-            == {"type": "directory", "path": environment["OPENCODE_CONFIG_DIR"]}
-            and entries[1] == {"type": "document", "info": expected}
-        )
+        directory = {"type": "directory", "path": environment["OPENCODE_CONFIG_DIR"]}
+        inline = {"type": "document", "info": expected}
+        if profile is None:
+            valid = (
+                result.returncode == 0
+                and isinstance(entries, list)
+                and entries == [directory, inline]
+            )
+        else:
+            valid = (
+                result.returncode == 0
+                and isinstance(entries, list)
+                # Native load order: a directory's documents precede its
+                # directory entry, then the inline content document.
+                and len(entries) == 3
+                and entries[1:] == [directory, inline]
+                and _opencode_v2_provider_confirmed(
+                    entries[:1],
+                    Path(environment["OPENCODE_CONFIG_DIR"]) / "opencode.json",
+                    profile,
+                    _selected_api_key(profile, environment),
+                )
+                and _opencode_v2_owned_artifacts_confirmed(
+                    Path(environment["OPENCODE_CONFIG_DIR"]),
+                    profile,
+                    _selected_api_key(profile, environment),
+                )
+            )
     except (CodingCliError, OSError, ValueError, TypeError):
         raise _opencode_incompatible_error() from None
     finally:
@@ -5215,6 +5478,53 @@ def _require_opencode_v2_configuration(
             "OpenCode v2 did not confirm the isolated configuration; ambient "
             "configuration or an unsupported configuration contract was detected",
         )
+
+
+def _opencode_v2_provider_confirmed(
+    documents: list, path: Path, profile: OpenCodeV1Profile, key: str | None
+) -> bool:
+    """Exactly the owned provider document: one provider, the selected model."""
+    if len(documents) != 1:
+        return False
+    (document,) = documents
+    if not isinstance(document, dict) or set(document) != {"type", "path", "info"}:
+        return False
+    info = document["info"]
+    provider_id, model_id = profile.model.split("/", 1)
+    providers = info.get("providers") if isinstance(info, dict) else None
+    selected = providers.get(provider_id) if isinstance(providers, dict) else None
+    models = selected.get("models") if isinstance(selected, dict) else None
+    settings = selected.get("settings") if isinstance(selected, dict) else None
+    # Native debug output redacts every string apiKey (even "") to exactly "***"
+    # (2.4.1 cli/src/commands/handlers/debug/redact.ts), so it can only show that
+    # a string key is configured. The owned key file and its exact reference are
+    # verified in process by _opencode_v2_owned_artifacts_confirmed; the real
+    # task is the final proof that the key works.
+    resolved = settings.get("apiKey") if isinstance(settings, dict) else None
+    key_resolved = resolved is None if not key else resolved == "***"
+    # A provider that declares models (every custom provider must) is restricted
+    # to exactly the selected model; a catalog provider declares none.
+    declared = profile.configuration["provider"].get(provider_id, {}).get("models")
+    models_ok = (
+        isinstance(models, dict) and set(models) == {model_id}
+        if declared is not None
+        else models is None
+    )
+    return (
+        document["type"] == "document"
+        and document["path"] == str(path)
+        and set(info) == {"providers", "policies"}
+        # The V1 closure enabled_providers=[selected], natively normalized to
+        # provider.use: deny every provider, then allow only the selected one.
+        and info["policies"]
+        == [
+            {"action": "provider.use", "resource": "*", "effect": "deny"},
+            {"action": "provider.use", "resource": provider_id, "effect": "allow"},
+        ]
+        and set(providers) == {provider_id}
+        and models_ok
+        and key_resolved
+    )
 
 
 def _opencode_managed_config_error() -> CodingCliError:

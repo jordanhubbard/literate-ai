@@ -2736,9 +2736,14 @@ selected provider's supported environment credential (`OPENAI_API_KEY` through
 `ANTHROPIC_AUTH_TOKEN`; `CURSOR_API_KEY`; or an OpenCode-provider credential such as
 `OPENCODE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or
 `OPENROUTER_API_KEY`). OpenCode v1 can use a stored provider login configured with
-`opencode auth login`. Isolated v2 requires process environment credentials
-(such as `OPENROUTER_API_KEY`); an interactive v2 login is not imported. Literate AI forwards allowed values to the selected process but
-never writes them. `CODEX_API_KEY` remains a forwarded
+`opencode auth login`. Isolated v2 uses the same closed selected API profile
+(a configured `apiKey`, a provider-keyed saved API login, or a declared
+environment key such as `OPENROUTER_API_KEY`) through a task-private 0600 key
+file and only the selected provider; OAuth/refresh and integration logins are
+refused, never imported or refreshed. Literate AI forwards allowed values to the selected process but
+never writes them to durable settings, configuration or receipts; the only
+copy it writes is the ephemeral OpenCode v2 key file, created per task inside
+the private configuration root and removed with it. `CODEX_API_KEY` remains a forwarded
 compatibility input for custom Codex provider configurations, but it is not the
 documented credential name for the standard Codex login flow.
 Every provider is reported as non-hermetic with its actual clean/sandbox profile and

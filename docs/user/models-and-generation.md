@@ -625,8 +625,23 @@ to API billing. Custom providers explicitly select an admitted bundled API SDK,
 including `@ai-sdk/openai-compatible`; native defaults remain owned by the selected
 executable's catalog, with fetching disabled. See
 [the security boundary](security.md) for the supported projection and limits.
-V2 provider credentials must come from the process environment.
-Saved OpenCode logins and integration state are not imported for v2.
+V2 selects the same closed API profile as v1, with the same refusals: a
+configured `apiKey`, a provider-keyed saved API login, or a declared or
+documented environment key. The selected key is written once to a task-private
+0600 key file referenced as `{file:...}` from a private provider document that
+contains only the selected provider and model and keeps the v1 closure
+(`enabled_providers`, natively deny every provider and allow only the selected
+one). Before any prompt, in-process checks verify the owned files: the
+provider document is exactly the expected one and references exactly the key
+file, the `keys` directory is a real directory (no link or junction), and the
+key file is a private regular file whose content matches the selected key
+(compared without printing it). `debug config --standalone` then confirms only
+the shape OpenCode loaded: the native output redacts the key to `***`, so it
+checks the entry order, the single selected provider and model, the redaction
+marker, the provider policies and the unchanged inline policy. Only the real
+task proves that the key is actually accepted. The key never appears in
+arguments, the inline configuration or receipts. OAuth/refresh and
+integration logins are refused, never refreshed or imported.
 Help has no prompt or model selector; configuration inspection is credential-free
 and can include the selected model name. A failed probe or missing option is
 `coding_cli.incompatible` with upgrade guidance; it is distinct from authentication,

@@ -5,11 +5,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest import mock
 
@@ -39,14 +40,69 @@ def help_output(interface: str) -> bytes:
 
 
 def config_output(environment):
+    """A double of ``opencode debug config --standalone`` (2.4.1 shape).
+
+    As observed natively: a directory's documents precede its directory entry,
+    then the inline document. The owned provider document is migrated like the
+    native loader: ``{file:}`` is substituted with the trimmed content, V1
+    ``provider`` becomes ``providers`` with ``name``/``package``/``models`` and
+    ``options`` (including ``apiKey``) under ``settings``. Like the native
+    ``redactConfig``, every string under a secret-looking key (even an empty
+    one) is printed as exactly ``***``.
+    """
     native = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
     native.pop("mcp")
-    return json.dumps(
-        [
-            {"type": "directory", "path": environment["OPENCODE_CONFIG_DIR"]},
-            {"type": "document", "info": native},
-        ]
-    ).encode()
+    entries = []
+    owned = Path(environment["OPENCODE_CONFIG_DIR"]) / "opencode.json"
+    if owned.exists():
+        text = owned.read_text()
+        for reference in re.findall(r"\{file:([^}]+)\}", text):
+            content = json.dumps(Path(reference).read_text().strip())[1:-1]
+            text = text.replace("{file:" + reference + "}", content)
+        document = json.loads(text)
+        info = {}
+        if "enabled_providers" in document:
+            info["policies"] = [
+                {"action": "provider.use", "resource": "*", "effect": "deny"},
+                *(
+                    {"action": "provider.use", "resource": name, "effect": "allow"}
+                    for name in document["enabled_providers"]
+                ),
+            ]
+        providers = {}
+        for name, value in document["provider"].items():
+            migrated = {"name": name, "settings": {"litellmProxy": False}}
+            if "npm" in value:
+                migrated["package"] = value["npm"]
+            if "models" in value:
+                migrated["models"] = value["models"]
+            migrated["settings"].update(value.get("options", {}))
+            providers[name] = migrated
+        info["providers"] = providers
+        entries.append({"type": "document", "path": str(owned), "info": info})
+    entries.append({"type": "directory", "path": environment["OPENCODE_CONFIG_DIR"]})
+    entries.append({"type": "document", "info": native})
+    return json.dumps(redact_config(entries)).encode()
+
+
+_SECRET_NAME = re.compile(
+    r"(?:api.?key|secret|password|token$|authorization$|cookie$|credential|private.?key)",
+    re.IGNORECASE,
+)
+
+
+def redact_config(value):
+    """The native 2.4.1 debug-output redaction (secret names only)."""
+    if isinstance(value, list):
+        return [redact_config(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: "***"
+        if isinstance(item, str) and _SECRET_NAME.search(key)
+        else redact_config(item)
+        for key, item in value.items()
+    }
 
 
 class OpenCodeCliTests(unittest.TestCase):
@@ -453,7 +509,7 @@ class OpenCodeCliTests(unittest.TestCase):
                             },
                         )
                     elif change == "permission":
-                        entries[1]["info"]["permissions"][0]["effect"] = "allow"
+                        entries[-1]["info"]["permissions"][0]["effect"] = "allow"
                     return result(
                         b"secret not JSON"
                         if change == "invalid"
@@ -472,11 +528,322 @@ class OpenCodeCliTests(unittest.TestCase):
                 ):
                     with self.assertRaises(cli.CodingCliError) as raised:
                         cli.CodingCliTaskRunner(
-                            environment={"CODING_CLI": "opencode"}
-                        ).run_json_task("Do not send")
+                            environment={
+                                "CODING_CLI": "opencode",
+                                "OPENAI_API_KEY": "test-key",
+                            }
+                        ).run_json_task("Do not send", model="openai/example")
                     self.assertEqual(raised.exception.code, "coding_cli.incompatible")
                     self.assertNotIn("secret", str(raised.exception))
                     self.assertEqual(run.call_count, 2)
+
+    def test_v2_binds_only_the_selected_api_provider_through_a_private_key_file(self):
+        """D81: V2 receives exactly the selected provider; the key stays in a file."""
+        secret = "nv-secret-0123456789abcdef"
+        for change in (
+            "none",
+            "extra-provider",
+            "not-redacted",
+            "wrong-key-file",
+            "keys-junction",
+            # NT deliberately skips the POSIX mode check (private-root ACLs).
+            *(("key-mode",) if os.name != "nt" else ()),
+            "other-reference",
+            "extra-model",
+            "directory-first",
+            "missing-allow",
+            "wrong-allow",
+            "no-closure",
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                operator = root / "operator"
+                (operator / "opencode").mkdir(parents=True)
+                (operator / "key.txt").write_text(secret + "\n")
+                (operator / "opencode" / "opencode.json").write_text(
+                    json.dumps(
+                        {
+                            "provider": {
+                                "nvidia-inference": {
+                                    "npm": "@ai-sdk/openai-compatible",
+                                    "options": {
+                                        "baseURL": "https://inference.invalid/v1",
+                                        "apiKey": "{file:"
+                                        + str(operator / "key.txt")
+                                        + "}",
+                                    },
+                                    "models": {"chosen": {}, "other": {}},
+                                },
+                                "unrelated": {"options": {"apiKey": "x"}},
+                            }
+                        }
+                    )
+                )
+                seen = {}
+
+                def execute(command, *, change=change, seen=seen, **kwargs):
+                    env = kwargs["environment"]
+                    if command[1:] == ["run", "--help"]:
+                        return result(help_output("v2"))
+                    if command[1:3] == ["debug", "config"]:
+                        entries = json.loads(config_output(env))
+                        providers = entries[0]["info"]["providers"]
+                        if change == "extra-provider":
+                            providers["openai"] = {}
+                        elif change == "not-redacted":
+                            # Only the exact native redaction marker is accepted.
+                            providers["nvidia-inference"]["settings"]["apiKey"] = (
+                                "nv-wrong-0123456789abcdef"
+                            )
+                        owned = Path(env["OPENCODE_CONFIG_DIR"])
+                        key = owned / "keys" / "selected.key"
+                        if change == "wrong-key-file":
+                            key.write_text("nv-wrong-0123456789abcdef")
+                        elif change == "keys-junction":
+                            # The same key file, reached through a linked keys
+                            # directory (an unprivileged junction on NT).
+                            moved = owned / "elsewhere-keys"
+                            key.parent.rename(moved)
+                            if os.name == "nt":
+                                from tests.support.fixtures_test_component_resolution_audit_store import (  # noqa: E501
+                                    create_windows_junction,
+                                )
+
+                                create_windows_junction(key.parent, moved)
+                            else:
+                                key.parent.symlink_to(moved, target_is_directory=True)
+                        elif change == "key-mode":
+                            key.chmod(0o644)
+                        elif change == "other-reference":
+                            other = owned / "other.key"
+                            other.write_text(secret)
+                            other.chmod(0o600)
+                            document = owned / "opencode.json"
+                            document.write_text(
+                                document.read_text().replace(str(key), str(other))
+                            )
+                        elif change == "extra-model":
+                            providers["nvidia-inference"]["models"]["other"] = {}
+                        elif change == "directory-first":
+                            entries[:2] = entries[1::-1]
+                        elif change == "missing-allow":
+                            entries[0]["info"]["policies"].pop()
+                        elif change == "wrong-allow":
+                            entries[0]["info"]["policies"][1]["resource"] = "*"
+                        elif change == "no-closure":
+                            del entries[0]["info"]["policies"]
+                        return result(json.dumps(entries).encode())
+                    owned = Path(env["OPENCODE_CONFIG_DIR"])
+                    document = owned / "opencode.json"
+                    key = owned / "keys" / "selected.key"
+                    seen.update(
+                        command=list(command),
+                        environment=dict(env),
+                        document=json.loads(document.read_text()),
+                        key=key.read_text(),
+                        modes=(
+                            document.stat().st_mode & 0o777,
+                            key.stat().st_mode & 0o777,
+                        ),
+                        key_path=str(key),
+                    )
+                    (
+                        Path(kwargs["cwd"]) / ".literate-ai-task-response.json"
+                    ).write_text('{"ok":true}')
+                    return result()
+
+                with (
+                    mock.patch.object(cli.shutil, "which", return_value=sys.executable),
+                    mock.patch.object(cli, "_run_bounded", side_effect=execute),
+                    mock.patch.object(
+                        cli,
+                        "opencode_managed_configuration_roots",
+                        return_value=(root / "absent", None),
+                    ),
+                ):
+                    runner = cli.CodingCliTaskRunner(
+                        environment={
+                            "CODING_CLI": "opencode",
+                            "XDG_CONFIG_HOME": str(operator),
+                        }
+                    )
+                    if change != "none":
+                        with self.assertRaises(cli.CodingCliError) as raised:
+                            runner.run_json_task(
+                                "Do not send", model="nvidia-inference/chosen"
+                            )
+                        self.assertEqual(
+                            raised.exception.code, "coding_cli.incompatible"
+                        )
+                        self.assertNotIn(secret, str(raised.exception))
+                        self.assertEqual(seen, {})
+                        continue
+                    actual = runner.run_json_task(
+                        "Send", model="nvidia-inference/chosen"
+                    )
+                self.assertEqual(actual.response, {"ok": True})
+                if os.name != "nt":  # NT relies on the private root's ACL
+                    self.assertEqual(seen["modes"], (0o600, 0o600))
+                self.assertEqual(seen["key"], secret)
+                self.assertEqual(
+                    seen["document"],
+                    {
+                        "enabled_providers": ["nvidia-inference"],
+                        "provider": {
+                            "nvidia-inference": {
+                                "npm": "@ai-sdk/openai-compatible",
+                                "options": {
+                                    "baseURL": "https://inference.invalid/v1",
+                                    "apiKey": "{file:" + seen["key_path"] + "}",
+                                },
+                                "models": {"chosen": {}},
+                            }
+                        },
+                    },
+                )
+                self.assertEqual(
+                    seen["command"][-3:-1], ["--model", "nvidia-inference/chosen"]
+                )
+                self.assertNotIn(secret, " ".join(seen["command"]))
+                self.assertFalse(any(secret in v for v in seen["environment"].values()))
+                self.assertEqual(
+                    seen["environment"]["OPENCODE_CONFIG_CONTENT"],
+                    cli._OPENCODE_V2_CONFIG_CONTENT,
+                )
+
+    def test_v2_binds_each_supported_api_key_route_and_refuses_refresh(self):
+        """D81: configured, provider-keyed saved and declared-env API keys bind
+        through the same private file; a refreshing login is a typed refusal."""
+        secret = "nv-secret-0123456789abcdef"
+        for route in ("configured", "saved", "environment", "refresh", "unicode"):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                operator = root / "operator"
+                (operator / "config" / "opencode").mkdir(parents=True)
+                (operator / "data" / "opencode").mkdir(parents=True)
+                provider = {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "options": {"baseURL": "https://inference.invalid/v1"},
+                    "models": {"chosen": {}},
+                }
+                environment = {
+                    "CODING_CLI": "opencode",
+                    "XDG_CONFIG_HOME": str(operator / "config"),
+                    "XDG_DATA_HOME": str(operator / "data"),
+                }
+                if route in {"configured", "unicode"}:
+                    provider["options"]["apiKey"] = secret
+                elif route == "environment":
+                    provider["env"] = ["OPENAI_API_KEY"]
+                    environment["OPENAI_API_KEY"] = secret
+                else:
+                    login = (
+                        {"type": "api", "key": secret}
+                        if route == "saved"
+                        else {"type": "oauth", "refresh": secret, "access": "a"}
+                    )
+                    (operator / "data" / "opencode" / "auth.json").write_text(
+                        json.dumps({"nvidia-inference": login})
+                    )
+                (operator / "config" / "opencode" / "opencode.json").write_text(
+                    json.dumps({"provider": {"nvidia-inference": provider}})
+                )
+                seen = {}
+
+                def execute(command, *, seen=seen, **kwargs):
+                    env = kwargs["environment"]
+                    if command[1:] == ["run", "--help"]:
+                        return result(help_output("v2"))
+                    if command[1:3] == ["debug", "config"]:
+                        return result(config_output(env))
+                    owned = Path(env["OPENCODE_CONFIG_DIR"])
+                    seen.update(
+                        key_dir=str(owned),
+                        command=" ".join(command),
+                        document=(owned / "opencode.json").read_text(),
+                        key=(owned / "keys" / "selected.key").read_text(),
+                    )
+                    (
+                        Path(kwargs["cwd"]) / ".literate-ai-task-response.json"
+                    ).write_text('{"ok":true}')
+                    return result()
+
+                scratch = root / "用户"
+                scratch.mkdir()
+                with (
+                    mock.patch.object(
+                        tempfile,
+                        "tempdir",
+                        str(scratch) if route == "unicode" else tempfile.tempdir,
+                    ),
+                    mock.patch.object(cli.shutil, "which", return_value=sys.executable),
+                    mock.patch.object(cli, "_run_bounded", side_effect=execute),
+                    mock.patch.object(
+                        cli,
+                        "opencode_managed_configuration_roots",
+                        return_value=(root / "absent", None),
+                    ),
+                ):
+                    runner = cli.CodingCliTaskRunner(environment=environment)
+                    if route == "refresh":
+                        with self.assertRaises(cli.CodingCliError) as raised:
+                            runner.run_json_task(
+                                "Do not send", model="nvidia-inference/chosen"
+                            )
+                        self.assertEqual(
+                            raised.exception.code,
+                            "coding_cli.configuration_unsupported",
+                        )
+                        self.assertNotIn(secret, str(raised.exception))
+                        self.assertEqual(seen, {})
+                        continue
+                    actual = runner.run_json_task(
+                        "Send", model="nvidia-inference/chosen"
+                    )
+                self.assertEqual(actual.response, {"ok": True})
+                self.assertEqual(seen["key"], secret)
+                self.assertNotIn(secret, seen["document"])
+                self.assertNotIn(secret, seen["command"])
+                self.assertIn("{file:", seen["document"])
+                if route == "unicode":
+                    self.assertIn("用户", seen["key_dir"])
+                    self.assertIn("{file:" + seen["key_dir"], seen["document"])
+
+    def test_v2_key_reference_is_a_literal_forward_slash_path(self):
+        """D81: Windows paths become forward-slash references needing no escape."""
+        self.assertEqual(
+            cli._opencode_file_reference(
+                PureWindowsPath(
+                    r"C:\Users\runner\AppData\Local\Temp\k\keys\selected.key"
+                )
+            ),
+            "{file:C:/Users/runner/AppData/Local/Temp/k/keys/selected.key}",
+        )
+        self.assertEqual(
+            cli._opencode_file_reference(PurePosixPath("/tmp/k/keys/selected.key")),
+            "{file:/tmp/k/keys/selected.key}",
+        )
+        # Unicode TEMP/profile paths stay literal (no \\u escapes in the reference).
+        self.assertEqual(
+            cli._opencode_file_reference(
+                PureWindowsPath("C:/Users/用户/AppData/Local/Temp/k/keys/selected.key")
+            ),
+            "{file:C:/Users/用户/AppData/Local/Temp/k/keys/selected.key}",
+        )
+        self.assertEqual(
+            cli._opencode_file_reference(
+                PurePosixPath("/home/用户/k/keys/selected.key")
+            ),
+            "{file:/home/用户/k/keys/selected.key}",
+        )
+        for unsafe in (
+            PurePosixPath("relative/selected.key"),
+            PurePosixPath('/tmp/a"b/selected.key'),
+            PurePosixPath("/tmp/a}b/selected.key"),
+            PurePosixPath("/tmp/a\\b/selected.key"),
+        ):
+            with self.subTest(path=str(unsafe)), self.assertRaises(cli.CodingCliError):
+                cli._opencode_file_reference(unsafe)
 
     def test_v2_refuses_system_or_mdm_configuration(self):
         for kind in ("system", "machine-mdm", "user-mdm"):

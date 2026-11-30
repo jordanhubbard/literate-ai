@@ -184,10 +184,17 @@ and policies denying external plugins, skills, and MCP. Ambient home skill
 discovery is redirected to the temporary config directory. Before even the first
 help child, both versions redirect all XDG roots, the database, and temporary storage
 to owned temporary directories. This prevents stored integration/plugin code
-from running during configuration inspection. V2 consumes process environment
-credentials and does not import saved OpenCode logins or integration state.
+from running during configuration inspection. V2 selects the same closed API
+profile as V1 (configured key, provider-keyed saved API login, or declared
+environment key), writes the selected key only to a task-private 0600 file
+referenced as `{file:...}`, and configures only the selected provider and model
+with every other provider denied (`provider.use`). OAuth/refresh and integration
+logins are refused, never imported or refreshed.
 Both versions refuse system/MDM configuration. V2 requires a bounded `debug config --standalone` probe to confirm
-that no extra configuration documents or altered rules are loaded. Its
+that no extra configuration documents or altered rules are loaded and that the
+loaded provider document has exactly the selected provider, model and closure;
+its key is redacted in that output, so the key file, its exact reference and
+its content are verified in process instead. Its
 source-generation process runs in a detached temporary workspace, and LitAI materializes only the completely
 validated file map into the candidate root. OpenCode's own security model identifies
 permissions as a user-control policy rather than an operating-system sandbox, so the
