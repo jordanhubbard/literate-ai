@@ -12,7 +12,9 @@ Groups:
 - ``KERNEL_ALLOW``: the filter returns ALLOW in the kernel. Register-only calls,
   or calls on descriptors and memory the child already holds; none names a file.
 - ``KERNEL_ALLOW_IF``: ALLOW only when every argument condition holds; otherwise
-  the call goes to the supervisor, which refuses it (sticky Unknown).
+  the call goes to the supervisor, which refuses it (sticky Unknown), except
+  the reviewed answers named with the call (``MADVISE_EMULATED_ADVICE``) and
+  the ``CHECKED`` forms.
 - ``EMULATED``: answered by the supervisor from bound facts or by injecting a
   supervisor-held descriptor (ADDFD with SEND). Never continued.
 - ``CHECKED``: register-only calls the supervisor may continue after a check.
@@ -20,8 +22,10 @@ Groups:
   supervisor's default branch: ``ENOSYS`` plus a sticky Unknown. A foreign
   syscall ABI is killed by the filter.
 
-Nothing here closes a residual. The mediated run is an observation: it grants no
-coverage, marker, record, trust, signing, skip or reuse authority (ADR 0079).
+A mediated S1 subject closes only the residuals of ``MEDIATED_SUBJECT_CLOSURES``;
+``kernel-provided-inputs`` stays open. The mediated run is an observation: it
+grants no coverage, marker, record, trust, signing, skip or reuse authority
+(ADR 0079).
 """
 
 from __future__ import annotations
@@ -111,7 +115,6 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (69, "preadv"),
     (93, "exit"),
     (94, "exit_group"),
-    (98, "futex"),
     (99, "set_robust_list"),
     (132, "sigaltstack"),
     (134, "rt_sigaction"),
@@ -123,7 +126,6 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (177, "getegid"),
     (214, "brk"),
     (215, "munmap"),
-    (233, "madvise"),
     (436, "close_range"),
 )
 
@@ -131,6 +133,88 @@ _NOT_EXECUTABLE = (
     ArgumentCondition(2, "high-zero"),
     ArgumentCondition(2, "low-clear", mask=PROT_EXEC),
 )
+# futex (S4d, D48 follow-up). The PI family (LOCK_PI, UNLOCK_PI, TRYLOCK_PI,
+# WAIT_REQUEUE_PI, CMP_REQUEUE_PI, LOCK_PI2) makes the kernel write the
+# caller's REAL host thread id into the futex word, bypassing the emulated
+# gettid (EMULATED_PROCESS_IDS). Only the non-PI commands below, with the
+# PRIVATE and CLOCK_REALTIME flags, reach the kernel; every other operation,
+# the PI family included, is refused.
+FUTEX_PRIVATE_FLAG = 128
+FUTEX_CLOCK_REALTIME = 256
+FUTEX_KERNEL_COMMANDS: tuple[tuple[int, str], ...] = (
+    (0, "FUTEX_WAIT"),
+    (1, "FUTEX_WAKE"),
+    (3, "FUTEX_REQUEUE"),
+    (4, "FUTEX_CMP_REQUEUE"),
+    (5, "FUTEX_WAKE_OP"),
+    (9, "FUTEX_WAIT_BITSET"),
+    (10, "FUTEX_WAKE_BITSET"),
+)
+FUTEX_REFUSED_COMMANDS: tuple[tuple[int, str], ...] = (
+    (6, "FUTEX_LOCK_PI"),
+    (7, "FUTEX_UNLOCK_PI"),
+    (8, "FUTEX_TRYLOCK_PI"),
+    (11, "FUTEX_WAIT_REQUEUE_PI"),
+    (12, "FUTEX_CMP_REQUEUE_PI"),
+    (13, "FUTEX_LOCK_PI2"),
+)
+FUTEX_KERNEL_OPERATIONS = tuple(
+    command | flags
+    for command, _name in FUTEX_KERNEL_COMMANDS
+    for flags in (
+        0,
+        FUTEX_PRIVATE_FLAG,
+        FUTEX_CLOCK_REALTIME,
+        FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME,
+    )
+)
+# madvise (S4d, D54). Only advice whose effect on the child's memory CONTENT
+# is a function of the child's own mappings is kernel-allowed:
+# - NORMAL, RANDOM, SEQUENTIAL, WILLNEED: access hints, content unchanged;
+# - DONTNEED: a private anonymous page reads zeros afterwards, a private file
+#   page re-reads its sealed bytes, a shared page keeps its content;
+# - DONTFORK, DOFORK, WIPEONFORK, KEEPONFORK: fork only (clone is refused);
+# - HUGEPAGE, NOHUGEPAGE: page size only, content unchanged;
+# - DONTDUMP, DODUMP: core dumps only (RLIMIT_CORE is 0).
+# MADV_FREE marks private anonymous pages lazily freeable: later reads return
+# the old bytes or zeros depending on host memory pressure, a successful-call
+# input channel. It is notified and answered by the supervisor: a start that
+# is not page-aligned is EINVAL (as the kernel answers); a length of zero is
+# 0; a range wholly covered by private anonymous mappings (inode 0, private,
+# no file label other than [heap] or [stack]) is a no-op success (an allowed
+# MADV_FREE outcome only there: the kernel may always keep the bytes), so the
+# child always reads its own bytes back. Any other shape (unmapped or
+# partially mapped, file-backed or shared, a length that overflows) is
+# refused: it is a sticky Unknown, never a success the kernel would not give.
+# Every other advice (REMOVE, MERGEABLE, UNMERGEABLE, COLD, PAGEOUT,
+# POPULATE_*, DONTNEED_LOCKED, COLLAPSE, the guard and poisoning advice and
+# any unknown value) is refused: their result or success depends on host
+# memory, KSM or reclaim state.
+MADV_FREE = 8
+MADVISE_KERNEL_ADVICE: tuple[tuple[int, str], ...] = (
+    (0, "MADV_NORMAL"),
+    (1, "MADV_RANDOM"),
+    (2, "MADV_SEQUENTIAL"),
+    (3, "MADV_WILLNEED"),
+    (4, "MADV_DONTNEED"),
+    (10, "MADV_DONTFORK"),
+    (11, "MADV_DOFORK"),
+    (14, "MADV_HUGEPAGE"),
+    (15, "MADV_NOHUGEPAGE"),
+    (16, "MADV_DONTDUMP"),
+    (17, "MADV_DODUMP"),
+    (18, "MADV_WIPEONFORK"),
+    (19, "MADV_KEEPONFORK"),
+)
+MADVISE_EMULATED_ADVICE: tuple[tuple[int, str, str], ...] = (
+    (
+        MADV_FREE,
+        "MADV_FREE",
+        "unaligned start EINVAL; zero length 0; wholly private anonymous "
+        "range no-op success; any other shape refused",
+    ),
+)
+MADVISE_ANONYMOUS_LABELS = ("", "[heap]", "[stack]")
 F_DUPFD, F_GETFD, F_SETFD, F_GETFL = 0, 1, 2, 3
 F_DUPFD_CLOEXEC, F_GET_SEALS = 1030, 1034
 TCGETS, TIOCGWINSZ, FIONCLEX, FIOCLEX = 0x5401, 0x5413, 0x5450, 0x5451
@@ -142,6 +226,8 @@ _NOT_STDIN = (ArgumentCondition(0, "low-nonzero"),)
 
 # ALLOW only when every condition holds; otherwise the supervisor refuses.
 KERNEL_ALLOW_IF: tuple[tuple[int, str, tuple[ArgumentCondition, ...]], ...] = (
+    # Non-PI futex operations only (FUTEX_KERNEL_OPERATIONS).
+    (98, "futex", (ArgumentCondition(1, "low-in", values=FUTEX_KERNEL_OPERATIONS),)),
     (23, "dup", _NOT_STDIN),
     (24, "dup3", (*_NOT_STDIN, ArgumentCondition(1, "low-nonzero"))),
     (63, "read", _NOT_STDIN),
@@ -176,6 +262,18 @@ KERNEL_ALLOW_IF: tuple[tuple[int, str, tuple[ArgumentCondition, ...]], ...] = (
     ),
     # Executable mappings are created only through the supervisor (CHECKED).
     (222, "mmap", _NOT_EXECUTABLE),
+    # Content-deterministic advice only (MADVISE_KERNEL_ADVICE). Notified
+    # advice: MADV_FREE is answered as a no-op success
+    # (MADVISE_EMULATED_ADVICE); every other advice is refused.
+    (
+        233,
+        "madvise",
+        (
+            ArgumentCondition(
+                2, "low-in", values=tuple(nr for nr, _ in MADVISE_KERNEL_ADVICE)
+            ),
+        ),
+    ),
     # Adding or keeping PROT_EXEC by re-protection is always refused: executable
     # bytes may only come from a fresh mapping of a sealed image (MAPPING_RULES).
     (226, "mprotect", _NOT_EXECUTABLE),
@@ -587,12 +685,27 @@ CLOCK_STEP_NS = 1_000
 CLOCK_RESOLUTION_NS = 1
 
 # Kernel inputs that are NOT bound; each keeps kernel-provided-inputs open.
+# Kernel allocation failure inside calls the KERNEL answers (D48), by the
+# exact allowed calls and allocation sites. Each failure is returned to the
+# child as a result the supervisor never sees, so a clean run may depend on
+# host memory pressure or a memory-cgroup limit. Not in this list: calls the
+# supervisor answers (their child-memory access failing is a sticky Unknown,
+# KERNEL_SEMANTICS "supervisor-child-memory"), and page faults outside a call
+# (an allocation that cannot be met there is an OOM kill, never a clean run).
 UNBOUND_KERNEL_INPUTS: tuple[str, ...] = (
-    "kernel allocation failure inside allowed syscalls: after the overcommit "
-    "admission test, fallible GFP allocations (anonymous and brk pages and "
-    "VMAs, page tables, pipe buffers for stdout and stderr writes) can fail "
-    "under host memory pressure or memory-cgroup limits; no mechanism here "
-    "binds or observes them",
+    "kernel allocation failure: VMA, anon_vma and page-table allocations in "
+    "brk, mmap (including the CHECKED executable form after its continue), "
+    "munmap and mprotect/pkey_mprotect/mremap/madvise splits can return "
+    "ENOMEM or EAGAIN after the bound admission test",
+    "kernel allocation failure: a fault-in of a child page during a user "
+    "copy in read, readv, pread64, preadv, write, writev, futex, "
+    "rt_sigaction, rt_sigprocmask, sigaltstack or ioctl that cannot be "
+    "allocated returns EFAULT or a short count, not an OOM kill",
+    "kernel allocation failure: pipe buffer pages for stdout and stderr "
+    "writes (pipe_write returns ENOMEM when nothing was written)",
+    "kernel allocation failure: descriptor-table growth in dup, dup3 and "
+    "fcntl F_DUPFD/F_DUPFD_CLOEXEC, and table unsharing in close_range, can "
+    "return ENOMEM",
 )
 
 # The exact kernel behaviour each binding relies on (named, not a blanket
@@ -626,6 +739,31 @@ KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
         "a USER_NOTIF wait under WAIT_KILLABLE_RECV is not interrupted by a "
         "non-fatal signal once received",
         "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV in the filter flags",
+    ),
+    (
+        "supervisor-child-memory",
+        "process_vm_readv/process_vm_writev fault the child's pages in and can "
+        "fail for a valid pointer under host memory pressure; every answer the "
+        "supervisor writes to or reads from child memory that fails is a "
+        "sticky Unknown, never a plain EFAULT result",
+        "test_a_failed_child_memory_answer_is_a_sticky_unknown",
+    ),
+    (
+        "madvise",
+        "only MADVISE_KERNEL_ADVICE reaches the kernel, whose effect on memory "
+        "content is a function of the child's own mappings; MADV_FREE (old "
+        "bytes or zeros by host memory pressure) is answered as a no-op "
+        "success; every other advice is refused",
+        "test_only_content_deterministic_advice_is_kernel_allowed; "
+        "test_madvise_free_is_a_no_op_and_unreviewed_advice_refuses; "
+        "test_native_madvise_free_shapes",
+    ),
+    (
+        "futex",
+        "only non-PI futex commands reach the kernel; the PI family, which "
+        "writes the real host thread id into the futex word, is refused",
+        "test_only_non_pi_futex_operations_are_kernel_allowed; "
+        "test_native_futex_pi_is_refused",
     ),
     (
         "overcommit-admission",
@@ -698,7 +836,9 @@ REQUIRED_KERNEL_FEATURES = (
 
 # What a mediated run does not establish. Each item keeps results Unknown.
 NOT_CLAIMED = (
-    "no residual is closed: S1/S4b residual lists and gates are unchanged",
+    "only the S1 residuals of MEDIATED_SUBJECT_CLOSURES close, only for a "
+    "mediated subject; the unmediated subject, S4b runtime residuals and the "
+    "production gates are unchanged",
     "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
     "strings, the limits table and the CPU identification registers are bound "
     "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
@@ -707,8 +847,9 @@ NOT_CLAIMED = (
     "no counter-reading instruction in any executable image) are enforced "
     "policy facts; stdin reaches the child only as read-shaped deliveries and "
     "every signal from outside the child makes the run Unknown "
-    "(KERNEL_SEMANTICS); but UNBOUND_KERNEL_INPUTS (kernel allocation failure "
-    "inside allowed syscalls) is passed through",
+    "(KERNEL_SEMANTICS); MADV_FREE is a no-op and a failed supervisor access "
+    "to child memory is Unknown; but UNBOUND_KERNEL_INPUTS (kernel allocation "
+    "failure inside calls the kernel answers) is passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -720,6 +861,50 @@ NOT_CLAIMED = (
     "skip or reuse authority, and is not proof of subject completeness",
 )
 OPEN_RESIDUALS = ("kernel-provided-inputs",)
+
+# S1 PythonExecutionSubject residuals a MEDIATED subject closes (S4d item 2),
+# each with the mechanism that closes it. They close only for a subject whose
+# mediation section is present and whose child mapped no data file, and only
+# through a run whose witness was issued (clean exit, no refusal, every held
+# object re-verified). ``kernel-provided-inputs`` stays open, so every
+# mediated result stays Unknown.
+# Shared facts: every descriptor the child holds after exec is stdio 0-2
+# (inherited-state check), an ADDFD-injected new description of a SEALED
+# namespace copy or archive, a held directory (emulated listing), or a dup of
+# one of these; every other descriptor-creating call is refused; an unlisted
+# path is refused (no discovery); every sealed copy's digest is in the
+# namespace identity, which the projection and the pin fold.
+MEDIATED_SUBJECT_CLOSURES: tuple[tuple[str, str], ...] = (
+    (
+        "unmapped-native-file-reads",
+        "every read, pread or readv of a file reads a sealed namespace copy "
+        "whose digest is bound; kernel-state paths are synthetic or refused",
+    ),
+    (
+        "transient-loader-activity-between-snapshots",
+        "no snapshot is relied on: every open is answered by the supervisor "
+        "from bound keys and every executable mapping is a CHECKED mmap "
+        "recorded in the executable history, which must be unchanged at exit",
+    ),
+    (
+        "mapped-image-temporal",
+        "every executable image (the loader at exec, every CHECKED mmap) is a "
+        "memfd sealed against write, shrink, grow and seal changes, so its "
+        "bytes cannot change while mapped; each copy is re-read at release",
+    ),
+    (
+        "non-executable-data-mappings",
+        "a file-backed data mapping can only map a held sealed copy; the "
+        "subject requires that no data file is mapped at either snapshot",
+    ),
+    (
+        "bytecode-cache-unobserved",
+        "no namespace key is a __pycache__ path or a .pyc/.pyo file and the "
+        "sealed archive holds only .py members, so no bytecode cache can be "
+        "opened; write opens are refused; stdlib is compiled from the "
+        "pinned payload",
+    ),
+)
 
 
 def syscall_name(number: int) -> str | None:
@@ -763,6 +948,16 @@ def native_mediation_policy_document() -> dict[str, object]:
         "stat_allowed_flags": STAT_ALLOWED_FLAGS,
         "statx_allowed_flags": STATX_ALLOWED_FLAGS,
         "access_allowed_flags": ACCESS_ALLOWED_FLAGS,
+        "madvise": {
+            "kernel": [list(item) for item in MADVISE_KERNEL_ADVICE],
+            "emulated": [list(item) for item in MADVISE_EMULATED_ADVICE],
+            "anonymous_labels": list(MADVISE_ANONYMOUS_LABELS),
+        },
+        "futex": {
+            "kernel": [list(item) for item in FUTEX_KERNEL_COMMANDS],
+            "refused": [list(item) for item in FUTEX_REFUSED_COMMANDS],
+            "flags": [FUTEX_PRIVATE_FLAG, FUTEX_CLOCK_REALTIME],
+        },
         "normalized_device": [NORMALIZED_DEVICE_MAJOR, NORMALIZED_DEVICE_MINOR],
         "normalized_block_size": NORMALIZED_BLOCK_SIZE,
         "synthetic_answers": [list(item) for item in SYNTHETIC_ANSWERS],
@@ -863,6 +1058,7 @@ def native_mediation_policy_document() -> dict[str, object]:
         "required_kernel_features": list(REQUIRED_KERNEL_FEATURES),
         "not_claimed": list(NOT_CLAIMED),
         "open_residuals": list(OPEN_RESIDUALS),
+        "mediated_subject_closures": [list(item) for item in MEDIATED_SUBJECT_CLOSURES],
     }
 
 

@@ -1351,6 +1351,23 @@ _ALWAYS_INCOMPLETE = (
     "unmapped-native-file-reads",
 )
 _BYTECODE_CACHE_UNOBSERVED = "bytecode-cache-unobserved"
+# Bytecode-cache states: an observed empty prefix, nothing observed, or (only
+# under mediation) no bytecode-cache path is a key of the bound namespace, so
+# the child can open none (an unlisted open is refused) and write none (a
+# write open is refused).
+_BYTECODE_CACHE_STATES = frozenset({"empty-prefix", "unobserved", "namespace-excluded"})
+# The S1 residuals a MEDIATED subject closes (S4d; ADR 0079 and
+# contracts/native_mediation.MEDIATED_SUBJECT_CLOSURES name the mechanism of
+# each). Only for a subject whose mediation section is present and maps no
+# data file; the unmediated subject keeps every residual.
+_MEDIATED_CLOSED = frozenset(
+    {
+        "mapped-image-temporal",
+        "non-executable-data-mappings",
+        "transient-loader-activity-between-snapshots",
+        "unmapped-native-file-reads",
+    }
+)
 
 # Runs before any probe import. Everything it touches after the snapshot is builtin
 # or already loaded, so the probe adds no file-backed module or mapping. An
@@ -1763,11 +1780,14 @@ class PythonExecutionSubject:
     """An observation of what one probe child mapped and loaded at startup.
 
     Mapped-native identity (``native_images``) is kept apart from external data
-    (``data_mappings``, and unmapped native reads, which are not observed at all).
-    It is never complete: ``residuals`` names every known gap, including a startup
-    source swapped and restored between the child's read and its stat, which no
-    part of this observation can detect. It is an observation, not a coverage
-    claim, and grants no reuse.
+    (``data_mappings``, and unmapped native reads, which an unmediated child
+    does not observe at all). It is never complete: ``residuals`` names every
+    known gap, including a startup source swapped and restored between the
+    child's read and its stat, which no part of this observation can detect.
+    A mediated subject (``mediation`` present, no data file mapped) closes the
+    S1 residuals the mediation policy names in ``MEDIATED_SUBJECT_CLOSURES``;
+    its run keeps ``kernel-provided-inputs`` open. It is an observation, not a
+    coverage claim, and grants no reuse.
     """
 
     toolchain_identity: str
@@ -1786,12 +1806,26 @@ class PythonExecutionSubject:
     observation_identity: str = field(init=False)
 
     def __post_init__(self) -> None:
-        if self.bytecode_cache not in {"empty-prefix", "unobserved"}:
+        if self.bytecode_cache not in _BYTECODE_CACHE_STATES:
             raise ValueError("Python execution subject bytecode cache is invalid")
+        if self.bytecode_cache == "namespace-excluded" and self.mediation is None:
+            raise ValueError(
+                "Python execution subject bytecode exclusion needs mediation"
+            )
         residuals = list(_ALWAYS_INCOMPLETE)
+        if (
+            self.mediation is not None
+            and not self.mediation.data
+            and not self.data_mappings
+            and not self.native_images
+        ):
+            # Every byte the mediated child can read or map is a sealed copy
+            # bound into the namespace identity, and every executable mapping
+            # is in the supervisor's history (MEDIATED_SUBJECT_CLOSURES).
+            residuals = [item for item in residuals if item not in _MEDIATED_CLOSED]
         if self.startup_modules:
             residuals.append(_STARTUP_SOURCE_SWAP_RESTORE)
-        if self.bytecode_cache != "empty-prefix":
+        if self.bytecode_cache not in {"empty-prefix", "namespace-excluded"}:
             residuals.append(_BYTECODE_CACHE_UNOBSERVED)
         object.__setattr__(self, "residuals", tuple(sorted(residuals)))
         object.__setattr__(
@@ -2627,8 +2661,10 @@ def _observe_mediated_child(
     from bound namespace facts. The subject is built before release; the
     witness is issued for its observation identity only for a clean finish
     whose image history is still the one projected. Anything else is
-    ``builder.python_execution_subject_unknown`` or ``..._changed``. The subject
-    keeps every residual: mediation closes nothing here.
+    ``builder.python_execution_subject_unknown`` or ``..._changed``. The
+    subject closes the S1 residuals of ``MEDIATED_SUBJECT_CLOSURES`` (the
+    namespace holds no bytecode-cache key and the child maps no data file);
+    ``kernel-provided-inputs`` stays open, so the result stays Unknown.
     """
 
     from literate_ai.adapters import native_mediation as mediation
@@ -2765,6 +2801,7 @@ def _observe_mediated_child(
                 )
             archived.append((name, member))
         configuration = _mediated_configuration(namespace, report["executable"])
+        bytecode_cache = _mediated_bytecode_exclusion(namespace, startup_archive)
         child.write_frame("payload", payload)
         result = child.read_line(result_limit)
         if not result.startswith(result_prefix):
@@ -2783,6 +2820,8 @@ def _observe_mediated_child(
         if child.current_mappings() != (executable, data):
             raise BuildError(_SUBJECT_CHANGED, "Observed child mappings changed")
         history = tuple(sorted(child.executable_images))
+        if data:
+            raise BuildError(_SUBJECT_UNKNOWN, "Mediated child maps data files")
         subject = PythonExecutionSubject(
             toolchain_identity=toolchain.identity,
             flags=selected,
@@ -2795,7 +2834,7 @@ def _observe_mediated_child(
             import_system_modules=tuple(import_system),
             interpreter_configuration=configuration,
             runtime_facts=_mediated_runtime_facts(report["facts"]),
-            bytecode_cache="unobserved",
+            bytecode_cache=bytecode_cache,
             startup_archive=PythonStartupArchive(
                 digest=startup_archive.digest,
                 size=startup_archive.size,
@@ -2814,8 +2853,6 @@ def _observe_mediated_child(
                 projection=None if projection is None else projection.identity,
             ),
         )
-        if data:
-            raise BuildError(_SUBJECT_UNKNOWN, "Mediated child maps data files")
         child.write_frame("release", b"\n")
         child.close_stdin()
         run, witness = child.finish(projection=subject.observation_identity)
@@ -2909,6 +2946,37 @@ def _mediated_configuration(
             )
         recorded.append(PythonInterpreterConfiguration(path, None))
     return tuple(recorded)
+
+
+_BYTECODE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _mediated_bytecode_exclusion(namespace, startup_archive) -> str:
+    """``namespace-excluded`` only when no bytecode cache is reachable at all.
+
+    Under mediation the child opens only namespace keys (an unlisted path is
+    refused, which refuses the witness) and never writes (a write open is
+    refused); a link is followed only to another key. So when no READABLE key
+    (a sealed file, image or archive) is a ``__pycache__`` path or a bytecode
+    file and the sealed archive holds only ``.py`` members, no bytecode cache
+    can be read or written by this child. A bound absence (getpath's ``os.pyc``
+    landmark probe) holds no bytes. Anything else is Unknown.
+    """
+
+    for key, entry in namespace.entries.items():
+        parts = key.split("/")
+        if not entry.is_file:
+            continue
+        if "__pycache__" in parts or key.endswith(_BYTECODE_SUFFIXES):
+            raise BuildError(
+                _SUBJECT_UNKNOWN, f"Mediated namespace binds a bytecode cache: {key}"
+            )
+    for member, _digest in startup_archive.members:
+        if not member.endswith(".py") or "__pycache__" in member.split("/"):
+            raise BuildError(
+                _SUBJECT_UNKNOWN, f"Startup archive holds bytecode: {member}"
+            )
+    return "namespace-excluded"
 
 
 def _mediated_runtime_facts(facts: Mapping[str, str]) -> tuple[tuple[str, str], ...]:

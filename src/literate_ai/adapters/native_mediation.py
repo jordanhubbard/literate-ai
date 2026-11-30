@@ -24,7 +24,9 @@ compiled from the reviewed tables in ``contracts/native_mediation.py``:
   handler is refused, and every refusal is a sticky Unknown.
 
 The result is ALWAYS Unknown in this slice. ``MediatedRun`` is an observation
-record: it closes no residual and grants no coverage, marker, record, trust,
+record: it closes no residual itself (a mediated S1 subject closes the
+``MEDIATED_SUBJECT_CLOSURES`` residuals; ``kernel-provided-inputs`` stays open)
+and grants no coverage, marker, record, trust,
 signing, skip or reuse authority; a constructed or serialized record is not
 evidence that a run was mediated.
 """
@@ -1820,6 +1822,18 @@ class _Supervisor:
             if exc.errno != errno.ENOENT:
                 self.refuse("send-failed", str(exc.errno), fatal=True)
 
+    def child_memory_fault(self) -> _Emulated:
+        """A supervisor answer could not reach (or read) the child's memory.
+
+        process_vm_readv/writev fault the child's pages in; under host memory
+        pressure that can fail even for a valid pointer. Answering EFAULT would
+        hand the child a host-pressure-dependent result (D48), so the run is a
+        sticky Unknown; the child still gets EFAULT.
+        """
+
+        self.refuse("child-memory-fault", fatal=True)
+        return _Emulated(-errno.EFAULT)
+
     def valid(self, identifier: int) -> bool:
         try:
             fcntl.ioctl(
@@ -2077,7 +2091,7 @@ class _Supervisor:
         try:
             _write_memory(pid, address, data)
         except OSError as exc:
-            raise _Emulated(-errno.EFAULT) from exc
+            raise self.child_memory_fault() from exc
         raise _Emulated(0)
 
     def h_access(self, pid: int, identifier: int, args: list[int], number: int) -> str:
@@ -2110,7 +2124,7 @@ class _Supervisor:
         try:
             _write_memory(pid, args[2], target)
         except OSError as exc:
-            raise _Emulated(-errno.EFAULT) from exc
+            raise self.child_memory_fault() from exc
         raise _Emulated(len(target))
 
     def h_getdents(self, pid: int, identifier: int, args: list[int]) -> str:
@@ -2134,7 +2148,7 @@ class _Supervisor:
             try:
                 _write_memory(pid, args[1], bytes(out))
             except OSError as exc:
-                raise _Emulated(-errno.EFAULT) from exc
+                raise self.child_memory_fault() from exc
         description.cursor = cursor
         raise _Emulated(len(out))
 
@@ -2177,7 +2191,7 @@ class _Supervisor:
         try:
             _write_memory(pid, args[0], value)
         except OSError as exc:
-            raise _Emulated(-errno.EFAULT) from exc
+            raise self.child_memory_fault() from exc
         raise _Emulated(len(value))
 
     def h_process_id(self, number: int) -> str:
@@ -2201,7 +2215,7 @@ class _Supervisor:
         try:
             _write_memory(pid, address, data)
         except OSError as exc:
-            raise _Emulated(-errno.EFAULT) from exc
+            raise self.child_memory_fault() from exc
         self.random_offset += count
         raise _Emulated(count)
 
@@ -2250,7 +2264,7 @@ class _Supervisor:
             try:
                 raw = _read_memory(pid, args[1], 16 * count) if count else b""
             except OSError as exc:
-                raise _Emulated(-errno.EFAULT) from exc
+                raise self.child_memory_fault() from exc
             requested = sum(
                 struct.unpack_from("<QQ", raw, 16 * index)[1] for index in range(count)
             )
@@ -2361,7 +2375,7 @@ class _Supervisor:
             try:
                 _write_memory(pid, args[1], bytes(8))
             except OSError as exc:
-                raise _Emulated(-errno.EFAULT) from exc
+                raise self.child_memory_fault() from exc
         if not args[0]:
             raise _Emulated(0)
         self.write_answer(
@@ -2431,6 +2445,60 @@ class _Supervisor:
         if entry.path not in self.executable_images:
             self.executable_images.append(entry.path)
         return f"continue image {entry.path}"
+
+    def h_madvise(self, pid: int, args: list[int]) -> str:
+        """Advice outside ``MADVISE_KERNEL_ADVICE`` (S4d, D54).
+
+        MADV_FREE only: an unaligned start is EINVAL and a zero length 0, as
+        the kernel answers; a range wholly covered by private anonymous
+        mappings is a no-op success, so the child always reads its own bytes
+        back, never pressure-dependent zeros. Every other shape, and every
+        other advice, is refused.
+        """
+
+        start, length, advice = args[0], args[1], args[2]
+        emulated = {nr for nr, _name, _outcome in policy.MADVISE_EMULATED_ADVICE}
+        if advice >> 32 or advice not in emulated:
+            raise _Refusal(errno.EINVAL, "madvise-advice", f"{advice:#x}")
+        page = os.sysconf("SC_PAGE_SIZE")
+        if start % page:
+            raise _Emulated(-errno.EINVAL)
+        if length == 0:
+            raise _Emulated(0)
+        end = start + (length + page - 1) // page * page
+        if end > 1 << 64 or end <= start:
+            raise _Refusal(errno.EINVAL, "madvise-free-shape", "overflow")
+        if not self.private_anonymous(pid, start, end):
+            raise _Refusal(errno.EINVAL, "madvise-free-shape", f"{start:#x}")
+        raise _Emulated(0)
+
+    def private_anonymous(self, pid: int, start: int, end: int) -> bool:
+        """[start, end) is wholly covered by private anonymous mappings."""
+
+        try:
+            raw = _proc_read(f"/proc/{pid}/maps")
+        except OSError as exc:
+            raise MediationUnknown("maps-unreadable") from exc
+        cursor = start
+        for line in raw.decode("ascii", "replace").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) < 5:
+                raise MediationUnknown("maps-malformed")
+            low, high = (int(value, 16) for value in parts[0].split("-"))
+            if high <= cursor or low >= end:
+                continue
+            label = parts[5].strip() if len(parts) == 6 else ""
+            if (
+                low > cursor
+                or int(parts[4]) != 0
+                or parts[1][3:4] != "p"
+                or label not in policy.MADVISE_ANONYMOUS_LABELS
+            ):
+                return False
+            cursor = high
+            if cursor >= end:
+                return True
+        return False
 
     def scan_counter_reads(self, key: str, descriptor: int) -> None:
         """Every 4-aligned word of a sealed image, before it first executes.
@@ -2577,6 +2645,10 @@ class _Supervisor:
             return self.h_mmap(pid, identifier, args)
         if number in {221, 281}:
             return self.h_exec(pid, identifier, args, number)
+        if number == 233:
+            return self.h_madvise(pid, args)
+        if number == 98:
+            raise _Refusal(errno.ENOSYS, "futex-operation", f"{args[1]:#x}")
         if number in {226, 288} and args[2] & policy.PROT_EXEC:
             raise _Refusal(errno.EACCES, "executable-protection")
         if number in _REFUSED:

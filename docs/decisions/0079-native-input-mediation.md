@@ -4,7 +4,8 @@
   S4d design review (slices S4d-0 and S4d-1); S4d-2a (incremental child, virtual
   keys, normalized kernel facts, live authority) and S4d-2b (the bound unit's
   same child under mediation) are inactive source under the S4d-2/3 design
-  review; grants no reuse authority and closes no residual
+  review; grants no reuse authority. S4d item 2 closes the five S1 subject
+  residuals for a mediated subject only; `kernel-provided-inputs` stays open
 - Date: 2026-11-29
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: TEST-CACHE-001 in `docs/roadmap/active-work.md`
@@ -82,7 +83,8 @@ sandbox-class owner, Linux aarch64 only.
   and within its byte bound before it is hashed. Incidental PIDs, descriptors,
   memfd inodes and addresses are excluded.
 - **Observation only.** A `MediatedRun` is always Unknown in these slices. It
-  closes no residual, changes no residual list or gate, and grants no coverage,
+  changes no gate (S4d item 2 below closes S1 subject residuals of a mediated
+  subject only, never `kernel-provided-inputs`), and grants no coverage,
   marker, record, trust, signing, skip or reuse authority. A constructed or
   serialized record is not evidence that a run was mediated.
 
@@ -211,8 +213,9 @@ slice.
   local checks require the final child's witness to be live for its subject
   and every held object to be intact. The S document and the consumer identity
   gain a `mediation` section only when mediated, so unmediated identities are
-  unchanged; `kernel-provided-inputs` is added to the open residuals and
-  nothing is closed. The unmediated runner is the parity oracle.
+  unchanged; `kernel-provided-inputs` is added to the open residuals and, in
+  this slice, nothing is closed (S4d item 2 below later closes the S1 subject
+  residuals of a mediated subject). The unmediated runner is the parity oracle.
 - **Kernel semantics.** A path below a bound non-directory is answered from
   bound facts as the kernel would (`ENOTDIR` below a sealed file or the archive,
   `ENOENT` below a bound absence); the subject report's stat of an archived
@@ -391,15 +394,66 @@ identity. Each is checked in every run.
   stderr writes. They can fail under host memory pressure or memory-cgroup
   limits.
 
-`UNBOUND_KERNEL_INPUTS` lists that allocation input. `KERNEL_SEMANTICS` names
+- **madvise (D54).** Only advice whose effect on memory content is a
+  function of the child's own mappings reaches the kernel
+  (`MADVISE_KERNEL_ADVICE`). `MADV_FREE`, whose later reads return the old
+  bytes or zeros by host memory pressure, is answered by the supervisor: an
+  unaligned start is `EINVAL` and a zero length 0, as the kernel answers; a
+  range wholly covered by private anonymous mappings is a no-op success (an
+  allowed `MADV_FREE` outcome there); any other shape (unmapped, file-backed,
+  shared, overflowing) is refused. Every other advice is refused.
+- **futex PI.** The PI commands make the kernel write the caller's real host
+  thread id into the futex word, bypassing the emulated `gettid`. Only the
+  non-PI commands (`FUTEX_KERNEL_COMMANDS`, with the private and realtime-clock
+  flags) reach the kernel; the PI family and any other operation is refused.
+- **Supervisor child-memory access (D48, partial).** An answer the supervisor
+  cannot write to (or read from) child memory is a sticky Unknown, never a
+  plain `EFAULT`: `process_vm_writev` and `process_vm_readv` fault pages in and
+  can fail for a valid pointer under host memory pressure.
+
+`UNBOUND_KERNEL_INPUTS` lists the remaining allocation inputs exactly: VMA,
+anon_vma and page-table allocation in the memory-map calls; fault-in during
+user copies in kernel-answered calls (`EFAULT` or a short count); stdout and
+stderr pipe buffers; and descriptor-table growth. A page fault outside a call
+that cannot be met is an OOM kill and never a clean run. `KERNEL_SEMANTICS` names
 the exact kernel behaviour each binding relies on, with its control.
 `kernel-provided-inputs` remains in `OPEN_RESIDUALS`.
+
+### S4d item 2: the S1 subject residuals of a mediated subject
+
+`MEDIATED_SUBJECT_CLOSURES` (policy data, in the policy identity and so in P,
+C and the pin) names each closed residual and its mechanism. They close only
+for a subject with a mediation section and no mapped data file, through a run
+whose witness was issued (clean exit, no refusal, every held copy re-read).
+The unmediated subject keeps every residual; the S4c production gate still
+adds its own pending native residuals.
+
+- **unmapped-native-file-reads.** After exec the child holds only stdio 0-2
+  (inherited-state check), injected new descriptions of sealed namespace
+  copies, held directories with emulated listings, and duplicates; every
+  other descriptor-creating call is refused and an unlisted path is refused.
+  Every read is of sealed bytes whose digest is in the namespace identity.
+- **transient-loader-activity-between-snapshots.** Nothing relies on maps
+  snapshots: every open is answered from bound keys, and every executable
+  mapping is a CHECKED `mmap` recorded in the executable history, which must
+  be unchanged at exit.
+- **mapped-image-temporal.** Every executable image is a sealed memfd (write,
+  shrink, grow, seal), so mapped bytes cannot change; each copy is re-read at
+  release.
+- **non-executable-data-mappings.** A data mapping can only map a held sealed
+  copy, and the subject requires no data file mapped at either snapshot.
+- **bytecode-cache-unobserved.** The subject records `namespace-excluded` only
+  when no readable key is a `__pycache__` path or a `.pyc`/`.pyo` file and the
+  sealed archive holds only `.py` members; writes are refused, and the unit's
+  stdlib is compiled from the pinned payload.
 
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above leave one unbound kernel input: kernel allocation
-failure inside allowed syscalls. The residual stays open.
+and enforced facts above leave one class of unbound kernel input: kernel
+allocation failure inside calls the kernel answers, enumerated exactly in
+`UNBOUND_KERNEL_INPUTS`. The residual stays open, so every mediated result
+stays Unknown.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

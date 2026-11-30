@@ -376,10 +376,12 @@ class MediatedObservationTests(_MediatedHost):
         self.assertNotIn(
             policy.STARTUP_ARCHIVE_KEY, dict(subject.runtime_facts)["path"]
         )
-        # Every residual stays: mediation closes nothing here.
+        # The actual pinned unit's mediated subject closes exactly the S1
+        # residuals of the policy table (S4d item 2) and is still incomplete.
         self.assertFalse(subject.complete)
-        self.assertIn("unmapped-native-file-reads", subject.residuals)
-        self.assertIn("transient-loader-activity-between-snapshots", subject.residuals)
+        self.assertEqual(subject.bytecode_cache, "namespace-excluded")
+        for name, _mechanism in policy.MEDIATED_SUBJECT_CLOSURES:
+            self.assertNotIn(name, subject.residuals)
         witness = observed.mediation_witness
         self.assertTrue(authority.verify(witness, subject.observation_identity))
         self.assertFalse(authority.verify(witness, "sha256:" + "0" * 64))
@@ -592,9 +594,13 @@ class MediatedBoundUnitTests(_MediatedHost):
             )
             self.assertEqual(observation.publication, "disabled")
             self.assertIn("kernel-provided-inputs", observation.open_residuals)
-            self.assertIn("unmapped-native-file-reads", observation.open_residuals)
+            closed = {name for name, _m in policy.MEDIATED_SUBJECT_CLOSURES}
+            self.assertEqual(set(observation.open_residuals) & closed, set())
+            # The unmediated oracle keeps every S1 residual it observes.
+            self.assertIn("unmapped-native-file-reads", self.oracle.open_residuals)
             self.assertLessEqual(
-                set(self.oracle.open_residuals), set(observation.open_residuals)
+                set(self.oracle.open_residuals) - closed,
+                set(observation.open_residuals),
             )
 
     def test_parity_with_the_unmediated_oracle_and_canonical(self) -> None:
