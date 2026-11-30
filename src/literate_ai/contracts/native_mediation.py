@@ -121,7 +121,6 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (214, "brk"),
     (215, "munmap"),
     (233, "madvise"),
-    (293, "rseq"),
     (436, "close_range"),
 )
 
@@ -215,6 +214,10 @@ EMULATED: tuple[tuple[int, str], ...] = (
     (261, "prlimit64"),
     # A reviewed deterministic stream (GETRANDOM_SEED), never kernel entropy.
     (278, "getrandom"),
+    # Answered ENOSYS: a registered rseq area would carry the kernel's current
+    # CPU number into the child on every migration (a scheduling input that no
+    # syscall reveals); libc treats ENOSYS as rseq unavailable.
+    (293, "rseq"),
     (291, "statx"),
     (439, "faccessat2"),
 )
@@ -274,8 +277,8 @@ DEFAULT_REFUSAL = ("ENOSYS", "unexpected-syscall")
 # - shmat, remap_file_pages, map_shadow_stack, personality (READ_IMPLIES_EXEC),
 #   process_vm_writev, ptrace, userfaultfd and io_uring are refused; any opened
 #   /proc file is unlisted, so /proc/self/mem cannot be written.
-# - The first post-exec check requires personality 0 and that every executable
-#   mapping is the sealed loader or [vdso].
+# - The first post-exec check requires CHILD_PERSONALITY, that every executable
+#   mapping is the sealed loader and that no EXEC_STOP_UNMAPPED mapping exists.
 EXECUTABLE_MAP_REQUIRED_FLAGS = MAP_PRIVATE
 EXECUTABLE_MAP_ALLOWED_FLAGS = (
     MAP_PRIVATE | MAP_FIXED | MAP_DENYWRITE | MAP_FIXED_NOREPLACE
@@ -482,16 +485,25 @@ AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
 CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
 
 # The owned child's pre-instruction exec stop (S4d-3, D36). The stage requests
-# PTRACE_TRACEME from the owner thread that spawned it, before the filter; the
-# continued bootstrap execveat then stops with SIGTRAP before the loader's first
-# instruction. At that stop the supervisor requires pc == AT_ENTRY, walks the
-# initial stack (argc, argv, envp, auxv) within the bounds below, rewrites each
-# EXEC_STOP_CLEARED_AUXV entry to (AT_IGNORE, 0), writes AT_RANDOM_BYTES, reads
-# both back, and detaches (PTRACE_DETACH, no signal) before the inherited-state
-# check, which then requires TracerPid 0. A missing stop, an untraced stage, a
-# foreign tracer, another stop signal or any failed step is Unknown; a host
-# without PTRACE_TRACEME is Unsupported.
-EXEC_STOP_PROTOCOL = "ptrace-traceme-exec-sigtrap@1"
+# PTRACE_TRACEME from the owner thread that spawned it and stops itself with
+# SIGSTOP before its filter; the owner sets PTRACE_O_TRACEEXEC,
+# PTRACE_O_TRACESYSGOOD and PTRACE_O_EXITKILL and continues it without the
+# signal. The continued bootstrap execveat then reports PTRACE_EVENT_EXEC (the
+# former thread id must be the child), and the next stop must be the
+# execveat's own syscall-exit stop (PTRACE_GET_SYSCALL_INFO: exit, value 0)
+# whose instruction pointer is AT_ENTRY: the loader has executed no
+# instruction. At that stop the supervisor walks the initial stack (argc, argv,
+# envp, auxv) within the bounds below, rewrites each EXEC_STOP_CLEARED_AUXV
+# entry to (AT_IGNORE, 0), writes AT_RANDOM_BYTES and reads both back. It then
+# removes every EXEC_STOP_UNMAPPED mapping by running munmap on the stopped
+# child at the first EXEC_STOP_SYSCALL_INSTRUCTION of the sealed loader's
+# executable mapping (entry and exit stops classified), requires the mappings
+# to equal the previous ones minus exactly those, restores and re-reads the
+# saved registers, and detaches without a signal before the inherited-state
+# check, which then requires TracerPid 0 and no such mapping. Any other stop,
+# a notification or exit first, or any failed step is Unknown; a host without
+# PTRACE_TRACEME is Unsupported.
+EXEC_STOP_PROTOCOL = "ptrace-traceme-sigstop-traceexec-syscall-exit@2"
 AT_IGNORE = 1
 EXEC_STOP_CLEARED_AUXV: tuple[tuple[int, str], ...] = ((33, "AT_SYSINFO_EHDR"),)
 EXEC_STOP_BOUND_AUXV: tuple[tuple[int, str], ...] = ((25, "AT_RANDOM"),)
@@ -499,6 +511,21 @@ EXEC_STOP_MAX_STACK_PAGES = 64
 EXEC_STOP_MAX_ARGUMENTS = 4096
 EXEC_STOP_MAX_ENVIRONMENT = 8192
 EXEC_STOP_MAX_AUXV = 64
+EXEC_STOP_UNMAPPED = ("[vdso]", "[vvar]", "[vvar_vclock]")
+EXEC_STOP_SYSCALL_INSTRUCTION = 0xD4000001  # svc #0
+
+# Counter-reading instructions (S4d-3, D36). With the vDSO unmapped, no
+# executable anonymous or writable memory (MAPPING_RULES) and only sealed
+# images mapped executable, every instruction the child can execute is a byte
+# of a sealed image. Each image is scanned in full, at every 4-aligned offset,
+# when it is first mapped executable (the loader at the exec stop, every
+# other image at its CHECKED mmap). A word matching any (label, mask, value)
+# here is Unknown, so CNTVCT_EL0, CNTPCT_EL0 and their self-synchronized forms
+# (and every other generic-timer or PMU MRS) are unreachable in a known run.
+COUNTER_READ_ENCODINGS: tuple[tuple[str, int, int], ...] = (
+    ("mrs-generic-timer: op0=3 op1=3 CRn=14", 0xFFFFF000, 0xD53BE000),
+    ("mrs-pmu: op0=3 op1=3 CRn=9", 0xFFFFF000, 0xD53B9000),
+)
 
 # Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
 # of a run (every clock_gettime and gettimeofday, in call order, n from 1)
@@ -521,9 +548,6 @@ CLOCK_RESOLUTION_NS = 1
 # Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
 # proof that these are irrelevant; each keeps kernel-provided-inputs open.
 UNBOUND_KERNEL_INPUTS = (
-    "the still-mapped [vdso] reached without AT_SYSINFO_EHDR (for example at "
-    "its fixed ADDR_NO_RANDOMIZE address) and direct counter-register reads "
-    "(CNTVCT_EL0), which seccomp cannot see",
     "timing and scheduling (one task; no timing-dependent branch is proven)",
     "kernel-enforced failures (memory pressure, signals)",
 )
@@ -571,8 +595,9 @@ REQUIRED_KERNEL_FEATURES = (
     "close_range",
     "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
     "kernel.yama.ptrace_scope == 1",
-    "PTRACE_TRACEME with the exec SIGTRAP stop, PTRACE_GETREGSET NT_PRSTATUS "
-    "and PTRACE_DETACH on the owned child",
+    "on the owned child: PTRACE_TRACEME, PTRACE_SETOPTIONS (TRACEEXEC, "
+    "TRACESYSGOOD, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
+    "PTRACE_GETEVENTMSG, PTRACE_GETREGSET/SETREGSET NT_PRSTATUS, PTRACE_DETACH",
     "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
 )
 
@@ -583,10 +608,10 @@ NOT_CLAIMED = (
     "strings, the limits table and the CPU identification registers are bound "
     "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
     "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
-    "the libc clock syscalls (vDSO unadvertised at the exec stop) are enforced "
-    "policy facts; but UNBOUND_KERNEL_INPUTS (a vDSO or counter register "
-    "reached directly, timing and scheduling, kernel-enforced failures) are "
-    "passed through",
+    "the libc clock syscalls (vDSO unadvertised and unmapped at the exec stop, "
+    "no counter-reading instruction in any executable image) are enforced "
+    "policy facts; but UNBOUND_KERNEL_INPUTS (timing and scheduling, "
+    "kernel-enforced failures) are passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -693,7 +718,13 @@ def native_mediation_policy_document() -> dict[str, object]:
                     EXEC_STOP_MAX_ENVIRONMENT,
                     EXEC_STOP_MAX_AUXV,
                 ],
+                "unmapped": list(EXEC_STOP_UNMAPPED),
+                "syscall_instruction": f"{EXEC_STOP_SYSCALL_INSTRUCTION:#010x}",
             },
+            "counter_read_encodings": [
+                [label, f"{mask:#010x}", f"{value:#010x}"]
+                for label, mask, value in COUNTER_READ_ENCODINGS
+            ],
             "clocks": {
                 "bases": [list(item) for item in CLOCK_BASES],
                 "step_ns": CLOCK_STEP_NS,

@@ -2223,6 +2223,8 @@ class S4d2MediatedTests(_Mediated):
         answers = {(name, answer): count for name, answer, count in first.counts}
         self.assertGreater(answers.get(("clock_gettime", "emulated"), 0), 0)
         self.assertEqual(answers.get(("exec-stop", "bound")), 1)
+        # libc's rseq registration is answered ENOSYS: no kernel-written CPU id.
+        self.assertGreater(answers.get(("rseq", "emulated"), 0), 0)
         self.assertEqual(first.stdout, second.stdout)
         realtime, monotonic, _random = first.stdout.decode().split()
         bases = {name: base for _nr, name, base in policy.CLOCK_BASES}
@@ -2250,14 +2252,55 @@ class S4d2MediatedTests(_Mediated):
         self.assertNotEqual(third.policy_identity, first.policy_identity)
         self.assertNotEqual(third.stdout, first.stdout)
 
+    def test_exec_stop_unmaps_the_vdso_and_the_child_runs_on(self) -> None:
+        with open("/proc/self/maps", encoding="ascii") as stream:
+            own = [
+                line
+                for line in stream
+                if line.split(None, 5)[-1].strip() in policy.EXEC_STOP_UNMAPPED
+            ]
+        self.assertTrue(own)  # this host maps a vDSO: the control is live
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            self.assertEqual(child.read_line(64), b"ready")
+            with open(f"/proc/{child.pid}/maps", encoding="ascii") as stream:
+                labels = {line.split(None, 5)[-1].strip() for line in stream}
+            self.assertFalse(labels & set(policy.EXEC_STOP_UNMAPPED), labels)
+            supervisor = child._supervisor
+            self.assertEqual(supervisor.exec_stop["unmapped"], len(own))
+            self.assertIn(child.loader_key, supervisor.counter_scanned)
+            self.assertIn(self.runtime, supervisor.counter_scanned)
+            self.assertEqual(m._status_fields(child.pid)["TracerPid"], "0")
+            child.require_running_loader()
+            child.write_frame("payload", b"abc\n")
+            self.assertEqual(child.read_line(64), b"result:4")
+            child.write_frame("release", b"\n")
+            child.close_stdin()
+            child.close()
+
     def test_removing_the_exec_stop_or_a_binding_refuses(self) -> None:
         code = "print(1)\n"
         untraced = m._STAGE.replace(
             "if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:\n    os._exit(115)\n", ""
         )
         self.assertNotEqual(untraced, m._STAGE)
+        ret = ("ret-as-counter", 0xFFFFF000, 0xD65F0000)  # ret = 0xd65f03c0
         cases = (
-            ("exec-stop-untraced", patch.object(m, "_STAGE", untraced)),
+            ("exec-stop-options", patch.object(m, "_STAGE", untraced)),
+            # Without PTRACE_O_TRACEEXEC only a legacy SIGTRAP arrives.
+            ("exec-stop-event", patch.object(m, "_PTRACE_OPTIONS", 0x1 | 0x100000)),
+            (
+                "exec-stop-vdso-mapped",
+                patch.object(m, "_inject_munmap", lambda *args: 0),
+            ),
+            (
+                "counter-instruction:",
+                patch.object(
+                    policy,
+                    "COUNTER_READ_ENCODINGS",
+                    (*policy.COUNTER_READ_ENCODINGS, ret),
+                ),
+            ),
             (
                 "exec-stop-auxv-not-cleared",
                 patch.object(m, "_clear_auxv_entry", lambda pid, slot: None),
@@ -2278,7 +2321,10 @@ class S4d2MediatedTests(_Mediated):
                         deadline=time.monotonic() + 60,
                         stage_python=sys.executable,
                     )
-                self.assertIn(reason, run.refusals)
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals),
+                    run.refusals,
+                )
                 self.assertTrue(run.unknown)
                 self.assertEqual(run.stdout, b"")
 
@@ -2441,6 +2487,18 @@ class ExecStopUnitTests(unittest.TestCase):
         )
         self.assertEqual(supervisor.clock_reads, 3)
 
+    def test_counter_scan_finds_only_aligned_counter_reads(self) -> None:
+        cntvct = struct.pack("<I", 0xD53BE042)  # mrs x2, cntvct_el0
+        pmccntr = struct.pack("<I", 0xD53B9D00)  # mrs x0, pmccntr_el0
+        image = bytes(8) + cntvct + bytes(5) + cntvct + bytes(3) + pmccntr
+        descriptor = os.memfd_create("litai-counter-control")
+        self.addCleanup(os.close, descriptor)
+        os.write(descriptor, image)
+        sites = m._counter_read_sites(descriptor)
+        self.assertEqual([offset for _label, offset in sites], [8, len(image) - 4])
+        self.assertTrue(sites[0][0].startswith("mrs-generic-timer"))
+        self.assertTrue(sites[1][0].startswith("mrs-pmu"))
+
     def test_canary_without_traceme_is_unsupported(self) -> None:
         with patch.object(m, "_CANARY", "import os\nos._exit(12)\n"):
             reason = m._run_canary(sys.executable, time.monotonic() + 30)
@@ -2488,7 +2546,6 @@ class InheritedStateTests(unittest.TestCase):
             "aaaa-bbbb r-xp 00000000 "
             f"{os.major(facts.st_dev):02x}:{os.minor(facts.st_dev):02x} "
             f"{facts.st_ino} /memfd:litai-loader-control (deleted)\n"
-            "cccc-dddd r-xp 00000000 00:00 0 [vdso]\n"
             "eeee-ffff rw-p 00000000 00:00 0 [heap]\n"
         )
 
@@ -2525,7 +2582,12 @@ class InheritedStateTests(unittest.TestCase):
             "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
         }
         # What a taken exec stop records (bind_exec_stop).
-        self.supervisor.exec_stop = {"entry": 0x4000, "cleared": 1, "random": 0x1234}
+        self.supervisor.exec_stop = {
+            "entry": 0x4000,
+            "cleared": 1,
+            "random": 0x1234,
+            "unmapped": 2,
+        }
         self.supervisor.at_random_bound = True
 
     def check(self, **changes) -> dict:
@@ -2585,7 +2647,18 @@ class InheritedStateTests(unittest.TestCase):
         with self.subTest(case="no-exec-stop"):
             self.supervisor.exec_stop = None
             self.refused("exec-stop-missing")
-        self.supervisor.exec_stop = {"entry": 0x4000, "cleared": 1, "random": 0x1234}
+        self.supervisor.exec_stop = {
+            "entry": 0x4000,
+            "cleared": 1,
+            "random": 0x1234,
+            "unmapped": 2,
+        }
+        for line in (
+            "cccc-dddd r--p 00000000 00:00 0 [vvar]\n",
+            "cccc-dddd r--p 00000000 00:00 0 [vdso]\n",
+        ):
+            with self.subTest(case=line):
+                self.refused("inherited-vdso", maps=(self.maps + line).encode())
         with self.subTest(case="other-random-pointer"):
             self.refused(
                 "inherited-auxv-random",

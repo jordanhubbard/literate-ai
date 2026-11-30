@@ -314,34 +314,57 @@ identity. Each is checked in every run.
 - **CPU identity.** The per-CPU `MIDR_EL1` identification registers join the
   kernel-inputs identity.
 
-- **Exec stop (D36).** The stage requests `PTRACE_TRACEME` before its filter,
-  so the owner thread that spawned it is its only tracer. `h_exec` requires
-  that tracer. The continued bootstrap `execveat` stops with `SIGTRAP` before
-  the loader's first instruction. At that stop the supervisor requires
-  `pc == AT_ENTRY` and walks the initial stack within reviewed bounds. It
-  rewrites `AT_SYSINFO_EHDR` to `AT_IGNORE`, writes the `AT_RANDOM` bytes,
-  reads both back, and then detaches without a signal. The inherited-state
-  check then requires the stop record, `TracerPid 0` and the same `AT_RANDOM`
-  pointer. A notification, exit or other stop first is Unknown. A host without
-  `PTRACE_TRACEME`, found by the support canary, is Unsupported. No host
-  setting changes.
+- **Exec stop (D36).** The stage requests `PTRACE_TRACEME` and stops itself
+  with `SIGSTOP` before its filter, so the owner thread that spawned it is its
+  only tracer. The owner sets `PTRACE_O_TRACEEXEC`, `TRACESYSGOOD` and
+  `EXITKILL`, then continues it without the signal. The continued bootstrap
+  `execveat` must report `PTRACE_EVENT_EXEC` for this child. The next stop
+  must be the `execveat`'s own syscall-exit stop, classified with
+  `PTRACE_GET_SYSCALL_INFO` (exit, value 0), whose instruction pointer is
+  `AT_ENTRY`. That shows the loader has run no instruction. At that stop the
+  supervisor:
+  - walks the initial stack within reviewed bounds;
+  - rewrites `AT_SYSINFO_EHDR` to `AT_IGNORE` and writes the `AT_RANDOM`
+    bytes, then reads both back;
+  - runs `munmap` on the stopped child for every `[vdso]` and `[vvar]` mapping,
+    at the first `svc #0` of the sealed loader's executable mapping. Entry and
+    exit stops are classified, and the mappings must then equal the previous
+    ones minus exactly those;
+  - restores and re-reads the saved registers, then detaches without a signal.
+
+  The inherited-state check requires the stop record, `TracerPid 0`, the same
+  `AT_RANDOM` pointer and no vDSO mapping. `current_mappings` refuses one too.
+  A legacy `SIGTRAP`, any other stop, a notification or exit first, or any
+  failed step is Unknown. A host without `PTRACE_TRACEME`, found by the
+  support canary, is Unsupported. No host setting changes.
 - **Clocks.** Because the loader never learns of the vDSO, libc takes the
   `clock_gettime`, `clock_getres` and `gettimeofday` syscalls. These are now
   `EMULATED`: the n-th read returns a reviewed base plus n times a reviewed
   step. Other clock ids are refused.
+- **Counter instructions.** With the vDSO unmapped, the only executable bytes
+  are sealed images. `MAPPING_RULES` already rule out anonymous, writable or
+  `mprotect`-made executable memory. Each image is scanned in full, at every
+  4-aligned offset, when it is first mapped executable: the loader at the
+  exec stop, and every other image at its checked `mmap`. Any generic-timer or
+  PMU `MRS` (`CNTVCT_EL0`, `CNTPCT_EL0` and the rest) is a fatal Unknown. On
+  the pinned host runtime (loader, libc, libm, libpython and every
+  `lib-dynload` module), a whole-file scan finds no such word, while the
+  host's vDSO has ten.
+
+- **rseq.** It is answered `ENOSYS`. A registered rseq area would carry the
+  kernel's current CPU number into the child with no syscall, which is a
+  scheduling input. libc treats `ENOSYS` as rseq being unavailable.
 
 Still unbound, and the only reason `kernel-provided-inputs` stays open:
-- a vDSO reached directly without the auxv entry (it stays mapped, at a fixed
-  address under `ADDR_NO_RANDOMIZE`), and direct `CNTVCT_EL0` reads;
-- timing and scheduling;
+- timing and scheduling: for example, how stdin bytes split across `read`
+  calls, which transport scheduling decides;
 - kernel-enforced failures.
 
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above narrow it to a directly reached vDSO or counter
-register, timing and scheduling, and kernel-enforced failures, which are passed
-through. Equal outcomes of repeated runs are controls, not proof that these are
+and enforced facts above narrow it to timing and scheduling, and
+kernel-enforced failures, which are passed through. Equal outcomes of repeated runs are controls, not proof that these are
 irrelevant. A child that prints the time now prints the reviewed clock. A
 different reviewed clock changes both the policy identity and the output, and
 the run stays Unknown.

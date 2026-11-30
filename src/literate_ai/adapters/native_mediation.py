@@ -1629,10 +1629,11 @@ a281, a3, aempty = L(281), L(3), L(0x1000)
 fpref = ctypes.byref(fp)
 if sc(L(436), L(4), L(0xFFFFFFFF), L(0)) != 0:
     os._exit(119)
-# The owner thread that spawned this stage becomes its tracer: the continued
-# bootstrap execveat stops (SIGTRAP) before the loader's first instruction.
+# The owner thread that spawned this stage becomes its tracer; it sets the
+# exec-event options at this SIGSTOP and continues without the signal.
 if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:
     os._exit(115)
+os.kill(os.getpid(), signal.SIGSTOP)
 if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
     os._exit(118)
 # Nothing between installing the filter and exec: a failed install never execs.
@@ -1723,6 +1724,8 @@ class _Supervisor:
     exec_stop: dict[str, int] | None = None
     # Answered clock reads (call order; one task).
     clock_reads: int = 0
+    # Image keys whose every word was scanned for counter reads.
+    counter_scanned: list[str] = field(default_factory=list)
     notifications: int = 0
     exec_done: bool = False
     state_checked: bool = False
@@ -2235,20 +2238,41 @@ class _Supervisor:
             raise _Refusal(errno.EBADF, "executable-mapping-descriptor") from exc
         try:
             facts = os.fstat(duplicate)
+            entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
+            if entry is None:
+                raise _Refusal(errno.EACCES, "executable-mapping-unbound")
+            if entry.kind != "image":
+                if not (self.discover and entry.kind == "file"):
+                    raise _Refusal(
+                        errno.EACCES, "executable-mapping-not-image", entry.path
+                    )
+                entry.kind = "image"
+                self.discovered.append(("image", entry.path))
+                self.refuse("discovered-image", entry.path)
+            self.scan_counter_reads(entry.path, duplicate)
         finally:
             os.close(duplicate)
-        entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
-        if entry is None:
-            raise _Refusal(errno.EACCES, "executable-mapping-unbound")
-        if entry.kind != "image":
-            if not (self.discover and entry.kind == "file"):
-                raise _Refusal(errno.EACCES, "executable-mapping-not-image", entry.path)
-            entry.kind = "image"
-            self.discovered.append(("image", entry.path))
-            self.refuse("discovered-image", entry.path)
         if entry.path not in self.executable_images:
             self.executable_images.append(entry.path)
         return f"continue image {entry.path}"
+
+    def scan_counter_reads(self, key: str, descriptor: int) -> None:
+        """Every 4-aligned word of a sealed image, before it first executes.
+
+        A counter-reading instruction (``policy.COUNTER_READ_ENCODINGS``) is a
+        fatal Unknown: the child could read the time without a syscall.
+        """
+
+        if key in self.counter_scanned:
+            return
+        sites = _counter_read_sites(descriptor)
+        if sites:
+            label, offset = sites[0]
+            reason = f"counter-instruction:{key}@{offset:#x}:{label}"
+            self.refuse(reason, fatal=True)
+            raise MediationUnknown(reason)
+        self.counter_scanned.append(key)
+        self.record("counter-scan", "clean", key)
 
     def h_exec(self, pid: int, identifier: int, args: list[int], number: int) -> str:
         if self.exec_done or number != 281 or pid != self.process.pid:
@@ -2363,6 +2387,8 @@ class _Supervisor:
             return self.h_sysinfo(pid, identifier, args)
         if number in {113, 114, 169}:
             return self.h_clock(pid, identifier, args, number)
+        if number == 293:
+            raise _Emulated(-errno.ENOSYS)
         if number == 261:
             return self.h_prlimit(pid, identifier, args)
         if number == 222:
@@ -2379,25 +2405,43 @@ class _Supervisor:
     # -- inherited state ---------------------------------------------------
 
     def bind_exec_stop(self, pid: int) -> None:
-        """At the continued bootstrap exec's stop, before any loader instruction.
+        """At the continued bootstrap exec, before any loader instruction.
 
-        Waits (bounded by the deadline) for the owned child's exec SIGTRAP stop,
-        requires pc == AT_ENTRY, rewrites every EXEC_STOP_CLEARED_AUXV entry of
-        the initial stack to (AT_IGNORE, 0), writes AT_RANDOM_BYTES at the
-        AT_RANDOM pointer, reads both back and detaches without a signal. A
-        notification, an exit or any other stop first is Unknown.
+        Requires PTRACE_EVENT_EXEC for this child and then the execveat's own
+        syscall-exit stop at AT_ENTRY. There it rewrites every
+        EXEC_STOP_CLEARED_AUXV entry of the initial stack to (AT_IGNORE, 0),
+        writes AT_RANDOM_BYTES, reads both back, scans the loader for counter
+        reads, unmaps every EXEC_STOP_UNMAPPED mapping through the loader's
+        first ``svc #0``, requires exactly those mappings gone, restores the
+        saved registers and detaches without a signal. Anything else is Unknown.
         """
 
-        status = _wait_exec_stop(self.process, self.listener, self.deadline)
-        if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTRAP:
-            raise MediationUnknown("exec-stop-signal")
+        deadline = self.deadline
+        status = _wait_traced(self.process, deadline, self.listener)
+        if not os.WIFSTOPPED(status) or status >> 8 != (
+            signal.SIGTRAP | _PTRACE_EVENT_EXEC << 8
+        ):
+            raise MediationUnknown("exec-stop-event")
         try:
+            former = ctypes.c_ulong()
+            _ptrace(_PTRACE_GETEVENTMSG, pid, 0, ctypes.addressof(former))
+            if former.value != pid:
+                raise MediationUnknown("exec-stop-event")
             loader = os.fstat(self.exec_memfd)
             running = os.stat(f"/proc/{pid}/exe")
             if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
                 raise MediationUnknown("exec-stop-image")
-            pc, sp = _stopped_registers(pid)
+            # The next stop must be the execveat's own syscall exit, returning
+            # to the loader's entry: no loader instruction has run.
+            info = _syscall_stop(self.process, deadline, self.listener)
+            if info[0] != _SYSCALL_EXIT or info[4:6] != (0, 0):
+                raise MediationUnknown("exec-stop-not-exec-exit")
+            saved = _get_registers(pid)
+            pc, sp = saved[32], saved[31]
+            if info[2:4] != (pc, sp):
+                raise MediationUnknown("exec-stop-not-exec-exit")
             entries = _initial_auxv(pid, sp)
+            maps = _executable_layout(pid)
         except OSError as exc:
             raise MediationUnknown("exec-stop-unreadable") from exc
         kinds = [kind for _slot, kind, _value in entries]
@@ -2413,6 +2457,7 @@ class _Supervisor:
         if kinds.count(25) != 1:
             raise MediationUnknown("exec-stop-auxv-random")
         pointer = next(value for _slot, kind, value in entries if kind == 25)
+        self.scan_counter_reads(self.loader_key or "loader", self.exec_memfd)
         try:
             for slot in cleared:
                 _clear_auxv_entry(pid, slot)
@@ -2422,12 +2467,37 @@ class _Supervisor:
                 raise MediationUnknown("exec-stop-auxv-not-cleared")
             if _read_memory(pid, pointer, 16) != AT_RANDOM_BYTES:
                 raise MediationUnknown("exec-stop-random-unbound")
+            svc = _loader_syscall_instruction(pid, maps, loader, self.exec_memfd)
+            removed = [row for row in maps if row[6] in policy.EXEC_STOP_UNMAPPED]
+            for start, end, *_rest in removed:
+                result = _inject_munmap(
+                    self.process, saved, svc, start, end - start, deadline
+                )
+                if result != 0:
+                    raise MediationUnknown(f"exec-stop-unmap:{-result}")
+            after = _executable_layout(pid)
+            if after != [row for row in maps if row not in removed] or any(
+                row[6] in policy.EXEC_STOP_UNMAPPED for row in after
+            ):
+                raise MediationUnknown("exec-stop-vdso-mapped")
+            _set_registers(pid, saved)
+            if _get_registers(pid) != saved:
+                raise MediationUnknown("exec-stop-registers")
             _ptrace(_PTRACE_DETACH, pid, 0, 0)
         except OSError as exc:
             raise MediationUnknown("exec-stop-write") from exc
-        self.exec_stop = {"entry": pc, "cleared": len(cleared), "random": pointer}
+        self.exec_stop = {
+            "entry": pc,
+            "cleared": len(cleared),
+            "random": pointer,
+            "unmapped": len(removed),
+        }
         self.at_random_bound = True
-        self.record("exec-stop", "bound", f"cleared={len(cleared)} random=1")
+        self.record(
+            "exec-stop",
+            "bound",
+            f"cleared={len(cleared)} random=1 unmapped={len(removed)}",
+        )
 
     def check_inherited_state(self, pid: int) -> None:
         """At the first post-exec notification: what the child inherited."""
@@ -2469,17 +2539,17 @@ class _Supervisor:
         if (cwd.st_dev, cwd.st_ino) != (held.st_dev, held.st_ino):
             raise MediationUnknown("inherited-cwd")
         loader = os.fstat(self.exec_memfd)
-        for line in (
-            _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace").splitlines()
-        ):
+        maps_text = _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace")
+        for line in maps_text.splitlines():
             parts = line.split(None, 5)
             if len(parts) < 5 or "x" not in parts[1]:
                 continue
-            label = parts[5].strip() if len(parts) == 6 else ""
-            if label == "[vdso]":
-                continue
             if _map_key(parts) != (loader.st_dev, loader.st_ino):
                 raise MediationUnknown("inherited-executable-mapping")
+        for line in maps_text.splitlines():
+            parts = line.split(None, 5)
+            if len(parts) == 6 and parts[5].strip() in policy.EXEC_STOP_UNMAPPED:
+                raise MediationUnknown("inherited-vdso")
         limits = _limits_table(_proc_read(f"/proc/{pid}/limits", 65536))
         applied = {name: (soft, hard) for name, soft, hard, _units in limits}
         for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
@@ -2523,10 +2593,57 @@ def _random_stream(offset: int, count: int) -> bytes:
     return blocks[start : start + count]
 
 
-_PTRACE_GETREGSET = 0x4204
+_PTRACE_CONT = 7
 _PTRACE_DETACH = 17
+_PTRACE_SYSCALL = 24
+_PTRACE_SETOPTIONS = 0x4200
+_PTRACE_GETEVENTMSG = 0x4201
+_PTRACE_GETREGSET = 0x4204
+_PTRACE_SETREGSET = 0x4205
+_PTRACE_GET_SYSCALL_INFO = 0x420E
+# TRACESYSGOOD | TRACEEXEC | EXITKILL
+_PTRACE_OPTIONS = 0x1 | 0x10 | 0x100000
+_PTRACE_EVENT_EXEC = 4
+_SYSCALL_ENTRY, _SYSCALL_EXIT = 1, 2
 _NT_PRSTATUS = 1
 _WALL = 0x40000000
+
+
+def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
+    """(label, offset) of every 4-aligned counter-reading word of an image."""
+
+    encodings = policy.COUNTER_READ_ENCODINGS
+    if any(mask != 0xFFFFF000 for _label, mask, _value in encodings):
+        raise MediationUnknown("counter-encoding-unsupported")  # pragma: no cover
+    # mask 0xFFFFF000: bytes 3 and 2 fixed, the high nibble of byte 1 fixed.
+    pattern = re.compile(
+        b"|".join(
+            b"["
+            + re.escape(bytes([(value >> 8) & 0xF0]))
+            + b"-"
+            + re.escape(bytes([(value >> 8) & 0xF0 | 0x0F]))
+            + b"]"
+            + re.escape(bytes([(value >> 16) & 0xFF, value >> 24]))
+            for _label, _mask, value in encodings
+        ),
+        re.DOTALL,
+    )
+    size = os.fstat(descriptor).st_size
+    if size > policy.MAX_FILE_BYTES:
+        raise MediationUnknown("counter-scan-bound")
+    sites = []
+    chunk = 4 * 1024 * 1024
+    for base in range(0, size, chunk):
+        data = os.pread(descriptor, min(chunk, size - base), base)
+        for match in pattern.finditer(data):
+            offset = match.start() - 1
+            if offset < 0 or offset % 4:
+                continue
+            (word,) = struct.unpack_from("<I", data, offset)
+            for label, mask, value in encodings:
+                if word & mask == value:
+                    sites.append((label, base + offset))
+    return sites
 
 
 def _ptrace(request: int, pid: int, address: int, data: int) -> int:
@@ -2544,18 +2661,21 @@ def _ptrace(request: int, pid: int, address: int, data: int) -> int:
     return int(result)
 
 
-def _wait_exec_stop(process, listener: int, deadline) -> int:
-    """The owned child's next wait status, before any further notification.
+def _wait_traced(process, deadline, listener: int = -1) -> int:
+    """The owned child's next wait status, bounded by ``deadline``.
 
-    A pending notification means the exec did not stop (no tracer): Unknown.
-    An exit is reaped here, so its status is handed to ``process``.
+    With a listener, a pending notification first means the child ran on
+    without the expected stop: Unknown. An exit is reaped here, so its status
+    is handed to ``process`` (never lost to a later poll).
     """
 
-    poller = select.poll()
-    poller.register(listener, select.POLLIN)
+    poller = None
+    if listener >= 0:
+        poller = select.poll()
+        poller.register(listener, select.POLLIN)
     while True:
         try:
-            waited, status = os.waitpid(process.pid, os.WNOHANG | _WALL)
+            waited, status = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED | _WALL)
         except ChildProcessError as exc:
             raise MediationUnknown("exec-stop-missing") from exc
         if waited == process.pid:
@@ -2563,22 +2683,119 @@ def _wait_exec_stop(process, listener: int, deadline) -> int:
                 process.returncode = os.waitstatus_to_exitcode(status)
                 raise MediationUnknown("exec-stop-missing")
             return status
-        if poller.poll(0):
+        if poller is not None and poller.poll(0):
             raise MediationUnknown("exec-stop-missing")
         if _remaining(deadline) <= 0:
             raise MediationUnknown("deadline:exec-stop")
         time.sleep(0.0002)
 
 
-def _stopped_registers(pid: int) -> tuple[int, int]:
-    """(pc, sp) of the ptrace-stopped child (aarch64 user_pt_regs)."""
+def _set_exec_options(process, deadline) -> None:
+    """At the stage's own SIGSTOP: the exec-event options, then continue."""
+
+    status = _wait_traced(process, deadline)
+    if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGSTOP:
+        raise MediationUnknown("exec-stop-prestop")
+    try:
+        _ptrace(_PTRACE_SETOPTIONS, process.pid, 0, _PTRACE_OPTIONS)
+        _ptrace(_PTRACE_CONT, process.pid, 0, 0)
+    except OSError as exc:
+        raise MediationUnknown("exec-stop-options") from exc
+
+
+def _get_registers(pid: int) -> list[int]:
+    """The ptrace-stopped child's aarch64 user_pt_regs (x0..x30, sp, pc, pstate)."""
 
     registers = (ctypes.c_uint64 * 34)()
     vector = _IOVec(ctypes.addressof(registers), ctypes.sizeof(registers))
     _ptrace(_PTRACE_GETREGSET, pid, _NT_PRSTATUS, ctypes.addressof(vector))
     if vector.length != ctypes.sizeof(registers):
         raise OSError(errno.EIO, "short register set")
-    return int(registers[32]), int(registers[31])
+    return [int(value) for value in registers]
+
+
+def _set_registers(pid: int, values: Sequence[int]) -> None:
+    registers = (ctypes.c_uint64 * 34)(*values)
+    vector = _IOVec(ctypes.addressof(registers), ctypes.sizeof(registers))
+    _ptrace(_PTRACE_SETREGSET, pid, _NT_PRSTATUS, ctypes.addressof(vector))
+
+
+def _syscall_stop(process, deadline, listener: int = -1) -> tuple[int, ...]:
+    """Resume to the next syscall stop; (op, nr-or-0, ip, sp, value, is_error).
+
+    The stop must be a TRACESYSGOOD syscall stop of this child; for an entry
+    stop ``value`` holds the first argument and ``is_error`` the second.
+    """
+
+    pid = process.pid
+    _ptrace(_PTRACE_SYSCALL, pid, 0, 0)
+    status = _wait_traced(process, deadline, listener)
+    if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTRAP | 0x80:
+        raise MediationUnknown("exec-stop-unexpected-stop")
+    buffer = ctypes.create_string_buffer(88)
+    _ptrace(_PTRACE_GET_SYSCALL_INFO, pid, 88, ctypes.addressof(buffer))
+    op, arch, ip, sp = struct.unpack_from("<B3xIQQ", buffer.raw, 0)
+    if arch != policy.AUDIT_ARCH_AARCH64:
+        raise MediationUnknown("exec-stop-unexpected-stop")
+    if op == _SYSCALL_ENTRY:
+        number, first, second = struct.unpack_from("<QQQ", buffer.raw, 24)
+        return (op, number, ip, sp, first, second)
+    if op == _SYSCALL_EXIT:
+        value, is_error = struct.unpack_from("<qB", buffer.raw, 24)
+        return (op, 0, ip, sp, value, is_error)
+    raise MediationUnknown("exec-stop-unexpected-stop")
+
+
+def _executable_layout(pid: int) -> list[tuple]:
+    """Every /proc/<pid>/maps row as (start, end, perms, offset, dev, ino, label)."""
+
+    rows = []
+    for line in _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace").splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            raise MediationUnknown("maps-malformed")
+        start, end = (int(value, 16) for value in parts[0].split("-"))
+        label = parts[5].strip() if len(parts) == 6 else ""
+        rows.append((start, end, parts[1], int(parts[2], 16), *_map_key(parts), label))
+    return rows
+
+
+def _loader_syscall_instruction(
+    pid: int, maps: list[tuple], loader: os.stat_result, memfd: int
+) -> int:
+    """Address of the first ``svc #0`` in the sealed loader's executable mapping."""
+
+    word = struct.pack("<I", policy.EXEC_STOP_SYSCALL_INSTRUCTION)
+    for start, end, perms, offset, device, inode, _label in maps:
+        if "x" not in perms or (device, inode) != (loader.st_dev, loader.st_ino):
+            continue
+        data = os.pread(memfd, end - start, offset)
+        position = data.find(word)
+        while position >= 0 and position % 4:
+            position = data.find(word, position + 1)
+        if position >= 0:
+            address = start + position
+            if _read_memory(pid, address, 4) != word:
+                raise MediationUnknown("exec-stop-syscall-instruction")
+            return address
+    raise MediationUnknown("exec-stop-syscall-instruction")
+
+
+def _inject_munmap(
+    process, saved: list[int], svc: int, start: int, length: int, deadline
+) -> int:
+    """Run munmap(start, length) on the stopped child at ``svc``; its result."""
+
+    registers = list(saved)
+    registers[0], registers[1], registers[8], registers[32] = start, length, 215, svc
+    _set_registers(process.pid, registers)
+    entry = _syscall_stop(process, deadline)
+    if entry[0] != _SYSCALL_ENTRY or entry[1] != 215 or entry[4:6] != (start, length):
+        raise MediationUnknown("exec-stop-unmap-entry")
+    exit_ = _syscall_stop(process, deadline)
+    if exit_[0] != _SYSCALL_EXIT:
+        raise MediationUnknown("exec-stop-unmap-exit")
+    return exit_[4]
 
 
 def _initial_auxv(pid: int, sp: int) -> list[tuple[int, int, int]]:
@@ -3209,6 +3426,7 @@ class MediatedChild:
             )
             child._ownership.bind(child._process.pid)
             child._pidfd = os.pidfd_open(child._process.pid)
+            _set_exec_options(child._process, deadline)
             child._listener = _acquire_listener(
                 child._process, child._pidfd, _STAGE_LISTENER, deadline
             )
@@ -3574,8 +3792,9 @@ class MediatedChild:
         """(executable image keys, data file keys) mapped in the child NOW.
 
         Several VMA ranges of one image are one key. Every executable mapping
-        must be a sealed namespace image or ``[vdso]``; every file-backed data
-        mapping must be a namespace file. Anything else is Unknown.
+        must be a sealed namespace image (the exec stop unmapped the vDSO);
+        every file-backed data mapping must be a namespace file. Anything else
+        is Unknown.
         """
 
         self._require_active("maps")
@@ -3590,9 +3809,11 @@ class MediatedChild:
             if len(parts) < 5:
                 raise self._fail("maps-malformed")
             label = parts[5].strip() if len(parts) == 6 else ""
+            if label in policy.EXEC_STOP_UNMAPPED:
+                raise self._fail("maps-vdso")
             key = _map_key(parts)
             if key[1] == 0:
-                if "x" in parts[1] and label != "[vdso]":
+                if "x" in parts[1]:
                     raise self._fail("maps-anonymous-executable")
                 continue
             entry = self._namespace.by_memfd.get(key)
