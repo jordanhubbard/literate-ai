@@ -7,10 +7,14 @@ native process, executable, source move, receipt or release success is fabricate
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
+from literate_ai.adapters import harness_inventory as renderer
 from literate_ai.adapters import (
     project_layout_framework_observation as source_observation,
 )
@@ -30,8 +34,28 @@ from literate_ai.adapters.project_layout_planning import (
     ProjectLayoutObservation,
     ProjectLayoutPlanError,
 )
-from literate_ai.contracts import canonical_json_bytes
+from literate_ai.adapters.retained_harness_receipts import (
+    retained_harness_receipt_policy,
+)
+from literate_ai.adapters.retained_layout import RetainedLayoutDeclaration
+from literate_ai.contracts import (
+    ContentIdentity,
+    ProjectInitializationBaselineFile,
+    canonical_identity,
+    canonical_json_bytes,
+)
+from literate_ai.contracts.operator_adoption import (
+    ConversionAuthorityStage,
+    ConversionAuthorityState,
+)
+from literate_ai.projects import serialize_project_configuration
 from tests.critical import test_project_layout_framework_resources as support
+
+_WRAPPER = "components/legacy-project-wrapper"
+
+
+def _ci(content):
+    return ContentIdentity.parse_uri("sha256:" + hashlib.sha256(content).hexdigest())
 
 
 class BoundedRetainedSourceTests(unittest.TestCase):
@@ -104,6 +128,173 @@ class BoundedRetainedSourceTests(unittest.TestCase):
             "litai/.literate/harness-inventory.json",
             canonical_json_bytes(inventory) + b"\n",
         )
+        project.refresh()
+        project.inventory["retained_implementation"] = implementation
+        project.rehash()
+        observed = ProjectLayoutObservation(
+            project.snapshot,
+            project.context,
+            project.inventory,
+            project.observations,
+            project.contents,
+            project.bases,
+        )
+        self.enterContext(
+            patch.object(resources, "_read_current_origin", return_value=origin)
+        )
+        resource_owner = resources.observe_original_framework_resources(observed)
+        owner = production.observe_original_bounded_retained_source(
+            observed, resource_owner
+        )
+        self.addCleanup(production.close_original_bounded_retained_source, owner)
+        return project, owner
+
+    def placed_fixture(self):
+        """Placed, readmitted wrapper variant; the root fixture above is unchanged.
+
+        Only callback-custody tests that need an admitted converted ingress use it.
+        """
+        project, _observed, origin = support.framework_fixture(self)
+        implementation = _WRAPPER + "/implementation"
+        source_root = project.root / implementation
+        payload = b"# original never executed\r\n" + str(source_root).encode() + b"\r\n"
+        project.write(implementation + "/main.py", payload)
+        scope = {
+            "schema": SOURCE_SCOPE_SCHEMA,
+            "policy": "filesystem-pruned@1",
+            "paths": ["main.py"],
+            "paths_identity": _identity(["main.py"]),
+            "excluded_roots": [],
+            "excluded": [],
+        }
+        source = observe_retained_tree(source_root, scope)["source_tree"]
+        commands = {
+            name: {"command": "make " + name, "evidence": "historical-fixture"}
+            for name in ("build", "test", "package")
+        }
+        inventory = {
+            "schema": renderer.HARNESS_INVENTORY_SCHEMA,
+            "findings": [],
+            "commands": commands,
+            "stages": [
+                {"id": name, "cwd": ".", **command}
+                for name, command in commands.items()
+            ],
+            "ci": {},
+            "source_scope": scope,
+        }
+        phases = [
+            {"phase": name, "exit_code": 0, "timed_out": False, "source_tree": source}
+            for name in commands
+        ]
+        baseline = {
+            "schema": renderer.HARNESS_BASELINE_SCHEMA,
+            "state": "passed",
+            "phase_count": len(phases),
+            "phases": phases,
+            "source_scope": scope,
+            "legacy_source_tree_before": source,
+            "legacy_source_tree_after": source,
+        }
+        parity = {
+            "schema": renderer.HARNESS_PARITY_SCHEMA,
+            "state": "passed",
+            "phase_count": len(phases),
+            "phases": [
+                {**row, "parity": True, "baseline_source_tree": source}
+                for row in phases
+            ],
+        }
+        layout = RetainedLayoutDeclaration(
+            "litai/" + _WRAPPER, implementation, (), None
+        )
+        lift = {
+            "schema": "literate-ai/legacy-lift-shift@1",
+            "state": "passed",
+            "implementation_directory": implementation,
+            "wrapper_component": layout.wrapper_component,
+            "layout_identity": layout.identity,
+            "previous_layout_identity": None,
+            "phase_11_parity_identity": _ci(
+                json.dumps(parity, sort_keys=True, separators=(",", ":")).encode()
+            ).uri,
+            "phase_12_parity": copy.deepcopy(parity),
+        }
+        wrapper_bytes = renderer.render_harness_wrapper(
+            inventory, legacy_directory=implementation
+        ).encode()
+        # The placed layout is admitted only through its genuine renewal binding.
+        readmission_binding = {
+            "schema": "literate-ai/retained-layout-readmission@1",
+            "layout_identity": canonical_identity(layout.to_dict()).uri,
+            "implementation_directory": implementation,
+            "wrapper_component": layout.wrapper_component,
+            "lift_shift_identity": canonical_identity(lift).uri,
+            "inventory_identity": canonical_identity(inventory).uri,
+            "source_tree_identity": source["identity"],
+            "wrapper_identity": "sha256:" + hashlib.sha256(wrapper_bytes).hexdigest(),
+        }
+        baseline["layout_readmission"] = readmission_binding
+        parity["layout_readmission"] = readmission_binding
+        # A mixed Component catalog whose wrapper bundle was placed under litai/:
+        # the paired initialization baseline records exactly the placed wrapper
+        # Component and harness wrapper, so the wrapper resolves to litai/ while
+        # the retained implementation stays at its native root coordinate.
+        project.definition = replace(
+            project.definition,
+            component_roots=("components", "litai/components"),
+            test_receipt_policy=retained_harness_receipt_policy(inventory),
+        )
+        project.write(
+            project.manifest, serialize_project_configuration(project.definition)
+        )
+        entries = {
+            name: content.encode()
+            for name, content in renderer.legacy_shim_authority(
+                inventory, baseline
+            ).items()
+        }
+        entries["litai.harness.mk"] = wrapper_bytes
+        placed = {}
+        for name, content in entries.items():
+            if name == "litai.harness.mk" or name.startswith(_WRAPPER + "/"):
+                name = "litai/" + name
+            placed[name] = content
+            project.write(name, content)
+        files = {row.path: row for row in project.baseline.files}
+        files.update(
+            {
+                name: ProjectInitializationBaselineFile(
+                    name, len(content), _ci(content)
+                )
+                for name, content in placed.items()
+            }
+        )
+        project.baseline = replace(
+            project.baseline,
+            files=tuple(sorted(files.values(), key=lambda row: row.path)),
+        )
+        project.write(
+            "litai/.literate/initialization-baseline.json",
+            canonical_json_bytes(project.baseline.to_dict()) + b"\n",
+        )
+        conversion = ConversionAuthorityState(
+            project.definition.project_id,
+            ConversionAuthorityStage.WRAPPED,
+            (ContentIdentity.parse_uri("sha256:" + "d" * 64),),
+        )
+        records = {
+            "harness-inventory.json": inventory,
+            "legacy-harness-baseline.json": baseline,
+            "legacy-wrapper-parity.json": parity,
+            "legacy-lift-shift.json": lift,
+            "conversion-authority.json": conversion.to_dict(),
+            "retained-layout.json": layout.to_dict(),
+        }
+        for name, value in records.items():
+            project.write(
+                "litai/.literate/" + name, canonical_json_bytes(value) + b"\n"
+            )
         project.refresh()
         project.inventory["retained_implementation"] = implementation
         project.rehash()

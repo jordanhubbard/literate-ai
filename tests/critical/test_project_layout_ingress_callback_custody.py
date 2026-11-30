@@ -173,19 +173,22 @@ class IngressCallbackCustodyTests(unittest.TestCase):
                 finally:
                     setattr(production, name, original)
 
-    # PROJECT-LAYOUT-001 (returned to 1.4.0 on 2026-11-30; this repair is open):
-    # this synthetic fixture places the wrapper Component under litai/ without
-    # recording the placed bundle in its initialization baseline, so mixed-catalog
-    # provenance resolves the root wrapper and observation refuses before the
-    # callbacks under test. Re-enable once the fixture records placed wrapper
-    # provenance.
+    # PROJECT-LAYOUT-001 (returned to 1.4.0 on 2026-11-30; repair still open):
+    # placed_fixture() now admits the converted ingress (placed wrapper recorded
+    # in the initialization baseline plus its declared layout readmission), the
+    # refusal is raised and the substituted _capture never runs. The remaining
+    # failure is the pinned read count: a converted selection's first currentness
+    # step is require_current_recorded_wrapper_source, which reads the current
+    # origin six times before the ingress-level check can observe the
+    # substitution, so len(calls) is 6, not 3. Matching 3 needs a reviewed
+    # production decision, not a fixture or assertion change.
     @unittest.expectedFailure
     def test_actual_retained_current_callbacks_refuse_before_ingress_dispatch(self):
         for ordinal in (2, 3):
             with self.subTest(ordinal=ordinal):
                 helper = converted.BoundedRetainedSourceTests("runTest")
                 self.addCleanup(helper.doCleanups)
-                project, old = helper.fixture()
+                project, old = helper.placed_fixture()
                 observation = ProjectLayoutObservation(
                     project.snapshot,
                     project.context,
