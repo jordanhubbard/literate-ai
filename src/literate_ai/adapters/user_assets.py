@@ -123,7 +123,7 @@ def resolve_test_config_path(
         destination = Path(resolved.project_test_config(project.definition.project_id))
     except UserPathError as exc:
         raise UserAssetPathError(exc.code, exc.message) from exc
-    _require_migrated(destination, project.root / LEGACY_TEST_CONFIG)
+    _require_migrated(destination, _legacy(project.root, LEGACY_TEST_CONFIG))
     return destination
 
 
@@ -153,22 +153,43 @@ def _paths(paths: UserPaths | None, environment: Mapping[str, str]) -> UserPaths
         raise UserAssetPathError(exc.code, exc.message) from exc
 
 
-def _legacy(project_root: Path | None, name: str) -> Path:
-    root = Path.cwd() if project_root is None else Path(project_root)
+def repo_local_asset_coordinates(project_root: Path, name: str) -> tuple[Path, ...]:
+    """Every repo-local coordinate of one legacy private asset.
+
+    The application root, and the contained framework directory once a layout
+    update moved the asset there (design §3.1 row 16): a moved asset stays
+    discoverable by this owner and still requires ``litai config migrate``.
+    """
+    root = Path(project_root)
     try:
-        return root.resolve(strict=True) / name
+        root = root.resolve(strict=True)
     except OSError:
-        return root.absolute() / name
+        root = root.absolute()
+    coordinates = [root / name]
+    try:
+        framework = ProjectConfigurationStore.context(root).framework_root
+    except (ProjectError, OSError, ValueError):
+        framework = root
+    if framework != root:
+        coordinates.append(framework / name)
+    return tuple(coordinates)
 
 
-def _require_migrated(destination: Path, legacy: Path) -> None:
-    if _lexists(destination) or not _lexists(legacy):
+def _legacy(project_root: Path | None, name: str) -> tuple[Path, ...]:
+    root = Path.cwd() if project_root is None else Path(project_root)
+    return repo_local_asset_coordinates(root, name)
+
+
+def _require_migrated(destination: Path, legacy: tuple[Path, ...]) -> None:
+    if _lexists(destination):
         return
-    raise UserAssetPathError(
-        "user_assets.migration_required",
-        f"legacy private asset detected at {legacy}; "
-        "run `litai config migrate --apply`",
-    )
+    for coordinate in legacy:
+        if _lexists(coordinate):
+            raise UserAssetPathError(
+                "user_assets.migration_required",
+                f"legacy private asset detected at {coordinate}; "
+                "run `litai config migrate --apply`",
+            )
 
 
 def _lexists(path: Path) -> bool:

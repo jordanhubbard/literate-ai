@@ -75,10 +75,21 @@ def decode_acl(raw: bytes) -> list[dict]:
 
 def _nt_descriptor(path: Path):  # pragma: no cover - native Windows only
     """(owner SID, group SID, control, raw DACL bytes | None) via the node handle."""
+    from literate_ai._cache_lock import _Kernel32Windows
+
+    kernel = _Kernel32Windows()
+    handle = kernel.open_reparse_aware(str(path), share_delete=False, share_write=False)
+    try:
+        return _nt_descriptor_of_handle(handle)
+    finally:
+        kernel.close(handle)
+
+
+def _nt_descriptor_of_handle(handle: int):  # pragma: no cover - native Windows only
+    """(owner SID, group SID, control, raw DACL bytes | None) of an open handle
+    that has READ_CONTROL (GENERIC_READ includes it)."""
     import ctypes
     from ctypes import wintypes
-
-    from literate_ai._cache_lock import _Kernel32Windows
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -119,43 +130,36 @@ def _nt_descriptor(path: Path):  # pragma: no cover - native Windows only
         finally:
             local_free(ctypes.cast(text, ctypes.c_void_p))
 
-    kernel = _Kernel32Windows()
-    handle = kernel.open_reparse_aware(str(path), share_delete=False, share_write=False)
+    owner, group, dacl, descriptor = (ctypes.c_void_p() for _ in range(4))
+    status = get_info(
+        handle,
+        1,  # SE_FILE_OBJECT
+        0x1 | 0x2 | 0x4,  # OWNER | GROUP | DACL_SECURITY_INFORMATION
+        ctypes.byref(owner),
+        ctypes.byref(group),
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if status != 0:
+        _fail("foreign_state", f"security descriptor unavailable ({status})")
     try:
-        owner, group, dacl, descriptor = (ctypes.c_void_p() for _ in range(4))
-        status = get_info(
-            handle,
-            1,  # SE_FILE_OBJECT
-            0x1 | 0x2 | 0x4,  # OWNER | GROUP | DACL_SECURITY_INFORMATION
-            ctypes.byref(owner),
-            ctypes.byref(group),
-            ctypes.byref(dacl),
-            None,
-            ctypes.byref(descriptor),
-        )
-        if status != 0:
-            _fail("foreign_state", f"security descriptor unavailable ({status})")
-        try:
-            control, revision = wintypes.WORD(), wintypes.DWORD()
-            if not get_control(
-                descriptor, ctypes.byref(control), ctypes.byref(revision)
-            ):
-                _fail("foreign_state", "security descriptor control unavailable")
-            raw = None
-            if dacl.value:
-                # ACL header: AclRevision(1) Sbz1(1) AclSize(2) AceCount(2) Sbz2(2).
-                size = ctypes.cast(
-                    ctypes.c_void_p(dacl.value + 2), ctypes.POINTER(ctypes.c_ushort)
-                )[0]
-                raw = ctypes.string_at(dacl.value, size)
-            return sid_string(owner), sid_string(group), int(control.value), raw
-        finally:
-            local_free(descriptor)
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+            _fail("foreign_state", "security descriptor control unavailable")
+        raw = None
+        if dacl.value:
+            # ACL header: AclRevision(1) Sbz1(1) AclSize(2) AceCount(2) Sbz2(2).
+            size = ctypes.cast(
+                ctypes.c_void_p(dacl.value + 2), ctypes.POINTER(ctypes.c_ushort)
+            )[0]
+            raw = ctypes.string_at(dacl.value, size)
+        return sid_string(owner), sid_string(group), int(control.value), raw
     finally:
-        kernel.close(handle)
+        local_free(descriptor)
 
 
-def _posix_acl_attributes(path: Path) -> dict:
+def _posix_acl_attributes(path) -> dict:
     result = {}
     getxattr = getattr(os, "getxattr", None)
     absent = {
@@ -168,7 +172,11 @@ def _posix_acl_attributes(path: Path) -> dict:
         value = None
         if getxattr is not None:
             try:
-                value = getxattr(path, name, follow_symlinks=False).hex()
+                value = (
+                    getxattr(path, name).hex()
+                    if isinstance(path, int)
+                    else getxattr(path, name, follow_symlinks=False).hex()
+                )
             except OSError as error:
                 if error.errno not in absent:
                     raise
@@ -208,6 +216,31 @@ def native_security_identity(path: Path, *, descriptor=None) -> dict:
     }
 
 
+def native_security_identity_of_handle(handle: int) -> dict:
+    """The same identity as ``native_security_identity``, read from an open
+    node: a Windows HANDLE with READ_CONTROL, or a POSIX file descriptor.
+    Used when a node is held exclusively and no second open may succeed."""
+    if os.name == "nt":
+        owner, group, control, raw = _nt_descriptor_of_handle(handle)
+        if raw is not None:
+            decode_acl(raw)
+        return {
+            "kind": "nt",
+            "owner": owner,
+            "group": group,
+            "control": int(control) & ~_SE_SELF_RELATIVE,
+            "dacl": None if raw is None else raw.hex(),
+        }
+    node = os.fstat(handle)
+    return {
+        "kind": "posix",
+        "mode": stat.S_IMODE(node.st_mode),
+        "uid": node.st_uid,
+        "gid": node.st_gid,
+        "acl": _posix_acl_attributes(handle),
+    }
+
+
 def require_security_preserved(before: dict, after: dict, *, path: str) -> None:
     """Refuse a moved node whose access-control identity changed in any field."""
     if before != after:
@@ -220,4 +253,9 @@ def require_security_preserved(before: dict, after: dict, *, path: str) -> None:
         )
 
 
-__all__ = ["decode_acl", "native_security_identity", "require_security_preserved"]
+__all__ = [
+    "decode_acl",
+    "native_security_identity",
+    "native_security_identity_of_handle",
+    "require_security_preserved",
+]

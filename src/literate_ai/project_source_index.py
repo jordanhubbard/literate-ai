@@ -107,6 +107,20 @@ class _ProjectIndexSnapshot:
     database_identity: str
 
 
+# The CodeGraph state this owner selects in its metadata directory
+# (``.codegraph`` legacy, ``litai`` contained; ``CODEGRAPH_DIR``). The layout
+# source-intelligence owner (design §3.2 row 25) moves exactly these names; the
+# SQLite sidecars and the tool's lock exist only while a writer may be live.
+CODEGRAPH_STATE_NAMES = (
+    "codegraph.db",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+    "codegraph.lock",
+    "errors.log",
+)
+CODEGRAPH_LIVE_NAMES = ("codegraph.db-wal", "codegraph.db-shm", "codegraph.lock")
+
+
 class _ProjectIndexEngine(Protocol):
     def preflight(self, working_directory: Path) -> tuple[str, str]: ...
 

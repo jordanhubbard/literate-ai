@@ -548,4 +548,207 @@ def _require_safe_ancestors(path: Path) -> None:
         raise CacheLockError(f"cache lock ancestor is unsafe: {path}") from exc
 
 
-__all__ = ["CacheLockError", "cache_lock_path", "exclusive_cache_lock"]
+class IdleLockRetirementError(CacheLockError):
+    """An idle-lock retirement refused; ``state`` is ``live`` or ``foreign``."""
+
+    def __init__(self, state: str, message: str) -> None:
+        super().__init__(message)
+        self.state = state
+
+
+# A lock file written by this owner holds nothing, or the one placeholder byte
+# ``exclusive_cache_lock`` writes so Windows can lock byte 0.
+_IDLE_LOCK_CONTENT = (b"", b"\0")
+
+
+def _idle_lock_view(descriptor: int) -> tuple[os.stat_result, bytes]:
+    """Type, link count, size and bytes read THROUGH the descriptor that holds
+    the lock (Windows locks are mandatory; nothing else may read the byte)."""
+    opened = os.fstat(descriptor)
+    if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size > 1:
+        raise IdleLockRetirementError(
+            "foreign", "lock coordinate is not this owner's direct lock file"
+        )
+    position = os.lseek(descriptor, 0, os.SEEK_CUR)
+    try:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        content = os.read(descriptor, 2)
+    finally:
+        os.lseek(descriptor, position, os.SEEK_SET)
+    if content not in _IDLE_LOCK_CONTENT:
+        raise IdleLockRetirementError(
+            "foreign", "lock coordinate holds data this owner never writes"
+        )
+    return opened, content
+
+
+def _security_of(path: Path | None = None, *, handle: int | None = None) -> dict:
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+        native_security_identity_of_handle,
+    )
+
+    if handle is not None:
+        return native_security_identity_of_handle(handle)
+    return native_security_identity(path)
+
+
+def retire_idle_lock(path: Path, destination: Path) -> str:
+    """Retire ONE idle lock file of this owner into owned history (row 26).
+
+    Never an unlink and never a pathname decision. This process first wins
+    the owner's own exclusive lock WITHOUT waiting through its own descriptor
+    (a held lock refuses ``live``), then inspects type, link count, bytes and
+    access-control identity THROUGH that descriptor, and moves exactly that
+    native node with the existing exclusive no-replace mover into
+    ``destination`` (a fresh name inside a directory the caller owns, such as
+    its journal). After the move the destination must still be the locked
+    node; a substitute is refused ``foreign`` and preserved where it landed.
+    Windows releases the lock, reopens with NO sharing and DELETE access (any
+    concurrent opener refuses ``live``), revalidates bytes, type, links and
+    security on that final exclusive handle, and renames THAT handle with
+    replace disabled. Returns ``"retired"`` or ``"absent"``. Peers that opened
+    the old coordinate re-verify path identity after acquiring and refuse or
+    retry.
+    """
+    path, destination = Path(path).absolute(), Path(destination).absolute()
+    _require_safe_ancestors(path.parent)
+    _require_safe_ancestors(destination.parent)
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return "absent"
+    if stat_is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
+        raise IdleLockRetirementError("foreign", f"lock coordinate is unsafe: {path}")
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        return "absent"
+    except PermissionError as exc:
+        raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
+    if _is_windows():
+        return _retire_idle_lock_windows(path, destination, descriptor)
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        move_file_between_owned_parents_exclusive,
+    )
+
+    try:
+        try:
+            _acquire(descriptor, path, timeout_seconds=0)
+        except CacheLockError as exc:
+            raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
+        try:
+            opened, content = _idle_lock_view(descriptor)
+            if not _identity_matches(path, path.lstat(), descriptor, opened):
+                raise IdleLockRetirementError(
+                    "foreign", f"lock coordinate changed before retirement: {path}"
+                )
+            security = _security_of(path)
+            try:
+                move_file_between_owned_parents_exclusive(
+                    path,
+                    destination,
+                    expected_source=(opened.st_dev, opened.st_ino, opened.st_mode),
+                    expected_source_parent=directory_node(path.parent),
+                    expected_destination_parent=directory_node(destination.parent),
+                )
+            except ValueError as exc:
+                raise IdleLockRetirementError(
+                    "foreign", f"lock coordinate changed during retirement: {path}"
+                ) from exc
+            moved = destination.lstat()
+            if (
+                not _identity_matches(
+                    destination, moved, descriptor, os.fstat(descriptor)
+                )
+                or _idle_lock_view(descriptor)[1] != content
+                or _security_of(destination) != security
+            ):
+                raise IdleLockRetirementError(
+                    "foreign", f"retired lock is not the proven node; preserved: {path}"
+                )
+        finally:
+            _release(descriptor)
+    finally:
+        os.close(descriptor)
+    return "retired"
+
+
+def _retire_idle_lock_windows(
+    path: Path, destination: Path, descriptor: int
+) -> str:  # pragma: no cover - native Windows only
+    import msvcrt
+
+    kernel = _Kernel32Windows()
+    try:
+        # Win the mandatory byte lock FIRST; only then read through it.
+        try:
+            _acquire(descriptor, path, timeout_seconds=0)
+        except CacheLockError as exc:
+            raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
+        try:
+            opened, content = _idle_lock_view(descriptor)
+            handle = msvcrt.get_osfhandle(descriptor)
+            proven = kernel.file_identity(handle)
+            security = _security_of(handle=handle)
+            if not _identity_matches(path, path.lstat(), descriptor, opened):
+                raise IdleLockRetirementError(
+                    "foreign", f"lock coordinate changed before retirement: {path}"
+                )
+        finally:
+            _release(descriptor)
+    finally:
+        os.close(descriptor)
+    # GENERIC_READ | DELETE, NO sharing: any other open handle (a peer about to
+    # lock) makes this open fail, so only an unopened node is moved.
+    exclusive = kernel._create_file(
+        str(path),
+        _GENERIC_READ | 0x00010000,
+        0,
+        None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if not exclusive or exclusive == kernel._invalid_handle:
+        raise IdleLockRetirementError(
+            "live", f"lock was opened by another holder during retirement: {path}"
+        )
+    try:
+        final = msvcrt.open_osfhandle(exclusive, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        kernel.close(exclusive)
+        raise
+    try:
+        # Same-inode data can change during the handoff: revalidate THIS
+        # owner's bytes, type, links and security on the final exclusive node.
+        if (
+            kernel.file_identity(exclusive) != proven
+            or _idle_lock_view(final)[1] != content
+            or _security_of(handle=exclusive) != security
+            or stat_is_link_or_reparse(path.lstat())
+        ):
+            raise IdleLockRetirementError(
+                "foreign", f"lock coordinate changed during retirement: {path}"
+            )
+        from literate_ai.adapters.retained_receipt_candidate_output import (
+            _WindowsOutput,
+        )
+
+        # Rename the exclusively held handle; ReplaceIfExists is FALSE.
+        _WindowsOutput().move(final, destination)
+        del opened
+    finally:
+        os.close(final)
+    return "retired"
+
+
+__all__ = [
+    "CacheLockError",
+    "IdleLockRetirementError",
+    "cache_lock_path",
+    "exclusive_cache_lock",
+    "retire_idle_lock",
+]

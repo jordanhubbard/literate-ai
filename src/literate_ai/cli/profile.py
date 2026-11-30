@@ -220,7 +220,9 @@ def profile_from_args(args: Any) -> dict[str, Any]:
     log_root, require_log_current = _profile_log_selection(args)
     require_log_current()
     log_root.mkdir(parents=True, exist_ok=True)
-    log_path = log_root / "profile.ndjson"
+    from literate_ai.diagnostics import PROFILE_LOG_NAMES
+
+    log_path = log_root / PROFILE_LOG_NAMES[0]
     log_path.unlink(missing_ok=True)
 
     subcommand = getattr(args, "profile_subcommand", "rebuild")

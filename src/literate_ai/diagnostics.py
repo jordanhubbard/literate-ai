@@ -76,6 +76,12 @@ class StructuredLogSink:
             self._file.close()
 
 
+# The one file the profile command's structured sink writes in a project's
+# ``log_dir`` (``cli/profile.py``). The layout log owner (design §3.2 row 24)
+# recognises exactly these names as framework logs; anything else is unknown.
+PROFILE_LOG_NAMES = ("profile.ndjson",)
+
+
 @contextmanager
 def operation_log(path: Path) -> Iterator[None]:
     """Activate a structured NDJSON log sink for the duration of a command."""

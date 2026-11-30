@@ -555,6 +555,22 @@ def cache_root_ownership(path: Path, *, project_root: Path, kind: str) -> str:
     return "owned"
 
 
+def cache_root_lock_coordinates(
+    project_root: Path, cache_root: Path, frameworks: Iterable[Path]
+) -> tuple[Path, ...]:
+    """This owner's lifecycle lock coordinate for ``cache_root`` under each
+    framework root (``cache_lock_path``'s rule with the framework explicit)."""
+
+    import hashlib
+
+    cache = Path(cache_root).resolve(strict=False)
+    identity = hashlib.sha256(str(cache).encode("utf-8")).hexdigest()
+    return tuple(
+        Path(framework) / _LOCK_DIRECTORY / identity / "lifecycle.lock"
+        for framework in frameworks
+    )
+
+
 def _default_disposable_object_root(
     path: Path, *, project_root: Path, kind: str
 ) -> bool:
@@ -641,6 +657,7 @@ __all__ = [
     "DEFAULT_OBJECT_DIRECTORY",
     "OBJ_DIR_ENVIRONMENT",
     "bind_cache_directories",
+    "cache_root_lock_coordinates",
     "cache_root_ownership",
     "clean_cache_directories",
     "ensure_cache_directory",
