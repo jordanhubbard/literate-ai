@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
+import importlib.util
 import os
 import shutil
 import struct
@@ -213,6 +215,29 @@ class FilterTests(unittest.TestCase):
         # A default-ALLOW mutation is visible to the table comparison.
         self.assertNotEqual(m.evaluate_filter(bad, 56), _reference(56, (0,) * 6))
 
+    def test_module_imports_without_posix_fcntl(self) -> None:
+        """Windows has no fcntl: the portable policy and filter must still load."""
+
+        spec = importlib.util.spec_from_file_location(
+            "litai_native_mediation_without_fcntl", m.__file__
+        )
+        isolated = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"fcntl": None, spec.name: isolated}):
+            spec.loader.exec_module(isolated)
+        self.assertIsNone(isolated.fcntl)
+        self.assertEqual(isolated.mediation_filter_program(), self.program)
+        self.assertEqual(
+            isolated.evaluate_filter(self.program, 56),
+            m.evaluate_filter(self.program, 56),
+        )
+        support = isolated.mediation_support(
+            stage_python=sys.executable, deadline=time.monotonic() + 5
+        )
+        self.assertFalse(support.supported)
+        self.assertIn(
+            support.reason, {"platform", "machine", "posix-primitives-unavailable"}
+        )
+
     def test_filter_bytes_round_trip(self) -> None:
         raw = m.filter_bytes(self.program)
         self.assertEqual(len(raw), 8 * len(self.program))
@@ -316,6 +341,179 @@ class NamespaceTests(unittest.TestCase):
             m.NamespaceSpec("relative", "file")
         with self.assertRaises(ValueError):
             m.NamespaceSpec("/a/../b", "file")
+
+    # -- sealed-copy write integrity (short, zero and lying writes) ---------
+
+    def _memfd_writes(self, behaviour):
+        real_write = os.write
+
+        def write(descriptor, data):
+            try:
+                target = os.readlink(f"/proc/self/fd/{descriptor}")
+            except OSError:
+                target = ""
+            if target.startswith("/memfd:"):
+                return behaviour(real_write, descriptor, data)
+            return real_write(descriptor, data)
+
+        return patch.object(m.os, "write", write)
+
+    def _descriptors(self) -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    def _served(self, namespace: m.BoundNamespace, path: str) -> bytes:
+        entry = namespace.entries[path]
+        return os.pread(entry.memfd, entry.size + 1, 0)
+
+    def test_positive_bind_serves_exactly_the_digested_bytes(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(bytes(range(256)) * 9000)
+        namespace = self.bind()
+        served = self._served(namespace, str(big))
+        entry = namespace.entries[str(big)]
+        self.assertEqual(served, big.read_bytes())
+        self.assertEqual(entry.digest, "sha256:" + hashlib.sha256(served).hexdigest())
+        self.assertEqual(entry.size, len(served))
+
+    def test_short_writes_are_completed(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(bytes(range(256)) * 9000)
+
+        def short(real, descriptor, data):
+            return real(descriptor, bytes(data[: max(1, len(data) // 2)]))
+
+        with self._memfd_writes(short):
+            namespace = self.bind()
+        self.assertEqual(self._served(namespace, str(big)), big.read_bytes())
+
+    def test_zero_byte_writes_are_refused_without_leaks(self) -> None:
+        before = self._descriptors()
+        with self._memfd_writes(lambda real, descriptor, data: 0):
+            with self.assertRaises(m.MediationUnknown) as refused:
+                self.bind()
+        self.assertEqual(refused.exception.reason, "bind-write-stalled")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_slow_writes_respect_the_deadline(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(b"x" * 65536)
+        before = self._descriptors()
+
+        def crawl(real, descriptor, data):
+            time.sleep(0.01)
+            return real(descriptor, bytes(data[:1]))
+
+        self.deadline = time.monotonic() + 0.5
+        with (
+            self._memfd_writes(crawl),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_failed_readback_leaves_no_binding_and_no_leak(self) -> None:
+        before = self._descriptors()
+
+        def lying(real, descriptor, data):
+            real(descriptor, bytes(data[: len(data) // 2]))
+            return len(data)  # claims everything; the sealed copy is short
+
+        with (
+            self._memfd_writes(lying),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertTrue(refused.exception.reason.startswith("bind-sealed-mismatch:"))
+        self.assertEqual(self._descriptors(), before)
+
+        def corrupting(real, descriptor, data):
+            return real(descriptor, bytes(b ^ 1 for b in data))
+
+        with (
+            self._memfd_writes(corrupting),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertTrue(refused.exception.reason.startswith("bind-sealed-mismatch:"))
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_sealed_copy_shares_the_write_and_readback_rules(self) -> None:
+        before = self._descriptors()
+
+        def short(real, descriptor, data):
+            return real(descriptor, bytes(data[:1]))
+
+        with self._memfd_writes(short):
+            descriptor = m._sealed_memfd("litai-test", b"canary-bytes")
+        self.addCleanup(os.close, descriptor)
+        self.assertEqual(os.pread(descriptor, 64, 0), b"canary-bytes")
+        for behaviour, reason in (
+            (lambda real, fd, data: 0, "bind-write-stalled"),
+            (
+                lambda real, fd, data: real(fd, bytes(data[:2])) and len(data),
+                "bind-sealed-mismatch:litai-test",
+            ),
+        ):
+            with (
+                self._memfd_writes(behaviour),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                m._sealed_memfd("litai-test", b"canary-bytes")
+            self.assertEqual(refused.exception.reason, reason)
+        self.assertEqual(self._descriptors(), before + 1)
+
+    # -- closed namespace custody ------------------------------------------
+
+    def test_close_retires_handles_and_refuses_use(self) -> None:
+        namespace = self.bind()
+        held = [
+            descriptor
+            for entry in namespace.entries.values()
+            for descriptor in (entry.memfd, entry.dirfd)
+            if descriptor >= 0
+        ]
+        namespace.close()
+        self.assertTrue(namespace.closed)
+        for entry in namespace.entries.values():
+            self.assertEqual(
+                (entry.memfd, entry.dirfd, entry.memfd_key), (-1, -1, None)
+            )
+        self.assertEqual(namespace.by_memfd, {})
+        # A descriptor that now reuses a retired number survives a second close.
+        reused = [os.open(os.devnull, os.O_RDONLY) for _ in held]
+        for descriptor in reused:
+            self.addCleanup(os.close, descriptor)
+        self.assertTrue(set(reused) & set(held))
+        namespace.close()
+        for descriptor in reused:
+            os.fstat(descriptor)
+        with self.assertRaises(m.MediationUnknown) as refused:
+            namespace.add(m._Entry("/x", "absent"))
+        self.assertEqual(refused.exception.reason, "namespace-closed")
+        with (
+            patch.object(m, "mediation_support", side_effect=AssertionError("probed")),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            run = m.run_mediated(
+                namespace,
+                executable=str(self.root / "d" / "b.txt"),
+                arguments=[],
+                environment={},
+                deadline=self.deadline,
+                stage_python=sys.executable,
+            )
+        self.assertEqual(run.refusals, ("namespace-closed",))
+        self.assertIsNone(run.namespace_identity)
+        for descriptor in reused:
+            os.fstat(descriptor)
+
+    def test_failed_bind_retires_every_handle(self) -> None:
+        before = self._descriptors()
+        specs = self.specs(m.NamespaceSpec(str(self.root / "d" / "a.py") + "x", "file"))
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(specs, cwd=str(self.root / "d"), deadline=self.deadline)
+        self.assertEqual(self._descriptors(), before)
 
     def test_dirent_records_are_whole_aligned_and_ordered(self) -> None:
         namespace = self.bind()

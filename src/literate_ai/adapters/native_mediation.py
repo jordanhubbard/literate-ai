@@ -34,7 +34,6 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
-import fcntl
 import hashlib
 import json
 import os
@@ -50,6 +49,11 @@ from dataclasses import dataclass, field
 
 from literate_ai.contracts import native_mediation as policy
 from literate_ai.contracts.identity import canonical_identity
+
+try:  # POSIX only. The portable policy, filter compiler and interpreter need none
+    import fcntl  # of it; without it mediation is unsupported (Unknown).
+except ImportError:  # pragma: no cover - exercised by an import-isolation test
+    fcntl = None
 
 # ---------------------------------------------------------------------------
 # Errors and results
@@ -314,6 +318,7 @@ _NOTIF = struct.Struct("<QIIiIQ6Q")
 _RESPONSE = struct.Struct("<QqiI")
 _ADDFD = struct.Struct("<QIIII")
 _F_ADD_SEALS = 1033
+_F_GET_SEALS = 1034
 _SEALS = 1 | 2 | 4 | 8  # SEAL | SHRINK | GROW | WRITE
 _MFD_CLOEXEC = 1
 _MFD_ALLOW_SEALING = 2
@@ -478,8 +483,12 @@ def _canary_program() -> bytes:
 def _sealed_memfd(name: str, data: bytes) -> int:
     descriptor = _memfd(name)
     try:
-        os.write(descriptor, data)
+        deadline = time.monotonic() + 5
+        _write_all(descriptor, data, deadline)
         fcntl.fcntl(descriptor, _F_ADD_SEALS, _SEALS)
+        _verify_sealed(
+            descriptor, len(data), hashlib.sha256(data).hexdigest(), deadline, name
+        )
     except BaseException:
         os.close(descriptor)
         raise
@@ -502,6 +511,12 @@ def mediation_support(*, stage_python: str, deadline: float) -> MediationSupport
             return MediationSupport(False, "platform")
         if platform.machine() != policy.SUPPORTED_MACHINE:
             return MediationSupport(False, "machine")
+        if (
+            fcntl is None
+            or not hasattr(select, "poll")
+            or not hasattr(os, "pidfd_open")
+        ):
+            return MediationSupport(False, "posix-primitives-unavailable")
         for name, expected in (
             ("O_DIRECTORY", policy.O_DIRECTORY),
             ("O_NOFOLLOW", policy.O_NOFOLLOW),
@@ -803,29 +818,87 @@ class BoundNamespace:
             if entry.memfd_key is not None
         }
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def require_open(self) -> None:
+        if self._closed:
+            raise MediationUnknown("namespace-closed")
+
     def add(self, entry: _Entry) -> None:
         """Discovery only: never part of a reviewed identity."""
 
+        self.require_open()
         self.entries[entry.path] = entry
         if entry.is_file:
             self.total_bytes += entry.size
         self._renumber()
 
     def close(self) -> None:
+        """Close every held object once and retire its descriptor number.
+
+        Handles are dropped before closing, so a later close or use can never
+        touch a descriptor number the process has since reused.
+        """
+
         if self._closed:
             return
         self._closed = True
+        self.by_memfd = {}
         for entry in self.entries.values():
-            for descriptor in (entry.memfd, entry.dirfd):
-                if descriptor >= 0:
-                    with contextlib.suppress(OSError):
-                        os.close(descriptor)
+            _retire(entry)
 
     def __enter__(self) -> BoundNamespace:
         return self
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _retire(entry: _Entry) -> None:
+    descriptors = (entry.memfd, entry.dirfd)
+    entry.memfd = entry.dirfd = -1
+    entry.memfd_key = None
+    for descriptor in descriptors:
+        if descriptor >= 0:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def _write_all(descriptor: int, data: bytes, deadline: float) -> None:
+    """Write every byte, accepting short writes; a zero-byte write is refused."""
+
+    view = memoryview(data)
+    while view:
+        _require_deadline(deadline, "bind")
+        written = os.write(descriptor, view)
+        if written <= 0:
+            raise MediationUnknown("bind-write-stalled")
+        view = view[written:]
+
+
+def _verify_sealed(
+    memfd: int, size: int, digest: str, deadline: float, path: str
+) -> os.stat_result:
+    """The sealed copy must hold exactly the digested bytes before it is served."""
+
+    sealed = os.fstat(memfd)
+    seals = fcntl.fcntl(memfd, _F_GET_SEALS)
+    if sealed.st_size != size or seals & _SEALS != _SEALS:
+        raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+    served = hashlib.sha256()
+    offset = 0
+    while offset < size:
+        _require_deadline(deadline, "bind")
+        chunk = os.pread(memfd, min(_COPY_CHUNK, size - offset), offset)
+        if not chunk:
+            raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+        served.update(chunk)
+        offset += len(chunk)
+    if os.pread(memfd, 1, size) or served.hexdigest() != digest:
+        raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+    return sealed
 
 
 def _bind_file(entry: _Entry, deadline: float, total: int) -> None:
@@ -854,7 +927,7 @@ def _bind_file(entry: _Entry, deadline: float, total: int) -> None:
                 if not chunk:
                     break
                 digest.update(chunk)
-                os.write(memfd, chunk)
+                _write_all(memfd, chunk, deadline)
                 offset += len(chunk)
             after = os.fstat(source)
             key = (before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
@@ -863,7 +936,9 @@ def _bind_file(entry: _Entry, deadline: float, total: int) -> None:
             if offset != before.st_size:
                 raise MediationUnknown(f"bind-short:{entry.path}")
             fcntl.fcntl(memfd, _F_ADD_SEALS, _SEALS)
-            sealed = os.fstat(memfd)
+            sealed = _verify_sealed(
+                memfd, before.st_size, digest.hexdigest(), deadline, entry.path
+            )
         except BaseException:
             os.close(memfd)
             raise
@@ -983,9 +1058,7 @@ def bind_namespace(
         _require_deadline(deadline, "bind")
     except BaseException:
         for entry in entries.values():
-            for descriptor in (entry.memfd, entry.dirfd):
-                if descriptor >= 0:
-                    os.close(descriptor)
+            _retire(entry)
         raise
     return BoundNamespace(entries, cwd)
 
@@ -1861,6 +1934,9 @@ def run_mediated(
         terminate_process_tree,
     )
 
+    if namespace.closed:
+        # Before any feature probe or descriptor use: retired handles are gone.
+        return _unknown_run("namespace-closed", None)
     if time.monotonic() >= deadline:
         return _unknown_run("deadline:entry", namespace)
     support = mediation_support(stage_python=stage_python, deadline=deadline)
