@@ -296,6 +296,9 @@ test-receipt-current: python-version $(RUNTIME_PREREQUISITE) ## Require the curr
 	PYTHONPATH=src $(STEP) test-receipt-current -- $(RUN_PYTHON_COMMAND) -m literate_ai.cli project test-receipt require-current --project .
 
 WHEEL_NODE_SDK_RUNTIME ?= 0
+ifneq ($(words $(PYTHON_TEST_RELEASE_EVIDENCE)),1)
+$(error PYTHON_TEST_RELEASE_EVIDENCE must be 0 or 1)
+endif
 ifneq ($(filter-out 0 1,$(PYTHON_TEST_RELEASE_EVIDENCE)),)
 $(error PYTHON_TEST_RELEASE_EVIDENCE must be 0 or 1)
 endif
