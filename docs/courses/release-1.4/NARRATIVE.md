@@ -150,7 +150,7 @@ checks both. *Focus/hold:* The delegate on plan and apply.
 ## 04 — Where the repeated work went
 
 **Teaching job:** Show what the source removed, and why no timing is claimed yet.
-**Evidence:** [R8, R9, R10, R16](RESEARCH.md#repeated-work-removed).
+**Evidence:** [R8, R9, R10, R16, R17](RESEARCH.md#repeated-work-removed).
 
 **04.01 · Sam:** “You said shorter cycles. Show me numbers, not adjectives.”
 
@@ -192,10 +192,20 @@ checks both. *Focus/hold:* The delegate on plan and apply.
 *Play:* She marks the explicit-records card. *Listen:* Sam reads it.
 *Focus/hold:* Explicit records only; no repeated smoke modules.
 
+**04.09 · Sam:** “So which checks get to skip because they passed yesterday?”
+
+*Play:* He taps the CHECKS STILL RUN card. *Listen:* LitAI waits for him to finish.
+*Focus/hold:* CHECKS STILL RUN.
+
+**04.10 · LitAI:** “Fewer than before. Installed end-to-end checks now run in full every time and are never reused. A gate or test suite whose input coverage cannot be established is rerun instead of reused.”
+
+*Play:* She underlines the CHECKS STILL RUN card once. *Listen:* Sam lowers his
+hand. *Focus/hold:* Installed checks always run; unknown coverage is rerun.
+
 ## 05 — What did not get easier
 
 **Teaching job:** Preserve review and release gates, and name what moves to 1.5.0.
-**Evidence:** [R11, R12, R13](RESEARCH.md#gates-and-deferrals).
+**Evidence:** [R11, R12, R13, R18](RESEARCH.md#gates-and-deferrals).
 
 **05.01 · Sam:** “So with all that repeated work gone, I can finally approve my own pull requests.”
 
@@ -217,12 +227,23 @@ checks both. *Focus/hold:* The delegate on plan and apply.
 *Play:* She adds the COLLATERAL card beside RELEASE. *Listen:* Sam glances at the
 camera. *Focus/hold:* Reviewed inventory.
 
-**05.05 · Sam:** “What didn't make it?”
+**05.05 · Sam:** “And the machine that runs the release gate gets the keys to my repository, I suppose.”
+
+*Play:* He points at the RELEASE CHECK card. *Listen:* LitAI shakes her head once.
+*Focus/hold:* RELEASE CHECK card.
+
+**05.06 · LitAI:** “No. The coordinator mints, confirms and retires one just-in-time runner per job, and only the coordinator holds the repository admin credential. Hosts set up with the release runner custodian just run it. A pull request run is bound to its exact head and merge commit, and fork pull requests are refused.”
+
+*Play:* She separates the RELEASE CHECK card from the hand that placed it.
+*Listen:* Sam follows the split. *Focus/hold:* The coordinator mints, confirms and
+retires; the custodian hosts run.
+
+**05.07 · Sam:** “What didn't make it?”
 
 *Play:* He opens his hands. *Listen:* LitAI turns to the deferral card.
 *Focus/hold:* 1.5.0 card.
 
-**05.06 · LitAI:** “With recorded approval, some work moves to one point five. That includes existing-repository delivery as the primary adoption path, declared worker routing, and the lab refresh. The release notes list the rest.”
+**05.08 · LitAI:** “With recorded approval, some work moves to one point five. That includes existing-repository delivery as the primary adoption path, declared worker routing, and the lab refresh. The release notes list the rest.”
 
 *Play:* She places three short deferral labels under 1.5.0. *Listen:* Sam reads them.
 *Focus/hold:* Deferred to 1.5.0.
