@@ -83,9 +83,12 @@ def publish_envelope(coordination, record: dict) -> dict:
     directory = envelope_path(coordination)
     if os.path.lexists(directory):
         _fail("recovery_pending", "an update envelope is already pending")
-    value = {**record, "schema": SCHEMA}
-    value["identity"] = canonical_identity(value).uri
     stage = Path(tempfile.mkdtemp(prefix="update-stage-", dir=directory.parent))
+    # The record's own native directory node, as its owner issued it (the
+    # stage is RENAMED to the final coordinate): successors admit this
+    # envelope only at that node, never a same-text copy.
+    value = {**record, "schema": SCHEMA, "node": list(directory_node(stage))}
+    value["identity"] = canonical_identity(value).uri
     write_migration_file(stage / _RECORD, canonical_json_bytes(value) + b"\n")
     os.mkdir(stage / _STAGING, 0o700)
     flush_migration_directory(stage / _STAGING)

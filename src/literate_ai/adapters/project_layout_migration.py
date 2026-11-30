@@ -1382,6 +1382,10 @@ def _journal(
             "container_node": list(directory_node(coordination.container))
             if coordination.project_scoped
             else None,
+            # The journal directory's own native node (the staged directory is
+            # RENAMED to the journal coordinate, so the node survives): a
+            # successor admits this journal only as its owner issued it.
+            "journal_node": list(directory_node(incoming)),
         }
         intent["identity"] = canonical_identity(intent).uri
         _write(incoming / "intent.json", canonical_json_bytes(intent) + b"\n")

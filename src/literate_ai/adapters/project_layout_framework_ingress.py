@@ -61,6 +61,9 @@ from literate_ai.adapters.project_layout_planning import (
     _capture,
     _git_state,
 )
+from literate_ai.adapters.project_layout_predecessor import (
+    admit_metadata_coordination,
+)
 from literate_ai.adapters.project_layout_recorded_component_capture import (
     capture_recorded_wrapper_component_transitions,
 )
@@ -155,6 +158,7 @@ def _bind_original_ingress(imported_originals):
         "capture_framework_source_scope"
     ]
     _producer_namespace = imported_originals["_producer_namespace"]
+    admit_metadata_coordination = imported_originals["admit_metadata_coordination"]
     observe_original_framework_resources = imported_originals[
         "observe_original_framework_resources"
     ]
@@ -700,10 +704,23 @@ def _bind_original_ingress(imported_originals):
         _require(selection)
 
     def observe_existing_framework_authority(
-        observation, *, resources=None, creation_owners=(), approved_references=()
+        observation,
+        *,
+        resources=None,
+        creation_owners=(),
+        approved_references=(),
+        metadata_journal=None,
     ):
-        """Use SAME observed snapshot/context and fresh original inputs throughout."""
+        """Use SAME observed snapshot/context and fresh original inputs throughout.
+
+        ``metadata_journal``: the metadata step's plan identity from the active
+        composite update. Only then may the source walk skip that owner's
+        CURRENT root journal/envelope, as admitted (and re-proved at every
+        capture) by ``admit_metadata_coordination``; never by name.
+        """
         _check()
+        if metadata_journal is not None and type(metadata_journal) is not str:
+            _fail("original metadata step identity required")
         if (
             type(approved_references) is not tuple
             or len(approved_references) > 1
@@ -719,6 +736,11 @@ def _bind_original_ingress(imported_originals):
         snapshot, context = (resources.snapshot, resources.context)
         if observation.snapshot is not snapshot or observation.context is not context:
             _fail("same original project/resource observation required")
+        admission = (
+            None
+            if metadata_journal is None
+            else _invoke(admit_metadata_coordination, snapshot.root, metadata_journal)
+        )
         _invoke(require_current_framework_resources, resources)
         if type(creation_owners) is not tuple or len(creation_owners) > 2:
             _fail("original bounded creation owner tuple required")
@@ -801,6 +823,28 @@ def _bind_original_ingress(imported_originals):
                             dict(retained.nodes[path]),
                         )
                         protected.add(actual)
+                if admission is not None:
+                    # Currentness at the scan boundary: the same validated
+                    # owner coordination, else refuse; then skip only it.
+                    if (
+                        _invoke(
+                            admit_metadata_coordination,
+                            snapshot.root,
+                            metadata_journal,
+                        )
+                        != admission
+                    ):
+                        _fail("metadata owner coordination changed")
+                    for path in [
+                        path
+                        for path in nodes
+                        if any(
+                            path == prefix or path.startswith(prefix + "/")
+                            for prefix in admission[0]
+                        )
+                    ]:
+                        nodes.pop(path)
+                        contents.pop(path, None)
                 return (
                     nodes,
                     contents,
@@ -1200,7 +1244,9 @@ def _bind_original_ingress(imported_originals):
                 _cleanup(primary, _retained_cleanup, retained)
             raise
 
-    def read_existing_framework_authority(start, *, approved_references=()):
+    def read_existing_framework_authority(
+        start, *, approved_references=(), metadata_journal=None
+    ):
         """Original finite header discovery; never call the old whole-tree planner."""
         _check()
         if (
@@ -1247,6 +1293,11 @@ def _bind_original_ingress(imported_originals):
             **(
                 {"approved_references": approved_references}
                 if approved_references
+                else {}
+            ),
+            **(
+                {"metadata_journal": metadata_journal}
+                if metadata_journal is not None
                 else {}
             ),
         )
@@ -1313,6 +1364,7 @@ def _bind_original_ingress(imported_originals):
             "_reference_subjects",
             "bisect_left",
             "_producer_namespace",
+            "admit_metadata_coordination",
             "observe_original_framework_resources",
             "original_framework_initialization",
             "require_current_framework_resources",
@@ -1410,6 +1462,7 @@ def _bind_original_ingress(imported_originals):
                 "_reference_subjects",
                 "bisect_left",
                 "_producer_namespace",
+                "admit_metadata_coordination",
                 "observe_original_framework_resources",
                 "original_framework_initialization",
                 "require_current_framework_resources",
@@ -1536,6 +1589,7 @@ globals().update(
                     "_reference_subjects",
                     "bisect_left",
                     "_producer_namespace",
+                    "admit_metadata_coordination",
                     "observe_original_framework_resources",
                     "original_framework_initialization",
                     "require_current_framework_resources",
@@ -1588,6 +1642,7 @@ globals().update(
                     _reference_subjects,
                     bisect_left,
                     _producer_namespace,
+                    admit_metadata_coordination,
                     observe_original_framework_resources,
                     original_framework_initialization,
                     require_current_framework_resources,

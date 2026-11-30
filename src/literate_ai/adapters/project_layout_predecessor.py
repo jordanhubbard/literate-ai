@@ -784,3 +784,92 @@ def admit_metadata_owner_locks(root: Path, journal: Path, observed: dict) -> tup
             )
         admitted.append(path)
     return tuple(admitted)
+
+
+def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
+    """The metadata owner's CURRENT root journal/envelope a source walk skips.
+
+    Same coordination-ownership principle as F1 (Codex). Only for a
+    project-scoped coordination (no Git, or a Git subdirectory), whose journal
+    lives at the transient root container. Admission requires, through the
+    canonical validators: the container is the owner's private coordination;
+    the LIVE envelope (``load_envelope``) is pending (an active composite
+    update) and names the metadata step with exactly this plan identity; the
+    journal validates against that identity (``_load_journal``: schema,
+    record identity, project and plan binding). Never by name: any other
+    container entry stays visible to the walk (and blocks), and a foreign or
+    substituted container/journal/envelope refuses.
+
+    Returns ``(prefixes, nodes)``: the excluded relative subtrees and the
+    native directory nodes the caller re-proves at every scan boundary. A Git
+    toplevel coordination lives outside the project root: nothing to exclude.
+    """
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_migration import (
+        _load_journal,
+        _require_private_coordination,
+        layout_coordination,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        envelope_path,
+        load_envelope,
+    )
+
+    root = Path(root)
+    if type(plan_identity) is not str:
+        _fail("metadata journal admission needs the owner's plan identity")
+    coordination = layout_coordination(root)
+    if not coordination.project_scoped:
+        return (), ()
+
+    def refuse(message):
+        raise ProjectLayoutPlanError(
+            "foreign_state", f"metadata coordination: {message}"
+        )
+
+    container = coordination.container
+    journal, intent = _load_journal(coordination, plan_identity)
+    envelope_directory = envelope_path(coordination)
+    # ORIGINAL owner-issued native custody first, before any exclusion: the
+    # metadata journal's recorded container and journal nodes and the
+    # envelope's own recorded node. A same-text copy has other nodes.
+    if not all(
+        os.path.lexists(path) for path in (container, journal, envelope_directory)
+    ):
+        refuse("an owner coordination directory is missing")
+    try:
+        actual = [
+            list(directory_node(path))
+            for path in (container, journal, envelope_directory)
+        ]
+    except (OSError, ValueError):
+        refuse("coordination directory is redirected")
+    if (
+        journal != coordination.journal
+        or intent.get("container_node") is None
+        or actual[0] != intent["container_node"]
+        or intent.get("journal_node") is None
+        or actual[1] != intent["journal_node"]
+    ):
+        refuse("container or journal is not the owner-recorded native node")
+    try:
+        _require_private_coordination(container)
+    except ProjectLayoutPlanError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", "metadata coordination container is not the owner's"
+        ) from exc
+    envelope = load_envelope(coordination, root)
+    if (
+        envelope is None
+        or envelope.get("node") != actual[2]
+        or envelope["state"] != "pending"
+        or {"owner": "metadata", "plan_identity": plan_identity}
+        not in envelope["steps"]
+    ):
+        refuse("no active update envelope names this metadata step")
+    directories = (container, journal, envelope_directory)
+    nodes = tuple(tuple(node) for node in actual)
+    record = (journal / "intent.json").lstat()
+    nodes += ((record.st_dev, record.st_ino, record.st_mode, record.st_size),)
+    prefixes = tuple(path.relative_to(root).as_posix() for path in directories[1:])
+    return prefixes, nodes
