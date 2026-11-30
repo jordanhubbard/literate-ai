@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from literate_ai.adapters.project_layout_predecessor import (
     mark_prospective,
 )
 from literate_ai.contracts import canonical_identity
+from tests.critical.test_update_layout_framework_predecessor import LegacyFixture
 
 _FRAMEWORK = canonical_identity({"framework": "plan"}).uri
 
@@ -107,7 +109,7 @@ class FinalizationStepTests(unittest.TestCase):
         )
         with self.assertRaises(ProjectLayoutPlanError) as caught:
             finalization.apply_finalization(selection)
-        self.assertEqual(caught.exception.code, "prospective_apply")
+        self.assertEqual(caught.exception.code, "project.layout.prospective_apply")
 
     def test_forged_selection_refuses(self):
         forged = finalization.FinalizationSelection(
@@ -115,7 +117,20 @@ class FinalizationStepTests(unittest.TestCase):
         )
         with self.assertRaises(ProjectLayoutPlanError) as caught:
             finalization.apply_finalization(forged)
-        self.assertEqual(caught.exception.code, "predecessor_invalid")
+        self.assertEqual(caught.exception.code, "project.layout.predecessor_invalid")
+
+    def test_admitted_closure_is_frozen_and_bound(self):
+        previous = self._issued()
+        selection = finalization.plan_finalization(
+            self.root, {"framework": _FRAMEWORK}, previous
+        )
+        with self.assertRaises(TypeError):
+            selection.statement["effects"] = ()
+        # A field object swapped behind the frozen dataclass refuses.
+        object.__setattr__(selection, "statement", selection.statement.copy())
+        with self.assertRaises(ProjectLayoutPlanError) as caught:
+            finalization.require_original_finalization(selection)
+        self.assertEqual(caught.exception.code, "project.layout.predecessor_invalid")
 
     def test_nonempty_closure_without_renewal_is_typed_blocker(self):
         (self.root / "components" / "app").mkdir(parents=True)
@@ -134,7 +149,7 @@ class FinalizationStepTests(unittest.TestCase):
         selection = finalization.plan_finalization(
             self.root, {"framework": _FRAMEWORK}, previous
         )
-        (row,) = selection.statement["effects"]
+        (row,) = selection.plain()["effects"]
         self.assertEqual(
             row["node"], list(directory_node(self.root / "components" / "app"))
         )
@@ -146,7 +161,7 @@ class FinalizationStepTests(unittest.TestCase):
             finalization.plan_finalization(
                 self.root, {"framework": _FRAMEWORK}, previous
             )
-        self.assertEqual(caught.exception.code, "capture_changed")
+        self.assertEqual(caught.exception.code, "project.layout.capture_changed")
 
     def test_components_are_frozen_issued_facts(self):
         previous = self._issued((_record("components/app"),))
@@ -203,8 +218,174 @@ class ProspectiveProducerWriteTests(unittest.TestCase):
                     check=False,
                     difference=False,
                 )
-            self.assertEqual(caught.exception.code, "prospective_apply")
+            self.assertEqual(caught.exception.code, "project.layout.prospective_apply")
             self.assertEqual(os.listdir(root), [])
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class FinalizationJourneyTests(LegacyFixture):
+    """REAL owners: metadata -> framework -> finalization through the
+    composer (CURRENT-source LEGACY_ROOT_FIXTURE; its framework intent has no
+    Component transitions, so the native closure is the canonical no-op)."""
+
+    def setUp(self):
+        from literate_ai.adapters.project_layout_framework_step import framework_step
+        from tests.critical.test_update_layout_framework_predecessor import commit
+
+        super().setUp()
+        commit(self.root)
+        self.manifest = (self.root / "literate.project.json").read_bytes()
+        self.steps = (
+            composer.MetadataStep(),
+            framework_step(),
+            finalization.finalization_step(),
+        )
+
+    def _run(self, audit):
+        from tests.critical.test_update_layout_framework_predecessor import (
+            _REFERENCE,
+            modeled_origin,
+        )
+
+        decisions = {"rewrite_reference": (_REFERENCE,)}
+        with modeled_origin():
+            plan = composer.plan_update_layout(self.root, decisions, steps=self.steps)
+            self.assertTrue(plan["applicable"], plan["blockers"])
+            return plan, composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                decisions,
+                steps=self.steps,
+                audit=audit,
+            )
+
+    def test_native_noop_closure_applies_after_framework(self):
+        plan, result = self._run(lambda *a, **k: ())
+        self.assertEqual(result["status"], "applied", result)
+        step = plan["steps"][2]
+        self.assertEqual(step["owner"], "finalization")
+        self.assertEqual(step["effects"][0]["kind"], "finalization-no-op")
+        self.assertEqual(step["effects"][0]["framework"], plan["steps"][1]["plan_identity"])
+        self.assertEqual(
+            result["archived"]["finalization"]["retained_in"], ["catalog", "framework"]
+        )
+
+    def test_failure_compensates_exactly_once_per_owner_in_reverse(self):
+        _plan, result = self._run(lambda *a, **k: ("residue",))
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertEqual(
+            [row["owner"] for row in result["compensation"]],
+            ["finalization", "framework", "metadata"],
+        )
+        self.assertEqual(
+            (self.root / "literate.project.json").read_bytes(), self.manifest
+        )
+        self.assertFalse((self.root / "litai").exists())
+
+
+@unittest.skipUnless(os.name == "posix", "converted owner fixture")
+class NonEmptyIssueTests(LegacyFixture):
+    """REAL non-empty P_fin issuance over the REAL metadata -> framework chain
+    of the CURRENT-source converted e2e project (recorded wrapper Component
+    with its lock/audit pair; converted origin modelled). Planning-level: the
+    native close needs the renewal step (separate branch, not merged)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.e2e import test_retained_harness_receipts as converted
+
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "template"
+        converted._legacy_project(cls.template)
+        converted._adapter().initialize(
+            cls.template,
+            flavor_selectors=converted._selectors(cls.template),
+            source_intelligence_provider="none",
+            convert=True,
+        )
+        cls.converted_origin = converted._origin()
+
+    def setUp(self):
+        from literate_ai.adapters.project_layout_framework_step import framework_step
+        from tests.critical.test_update_layout_framework_predecessor import commit
+
+        super().setUp()
+        commit(self.root)
+        self.steps = (composer.MetadataStep(), framework_step())
+
+    def _chain(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_framework_resources as res
+        from tests.critical.test_update_layout_framework_predecessor import (
+            _REFERENCE,
+        )
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(
+            patch.object(res, "_read_current_origin", return_value=self.converted_origin)
+        )
+        return stack.enter_context(
+            composer.planned_steps(
+                self.root, {"rewrite_reference": (_REFERENCE,)}, self.steps
+            )
+        )
+
+    def test_nonempty_p_fin_removes_the_old_namespaces_from_the_view(self):
+        from literate_ai.adapters.project_layout_planning import _capture
+
+        planned = self._chain()
+        framework = planned[1]
+        self.assertTrue(framework.applicable, framework.blockers)
+        previous = framework.predecessor
+        roots = sorted(row["source_root"] for row in previous.components)
+        self.assertTrue(roots, "fixture must carry Component transitions")
+        with finalization._budgeted() as budget:
+            selection = finalization.plan_finalization(
+                self.root, {"framework": framework.plan_identity}, previous
+            )
+            value = finalization._issue(self.root, previous, selection)
+            self.assertTrue(budget["charged"])
+        self.assertEqual(value.owner, "finalization")
+        self.assertIs(value.previous, previous)
+        for source in roots:
+            self.assertEqual(value.removed[source]["kind"], "directory")
+            # A successor's capture through P_fin no longer sees the namespace.
+            observed, _ = _capture(
+                self.root, selected_scopes=(source,), predecessor=value
+            )
+            self.assertFalse(
+                [path for path in observed if path == source or path.startswith(source + "/")]
+            )
+        # Every closed row binds the live, unrenamed source directory node.
+        for row in selection.plain()["effects"]:
+            self.assertEqual(
+                row["node"], list(directory_node(self.root / row["path"]))
+            )
+        # The step itself blocks typed until the renewal step is registered.
+        plan = finalization.finalization_step().plan_after(self.root, {}, planned)
+        self.assertFalse(plan.applicable)
+        self.assertEqual(
+            {row["owners"][0] for row in plan.blockers if "owners" in row}, {"renewal"}
+        )
+
+    def test_foreign_member_in_closed_namespace_refuses_the_successor_view(self):
+        from literate_ai.adapters.project_layout_planning import _capture
+
+        planned = self._chain()
+        previous = planned[1].predecessor
+        source = sorted(row["source_root"] for row in previous.components)[0]
+        with finalization._budgeted():
+            selection = finalization.plan_finalization(
+                self.root, {"framework": planned[1].plan_identity}, previous
+            )
+            value = finalization._issue(self.root, previous, selection)
+        (self.root / source / "foreign.txt").write_bytes(b"x")
+        with self.assertRaises(ProjectLayoutPlanError) as caught:
+            _capture(self.root, selected_scopes=(source,), predecessor=value)
+        self.assertEqual(caught.exception.code, "project.layout.capture_changed")
 
 
 if __name__ == "__main__":

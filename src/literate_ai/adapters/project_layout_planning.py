@@ -11,6 +11,8 @@ import json
 import os
 import stat
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -282,6 +284,22 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
     )
 
 
+_CAPTURE_CHARGE = ContextVar("project_layout_capture_charge", default=None)
+
+
+@contextmanager
+def charged_captures(charge):
+    """Charge EVERY node the capture owner scans or stats (including nested
+    captures such as chain-currentness re-plans) to ``charge(root, relative)``
+    BEFORE the read, while this context is active (the operation's shared read
+    budget R). Outside it captures are unchanged."""
+    token = _CAPTURE_CHARGE.set(charge)
+    try:
+        yield
+    finally:
+        _CAPTURE_CHARGE.reset(token)
+
+
 def _capture(
     root: Path,
     *,
@@ -360,10 +378,15 @@ def _capture(
     observations: dict[str, dict[str, Any]] = {}
     contents: dict[str, bytes] = {}
     total = 0
+    charge = _CAPTURE_CHARGE.get()
+    if charge is not None:
+        charge(root, ".")
     device = root.lstat().st_dev
     pending = [root]
     while pending:
         directory = pending.pop()
+        if charge is not None and directory != root:
+            charge(root, directory.relative_to(root).as_posix())
         require_safe_directory(directory)
         if (
             selected_scopes is not None
@@ -407,6 +430,8 @@ def _capture(
             path = directory / name
             relative = path.relative_to(root).as_posix()
             canonical_relative_posix_path(relative, label="containment member")
+            if charge is not None:
+                charge(root, relative)
             named = path.lstat()
             if stat_is_link_or_reparse(named) or named.st_dev != device:
                 _fail("path_unsafe", f"containment member is redirected: {relative}")

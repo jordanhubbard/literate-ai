@@ -1046,8 +1046,13 @@ def _hold_framework_locks(
         hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
     )
     descriptors[lifecycle] = held_lifecycle_descriptor(owner)
+    from literate_ai._lock_order import acquiring
+
+    # S7: ``_known_locks`` order is L2, producer records (L3), manifest (L4).
+    *producers, manifest = others
     for path in others:
         require_safe_directory(path.parent, allow_missing=True)
+        held.enter_context(acquiring("L4" if path is manifest else "L3", path))
         held.enter_context(
             exclusive_cache_lock(
                 path,

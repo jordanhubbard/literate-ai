@@ -1614,11 +1614,19 @@ def _reserve(root, namespace):
         )
     from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
 
+    from literate_ai._lock_order import acquiring
+
     with ExitStack() as held:
         lifecycle, *others = _owner()._known_locks(root, root / "litai")
+        manifest = others[-1]
         for path in (lifecycle, *others):
             _ensure_parent(root, path.parent, namespace)
             held.enter_context(_parent_scope(namespace, path.parent))
+            if path is not lifecycle:
+                # S7: producer records (L3), then the manifest lock (L4).
+                held.enter_context(
+                    acquiring("L4" if path is manifest else "L3", path)
+                )
             # The lifecycle coordinate is held as a live original owner, so the
             # continuation's own nested Component writes can borrow it.
             held.enter_context(
@@ -1968,7 +1976,10 @@ def _component_fences(
                         "original audit storage mapping required",
                     )
                 paths.append(audit.write_lock_path)
+            from literate_ai._lock_order import acquiring
+
             for path in paths:
+                held.enter_context(acquiring("L5", path))  # S7: Component fences
                 held.enter_context(
                     exclusive_cache_lock(
                         path,

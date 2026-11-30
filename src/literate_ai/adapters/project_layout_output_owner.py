@@ -1161,6 +1161,9 @@ def _acquire_gates(
         captured: list[int] = []
 
         def enter(local, coordinate=coordinate, captured=captured):
+            from literate_ai._lock_order import acquiring
+
+            local.enter_context(acquiring("L6", coordinate))  # S7: cache/runtime
             local.enter_context(
                 exclusive_cache_lock(
                     coordinate, timeout_seconds=0, on_locked=captured.append

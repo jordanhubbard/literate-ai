@@ -865,7 +865,12 @@ def apply_update_layout(
     selected = tuple(default_steps() if steps is None else steps)
     state = detect_layout_state(start)
     root = state.root
+    from literate_ai._lock_order import enforced
+
     with ExitStack() as locks:
+        # S7 (design §8.3): the global order is ENFORCED for every owner and
+        # compensation inside this envelope (typed bounded refusal).
+        locks.enter_context(enforced())
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))  # L1
         locks.enter_context(  # L2-legacy (borrowed by the metadata owner)
             hold_lifecycle_lock_coordinate(
@@ -1255,6 +1260,9 @@ def recover_update_layout(
     selected = tuple(default_steps() if steps is None else steps)
     root = detect_layout_state(start).root
     with ExitStack() as locks:
+        from literate_ai._lock_order import enforced
+
+        locks.enter_context(enforced())  # S7: same global order in recovery
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
