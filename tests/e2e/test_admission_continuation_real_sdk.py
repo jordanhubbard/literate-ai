@@ -498,37 +498,34 @@ class RealRepositorySdkContinuationTests(_RealSdkContinuation):
 class RealRepositorySdkRefusalTests(_RealSdkContinuation):
     """Missing acknowledgement or authority, or recipe drift, refuse first."""
 
-    def test_missing_acknowledgement_authority_or_recipe_refuses_before_effects(self):
-        guide = self.project / "litai/docs/user/bootstrap.md"
-        cases = (
-            ("unacknowledged", (), None, {"native_sdk.host_build_not_acknowledged"}),
-            (
-                "stale authority",
-                ("--allow-host-execution",),
-                lambda: guide.write_text(guide.read_text() + "\nUnreviewed.\n"),
-                {"project.documentation_authority_review_stale"},
-            ),
-            (
-                "recipe drift",
-                ("--allow-host-execution",),
-                lambda: self.recipe_path.write_bytes(
-                    self.recipe_path.read_bytes() + b" "
-                ),
-                None,
-            ),
+    def refused_before_effects(self, label: str, code: str, *extra: str) -> None:
+        with self.observe_sdk(), observe_owners() as seen:
+            status, envelope = self.generate(label, *extra)
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], code, envelope)
+        self.require_nothing_fetched_built_or_published()
+        self.assertEqual(seen.generated_nodes, [])
+        self.assertEqual(seen.admission_calls, [])
+
+    def test_missing_acknowledgement_refuses_before_effects(self):
+        self.refused_before_effects(
+            "unacknowledged", "native_sdk.host_build_not_acknowledged"
         )
-        for label, extra, change, codes in cases:
-            with self.subTest(label):
-                if change is not None:
-                    change()
-                with self.observe_sdk(), observe_owners() as seen:
-                    status, envelope = self.generate(label.replace(" ", "-"), *extra)
-                self.assertNotEqual(status, 0, envelope)
-                if codes is not None:
-                    self.assertIn(envelope["error"]["code"], codes, envelope)
-                self.require_nothing_fetched_built_or_published()
-                self.assertEqual(seen.generated_nodes, [])
-                self.assertEqual(seen.admission_calls, [])
+
+    def test_stale_authority_refuses_before_effects(self):
+        guide = self.project / "litai/docs/user/bootstrap.md"
+        guide.write_text(guide.read_text() + "\nUnreviewed.\n")
+        self.refused_before_effects(
+            "stale-authority",
+            "project.documentation_authority_review_stale",
+            "--allow-host-execution",
+        )
+
+    def test_recipe_drift_refuses_before_effects(self):
+        self.recipe_path.write_bytes(self.recipe_path.read_bytes() + b" ")
+        self.refused_before_effects(
+            "recipe-drift", RECIPE_DRIFT_CODE, "--allow-host-execution"
+        )
 
 
 if __name__ == "__main__":

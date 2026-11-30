@@ -406,10 +406,7 @@ def _standard_root_product_result(
             # Admitted workers ran every command; this host has no runtime from
             # which to project a local invocation, so none is claimed.
             return None, None
-        requires_sdk_scope = getattr(
-            lifecycle_ports, "execution_requires_native_sdk_scope", None
-        )
-        if requires_sdk_scope is not None and requires_sdk_scope(root_build_plan):
+        if lifecycle_ports.execution_requires_native_sdk_scope(root_build_plan) is True:
             # A native SDK consumer executes only inside scoped, authorized SDK
             # custody that its lifecycle and acceptance already used; outside
             # it there is no durable invocation, so none is claimed.
@@ -813,7 +810,7 @@ def standard_native_sdk_acquisition(
     Constructing it has no effect. When called with a repository-sourced
     snapshot it requires the host-execution acknowledgement, the unchanged
     Standard driver binding and current reviewed project authority before any
-    repository fetch or native build.
+    SDK acquisition fetch or native build.
     """
 
     from literate_ai.projects import ProjectConfigurationStore

@@ -60,7 +60,10 @@ native SDKs once, before generation, through the existing
 `NativeSdkProjectAcquisition`, recipe, security, revocation and authorization
 owners (the same setup as `litai rebuild`). It requires `--allow-host-execution`,
 the unchanged project-pinned Standard driver and current reviewed project
-authority before any repository fetch or native build. Planning and the shared
+authority before the SDK acquisition fetches its source or builds. (Reading
+locked authority already re-resolves the source lock, fetching the locked
+commit into a temporary checkout without building; that existing
+lock-currency check precedes every SDK decision.) Planning and the shared
 read-only generation adapter never acquire SDKs; a lock without repository
 sources needs no acknowledgement.
 

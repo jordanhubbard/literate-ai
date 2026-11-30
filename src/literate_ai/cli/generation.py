@@ -166,7 +166,7 @@ def _generation_native_sdk_builder(args, *, borrowed: bool):
     A lock without repository sources builds nothing and needs no
     acknowledgement. Otherwise the explicit host-execution acknowledgement, the
     unchanged project-pinned Standard driver and current reviewed project
-    authority are all required before any repository fetch or native build. Under
+    authority are all required before the SDK acquisition fetches or builds. Under
     ``--rebuild-after-admit`` the command already holds the project lifecycle
     lock, so acquisition borrows its validated original owner; otherwise it
     holds the lock for the acquisition alone.
