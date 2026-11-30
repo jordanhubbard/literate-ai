@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -40,16 +43,34 @@ DEFAULT_PYTHON_BUILD_TIMEOUT_SECONDS = 60.0
 DEFAULT_PYTHON_STDOUT_LIMIT_BYTES = 1024 * 1024
 DEFAULT_PYTHON_STDERR_LIMIT_BYTES = 1024 * 1024
 _PYTHON_PROBE_PREFIX = "literate-ai-python-toolchain-v1:"
+# The shared runtime library is whatever ``libpython`` image the probe child has
+# mapped executable. Hosts without ``/proc`` (macOS, Windows) report none, exactly
+# as before; a host that reported one at selection must report the same one later.
 _PYTHON_PROBE_SCRIPT = (
-    "import json,sys;"
+    "import json,sys\n"
+    "def shared():\n"
+    " try:\n"
+    "  with open('/proc/self/maps','rb') as f:\n"
+    "   lines=f.read().decode('utf-8','surrogateescape').splitlines()\n"
+    " except OSError:\n"
+    "  return []\n"
+    " found=set()\n"
+    " for line in lines:\n"
+    "  p=line.split(None,5)\n"
+    "  if len(p)==6 and 'x' in p[1] and p[4]!='0' and p[5].startswith('/')"
+    " and p[5].rsplit('/',1)[-1].startswith('libpython'):\n"
+    "   found.add(p[5])\n"
+    " return sorted(found)\n"
     "print('literate-ai-python-toolchain-v1:' + json.dumps({"
     "'cache_tag':sys.implementation.cache_tag,"
     "'executable':sys.executable,"
     "'implementation':sys.implementation.name,"
+    "'shared_libraries':shared(),"
     "'version':sys.version,"
     "'version_info':list(sys.version_info)"
-    "},sort_keys=True,separators=(',',':')))"
+    "},sort_keys=True,separators=(',',':')))\n"
 )
+_MAX_SHARED_RUNTIME_LIBRARIES = 4
 _PYTHON_COMPILE_SCRIPT = (
     "import json,pathlib,py_compile,sys\n"
     "source,target=map(pathlib.Path,sys.argv[1:3])\n"
@@ -100,6 +121,124 @@ def executable_file_digest(path: Path) -> str:
             ) from exc
         value = finish()
         return f"sha256:{value}"
+
+
+@dataclass(frozen=True, slots=True)
+class HeldFileIdentity:
+    """Exact bytes read through one owner-held descriptor and its ``fstat`` facts.
+
+    ``executable_file_digest`` takes a path and opens it internally, so it says
+    nothing about a descriptor the caller holds. This record is produced only by
+    ``held_descriptor_digest`` from a descriptor its owner opened. It identifies
+    the inode the descriptor names, not whatever a path names later.
+    """
+
+    device: int
+    inode: int
+    size: int
+    ctime_ns: int
+    digest: str
+
+    def __post_init__(self) -> None:
+        if any(
+            type(value) is not int or value < 0
+            for value in (self.device, self.inode, self.size, self.ctime_ns)
+        ):
+            raise ValueError("Held file identity requires exact stat facts")
+        _require_digest(self.digest, "Held file digest")
+
+
+def open_held_file(path: Path | str) -> int:
+    """Open one regular file for owner-held, read-only digesting.
+
+    The descriptor is close-on-exec and opened non-blocking so a FIFO planted at
+    the path cannot stall the owner; ``held_descriptor_digest`` then refuses any
+    non-regular file. The caller owns and must close the descriptor.
+    """
+
+    flags = os.O_RDONLY
+    for name in ("O_CLOEXEC", "O_NONBLOCK", "O_NOCTTY", "O_BINARY"):
+        flags |= getattr(os, name, 0)
+    try:
+        return os.open(path, flags)
+    except OSError as exc:
+        raise BuildError(
+            "builder.held_file_unavailable",
+            f"File could not be opened for held-descriptor digesting: {path}",
+        ) from exc
+
+
+def _read_at(descriptor: int, size: int, offset: int) -> bytes:
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        return pread(descriptor, size, offset)
+    os.lseek(descriptor, offset, os.SEEK_SET)
+    return os.read(descriptor, size)
+
+
+def _held_stat_key(value: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_size,
+        value.st_ctime_ns,
+        stat.S_IFMT(value.st_mode),
+    )
+
+
+def held_descriptor_digest(
+    descriptor: int, expected: HeldFileIdentity | None = None
+) -> HeldFileIdentity:
+    """Digest every byte readable through an owner-held descriptor.
+
+    ``fstat`` device, inode, size and ctime must be identical before and after the
+    read, and exactly ``size`` bytes must be read. With ``expected`` the whole
+    identity must match it, which detects in-place modification of the held inode
+    even when its mtime was restored (ctime cannot be set by unprivileged users).
+    It never detects a path being pointed at another inode; callers compare the
+    inode against what they observed separately.
+    """
+
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode):
+            raise BuildError(
+                "builder.held_file_invalid", "Held descriptor is not a regular file"
+            )
+        digest = hashlib.sha256()
+        offset = 0
+        while chunk := _read_at(descriptor, _FILE_DIGEST_CHUNK_BYTES, offset):
+            digest.update(chunk)
+            offset += len(chunk)
+        after = os.fstat(descriptor)
+    except OSError as exc:
+        raise BuildError(
+            "builder.held_file_unavailable", "Held descriptor could not be read"
+        ) from exc
+    if _held_stat_key(before) != _held_stat_key(after) or offset != after.st_size:
+        raise BuildError(
+            "builder.held_file_changed", "Held file changed while it was digested"
+        )
+    observed = HeldFileIdentity(
+        device=after.st_dev,
+        inode=after.st_ino,
+        size=after.st_size,
+        ctime_ns=after.st_ctime_ns,
+        digest=f"sha256:{digest.hexdigest()}",
+    )
+    if expected is not None and observed != expected:
+        raise BuildError(
+            "builder.held_file_changed", "Held file differs from its recorded identity"
+        )
+    return observed
+
+
+def _held_path_digest(path: Path | str) -> str:
+    descriptor = open_held_file(path)
+    try:
+        return held_descriptor_digest(descriptor).digest
+    finally:
+        os.close(descriptor)
 
 
 def _run_bounded_process(*args: object, **kwargs: object):
@@ -158,6 +297,13 @@ class PythonToolchain:
     semantics. Its resolved launcher bytes and the runtime executable reported by the
     interpreter are both bound. They are checked around subprocesses; this detects
     temporal drift but is not an atomic operating-system execution lock.
+
+    ``shared_runtime_libraries`` records each ``libpython`` image the selection
+    probe had mapped executable, as ``(path, digest)``; it is empty where the
+    runtime is static or the host has no ``/proc``. Revalidation rechecks it and
+    fails closed. It is deliberately NOT part of ``identity``: that schema is
+    recorded by Standard Python targets, so two selections across a library
+    replacement still share one ``identity`` until those records migrate.
     """
 
     command: tuple[str, ...]
@@ -169,9 +315,11 @@ class PythonToolchain:
     version: str
     version_info: tuple[int, int, int, str, int]
     cache_tag: str
+    shared_runtime_libraries: tuple[tuple[str, str], ...] = ()
     identity: str = field(init=False)
 
     def __post_init__(self) -> None:
+        _require_shared_runtime_libraries(self.shared_runtime_libraries)
         if (
             not isinstance(self.command, tuple)
             or not self.command
@@ -270,6 +418,24 @@ class PythonToolchain:
                 "builder.python_toolchain_changed",
                 "Python runtime bytes changed after toolchain selection",
             )
+        self._require_shared_runtime_libraries_unchanged()
+
+    def _require_shared_runtime_libraries_unchanged(self) -> None:
+        for path, digest in self.shared_runtime_libraries:
+            try:
+                current = _held_path_digest(path)
+            except BuildError as exc:
+                raise BuildError(
+                    "builder.python_toolchain_changed",
+                    "Python shared runtime library became unavailable after "
+                    "toolchain selection",
+                ) from exc
+            if current != digest:
+                raise BuildError(
+                    "builder.python_toolchain_changed",
+                    "Python shared runtime library bytes changed after toolchain "
+                    "selection",
+                )
 
     def require_unchanged(
         self,
@@ -302,6 +468,7 @@ class PythonToolchain:
             probe.version,
             probe.version_info,
             probe.cache_tag,
+            probe.shared_runtime_libraries,
         )
         expected = (
             self.runtime_executable,
@@ -310,12 +477,43 @@ class PythonToolchain:
             self.version,
             self.version_info,
             self.cache_tag,
+            self.shared_runtime_libraries,
         )
         if current != expected:
             raise BuildError(
                 "builder.python_toolchain_changed",
                 "Python runtime identity changed after toolchain selection",
             )
+        # The probe digested the libraries its own child mapped; recheck the
+        # recorded paths after it too, so a replacement racing the probe is seen.
+        self._require_shared_runtime_libraries_unchanged()
+
+    def execution_subject(
+        self,
+        flags: Sequence[str],
+        environment: Mapping[str, str],
+        *,
+        cwd: Path | None = None,
+        timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
+    ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
+        """Observe what one child started with ``flags`` and ``environment`` ran.
+
+        Optional and effectful: it spawns a probe child with exactly these flags and
+        this environment (nothing inherited) and observes it at a ready handshake.
+        On a host without ``/proc`` it returns ``PythonExecutionSubjectUnsupported``,
+        which a consumer treats as Unknown; it never fails an existing build. A
+        detected change raises ``builder.python_execution_subject_changed`` and an
+        unverifiable shape ``builder.python_execution_subject_unknown``. The result
+        is always incomplete; see ``PythonExecutionSubject``.
+        """
+
+        return _observe_execution_subject(
+            self,
+            flags,
+            environment,
+            cwd=cwd,
+            timeout_seconds=timeout_seconds,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +524,55 @@ class _PythonProbe:
     version: str
     version_info: tuple[int, int, int, str, int]
     cache_tag: str
+    shared_runtime_libraries: tuple[tuple[str, str], ...] = ()
+
+
+def _require_shared_runtime_libraries(value: object) -> None:
+    if (
+        not isinstance(value, tuple)
+        or len(value) > _MAX_SHARED_RUNTIME_LIBRARIES
+        or any(
+            not isinstance(item, tuple)
+            or len(item) != 2
+            or not isinstance(item[0], str)
+            or not item[0]
+            for item in value
+        )
+        or [item[0] for item in value] != sorted({item[0] for item in value})
+    ):
+        raise ValueError("Python shared runtime libraries must be unique sorted pairs")
+    for _path, digest in value:
+        _require_digest(digest, "Python shared runtime library identity")
+
+
+def _probe_shared_runtime_libraries(raw: object) -> tuple[tuple[str, str], ...]:
+    if (
+        not isinstance(raw, list)
+        or len(raw) > _MAX_SHARED_RUNTIME_LIBRARIES
+        or any(not isinstance(item, str) or not item for item in raw)
+        or raw != sorted(set(raw))
+    ):
+        raise BuildError(
+            "builder.python_version_failed",
+            "Python candidate reported invalid shared runtime libraries",
+        )
+    libraries = []
+    for item in raw:
+        path = Path(item)
+        if not path.is_absolute():
+            raise BuildError(
+                "builder.python_version_failed",
+                "Python candidate reported a relative shared runtime library",
+            )
+        try:
+            digest = _held_path_digest(path)
+        except BuildError as exc:
+            raise BuildError(
+                "builder.python_toolchain_unavailable",
+                "Python candidate's shared runtime library is unavailable",
+            ) from exc
+        libraries.append((str(path), digest))
+    return tuple(libraries)
 
 
 def _probe_python_command(
@@ -373,6 +620,7 @@ def _probe_python_command(
         "cache_tag",
         "executable",
         "implementation",
+        "shared_libraries",
         "version",
         "version_info",
     }:
@@ -423,6 +671,9 @@ def _probe_python_command(
         version=raw["version"],
         version_info=tuple(raw_version),
         cache_tag=raw["cache_tag"],
+        shared_runtime_libraries=_probe_shared_runtime_libraries(
+            raw["shared_libraries"]
+        ),
     )
 
 
@@ -620,6 +871,7 @@ def discover_python_toolchain(
                 version=probe.version,
                 version_info=probe.version_info,
                 cache_tag=probe.cache_tag,
+                shared_runtime_libraries=probe.shared_runtime_libraries,
             )
         except BuildError as exc:
             if explicit is not None:
@@ -632,6 +884,611 @@ def discover_python_toolchain(
     if last_error is not None:
         raise error from last_error
     raise error
+
+
+# Linux process information root; a string, like the other /proc readers.
+_PROC_ROOT = "/proc"
+_SUBJECT_REPORT_PREFIX = b"literate-ai-python-execution-subject-v1:"
+_SUBJECT_REPORT_LIMIT_BYTES = 4 * 1024 * 1024
+_MAX_INTERPRETER_CONFIGURATION_BYTES = 64 * 1024
+_SUBJECT_CHANGED = "builder.python_execution_subject_changed"
+_SUBJECT_UNKNOWN = "builder.python_execution_subject_unknown"
+_IMPORT_SYSTEM_LOADERS = frozenset({"BuiltinImporter", "FrozenImporter"})
+# Why no observation is ever complete (corrections A and E of the reviewed design).
+# Each is a known way the executed bytes or read data can differ from the record.
+_STARTUP_SOURCE_SWAP_RESTORE = "startup-source-swap-restore"
+_ALWAYS_INCOMPLETE = (
+    # Mapped images are first observed after process start: temporal, not a lock.
+    "mapped-image-temporal",
+    # Non-executable file mappings are recorded by inode only; bytes are not bound.
+    "non-executable-data-mappings",
+    # Snapshots of the maps cannot show loader activity between them: code or data
+    # mapped and unmapped again, or files opened and read but never mapped.
+    "transient-loader-activity-between-snapshots",
+    # Native code can read() files it never maps (ld.so.cache, /etc/localtime).
+    "unmapped-native-file-reads",
+)
+_BYTECODE_CACHE_UNOBSERVED = "bytecode-cache-unobserved"
+
+# Runs before any probe import. Everything it touches after the snapshot is builtin
+# or already loaded, so the probe adds no file-backed module or mapping.
+_EXECUTION_SUBJECT_PROBE = r"""
+import sys as _s
+_r = []
+for _n in sorted(_s.modules):
+    _m = _s.modules[_n]
+    _sp = getattr(_m, '__spec__', None)
+    _ld = getattr(_sp, 'loader', None) if _sp is not None else getattr(
+        _m, '__loader__', None)
+    _r.append((_n, getattr(_sp, 'origin', None),
+               _ld.__name__ if isinstance(_ld, type) else type(_ld).__name__,
+               getattr(_sp, 'cached', None)))
+import posix as _p
+_st = {}
+for _n, _o, _l, _c in _r:
+    if (_l not in ('BuiltinImporter', 'FrozenImporter') and isinstance(_o, str)
+            and _o.startswith('/')):
+        try:
+            _x = _p.stat(_o)
+            _st[_n] = (_x.st_dev, _x.st_ino)
+        except OSError:
+            _st[_n] = None
+def _names(v):
+    return [getattr(x, '__qualname__', type(x).__name__) for x in v]
+_f = {
+    'base_exec_prefix': repr(_s.base_exec_prefix),
+    'base_prefix': repr(_s.base_prefix),
+    'byteorder': repr(_s.byteorder),
+    'exec_prefix': repr(_s.exec_prefix),
+    'executable': repr(_s.executable),
+    'filesystem_encoding': repr(
+        (_s.getfilesystemencoding(), _s.getfilesystemencodeerrors())),
+    'flags': repr(_s.flags),
+    'float_info': repr(_s.float_info),
+    'hash_info': repr(_s.hash_info),
+    'implementation': repr(
+        (_s.implementation.name, _s.implementation.cache_tag)),
+    'int_info': repr(_s.int_info),
+    'maxsize': repr(_s.maxsize),
+    'meta_path': repr(_names(_s.meta_path)),
+    'path': repr(_s.path),
+    'path_hooks': repr(_names(_s.path_hooks)),
+    'platlibdir': repr(_s.platlibdir),
+    'prefix': repr(_s.prefix),
+    'pycache_prefix': repr(_s.pycache_prefix),
+    'recursion_limit': repr(_s.getrecursionlimit()),
+    'stdlib_dir': repr(getattr(_s, '_stdlib_dir', None)),
+    'version': repr(_s.version),
+}
+_s.stdout.write('literate-ai-python-execution-subject-v1:' + repr(
+    {'executable': _s.executable, 'facts': _f, 'modules': _r, 'stat': _st}
+) + '\n')
+_s.stdout.flush()
+_s.stdin.readline()
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class PythonNativeImage:
+    """A file-backed EXECUTABLE mapping, bound by inode and held-descriptor bytes."""
+
+    path: str
+    file: HeldFileIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class PythonDataMapping:
+    """A file-backed mapping with no executable segment: recorded, never covered.
+
+    Executable-map equality says nothing about these bytes, nor about files
+    native code reads without mapping them.
+    """
+
+    path: str
+    device: int
+    inode: int
+
+
+@dataclass(frozen=True, slots=True)
+class PythonStartupModule:
+    """A module loaded from a file before any caller code ran."""
+
+    name: str
+    origin: str
+    loader: str
+    cached: str | None
+    file: HeldFileIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class PythonInterpreterConfiguration:
+    """One ``pyvenv.cfg`` candidate: its exact bytes, or ``None`` when absent."""
+
+    path: str
+    content: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class PythonExecutionSubjectUnsupported:
+    """This host cannot observe the subject; a consumer treats it as Unknown."""
+
+    reason: str
+
+    @property
+    def complete(self) -> bool:
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class PythonExecutionSubject:
+    """An observation of what one probe child mapped and loaded at startup.
+
+    Mapped-native identity (``native_images``) is kept apart from external data
+    (``data_mappings``, and unmapped native reads, which are not observed at all).
+    It is never complete: ``residuals`` names every known gap, including a startup
+    source swapped and restored between the child's read and its stat, which no
+    part of this observation can detect. It is an observation, not a coverage
+    claim, and grants no reuse.
+    """
+
+    toolchain_identity: str
+    flags: tuple[str, ...]
+    environment_identity: str
+    native_images: tuple[PythonNativeImage, ...]
+    data_mappings: tuple[PythonDataMapping, ...]
+    startup_modules: tuple[PythonStartupModule, ...]
+    import_system_modules: tuple[tuple[str, str], ...]
+    interpreter_configuration: tuple[PythonInterpreterConfiguration, ...]
+    runtime_facts: tuple[tuple[str, str], ...]
+    bytecode_cache: str
+    residuals: tuple[str, ...] = field(init=False)
+    observation_identity: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.bytecode_cache not in {"empty-prefix", "unobserved"}:
+            raise ValueError("Python execution subject bytecode cache is invalid")
+        residuals = list(_ALWAYS_INCOMPLETE)
+        if self.startup_modules:
+            residuals.append(_STARTUP_SOURCE_SWAP_RESTORE)
+        if self.bytecode_cache != "empty-prefix":
+            residuals.append(_BYTECODE_CACHE_UNOBSERVED)
+        object.__setattr__(self, "residuals", tuple(sorted(residuals)))
+        object.__setattr__(
+            self, "observation_identity", _subject_identity(self._sections())
+        )
+
+    @property
+    def complete(self) -> bool:
+        """Always false: see ``residuals``."""
+
+        return False
+
+    def _sections(self) -> tuple[tuple[str, object], ...]:
+        return (
+            ("native-images", self.native_images),
+            ("startup-modules", self.startup_modules),
+            ("interpreter-configuration", self.interpreter_configuration),
+            ("runtime-facts", self.runtime_facts),
+            ("import-system-modules", self.import_system_modules),
+            ("data-mappings", self.data_mappings),
+            ("bytecode-cache", self.bytecode_cache),
+            ("flags", self.flags),
+            ("environment", self.environment_identity),
+            ("toolchain", self.toolchain_identity),
+        )
+
+    def require_matches(self, expected: PythonExecutionSubject) -> None:
+        """Fail closed unless every observed section equals ``expected``.
+
+        Equality is not coverage: both observations share the same residuals.
+        """
+
+        if type(expected) is not PythonExecutionSubject:
+            raise TypeError("Python execution subject comparison needs a subject")
+        for (name, current), (_name, original) in zip(
+            self._sections(), expected._sections(), strict=True
+        ):
+            if current != original:
+                raise BuildError(
+                    _SUBJECT_CHANGED,
+                    f"Python execution subject {name} differ from the expected "
+                    "observation",
+                )
+
+
+def _subject_identity(sections: tuple[tuple[str, object], ...]) -> str:
+    def encode(value: object) -> object:
+        if isinstance(value, bytes):
+            return {"sha256": hashlib.sha256(value).hexdigest()}
+        if isinstance(value, tuple):
+            return [encode(item) for item in value]
+        if hasattr(value, "__dataclass_fields__"):
+            return {
+                name: encode(getattr(value, name))
+                for name in value.__dataclass_fields__
+            }
+        return value
+
+    payload = json.dumps(
+        {
+            "schema": "literate-ai/python-execution-subject-observation@1",
+            "sections": [[name, encode(value)] for name, value in sections],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+def _process_maps_supported() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return os.path.isfile(os.path.join(_PROC_ROOT, "self", "maps"))
+    except OSError:
+        return False
+
+
+def _read_process_maps(pid: int) -> str:
+    try:
+        raw = Path(os.path.join(_PROC_ROOT, str(pid), "maps")).read_bytes()
+    except OSError as exc:
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child maps are unreadable") from exc
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def _classify_maps(
+    text: str,
+) -> tuple[dict[tuple[int, int], str], dict[tuple[int, int], str]]:
+    """Split file-backed mappings into executable images and data-only files."""
+
+    executable: dict[tuple[int, int], str] = {}
+    data: dict[tuple[int, int], str] = {}
+    for line in text.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            raise BuildError(_SUBJECT_UNKNOWN, "Probe child maps are malformed")
+        if len(parts) == 5 or parts[4] == "0" or not parts[5].startswith("/"):
+            continue
+        path = parts[5]
+        if path.endswith(" (deleted)"):
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "Probe child maps a deleted or anonymous file"
+            )
+        try:
+            major, minor = parts[3].split(":")
+            key = (os.makedev(int(major, 16), int(minor, 16)), int(parts[4]))
+        except ValueError as exc:
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "Probe child maps are malformed"
+            ) from exc
+        target = executable if "x" in parts[1] else data
+        if target.setdefault(key, path) != path:
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "One mapped inode appears under two paths"
+            )
+    for key, path in executable.items():
+        if data.pop(key, path) != path:
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "One mapped inode appears under two paths"
+            )
+    return executable, data
+
+
+def _execution_subject_flags(flags: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(flags, str):
+        raise ValueError("Python execution subject flags must be a sequence")
+    values = tuple(flags)
+    pending_value = False
+    for item in values:
+        if not isinstance(item, str) or not item:
+            raise ValueError("Python execution subject flags must be strings")
+        if pending_value:
+            pending_value = False
+        elif item in {"-X", "-W", "--check-hash-based-pycs"}:
+            pending_value = True
+        elif item.startswith(("-X", "-W")):
+            continue
+        elif len(item) != 2 or item[0] != "-" or item[1] in "-cmXW":
+            raise ValueError(
+                "Python execution subject flags must be interpreter options only"
+            )
+    if pending_value:
+        raise ValueError("Python execution subject flag is missing its value")
+    return values
+
+
+def _pycache_prefix(flags: tuple[str, ...]) -> Path | None:
+    selected = None
+    for index, item in enumerate(flags):
+        value = None
+        if item == "-X" and index + 1 < len(flags):
+            value = flags[index + 1]
+        elif item.startswith("-X") and item != "-X":
+            value = item[2:]
+        if value is not None and value.startswith("pycache_prefix="):
+            selected = value.removeprefix("pycache_prefix=")
+    return Path(selected) if selected else None
+
+
+def _require_empty_directory(path: Path, code: str) -> None:
+    try:
+        value = os.lstat(path)
+        empty = stat.S_ISDIR(value.st_mode) and not os.listdir(path)
+    except OSError as exc:
+        raise BuildError(code, "Bytecode cache prefix is unavailable") from exc
+    if not empty:
+        raise BuildError(code, "Bytecode cache prefix is not an empty directory")
+
+
+def _read_subject_report(process, deadline: float) -> dict[str, object]:
+    import ast
+    import selectors
+    import time
+
+    buffer = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while b"\n" not in buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise BuildError(_SUBJECT_UNKNOWN, "Probe child did not become ready")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise BuildError(_SUBJECT_UNKNOWN, "Probe child exited before ready")
+            buffer += chunk
+            if len(buffer) > _SUBJECT_REPORT_LIMIT_BYTES:
+                raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is too large")
+    line, _rest = buffer.split(b"\n", 1)
+    if not line.startswith(_SUBJECT_REPORT_PREFIX):
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is not recognized")
+    try:
+        report = ast.literal_eval(
+            line.removeprefix(_SUBJECT_REPORT_PREFIX).decode("utf-8")
+        )
+    except (ValueError, SyntaxError, UnicodeError, MemoryError) as exc:
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is invalid") from exc
+    if (
+        not isinstance(report, dict)
+        or set(report) != {"executable", "facts", "modules", "stat"}
+        or not isinstance(report["executable"], str)
+        or not isinstance(report["facts"], dict)
+        or not isinstance(report["modules"], list)
+        or not isinstance(report["stat"], dict)
+        or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in report["facts"].items()
+        )
+        or any(
+            not isinstance(item, tuple)
+            or len(item) != 4
+            or not isinstance(item[0], str)
+            or not isinstance(item[2], str)
+            or not (item[1] is None or isinstance(item[1], str))
+            or not (item[3] is None or isinstance(item[3], str))
+            for item in report["modules"]
+        )
+    ):
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is incomplete")
+    return report
+
+
+class _HeldFiles:
+    """The owner's descriptors for one observation; rechecked, then closed."""
+
+    def __init__(self) -> None:
+        self._held: list[tuple[int, HeldFileIdentity]] = []
+
+    def hold(self, path: str) -> HeldFileIdentity:
+        descriptor = open_held_file(path)
+        try:
+            identity = held_descriptor_digest(descriptor)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self._held.append((descriptor, identity))
+        return identity
+
+    def content(self, identity: HeldFileIdentity) -> bytes:
+        for descriptor, held in self._held:
+            if held is identity:
+                content = _read_at(descriptor, identity.size + 1, 0)
+                held_descriptor_digest(descriptor, identity)
+                if len(content) != identity.size:
+                    raise BuildError("builder.held_file_changed", "Held file changed")
+                return content
+        raise ValueError("identity is not held by this observation")
+
+    def require_unchanged(self) -> None:
+        for descriptor, identity in self._held:
+            held_descriptor_digest(descriptor, identity)
+
+    def close(self) -> None:
+        while self._held:
+            descriptor, _identity = self._held.pop()
+            os.close(descriptor)
+
+
+def _interpreter_configuration(
+    held: _HeldFiles, executable: str
+) -> tuple[PythonInterpreterConfiguration, ...]:
+    if not executable or not os.path.isabs(executable):
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child executable is not absolute")
+    invocation = Path(executable)
+    recorded = []
+    for candidate in (invocation.parent, invocation.parent.parent):
+        path = candidate / "pyvenv.cfg"
+        try:
+            identity = held.hold(str(path))
+        except BuildError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                recorded.append(PythonInterpreterConfiguration(str(path), None))
+                continue
+            raise
+        if identity.size > _MAX_INTERPRETER_CONFIGURATION_BYTES:
+            raise BuildError(_SUBJECT_UNKNOWN, "pyvenv.cfg is too large")
+        recorded.append(
+            PythonInterpreterConfiguration(str(path), held.content(identity))
+        )
+    return tuple(recorded)
+
+
+def _observe_execution_subject(
+    toolchain: PythonToolchain,
+    flags: Sequence[str],
+    environment: Mapping[str, str],
+    *,
+    cwd: Path | None,
+    timeout_seconds: float,
+) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
+    import subprocess
+    import time
+
+    selected = _execution_subject_flags(flags)
+    if not isinstance(environment, Mapping) or any(
+        not isinstance(key, str) or not isinstance(value, str)
+        for key, value in environment.items()
+    ):
+        raise ValueError("Python execution subject environment must map strings")
+    if type(timeout_seconds) not in (int, float) or timeout_seconds <= 0:
+        raise ValueError("Python execution subject timeout must be positive")
+    configured = dict(environment)
+    if not _process_maps_supported():
+        return PythonExecutionSubjectUnsupported("process-maps-unavailable")
+    prefix = _pycache_prefix(selected)
+    if prefix is not None:
+        _require_empty_directory(prefix, _SUBJECT_UNKNOWN)
+    held = _HeldFiles()
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        process = subprocess.Popen(
+            [*toolchain.command, *selected, "-c", _EXECUTION_SUBJECT_PROBE],
+            env=configured,
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child could not start") from exc
+    try:
+        report = _read_subject_report(process, deadline)
+        maps = _classify_maps(_read_process_maps(process.pid))
+        executable, data = maps
+        try:
+            running = os.stat(os.path.join(_PROC_ROOT, str(process.pid), "exe"))
+        except OSError as exc:
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "Probe child executable is unreadable"
+            ) from exc
+        if (running.st_dev, running.st_ino) not in executable:
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "Probe child executable is not an observed image"
+            )
+        images = []
+        runtime_image = None
+        for key, path in sorted(executable.items(), key=lambda item: item[1]):
+            identity = held.hold(path)
+            if (identity.device, identity.inode) != key:
+                raise BuildError(
+                    _SUBJECT_CHANGED, f"Mapped image is not the file at {path}"
+                )
+            images.append(PythonNativeImage(path, identity))
+            if key == (running.st_dev, running.st_ino):
+                runtime_image = images[-1]
+        startup = []
+        import_system = []
+        for name, origin, loader, cached in report["modules"]:
+            if loader in _IMPORT_SYSTEM_LOADERS:
+                import_system.append((name, loader))
+                continue
+            if name == "__main__" and origin is None:
+                continue
+            observed = report["stat"].get(name)
+            if (
+                origin is None
+                or not origin.startswith("/")
+                or not isinstance(observed, tuple)
+                or len(observed) != 2
+            ):
+                raise BuildError(
+                    _SUBJECT_UNKNOWN, f"Startup module {name} has no file identity"
+                )
+            identity = held.hold(origin)
+            if (identity.device, identity.inode) != observed:
+                raise BuildError(
+                    _SUBJECT_CHANGED, f"Startup module {name} file was replaced"
+                )
+            startup.append(PythonStartupModule(name, origin, loader, cached, identity))
+        configuration = _interpreter_configuration(held, report["executable"])
+        # Everything is held: the maps must not have moved, nor any held inode.
+        if _classify_maps(_read_process_maps(process.pid)) != maps:
+            raise BuildError(_SUBJECT_CHANGED, "Probe child mappings changed")
+        held.require_unchanged()
+        try:
+            process.stdin.write(b"\n")
+            process.stdin.close()
+            returncode = process.wait(max(deadline - time.monotonic(), 0.001))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BuildError(_SUBJECT_UNKNOWN, "Probe child did not finish") from exc
+        if returncode != 0:
+            raise BuildError(_SUBJECT_UNKNOWN, "Probe child failed")
+        if prefix is not None:
+            _require_empty_directory(prefix, _SUBJECT_CHANGED)
+        held.require_unchanged()
+    except BuildError as exc:
+        if exc.code in {_SUBJECT_CHANGED, _SUBJECT_UNKNOWN}:
+            raise
+        code = (
+            _SUBJECT_CHANGED
+            if exc.code == "builder.held_file_changed"
+            else _SUBJECT_UNKNOWN
+        )
+        raise BuildError(code, "Python execution subject is not observable") from exc
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for stream in (process.stdin, process.stdout):
+            if stream is not None and not stream.closed:
+                with contextlib.suppress(OSError):
+                    stream.close()
+        held.close()
+    if runtime_image is None or (
+        runtime_image.path,
+        runtime_image.file.digest,
+    ) != (toolchain.runtime_executable, toolchain.runtime_digest):
+        raise BuildError(
+            _SUBJECT_CHANGED, "Probe child runtime differs from the toolchain"
+        )
+    shared = tuple(
+        (image.path, image.file.digest)
+        for image in images
+        if Path(image.path).name.startswith("libpython")
+    )
+    if shared != toolchain.shared_runtime_libraries:
+        raise BuildError(
+            _SUBJECT_CHANGED,
+            "Probe child shared runtime library differs from the toolchain",
+        )
+    return PythonExecutionSubject(
+        toolchain_identity=toolchain.identity,
+        flags=selected,
+        environment_identity=_subject_identity(
+            (("environment", tuple(sorted(configured.items()))),)
+        ),
+        native_images=tuple(images),
+        data_mappings=tuple(
+            PythonDataMapping(path, device, inode)
+            for (device, inode), path in sorted(data.items(), key=lambda i: i[1])
+        ),
+        startup_modules=tuple(startup),
+        import_system_modules=tuple(import_system),
+        interpreter_configuration=configuration,
+        runtime_facts=tuple(sorted(report["facts"].items())),
+        bytecode_cache="unobserved" if prefix is None else "empty-prefix",
+    )
 
 
 def require_unsandboxed_host_build_authorization(
