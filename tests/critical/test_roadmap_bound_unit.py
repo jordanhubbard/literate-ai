@@ -111,7 +111,7 @@ class BoundContractTests(unittest.TestCase):
         )
         document = roadmap_bound_unit_contract_document()
         self.assertEqual(document["closed_by_contract"], [])
-        self.assertEqual(CLOSED_BY_CONTRACT, ())
+        self.assertEqual(CLOSED_BY_CONTRACT, frozenset())
         self.assertIn(["PYTHONPATH", "<startup-archive>"], document["environment"])
         self.assertEqual(
             sorted(BOUND_ENVIRONMENT), [tuple(item) for item in document["environment"]]

@@ -209,8 +209,13 @@ BOUND_MODULE_KINDS = (
 )
 # Each missing stdlib module or roadmap coordinate costs one fresh child.
 MAXIMUM_BOUND_CHILD_RUNS = 96
-# Residuals a reviewed contract has closed. None is: S4d decides.
-CLOSED_BY_CONTRACT: tuple[str, ...] = ()
+# Residuals a reviewed contract has closed. None is: S4d decides. This is the
+# single definition shared by the bound unit (S4a) and the runtime-input binding
+# (S4b). No residual closure has been accepted by review (S4 design review,
+# item 1): a finite trace plus equal map snapshots establishes neither transient
+# loader activity nor unmapped native reads. Keep this empty until a separate
+# review.
+CLOSED_BY_CONTRACT: frozenset[str] = frozenset()
 
 BOUND_NOT_CLAIMED = (
     "every bound result is Unknown: the residual gate is open and publication "
@@ -918,10 +923,7 @@ RUNTIME_SUBJECT_RESIDUALS = (
     "transient-loader-activity-between-snapshots",
     "unmapped-native-file-reads",
 )
-# No residual closure has been accepted by review (S4 design review, item 1): a
-# finite trace plus equal map snapshots establishes neither transient loader
-# activity nor unmapped native reads. Keep this empty until a separate review.
-CLOSED_BY_CONTRACT: frozenset[str] = frozenset()
+# CLOSED_BY_CONTRACT is defined once, above.
 REQUIRED_OPEN_RESIDUALS = (
     "transient-loader-activity-between-snapshots",
     "unmapped-native-file-reads",
