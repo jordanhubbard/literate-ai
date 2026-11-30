@@ -564,7 +564,7 @@ class OpenCodeCliTests(unittest.TestCase):
                     json.dumps(
                         {
                             "provider": {
-                                "nvidia-inference": {
+                                "example-inference": {
                                     "npm": "@ai-sdk/openai-compatible",
                                     "options": {
                                         "baseURL": "https://inference.invalid/v1",
@@ -592,7 +592,7 @@ class OpenCodeCliTests(unittest.TestCase):
                             providers["openai"] = {}
                         elif change == "not-redacted":
                             # Only the exact native redaction marker is accepted.
-                            providers["nvidia-inference"]["settings"]["apiKey"] = (
+                            providers["example-inference"]["settings"]["apiKey"] = (
                                 "nv-wrong-0123456789abcdef"
                             )
                         owned = Path(env["OPENCODE_CONFIG_DIR"])
@@ -623,7 +623,7 @@ class OpenCodeCliTests(unittest.TestCase):
                                 document.read_text().replace(str(key), str(other))
                             )
                         elif change == "extra-model":
-                            providers["nvidia-inference"]["models"]["other"] = {}
+                            providers["example-inference"]["models"]["other"] = {}
                         elif change == "directory-first":
                             entries[:2] = entries[1::-1]
                         elif change == "missing-allow":
@@ -670,7 +670,7 @@ class OpenCodeCliTests(unittest.TestCase):
                     if change != "none":
                         with self.assertRaises(cli.CodingCliError) as raised:
                             runner.run_json_task(
-                                "Do not send", model="nvidia-inference/chosen"
+                                "Do not send", model="example-inference/chosen"
                             )
                         self.assertEqual(
                             raised.exception.code, "coding_cli.incompatible"
@@ -679,7 +679,7 @@ class OpenCodeCliTests(unittest.TestCase):
                         self.assertEqual(seen, {})
                         continue
                     actual = runner.run_json_task(
-                        "Send", model="nvidia-inference/chosen"
+                        "Send", model="example-inference/chosen"
                     )
                 self.assertEqual(actual.response, {"ok": True})
                 if os.name != "nt":  # NT relies on the private root's ACL
@@ -688,9 +688,9 @@ class OpenCodeCliTests(unittest.TestCase):
                 self.assertEqual(
                     seen["document"],
                     {
-                        "enabled_providers": ["nvidia-inference"],
+                        "enabled_providers": ["example-inference"],
                         "provider": {
-                            "nvidia-inference": {
+                            "example-inference": {
                                 "npm": "@ai-sdk/openai-compatible",
                                 "options": {
                                     "baseURL": "https://inference.invalid/v1",
@@ -702,7 +702,7 @@ class OpenCodeCliTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    seen["command"][-3:-1], ["--model", "nvidia-inference/chosen"]
+                    seen["command"][-3:-1], ["--model", "example-inference/chosen"]
                 )
                 self.assertNotIn(secret, " ".join(seen["command"]))
                 self.assertFalse(any(secret in v for v in seen["environment"].values()))
@@ -743,10 +743,10 @@ class OpenCodeCliTests(unittest.TestCase):
                         else {"type": "oauth", "refresh": secret, "access": "a"}
                     )
                     (operator / "data" / "opencode" / "auth.json").write_text(
-                        json.dumps({"nvidia-inference": login})
+                        json.dumps({"example-inference": login})
                     )
                 (operator / "config" / "opencode" / "opencode.json").write_text(
-                    json.dumps({"provider": {"nvidia-inference": provider}})
+                    json.dumps({"provider": {"example-inference": provider}})
                 )
                 seen = {}
 
@@ -788,7 +788,7 @@ class OpenCodeCliTests(unittest.TestCase):
                     if route == "refresh":
                         with self.assertRaises(cli.CodingCliError) as raised:
                             runner.run_json_task(
-                                "Do not send", model="nvidia-inference/chosen"
+                                "Do not send", model="example-inference/chosen"
                             )
                         self.assertEqual(
                             raised.exception.code,
@@ -798,7 +798,7 @@ class OpenCodeCliTests(unittest.TestCase):
                         self.assertEqual(seen, {})
                         continue
                     actual = runner.run_json_task(
-                        "Send", model="nvidia-inference/chosen"
+                        "Send", model="example-inference/chosen"
                     )
                 self.assertEqual(actual.response, {"ok": True})
                 self.assertEqual(seen["key"], secret)
