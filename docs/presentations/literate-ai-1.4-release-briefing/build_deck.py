@@ -307,6 +307,58 @@ SLIDES: list[dict] = [
 ]
 
 
+# Current claims for the explicit final rendering only. ``SLIDES`` stays the dated
+# snapshot at ``CANDIDATE``; these replace whole lines of the named slides after
+# PROJECT-LAYOUT-001 returned to 1.4.0 on 2026-11-30 (user_amendments in
+# verification/1.4.0-approved-deferrals.json): 28 deferred goals, and existing
+# projects are migrated through litai update.
+CURRENT_CLAIMS: dict[str, dict] = {
+    "What 1.4.0 delivers": {
+        "body": {
+            4: "28 programs move to 1.5.0 with recorded user approval. They are not "
+            "1.4.0 claims.",
+        },
+    },
+    "Upgrading from 1.3.1": {
+        "body": {
+            1: "Existing 1.3.1 projects move into litai/ through one reviewed "
+            "litai update plan, applied with --apply --acknowledge --expect-plan.",
+        },
+        "notes": (
+            "Python 3.11 or newer. Typed blockers stop the plan before any write; "
+            "litai update --recover resumes an interrupted update; the test receipt "
+            "and documentation review are reported as pending qualification after "
+            "migration. Never hand-edit a Standard distribution pin. Sources: "
+            "docs/user/project-layout.md (upgrading a 1.3.1 project), "
+            "docs/user/getting-started.md and SKILL.md."
+        ),
+    },
+    "Deferred to 1.5.0 with approval": {
+        "body": {
+            0: "Existing-repository delivery as the primary adoption path.",
+        },
+        "notes": (
+            "Twenty-eight goals are deferred with explicit user approval: 27 on "
+            "2026-11-28 and RETAINED-SCALE-LIMITS-001 on 2026-11-29. PROJECT-LAYOUT-001, "
+            "also deferred on 2026-11-28, returned to 1.4.0 at the user's direction on "
+            "2026-11-30. Each deferred goal keeps its acceptance criteria. Sources: "
+            "verification/1.4.0-approved-deferrals.json (user_amendments), "
+            "verification/retained-scale-limits-deferral.json."
+        ),
+    },
+}
+
+
+def _apply_current_claims(slides: list[dict]) -> None:
+    titles = {slide.get("title"): slide for slide in slides}
+    for title, claim in CURRENT_CLAIMS.items():
+        slide = titles[title]
+        for index, line in claim.get("body", {}).items():
+            slide["body"][index] = line
+        if "notes" in claim:
+            slide["notes"] = claim["notes"]
+
+
 REPOSITORY = Path(__file__).resolve().parents[3]
 _NUMBERS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
@@ -336,6 +388,7 @@ def slides_for(candidate: str, readiness: dict) -> list[dict]:
     """``SLIDES`` with an explicit candidate and readiness (the final rendering)."""
 
     slides = copy.deepcopy(SLIDES)
+    _apply_current_claims(slides)
     cover, status = slides[0], slides[-1]
     for key in ("footer", "notes"):
         cover[key] = cover[key].replace(CANDIDATE, candidate)
