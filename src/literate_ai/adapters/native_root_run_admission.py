@@ -74,7 +74,10 @@ def admit_native_root_command(
         expected_content=snapshot.content,
     )
 
-    def require_current() -> None:
+    original_context = ProjectConfigurationStore.context(snapshot.root)
+
+    def require_binding() -> None:
+        # The installed-distribution observer is a native callback.
         binding.require_unchanged()
         if (
             binding.driver != driver
@@ -82,7 +85,12 @@ def admit_native_root_command(
             or driver.policy_identity != binding.policy.identity
         ):
             raise NativeRootRunError("binding_changed")
-        closure.require_unchanged()
+
+    def require_manifest() -> None:
+        # Local custody only: layout context, placement, directory binding,
+        # bytes, independent definition identity and the original file.
+        if ProjectConfigurationStore.context(snapshot.root) != original_context:
+            raise NativeRootRunError("manifest_changed")
         current = store.read()
         if (
             current.root != snapshot.root
@@ -95,9 +103,15 @@ def admit_native_root_command(
             or _file_binding(snapshot.manifest_path) != original_file
         ):
             raise NativeRootRunError("manifest_changed")
-        # The installed-binding observation precedes the final local check, so
-        # the manifest bytes are the last thing observed before returning.
-        binding.require_unchanged()
+
+    def require_current() -> None:
+        require_binding()
+        closure.require_unchanged()
+        require_manifest()
+        require_binding()
+        # No native callback runs after the last binding observation: every
+        # local manifest custody check is re-established, then the bytes.
+        require_manifest()
         closure.require_unchanged()
 
     require_current()
