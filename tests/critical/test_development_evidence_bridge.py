@@ -124,9 +124,30 @@ def _fds() -> set[str]:
     return links
 
 
-def _owned_directories() -> set[str]:
-    base = Path(tempfile.gettempdir())
-    return {path.name for path in base.glob("litai-bound-unit-*")}
+def _record_owned(test: unittest.TestCase) -> list[str]:
+    """Record exactly the owned working directories THIS test's runs create.
+
+    A glob of the shared temporary directory would race other concurrent
+    runs; recording each creation keeps the custody check exact.
+    """
+    created: list[str] = []
+    real = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        path = real(*args, **kwargs)
+        if Path(path).name.startswith("litai-bound-unit-"):
+            created.append(path)
+        return path
+
+    patcher = mock.patch.object(tempfile, "mkdtemp", mkdtemp)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return created
+
+
+def _assert_released(test: unittest.TestCase, created: list[str]) -> None:
+    test.assertTrue(created, "the operation created owned directories")
+    test.assertEqual([path for path in created if os.path.exists(path)], [])
 
 
 class _Clock:
@@ -319,7 +340,8 @@ class BridgeTestCase(unittest.TestCase):
 
 class InactiveBridgeTests(BridgeTestCase):
     def test_production_gates_keep_every_real_result_unknown_and_unpublished(self):
-        fds, owned, cwd = _fds(), _owned_directories(), os.getcwd()
+        fds, cwd = _fds(), os.getcwd()
+        created = _record_owned(self)
         loader = mock.Mock(side_effect=AssertionError("configuration read"))
         run = run_or_reuse_roadmap_unit(
             project_id=self.inputs.project_id,
@@ -349,7 +371,7 @@ class InactiveBridgeTests(BridgeTestCase):
         # Real resource custody: no descriptor, owned directory or cwd change
         # survives the operation; the retired observation refuses.
         self.assertEqual(_fds(), fds)
-        self.assertEqual(_owned_directories(), owned)
+        _assert_released(self, created)
         self.assertEqual(os.getcwd(), cwd)
         with self.assertRaises(DevelopmentEvidenceUnknown):
             observation.require_current()
@@ -988,7 +1010,8 @@ class CustodyBridgeTests(BridgeTestCase):
         # the real archive closes, then its injected failure replaced the
         # primary error. No signing or publication is involved.
         events = []
-        fds, owned = _fds(), _owned_directories()
+        fds = _fds()
+        created = _record_owned(self)
 
         def revision(root, deadline):
             events.append("primary")
@@ -1008,7 +1031,51 @@ class CustodyBridgeTests(BridgeTestCase):
         self.assertEqual(self.unit.runs, 1)
         self.assertEqual(self.index_files(), [])
         self.assertEqual(_fds(), fds)
-        self.assertEqual(_owned_directories(), owned)
+        _assert_released(self, created)
+
+    def test_an_unexpected_cleanup_error_keeps_the_decided_refusal(self):
+        # Codex probe shape (codex-refusal-unexpected-cleanup-f7a6835e1.json):
+        # the real public path refuses (residual_open), the real archive
+        # closes, then an UNEXPECTED cleanup error surfaces. It still surfaces,
+        # but the refusal reason and result are kept on it.
+        events = []
+        real = python_builder_module.SealedStartupArchive.close
+
+        def close(archive):
+            was_open = not archive.closed
+            real(archive)
+            if was_open:
+                events.append("archive_closed")
+                raise RuntimeError("controlled unexpected cleanup failure")
+
+        patched = mock.patch.object(
+            python_builder_module.SealedStartupArchive, "close", close
+        )
+        with patched, self.assertRaises(RuntimeError) as raised:
+            self.produce(
+                residual_gate=production_residual_gate,
+                revision=mock.Mock(side_effect=AssertionError("revision read")),
+            )
+        kept = raised.exception.development_evidence_outcome
+        self.assertFalse(kept.published)
+        self.assertEqual(kept.reason, "development_evidence.residual_open")
+        self.assertEqual(kept.result, RoadmapOutcome("pass"))
+        self.assertTrue(
+            any(
+                "reason=development_evidence.residual_open" in note
+                for note in raised.exception.__notes__
+            )
+        )
+        self.assertEqual(self.index_files(), [])
+        # The consumer keeps its decided action the same way.
+        with patched, self.assertRaises(RuntimeError) as raised:
+            self.decide(residual_gate=production_residual_gate)
+        decision = raised.exception.development_evidence_outcome
+        self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertTrue(
+            any("action=run" in note for note in raised.exception.__notes__)
+        )
+        self.assertEqual(events, ["archive_closed"] * 2)
 
     def test_cleanup_failures_are_reported_truthfully_on_every_outcome(self):
         events = []

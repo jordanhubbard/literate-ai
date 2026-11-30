@@ -669,6 +669,20 @@ def _release_under(primary: BaseException, *stacks: ExitStack) -> None:
         )
 
 
+def _keep_outcome(failure: BaseException, outcome: object, summary: str) -> None:
+    """Keep the already decided outcome on a cleanup failure that propagates.
+
+    An unexpected cleanup failure still surfaces, but it never erases the
+    decision made before it: the outcome is kept as a note and, structured,
+    as ``development_evidence_outcome``.
+    """
+    failure.add_note(f"development evidence outcome before cleanup failed: {summary}")
+    try:
+        failure.development_evidence_outcome = outcome
+    except AttributeError:  # pragma: no cover - exceptions with fixed slots
+        pass
+
+
 @dataclass(frozen=True, slots=True)
 class DevelopmentEvidenceProduction:
     """The fresh run's S4a result and whether development evidence was published.
@@ -833,7 +847,12 @@ def produce_development_evidence(
         if not isinstance(failure, Exception) or (
             not production.published and not _expected(failure)
         ):
-            failure.add_note(f"development evidence published: {production.published}")
+            _keep_outcome(
+                failure,
+                production,
+                f"published={production.published} reason={production.reason} "
+                f"result={production.result!r}",
+            )
             raise failure
         return replace(production, cleanup=_code(failure))
 
@@ -1094,6 +1113,12 @@ def decide_development_evidence(
             if failure is not None and (
                 not isinstance(failure, Exception) or not _expected(failure)
             ):
+                _keep_outcome(
+                    failure,
+                    decision,
+                    f"action={decision.action.value} reason={decision.reason} "
+                    f"pass_close={None if closed is None else _code(closed)}",
+                )
                 raise failure
         if closed is not None:
             decision = DevelopmentEvidenceDecision(
