@@ -150,6 +150,18 @@ class DevelopmentEvidenceStoreTests(unittest.TestCase):
         def descriptors():
             return len(os.listdir("/proc/self/fd"))
 
+        def surviving_index_links():
+            # Real surviving targets, not descriptor numbers, which are reused.
+            links = []
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    target = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+                if target.startswith(str(self.index_root)):
+                    links.append(target)
+            return links
+
         content = _entry().to_bytes()
         real_ancestry = owner._ancestry
         faults = (
@@ -176,6 +188,7 @@ class DevelopmentEvidenceStoreTests(unittest.TestCase):
                     with self.assertRaises((EvidenceStorageError, KeyboardInterrupt)):
                         StagedIndexEntry(self.index_root, _PIN, _PLAN, content)
             self.assertEqual(descriptors(), baseline)
+            self.assertEqual(surviving_index_links(), [])
         self.assertEqual(
             [path.name for path in (self.index_root / _PIN.digest).iterdir()], []
         )

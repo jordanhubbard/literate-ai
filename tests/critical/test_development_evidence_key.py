@@ -360,6 +360,44 @@ class CreateDevelopmentEvidenceKeyTests(unittest.TestCase):
             self.assertCode("key_create_failed")
         self.assertEqual(self.names(), [])
 
+    def test_interrupt_during_private_file_fsync_retires_the_temporary_entry(self):
+        real = os.fsync
+        calls = []
+
+        def fsync(descriptor):
+            calls.append(descriptor)
+            if len(calls) == 1:
+                raise KeyboardInterrupt()
+            return real(descriptor)
+
+        with unittest.mock.patch.object(self.owner.os, "fsync", fsync):
+            with self.assertRaises(KeyboardInterrupt):
+                self.owner.create_development_evidence_key(self.destination)
+        # Neither a private temporary name nor the destination remains.
+        self.assertEqual(self.names(), [])
+        self.assertFalse(self.destination.exists())
+
+    def test_interrupt_with_failed_cleanup_is_reported_as_unconfirmed(self):
+        real_unlink = os.unlink
+
+        def unlink(path, **kwargs):
+            if str(path).startswith(".key-"):
+                raise OSError(5, "injected EIO")
+            return real_unlink(path, **kwargs)
+
+        with (
+            unittest.mock.patch.object(
+                self.owner.os, "fsync", side_effect=KeyboardInterrupt()
+            ),
+            unittest.mock.patch.object(self.owner.os, "unlink", unlink),
+        ):
+            self.assertCode("key_create_unconfirmed")
+        # Truthfully: the private temporary entry remains; no destination.
+        remaining = self.names()
+        self.assertEqual(len(remaining), 1)
+        self.assertTrue(remaining[0].startswith(".key-"))
+        self.assertFalse(self.destination.exists())
+
     def test_final_directory_fsync_failure_removes_only_this_operations_file(self):
         # Codex probe (codex-k2-index-boundaries-a2bccf858.json): EIO from the
         # final directory fsync after the link and temporary unlink.

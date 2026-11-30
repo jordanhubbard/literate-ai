@@ -218,18 +218,22 @@ def create_development_evidence_key(destination: Path) -> bytes:
 
     Outcomes, exactly:
 
-    - refused before the link (``key_destination_invalid``, ``_exists``,
-      ``_changed``, ``key_create_failed``): no file of this operation remains,
-      and an existing or concurrent winner is untouched;
+    - refused or interrupted before the link (``key_destination_invalid``,
+      ``_exists``, ``_changed``, ``key_create_failed``, or the original
+      interrupt re-raised): the private temporary entry was removed after its
+      inode was verified to be this operation's, and an existing or concurrent
+      winner is untouched;
     - failed or refused after the link (``key_create_failed``, or
       ``key_destination_changed`` when the held directory is no longer the one
       at the path): the linked document was removed from the held directory,
       only after its inode was verified to be this operation's, and that
       removal was fsynced; a different object at the destination is left
       untouched;
-    - ``key_create_unconfirmed``: cleanup itself failed, so a complete, fsynced
-      purpose document of this operation may remain at the destination and its
-      directory entry's durability is unknown; it is not trusted or configured.
+    - ``key_create_unconfirmed``: cleanup itself failed. Depending on the
+      commit phase, this operation's private temporary entry, its final entry,
+      or both may remain, possibly with complete private key bytes, and the
+      directory entries' durability is unknown. Nothing is trusted or
+      configured. An interrupt is re-raised only when cleanup was confirmed.
     """
     destination = Path(destination)
     if not destination.is_absolute() or ".." in destination.parts:
@@ -311,7 +315,10 @@ def create_development_evidence_key(destination: Path) -> bytes:
             os.unlink(temporary, dir_fd=descriptor)
             os.fsync(descriptor)
             current(expected)
-        except (OSError, DevelopmentEvidenceKeyError) as failure:
+        except BaseException as failure:
+            # Retire this operation's entries on every failure, interrupts
+            # included, then re-raise the original unless cleanup itself
+            # could not be confirmed.
             try:
                 discard_temporary()
                 if linked:
@@ -320,9 +327,9 @@ def create_development_evidence_key(destination: Path) -> bytes:
                     os.fsync(descriptor)
             except OSError:
                 _refuse("key_create_unconfirmed")
-            if isinstance(failure, DevelopmentEvidenceKeyError):
-                raise
-            _refuse("key_create_failed")
+            if isinstance(failure, OSError):
+                _refuse("key_create_failed")
+            raise
         return public_key
     finally:
         os.close(descriptor)
