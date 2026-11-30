@@ -24,6 +24,7 @@ from literate_ai.adapters import lifecycle_lock
 from literate_ai.adapters.lifecycle_lock import (
     LifecycleLockOwner,
     ProjectLifecycleLockError,
+    borrow_project_lifecycle_lock,
     current_lifecycle_owner,
     project_lifecycle_lock,
     project_lifecycle_lock_path,
@@ -112,7 +113,8 @@ class LifecycleLockOwnerTests(unittest.TestCase):
             owner = require_lifecycle_owner(self.root)
             self.assertEqual(owner.lock_path, project_lifecycle_lock_path(self.root))
             self.assertEqual(owner.operation, "rebuild")
-            self.assertFalse(os.get_inheritable(owner.descriptor))
+            custody = lifecycle_lock._ACTIVE_CUSTODY[owner._token]
+            self.assertFalse(os.get_inheritable(custody.descriptor))
             # Another project has no owner from this acquisition.
             self.assertIsNone(current_lifecycle_owner(self.other))
         self.assertIsNone(current_lifecycle_owner(self.root))
@@ -125,9 +127,7 @@ class LifecycleLockOwnerTests(unittest.TestCase):
                 owner.operation,
                 owner.pid,
                 owner.thread,
-                owner.token,
-                owner.descriptor,
-                owner.identity,
+                owner._token,
             )
             self.assertFalse(lifecycle_lock._owner_live(forged))
             self.assertFalse(lifecycle_lock._owner_live(copy(owner)))
@@ -152,7 +152,7 @@ class LifecycleLockOwnerTests(unittest.TestCase):
                 owner = require_lifecycle_owner(self.root)
                 raise RuntimeError("operation failed")
         self.assertFalse(lifecycle_lock._owner_live(owner))
-        self.assertEqual(lifecycle_lock._ACTIVE_OWNERS, {})
+        self.assertEqual(lifecycle_lock._ACTIVE_CUSTODY, {})
         self.assertTrue(_probe(self.root)["acquired"])
 
     def test_failing_on_locked_callback_installs_no_owner(self):
@@ -162,7 +162,7 @@ class LifecycleLockOwnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             with project_lifecycle_lock(self.root, operation="rebuild", on_locked=fail):
                 self.fail("the body must not run")
-        self.assertEqual(lifecycle_lock._ACTIVE_OWNERS, {})
+        self.assertEqual(lifecycle_lock._ACTIVE_CUSTODY, {})
         self.assertIsNone(current_lifecycle_owner(self.root))
 
     def test_copied_context_in_another_thread_is_not_the_owner(self):
@@ -243,6 +243,234 @@ class LifecycleLockOwnerTests(unittest.TestCase):
         finally:
             scope.__exit__(None, None, None)
         self.assertTrue(_probe(self.root)["acquired"])
+
+
+_PEER = r"""
+import sys, time
+from pathlib import Path
+from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
+root, control = Path(sys.argv[1]), Path(sys.argv[2])
+try:
+    with project_lifecycle_lock(root, operation="independent-peer"):
+        (control / "peer-locked").write_text("1")
+        deadline = time.monotonic() + 60
+        while not (control / "peer-release").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+except Exception as exc:
+    (control / "peer-refused").write_text(getattr(exc, "code", type(exc).__name__))
+"""
+
+# The original process forks inside one custody window and then dies without
+# any unlock. The child stays alive until released.
+_FORK_IN_WINDOW = r"""
+import os, sys, time
+from pathlib import Path
+from literate_ai.adapters import lifecycle_lock
+root, control, window = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+
+def fork_and_die():
+    if os.fork() == 0:
+        (control / "child-ready").write_text("1")
+        deadline = time.monotonic() + 60
+        while not (control / "release").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        (control / "child-done").write_text("1")
+        os._exit(0)
+    while not (control / "child-ready").exists():
+        time.sleep(0.01)
+    os._exit(0)  # the original owner dies holding the lock, never unlocking
+
+if window == "acquisition":
+    # After flock, before the owner record exists: the public on_locked callback.
+    with lifecycle_lock.project_lifecycle_lock(
+        root, operation="rebuild", on_locked=fork_and_die
+    ):
+        pass
+else:
+    # After the record is retired, before the descriptor is unlocked or closed.
+    from literate_ai import _cache_lock
+
+    _cache_lock._release = lambda _descriptor: fork_and_die()
+    with lifecycle_lock.project_lifecycle_lock(root, operation="rebuild"):
+        pass
+"""
+
+
+def _lock_references(lock_path: Path) -> list[int]:
+    """Every descriptor in this process that refers to the lock file's inode."""
+    target = lock_path.stat()
+    found = []
+    for descriptor in range(3, 4096):
+        try:
+            metadata = os.fstat(descriptor)
+        except OSError:
+            continue
+        if (metadata.st_dev, metadata.st_ino) == (target.st_dev, target.st_ino):
+            found.append(descriptor)
+    return found
+
+
+def _recycle(descriptor: int, lock_path: Path) -> None:
+    """Close one reference and reopen the same inode on the same number, unlocked."""
+    os.close(descriptor)
+    replacement = os.open(lock_path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+    if replacement != descriptor:
+        os.dup2(replacement, descriptor, inheritable=False)
+        os.close(replacement)
+
+
+class LifecycleLockCustodyTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        self.root = base / "project"
+        self.root.mkdir()
+        self.control = base / "control"
+        self.control.mkdir()
+
+    def start_peer(self) -> subprocess.Popen:
+        return subprocess.Popen(
+            [sys.executable, "-c", _PEER, str(self.root), str(self.control)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def peer_outcome(self) -> str:
+        _wait_for_any(self.control / "peer-locked", self.control / "peer-refused")
+        if (self.control / "peer-locked").exists():
+            return "locked"
+        return (self.control / "peer-refused").read_text()
+
+    def test_owner_record_is_immutable_and_exposes_no_descriptor(self):
+        from dataclasses import FrozenInstanceError
+
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            owner = require_lifecycle_owner(self.root)
+            with self.assertRaises(FrozenInstanceError):
+                owner.pid = 1
+            self.assertFalse(hasattr(owner, "descriptor"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor recycling control")
+    def test_recycling_one_reference_neither_releases_nor_forges_custody(self):
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            owner = require_lifecycle_owner(self.root)
+            custody = lifecycle_lock._ACTIVE_CUSTODY[owner._token].descriptor
+            references = _lock_references(owner.lock_path)
+            originals = [item for item in references if item != custody]
+            self.assertEqual(len(originals), 1, references)
+            _recycle(originals[0], owner.lock_path)
+            peer = self.start_peer()
+            try:
+                # The original description is still referenced, so still locked.
+                self.assertEqual(self.peer_outcome(), "lifecycle.project_locked")
+            finally:
+                peer.wait(timeout=60)
+            self.assertIs(require_lifecycle_owner(self.root), owner)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor recycling control")
+    def test_lost_description_with_a_peer_holding_the_lock_grants_nothing(self):
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            owner = require_lifecycle_owner(self.root)
+            for descriptor in _lock_references(owner.lock_path):
+                _recycle(descriptor, owner.lock_path)
+            peer = self.start_peer()
+            try:
+                # Every reference to the original description is gone; an
+                # independent peer really acquires and holds the lock.
+                self.assertEqual(self.peer_outcome(), "locked")
+                self.assertIsNone(current_lifecycle_owner(self.root))
+                with self.assertRaises(ProjectLifecycleLockError) as caught:
+                    require_lifecycle_owner(self.root)
+                self.assertEqual(caught.exception.code, "lifecycle.owner_required")
+                with self.assertRaises(ProjectLifecycleLockError):
+                    with borrow_project_lifecycle_lock(self.root, operation="sdk"):
+                        self.fail("a lost owner must not lend the lock")
+            finally:
+                (self.control / "peer-release").write_text("1")
+                peer.wait(timeout=60)
+
+    def test_borrow_validates_the_live_owner_and_never_releases(self):
+        with self.assertRaises(ProjectLifecycleLockError) as caught:
+            with borrow_project_lifecycle_lock(self.root, operation="sdk"):
+                self.fail("a non-owner must not borrow")
+        self.assertEqual(caught.exception.code, "lifecycle.owner_required")
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            owner = require_lifecycle_owner(self.root)
+            with borrow_project_lifecycle_lock(self.root, operation="sdk") as lent:
+                self.assertIs(lent, owner)
+            # Borrowing released nothing: the original owner still holds it.
+            self.assertEqual(_probe(self.root)["code"], "lifecycle.project_locked")
+            self.assertIs(require_lifecycle_owner(self.root), owner)
+            refused = []
+
+            def other_thread():
+                try:
+                    with borrow_project_lifecycle_lock(self.root, operation="sdk"):
+                        refused.append(False)
+                except ProjectLifecycleLockError as exc:
+                    refused.append(exc.code)
+
+            thread = threading.Thread(
+                target=contextvars.copy_context().run, args=(other_thread,)
+            )
+            thread.start()
+            thread.join(timeout=30)
+            self.assertEqual(refused, ["lifecycle.owner_required"])
+        self.assertTrue(_probe(self.root)["acquired"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor recycling control")
+    def test_borrow_refuses_at_exit_when_the_owner_is_lost_during_it(self):
+        with project_lifecycle_lock(self.root, operation="rebuild"):
+            with self.assertRaises(ProjectLifecycleLockError) as caught:
+                with borrow_project_lifecycle_lock(self.root, operation="sdk") as lent:
+                    for descriptor in _lock_references(lent.lock_path):
+                        _recycle(descriptor, lent.lock_path)
+            self.assertEqual(caught.exception.code, "lifecycle.owner_lost")
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork without exec is POSIX-only")
+    def test_fork_in_each_custody_window_keeps_no_dead_owners_lock(self):
+        for window in ("acquisition", "retirement"):
+            with self.subTest(window=window):
+                control = self.control / window
+                control.mkdir()
+                root = self.root.parent / f"project-{window}"
+                root.mkdir()
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        _FORK_IN_WINDOW,
+                        str(root),
+                        str(control),
+                        window,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=60,
+                    check=False,
+                )
+                try:
+                    self.assertEqual(completed.returncode, 0)
+                    self.assertTrue((control / "child-ready").exists())
+                    self.assertFalse((control / "child-done").exists())
+                    # The original owner died; its live child must not hold it.
+                    self.assertTrue(_probe(root)["acquired"])
+                finally:
+                    (control / "release").write_text("1")
+                    _wait_for(control / "child-done")
+
+
+def _wait_for_any(*paths: Path, seconds: float = 60) -> None:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while not any(path.exists() for path in paths):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {paths}")
+        time.sleep(0.02)
 
 
 class NestedSdkAcquisitionTests(unittest.TestCase):

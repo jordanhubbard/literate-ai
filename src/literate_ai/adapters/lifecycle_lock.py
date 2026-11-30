@@ -41,6 +41,8 @@ from literate_ai._cache_lock import (
     _identity_matches,
     _lock_cleanup_allowed,
     exclusive_cache_lock,
+    fork_private_close,
+    fork_private_dup,
 )
 from literate_ai.projects import ProjectConfigurationStore, ProjectError
 
@@ -77,57 +79,55 @@ class LifecycleLockHolder:
         }
 
 
-@dataclass(eq=False, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LifecycleLockOwner:
-    """One live original acquisition; it carries no authority once retired.
+    """Immutable public record of one live original acquisition.
 
-    Only :func:`project_lifecycle_lock` creates an owner. A caller proves
-    ownership through :func:`require_lifecycle_owner`, which validates the
-    canonical coordinate, this process, this thread, the unique active token
-    and the still-held OS descriptor against the lock file. A copied or forged
-    object, another thread, a forked child or a retired owner is refused.
+    It exposes no descriptor and grants nothing by itself. Only
+    :func:`project_lifecycle_lock` creates one, and it is valid only while the
+    private custody of its original open file description is intact.
     """
 
     lock_path: Path
     operation: str
     pid: int
     thread: int
-    token: str
-    descriptor: int = field(repr=False)
-    identity: os.stat_result = field(repr=False)
+    _token: str = field(repr=False)
 
 
-# Active original owners by token. A token outlives nothing: it is removed
-# before the OS lock is released, and a forked child clears every entry.
-_ACTIVE_OWNERS: dict[str, LifecycleLockOwner] = {}
-_ACTIVE_OWNERS_GUARD = threading.Lock()
+@dataclass(frozen=True, slots=True, eq=False)
+class _Custody:
+    """Private continuity witness for the original open file description.
+
+    ``descriptor`` is a fork-private duplicate of the acquiring descriptor, so
+    the original description (and its advisory lock) stays referenced even if
+    another reference is closed or recycled. ``marker`` is a random file offset
+    written through it. An offset belongs to one open file description, so a
+    descriptor reopened onto the same number or inode cannot present it.
+    """
+
+    owner: LifecycleLockOwner
+    descriptor: int
+    marker: int
+    identity: tuple[int, int]
+
+
+_ACTIVE_CUSTODY: dict[str, _Custody] = {}
+_ACTIVE_CUSTODY_GUARD = threading.Lock()
 _CONTEXT_OWNERS: ContextVar[tuple[LifecycleLockOwner, ...]] = ContextVar(
     "project_lifecycle_lock_owners", default=()
 )
 
 
 def _forget_owners_in_child() -> None:
-    """A forked child inherits neither authority nor the parent's lock.
+    """A forked child inherits no owner record.
 
-    flock belongs to the shared open file description, so the child's copy of
-    the descriptor could otherwise keep the parent's advisory lock alive after
-    the parent exits, and an unlock through it would release the parent's lock.
-    Point the child's copy at the null device: later unwinding in the child then
-    releases nothing, and no record survives to validate.
+    The cache-lock primitive already replaced the child's copy of every
+    fork-private descriptor, including each custody duplicate.
     """
-    global _ACTIVE_OWNERS_GUARD
-    _ACTIVE_OWNERS_GUARD = threading.Lock()
-    owners = tuple(_ACTIVE_OWNERS.values())
-    _ACTIVE_OWNERS.clear()
-    if not owners:
-        return
-    null = os.open(os.devnull, os.O_RDWR)
-    try:
-        for owner in owners:
-            with suppress(OSError):
-                os.dup2(null, owner.descriptor, inheritable=False)
-    finally:
-        os.close(null)
+    global _ACTIVE_CUSTODY_GUARD
+    _ACTIVE_CUSTODY_GUARD = threading.Lock()
+    _ACTIVE_CUSTODY.clear()
 
 
 if hasattr(os, "register_at_fork"):
@@ -160,24 +160,50 @@ def require_lifecycle_owner(project_root: Path) -> LifecycleLockOwner:
     return owner
 
 
+@contextmanager
+def borrow_project_lifecycle_lock(
+    project_root: Path, *, operation: str
+) -> Iterator[LifecycleLockOwner]:
+    """Use the lifecycle lock this context already holds, without acquiring it.
+
+    Entry requires the live original owner of ``project_root``'s lock in this
+    process, thread and context, with its original open file description intact.
+    The borrow never acquires, waits for, or releases the lock; release stays
+    with the original holder. Exit requires the same owner to remain live.
+    """
+
+    if type(operation) is not str or not operation:
+        raise TypeError("a borrowed lifecycle operation must be named")
+    owner = require_lifecycle_owner(project_root)
+    yield owner
+    if not _owner_live(owner):
+        raise ProjectLifecycleLockError(
+            "lifecycle.owner_lost",
+            f"the borrowed lifecycle lock was lost during {operation!r}",
+        )
+
+
 def _owner_live(owner: LifecycleLockOwner) -> bool:
     if type(owner) is not LifecycleLockOwner:
         return False
-    with _ACTIVE_OWNERS_GUARD:
-        if _ACTIVE_OWNERS.get(owner.token) is not owner:
-            return False
+    with _ACTIVE_CUSTODY_GUARD:
+        custody = _ACTIVE_CUSTODY.get(owner._token)
+    if custody is None or custody.owner is not owner:
+        return False
     if owner.pid != os.getpid() or owner.thread != threading.get_ident():
         return False
     try:
-        descriptor_metadata = os.fstat(owner.descriptor)
+        if os.lseek(custody.descriptor, 0, os.SEEK_CUR) != custody.marker:
+            return False
+        descriptor_metadata = os.fstat(custody.descriptor)
         path_metadata = owner.lock_path.lstat()
     except OSError:
         return False
-    return (descriptor_metadata.st_dev, descriptor_metadata.st_ino) == (
-        owner.identity.st_dev,
-        owner.identity.st_ino,
-    ) and _identity_matches(
-        owner.lock_path, path_metadata, owner.descriptor, descriptor_metadata
+    return (
+        descriptor_metadata.st_dev,
+        descriptor_metadata.st_ino,
+    ) == custody.identity and _identity_matches(
+        owner.lock_path, path_metadata, custody.descriptor, descriptor_metadata
     )
 
 
@@ -312,6 +338,7 @@ def project_lifecycle_lock(
                         lock_path,
                         timeout_seconds=timeout_seconds,
                         on_locked=_publish_owner,
+                        fork_private=True,
                     )
                 )
             try:
@@ -335,42 +362,54 @@ def _installed_owner(
 ) -> Iterator[None]:
     """Record the live acquisition after the OS lock and on_locked succeeded.
 
-    The record is retired before the caller's exit path releases the lock.
+    The record is retired, and its custody duplicate closed, before the
+    primitive releases and closes the original descriptor.
     """
     if len(acquired) != 1:
         raise ProjectLifecycleLockError(
             "lifecycle.project_changed",
             "the lifecycle lock descriptor was not observed exactly once",
         )
-    descriptor = acquired[0]
-    if os.get_inheritable(descriptor):
+    original = acquired[0]
+    if os.get_inheritable(original):
         raise ProjectLifecycleLockError(
             "lifecycle.lock_inheritable",
             "the lifecycle lock descriptor must not be inheritable",
         )
-    owner = LifecycleLockOwner(
-        lock_path,
-        operation,
-        os.getpid(),
-        threading.get_ident(),
-        secrets.token_hex(16),
-        descriptor,
-        os.fstat(descriptor),
-    )
-    with _ACTIVE_OWNERS_GUARD:
-        _ACTIVE_OWNERS[owner.token] = owner
-    token = _CONTEXT_OWNERS.set((*_CONTEXT_OWNERS.get(), owner))
+    duplicate = fork_private_dup(original)
     try:
-        yield
+        marker = secrets.randbelow(1 << 40) + (1 << 20)
+        if os.lseek(duplicate, marker, os.SEEK_SET) != marker:
+            raise ProjectLifecycleLockError(
+                "lifecycle.project_changed",
+                "the lifecycle lock custody marker could not be recorded",
+            )
+        metadata = os.fstat(duplicate)
+        owner = LifecycleLockOwner(
+            lock_path,
+            operation,
+            os.getpid(),
+            threading.get_ident(),
+            secrets.token_hex(16),
+        )
+        custody = _Custody(owner, duplicate, marker, (metadata.st_dev, metadata.st_ino))
+        with _ACTIVE_CUSTODY_GUARD:
+            _ACTIVE_CUSTODY[owner._token] = custody
+        token = _CONTEXT_OWNERS.set((*_CONTEXT_OWNERS.get(), owner))
+        try:
+            yield
+        finally:
+            with _ACTIVE_CUSTODY_GUARD:
+                _ACTIVE_CUSTODY.pop(owner._token, None)
+            _CONTEXT_OWNERS.reset(token)
     finally:
-        with _ACTIVE_OWNERS_GUARD:
-            _ACTIVE_OWNERS.pop(owner.token, None)
-        _CONTEXT_OWNERS.reset(token)
+        fork_private_close(duplicate)
 
 
 __all__ = [
     "LifecycleLockHolder",
     "LifecycleLockOwner",
+    "borrow_project_lifecycle_lock",
     "current_lifecycle_owner",
     "require_lifecycle_owner",
     "ProjectLifecycleLockError",

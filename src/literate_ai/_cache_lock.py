@@ -7,9 +7,10 @@ import hashlib
 import os
 import stat
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from literate_ai._filesystem import (
@@ -25,6 +26,68 @@ _LOCK_RETRY_SECONDS = 0.01
 
 class CacheLockError(RuntimeError):
     """A cache publication lock could not be acquired safely."""
+
+
+# Descriptors whose open file description must never survive into a forked
+# child: a child copy would keep the advisory lock alive after the owner exits,
+# and an unlock through it would release the owner's lock. Membership spans the
+# descriptor's whole life, from open to close. The guard is also taken by the
+# pre-fork hook, so a fork can never split an open from its registration or a
+# close from its retirement.
+_FORK_PRIVATE: set[int] = set()
+_FORK_PRIVATE_GUARD = threading.Lock()
+
+
+def _fork_private_child() -> None:
+    global _FORK_PRIVATE_GUARD
+    descriptors = tuple(_FORK_PRIVATE)
+    _FORK_PRIVATE.clear()
+    _FORK_PRIVATE_GUARD = threading.Lock()
+    if not descriptors:
+        return
+    null = os.open(os.devnull, os.O_RDWR)
+    try:
+        for descriptor in descriptors:
+            try:
+                # Replace only the child's reference; never unlock through it.
+                os.dup2(null, descriptor, inheritable=False)
+            except OSError:
+                pass
+    finally:
+        os.close(null)
+
+
+def _fork_private_before() -> None:
+    _FORK_PRIVATE_GUARD.acquire()
+
+
+def _fork_private_parent() -> None:
+    _FORK_PRIVATE_GUARD.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_fork_private_before,
+        after_in_parent=_fork_private_parent,
+        after_in_child=_fork_private_child,
+    )
+
+
+def fork_private_dup(descriptor: int) -> int:
+    """Duplicate a fork-private descriptor; the duplicate is fork-private too."""
+    with _FORK_PRIVATE_GUARD:
+        duplicate = os.dup(descriptor)
+        _FORK_PRIVATE.add(duplicate)
+    return duplicate
+
+
+def fork_private_close(descriptor: int) -> None:
+    """Close and retire one fork-private descriptor in a single fork-free step."""
+    with _FORK_PRIVATE_GUARD:
+        try:
+            os.close(descriptor)
+        finally:
+            _FORK_PRIVATE.discard(descriptor)
 
 
 def _lock_cleanup_allowed(
@@ -110,6 +173,7 @@ def exclusive_cache_lock(
     on_locked: Callable[[int], None] | None = None,
     deadline_monotonic: float | None = None,
     existing_only: bool = False,
+    fork_private: bool = False,
 ) -> Iterator[None]:
     """Hold one same-host advisory lock until the publication decision is complete.
 
@@ -154,11 +218,14 @@ def exclusive_cache_lock(
         flags |= os.O_CREAT
     flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = _open_lock_with_retry(
-            lock_path,
-            flags,
-            **({} if deadline is None else {"deadline_monotonic": deadline}),
-        )
+        with _FORK_PRIVATE_GUARD if fork_private else nullcontext():
+            descriptor = _open_lock_with_retry(
+                lock_path,
+                flags,
+                **({} if deadline is None else {"deadline_monotonic": deadline}),
+            )
+            if fork_private:
+                _FORK_PRIVATE.add(descriptor)
     except OSError as exc:
         raise CacheLockError(f"cache lock is unsafe: {lock_path}") from exc
     locked = False
@@ -223,7 +290,10 @@ def exclusive_cache_lock(
     finally:
         if locked:
             _release(descriptor)
-        os.close(descriptor)
+        if fork_private:
+            fork_private_close(descriptor)
+        else:
+            os.close(descriptor)
 
 
 _GENERIC_READ = 0x80000000
