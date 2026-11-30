@@ -23,7 +23,7 @@ from .projects import (
     PROJECT_LIFECYCLE_EXTENSION_PHASES,
 )
 from .testing import (
-    PROJECT_TEST_EVIDENCE_KINDS,
+    PROJECT_TEST_POLICY_EVIDENCE_KINDS,
     PROJECT_TEST_RUNNER_EVIDENCE_KIND,
 )
 from .versioning import semantic_version
@@ -69,7 +69,7 @@ def _canonical_evidence_kinds(value: object, path: str) -> tuple[str, ...]:
     unique(kinds, path, "evidence kinds")
     if kinds != tuple(sorted(kinds)):
         fail(path, "must use canonical evidence-kind order")
-    unknown = set(kinds) - PROJECT_TEST_EVIDENCE_KINDS
+    unknown = set(kinds) - PROJECT_TEST_POLICY_EVIDENCE_KINDS
     if unknown:
         fail(path, "contains unsupported evidence kinds: " + ", ".join(sorted(unknown)))
     return kinds
@@ -95,7 +95,7 @@ class StandardLifecycleExtensionEvidence:
             self.evidence_kind,
             "StandardLifecycleExtensionEvidence.evidence_kind",
         )
-        if self.evidence_kind not in PROJECT_TEST_EVIDENCE_KINDS:
+        if self.evidence_kind not in PROJECT_TEST_POLICY_EVIDENCE_KINDS:
             fail(
                 "StandardLifecycleExtensionEvidence.evidence_kind",
                 "must be a supported project test evidence kind",
