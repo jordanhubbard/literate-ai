@@ -929,6 +929,10 @@ class SharedDependencyContinuationTests(_PublicAdmissionContinuation):
     consumers. The public command admits every producer return once, schedules
     one Component pin per participant plus one full-participant composition,
     and continues with one accepted-source rebuild of every node.
+
+    This graph has no repository source or SDK. It proves admission, scheduling
+    and composition over three generation participants, not one shared SDK
+    acquisition across several runtime SDK consumers.
     """
 
     admit_and_rebuild = AdmittedRebuildTests.admit_and_rebuild

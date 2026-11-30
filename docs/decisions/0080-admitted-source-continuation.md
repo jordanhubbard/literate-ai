@@ -84,13 +84,17 @@ EXECUTE template instead.
 
 `litai build` of such a root acquires the SDKs once under one build lock (with
 `--allow-host-execution`), records the existing authored SDK completion packet
-from those live inputs, plans and rebuilds with the same inputs, and exports only
-the completion identity and size, consumer, target, command template and bound
-tool. `litai run` requires the operator's current revocations
+from those live inputs, and plans and rebuilds with the same inputs. A root whose
+EXECUTE binds scoped SDK inputs exports the completion identity and size,
+consumer, target, command template and bound tool (including the tool's stable
+executable locator); a root with an ordinary durable command keeps that command
+plus the completion reference (a later run reopens it only to replan); a library
+root keeps the library export. `litai run` of either executable form requires
+the operator's current revocations
 (`--sdk-revocations`), replays the recorded lock without fetching or building,
-reopens the completion against current authority, tools and revocations,
-re-derives the command and tool from current locked authority, and runs in a
-fresh SDK scope under a new short-lived grant. No temporary path, live owner or
+reopens the completion against current authority, tools and revocations, and,
+for a scoped product, re-derives the command and tool from current locked
+authority and runs in a fresh SDK scope under a new short-lived grant. No temporary path, live owner or
 grant is persisted. An SDK command scope's postcheck failure never replaces the
 command's own failure; it is attached as secondary evidence and still refuses an
 otherwise successful command.

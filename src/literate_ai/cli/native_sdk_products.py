@@ -2,10 +2,15 @@
 
 ``litai build`` acquires the locked SDKs once, records the existing authored SDK
 completion packet from those live inputs, plans and rebuilds with the same live
-inputs, and exports only identities. ``litai run`` reopens that completion
-against current authority, tools and operator revocations, materializes the SDK
-into a fresh owned scope and runs the product under a new short-lived grant.
-No SDK, cache, manifest or temporary path, live owner or grant is persisted.
+inputs. A root whose EXECUTE binds scoped SDK inputs exports the completion
+reference, consumer, target, command contract, EXECUTE template and the bound
+tool (its stable executable locator, arguments, environment and content
+identity); a root with an ordinary durable command keeps it plus the completion
+reference; a library root keeps its library export. ``litai run`` reopens the
+completion against current authority, tools and operator revocations; a scoped
+product is then re-derived from current locked authority, materialized into a
+fresh owned scope and run under a new short-lived grant. No SDK, cache, manifest
+or temporary path, live owner or grant is persisted.
 """
 
 from __future__ import annotations
@@ -96,6 +101,42 @@ class NativeSdkBuildScope:
                 raise GenerationPreparationError(exc.code, exc.message) from exc
 
         return reuse
+
+    def completion_reference(self) -> dict[str, Any]:
+        from literate_ai.adapters.artifact_exports import (
+            NATIVE_SDK_COMPLETION_SCHEMA,
+        )
+
+        return {
+            "schema": NATIVE_SDK_COMPLETION_SCHEMA,
+            "identity": self.completion.identity,
+            "size": self.completion.size,
+        }
+
+    def export_fields(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Choose the export form the root's own result already established.
+
+        A root whose EXECUTE binds scoped SDK inputs gets the scoped record. A
+        root with an ordinary durable command (its SDKs serve only other nodes
+        or its build) keeps that command plus the completion reference a later
+        run needs to replan. A library root keeps the existing library export.
+        """
+        template = result.get("native_sdk_execution")
+        if template is not None:
+            if "execution_command" in result or "library_artifact" in result:
+                raise CliFailure(
+                    "build.native_sdk_execution_ambiguous",
+                    "an SDK root reported both a scoped and a durable product",
+                )
+            return {"native_sdk_execution": self.export_record(result)}
+        if "library_artifact" in result:
+            return {}
+        if "execution_command" in result:
+            return {"native_sdk_completion": self.completion_reference()}
+        raise CliFailure(
+            "build.native_sdk_execution_missing",
+            "the SDK product's rebuild reported no command for its root",
+        )
 
     def export_record(self, result: dict[str, Any]) -> dict[str, Any]:
         from literate_ai.adapters.artifact_exports import NATIVE_SDK_EXPORT_SCHEMA
@@ -310,7 +351,10 @@ def reopen_native_sdk_export(project, export, args: Any) -> ReopenedNativeSdkPro
     contain every recorded revocation and revoke none of the SDK builds.
     """
 
-    from literate_ai.adapters.artifact_exports import native_sdk_export_record
+    from literate_ai.adapters.artifact_exports import (
+        native_sdk_completion_reference,
+        native_sdk_export_record,
+    )
     from literate_ai.adapters.authored_qualification_authority import (
         AuthoredQualificationAuthorityError,
         read_current_authored_qualification_authority,
@@ -329,8 +373,16 @@ def reopen_native_sdk_export(project, export, args: Any) -> ReopenedNativeSdkPro
     from literate_ai.projects import ProjectConfigurationStore
     from literate_ai.storage.cas import StorageError
 
-    record = native_sdk_export_record(export.native_sdk_execution)
-    require_durable_export_values(record)
+    if export.native_sdk_execution is not None:
+        record = native_sdk_export_record(export.native_sdk_execution)
+        require_durable_export_values(record)
+        completion = record["completion"]
+    else:
+        # A durable product whose SDKs served only its build or other nodes:
+        # reopened custody is used for current planning, never for execution.
+        record = None
+        completion = native_sdk_completion_reference(export.native_sdk_completion)
+        require_durable_export_values(completion)
     revocations = _revocation_file(args)
     try:
         selection = _selection(
@@ -379,7 +431,6 @@ def reopen_native_sdk_export(project, export, args: Any) -> ReopenedNativeSdkPro
         tools[name] = LocalComponentToolBinding(
             str(Path(executable).resolve(strict=True))
         )
-    completion = record["completion"]
     deadline = time.monotonic() + 3600
 
     def step():

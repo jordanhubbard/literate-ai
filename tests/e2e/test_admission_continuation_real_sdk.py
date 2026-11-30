@@ -150,13 +150,18 @@ class _RealSdkContinuation(_PublicAdmissionContinuation):
         (self.component / "component.lock.json").unlink()
         status, envelope = self.invoke("lock", str(self.component))
         self.assertEqual(status, 0, envelope)
-        # The starter lock has one node, the root.
-        [root] = json.loads((self.component / "component.lock.json").read_text())[
+        nodes = json.loads((self.component / "component.lock.json").read_text())[
             "nodes"
         ]
-        [source] = root["revision"]["repository_sources"]
+        [sourced] = [node for node in nodes if node["revision"]["repository_sources"]]
+        [source] = sourced["revision"]["repository_sources"]
         self.assertEqual(source["dependency"]["dependency_id"], "portable-lib")
         self.assertEqual(source["resolved_commit"], vendor.checkout.resolved_commit)
+        [root] = [
+            node
+            for node in nodes
+            if node["revision"]["coordinate"]["name"] == "hello-component"
+        ]
         specification = root["revision"]["specification_set_identity"]
         # The added integration contract changes the locked specification set;
         # the reviewed expected results are unchanged, so rebind the oracle.
@@ -553,8 +558,8 @@ class RealRepositorySdkRefusalTests(_RealSdkContinuation):
         )
 
 
-class RealRepositorySdkBuildRunTests(_RealSdkContinuation):
-    """Public `litai build`, then `litai run` after the original scope closed."""
+class _RealSdkBuildRun(_RealSdkContinuation):
+    """Shared public build/run helpers; defines no tests itself."""
 
     EXPORT_KEYS = {
         "schema",
@@ -657,6 +662,10 @@ class RealRepositorySdkBuildRunTests(_RealSdkContinuation):
         ]
         self.assertTrue(blobs)
         return blobs[0]
+
+
+class RealRepositorySdkBuildRunTests(_RealSdkBuildRun):
+    """Public `litai build`, then `litai run` after the original scope closed."""
 
     def test_build_then_run_calls_the_sdk_after_scope_closure(self):
         self.build_product()
@@ -787,6 +796,217 @@ class RealRepositorySdkBuildRunTests(_RealSdkContinuation):
         self.record_path.write_text(original)
         status, envelope = self.run_with_revocations()
         self.assertEqual(status, 0, envelope)
+
+
+class RealRepositorySdkHealthOrderTests(_RealSdkBuildRun):
+    """Worker health on hold stops build and run before any new SDK work."""
+
+    def hold(self):
+        from literate_ai.cli.errors import CliFailure
+
+        calls = []
+
+        def held(*_args, **_kwargs):
+            calls.append(None)
+            raise CliFailure("execution.worker_health_hold", "control holds new work")
+
+        return calls, patch(
+            "literate_ai.cli.build_run.admit_execution_worker_health", held
+        )
+
+    def test_build_under_health_hold_acquires_and_builds_nothing(self):
+        calls, held = self.hold()
+        with held, self.observe_sdk():
+            status, envelope = self.invoke(
+                "build",
+                SAMPLE,
+                "--project",
+                str(self.project),
+                "--allow-host-execution",
+            )
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], "execution.worker_health_hold")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sdk.acquired, [])
+        self.assertEqual(self.sdk.native, [])
+        self.assertEqual(self.sdk.transport, [])
+        self.assertEqual(self.sdk.verification_transport, [])
+        self.assertEqual(self.sdk.borrows, [])
+        self.assertFalse(
+            list(self.project.rglob("generated/artifacts/*/execution.json"))
+        )
+
+    def test_run_under_health_hold_reopens_nothing(self):
+        from literate_ai.adapters.native_sdk_consumer import NativeSdkConsumerInputs
+
+        self.build_product()
+        reopened = []
+        original = NativeSdkConsumerInputs._open_authored_completion.__func__
+
+        def observed(cls, *args, **kwargs):
+            reopened.append(None)
+            return original(cls, *args, **kwargs)
+
+        calls, held = self.hold()
+        with (
+            held,
+            patch.object(
+                NativeSdkConsumerInputs,
+                "_open_authored_completion",
+                classmethod(observed),
+            ),
+        ):
+            status, envelope = self.run_with_revocations()
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], "execution.worker_health_hold")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(reopened, [])
+
+
+class RealRepositorySdkDependencyDurableTests(_RealSdkBuildRun):
+    """An SDK that serves only a dependency keeps the root's durable command.
+
+    The repository source and the SDK-consuming program belong to a generation
+    dependency; the root's own EXECUTE command binds no SDK inputs, so its
+    export keeps the ordinary durable command plus the completion reference a
+    later run reopens only to replan.
+    """
+
+    def _author_repository_source(self) -> None:
+        super()._author_repository_source()
+        root = self.component
+        dependency_root = self.project / "litai/components/sdk-core"
+        dependency_root.mkdir(parents=True)
+        for name in ("component.md", "integration.md"):
+            (dependency_root / name).write_bytes((root / name).read_bytes())
+        (root / "integration.md").unlink()
+        interface = dependency_root / "interfaces" / "sdk-core.md"
+        interface.parent.mkdir()
+        interface.write_text("# sdk-core\n\nThe example.sdk-core capability.\n")
+        path = dependency_root / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        document["display_name"] = "sdk-core"
+        document["sample"] = False
+        document["provides"] = [
+            *document["provides"],
+            {
+                "name": "example.sdk-core",
+                "version": "1.0.0",
+                "interface": {"uri": "interfaces/sdk-core.md", "pin": None},
+            },
+        ]
+        path.write_bytes(render_authoring_markdown(document, body))
+        path = root / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        document["source_dependencies"] = []
+        document["requires"] = [
+            {
+                "requirement_id": "sdk-core",
+                "capability": "example.sdk-core",
+                "version_range": ">=1,<2",
+                "dependency_kind": "generation",
+                "optional": False,
+                "constraints": [],
+            }
+        ]
+        path.write_bytes(render_authoring_markdown(document, body))
+
+    def lock_root_node(self):
+        nodes = json.loads((self.component / "component.lock.json").read_text())[
+            "nodes"
+        ]
+        [root] = [
+            node
+            for node in nodes
+            if node["revision"]["coordinate"]["name"] == "hello-component"
+        ]
+        [dependency_node] = [
+            node
+            for node in nodes
+            if node["revision"]["coordinate"]["name"] == "sdk-core"
+        ]
+        self.assertEqual(root["revision"]["repository_sources"], [])
+        self.assertTrue(dependency_node["revision"]["repository_sources"])
+        return root
+
+    def test_build_keeps_the_durable_command_and_run_replans(self):
+        with self.observe_sdk(), observe_owners() as seen:
+            status, envelope = self.invoke(
+                "build",
+                SAMPLE,
+                "--project",
+                str(self.project),
+                "--allow-host-execution",
+            )
+        self.assertEqual(status, 0, envelope)
+        self.require_one_real_sdk_build()
+        self.assertEqual(seen.locks, ["build"])
+        [record_path] = self.project.rglob("generated/artifacts/*/execution.json")
+        record = json.loads(record_path.read_text())
+        self.assertTrue(record["argv"])
+        self.assertNotIn("native_sdk_execution", record)
+        self.assertEqual(
+            set(record["native_sdk_completion"]), {"schema", "identity", "size"}
+        )
+        self.vendor.remove_source()
+        self.sdk = SdkObservation()
+        self.revocations = self.root / "sdk-revocations.json"
+        self.write_revocations(())
+        self.refused("run.sdk_revocations_required")
+        status, envelope = self.run_with_revocations()
+        self.assertEqual(status, 0, envelope)
+        self.assertEqual(envelope["result"]["exit_status"], 0, envelope)
+        oracle = json.loads(
+            (
+                self.project / "litai/verification/acceptance/hello-component.json"
+            ).read_text()
+        )
+        self.assertEqual(
+            json.loads(envelope["result"]["stdout"]),
+            oracle["cases"][0]["expected_result"],
+        )
+
+
+class NativeSdkExportClassificationTests(unittest.TestCase):
+    """Which export form an SDK build keeps, from the root's own result.
+
+    A unit control of the classifier only; the library form has no real
+    SDK-consuming library build here (see the hand-back's open findings).
+    """
+
+    def scope(self):
+        from literate_ai.cli.native_sdk_products import NativeSdkBuildScope
+        from literate_ai.contracts import BlobRef
+
+        return NativeSdkBuildScope(None, BlobRef("a" * 64, 10))
+
+    def test_library_root_keeps_its_library_export(self):
+        self.assertEqual(self.scope().export_fields({"library_artifact": {}}), {})
+
+    def test_durable_root_keeps_its_command_with_the_completion(self):
+        fields = self.scope().export_fields({"execution_command": {"argv": ["x"]}})
+        self.assertEqual(
+            fields["native_sdk_completion"],
+            {
+                "schema": "literate-ai/native-sdk-completion-reference@1",
+                "identity": "sha256:" + "a" * 64,
+                "size": 10,
+            },
+        )
+
+    def test_rootless_or_ambiguous_results_refuse(self):
+        from literate_ai.cli.errors import CliFailure
+
+        for result, code in (
+            ({}, "build.native_sdk_execution_missing"),
+            (
+                {"native_sdk_execution": {}, "execution_command": {}},
+                "build.native_sdk_execution_ambiguous",
+            ),
+        ):
+            with self.subTest(code), self.assertRaises(CliFailure) as refused:
+                self.scope().export_fields(result)
+            self.assertEqual(refused.exception.code, code)
 
 
 if __name__ == "__main__":

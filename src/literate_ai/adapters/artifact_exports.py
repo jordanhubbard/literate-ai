@@ -59,13 +59,40 @@ _NATIVE_SDK_TEMPLATE_PLACEHOLDERS = frozenset(
 )
 
 
+NATIVE_SDK_COMPLETION_SCHEMA = "literate-ai/native-sdk-completion-reference@1"
+
+
+def native_sdk_completion_reference(value: Any) -> dict[str, Any]:
+    """Validate the closed SDK completion reference of a durable-command export."""
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"schema", "identity", "size"}
+        or value["schema"] != NATIVE_SDK_COMPLETION_SCHEMA
+        or type(value["size"]) is not int
+        or not 0 < value["size"] <= 16 * 1024**2
+    ):
+        raise ArtifactExportError(
+            "artifact_export.invalid",
+            "native SDK completion reference has an unexpected shape",
+        )
+    try:
+        ContentIdentity.parse_uri(value["identity"])
+    except (TypeError, ValueError) as exc:
+        raise ArtifactExportError(
+            "artifact_export.invalid",
+            "native SDK completion reference has an invalid identity",
+        ) from exc
+    return value
+
+
 def native_sdk_export_record(value: Any) -> dict[str, Any]:
-    """Validate the closed SDK runtime export record; it holds identities only.
+    """Validate the closed SDK runtime export record.
 
     It binds the durable SDK completion by content identity and size, the
     consumer and target, the locked command contract, the unsubstituted EXECUTE
-    argv template and the bound tool command with its content identity. It holds
-    no SDK, cache, manifest or temporary path, live owner or grant.
+    argv template, and the bound tool: its stable executable locator, arguments,
+    environment and content identity. It holds no SDK, cache, manifest or
+    temporary path, live owner or grant.
     """
 
     def invalid(reason: str) -> ArtifactExportError:
@@ -303,8 +330,21 @@ class ArtifactExport:
     library_product: LibraryArtifactProduct | None = None
     source_cache_entry_identities: tuple[ContentIdentity, ...] = ()
     native_sdk_execution: dict[str, Any] | None = None
+    native_sdk_completion: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        if self.native_sdk_completion is not None:
+            native_sdk_completion_reference(self.native_sdk_completion)
+            if (
+                self.native_sdk_execution is not None
+                or self.library_product is not None
+                or not self.argv
+                or self.locality != "local"
+            ):
+                raise ArtifactExportError(
+                    "artifact_export.invalid",
+                    "an SDK completion reference accompanies one local durable command",
+                )
         if self.native_sdk_execution is not None:
             native_sdk_export_record(self.native_sdk_execution)
             if (
@@ -425,6 +465,8 @@ class ArtifactExport:
             value["library_identity"] = self.library_identity.uri
         if self.native_sdk_execution is not None:
             value["native_sdk_execution"] = self.native_sdk_execution
+        if self.native_sdk_completion is not None:
+            value["native_sdk_completion"] = self.native_sdk_completion
         return value
 
     @property
@@ -496,6 +538,7 @@ def record_artifact_export(
     build_dir: Path | None = None,
     library_product: LibraryArtifactProduct | None = None,
     native_sdk_execution: dict[str, Any] | None = None,
+    native_sdk_completion: dict[str, Any] | None = None,
 ) -> ArtifactExport:
     """Copy the accepted artifact and rewrite its command to point at the copy.
 
@@ -632,6 +675,7 @@ def record_artifact_export(
         accepted_source_only=dispatch_request.accepted_source_only,
         source_cache_entry_identities=dispatch_request.source_cache_entry_identities,
         native_sdk_execution=native_sdk_execution,
+        native_sdk_completion=native_sdk_completion,
     )
     (destination / EXPORT_RECORD).write_text(
         json.dumps(export.to_dict(), indent=2) + "\n", encoding="utf-8"
@@ -835,6 +879,7 @@ def load_artifact_export(
         "library_artifact",
         "library_identity",
         "native_sdk_execution",
+        "native_sdk_completion",
     }
     keys = set(value) if isinstance(value, dict) else set()
     if (
@@ -982,6 +1027,7 @@ def load_artifact_export(
         library_product,
         selected_cache_entries,
         value.get("native_sdk_execution"),
+        value.get("native_sdk_completion"),
     )
     if library_product is not None:
         if value["library_identity"] != export.library_identity.uri:

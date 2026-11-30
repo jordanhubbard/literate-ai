@@ -254,9 +254,12 @@ A product whose lock names repository sources consumes locked native SDKs. Local
 `native_sdk.host_build_not_acknowledged`) and runs on the local worker only
 (`build.native_sdk_worker_unsupported`). One build lock spans the single SDK
 acquisition, planning, rebuild and export; the rebuild reuses those SDK inputs.
-The export records the SDK completion by identity and size, the consumer, target,
-locked EXECUTE command template and bound tool, and no durable command: the SDK
-exists only inside an authorized scope. `litai run` of such a product requires
+When the root's EXECUTE binds scoped SDK inputs, the export records the SDK
+completion by identity and size, the consumer, target, locked EXECUTE command
+template and bound tool (including its stable executable locator), and no
+durable command: the SDK exists only inside an authorized scope. A root whose
+SDKs serve only its build or other Components keeps its ordinary durable command
+plus the completion reference, and a library root keeps its library export. `litai run` of such a product requires
 `--sdk-revocations PATH`, the operator's current revocation set (refusals:
 `run.sdk_revocations_required`, `run.sdk_revocations_invalid`). It replays the
 recorded lock without fetching or building, reopens the SDK completion against

@@ -117,6 +117,15 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
             "build.native_sdk_worker_unsupported",
             "a product with locked SDK dependencies builds on the local worker",
         )
+    # Worker health precedes any new work: no lock read, fetch or SDK build
+    # starts while health holds. The exact dispatch-bound check follows later.
+    admit_execution_worker_health(
+        args,
+        selected_worker,
+        _native_sdk_preflight_identity(
+            selected_worker, component, target_profile, action
+        ),
+    )
     # One build lock spans SDK acquisition, planning, rebuild and export.
     with native_sdk_build_scope(args, project, component, target_profile) as sdk:
         return _build_scoped(
@@ -304,11 +313,7 @@ def _build_scoped(
             worker=selected_worker.worker,
             dispatch_request=dispatch_request,
             library_product=library_product,
-            **(
-                {}
-                if native_sdk is None
-                else {"native_sdk_execution": _native_sdk_record(native_sdk, result)}
-            ),
+            **({} if native_sdk is None else _native_sdk_export(native_sdk, result)),
         )
     except ArtifactExportError as exc:
         raise CliFailure(exc.code, exc.message) from exc
@@ -351,14 +356,31 @@ def _build_scoped(
     return response
 
 
-def _native_sdk_record(native_sdk: Any, result: dict[str, Any]) -> dict[str, Any]:
+def _native_sdk_preflight_identity(
+    selected_worker: Any, component: str, target_profile: str, action: Any
+) -> Any:
+    from literate_ai.contracts import canonical_identity
+
+    return canonical_identity(
+        {
+            "schema": "literate-ai/native-sdk-operation-preflight@1",
+            "worker_identity": selected_worker.worker.identity.uri,
+            "component": component,
+            "target_profile": target_profile,
+            "action": getattr(action, "value", str(action)),
+        }
+    )
+
+
+def _native_sdk_export(native_sdk: Any, result: dict[str, Any]) -> dict[str, Any]:
     from .native_sdk_products import require_durable_export_values
 
-    record = native_sdk.export_record(result)
-    require_durable_export_values(
-        record, result.get("runtime_root"), result.get("obj_dir")
-    )
-    return record
+    fields = native_sdk.export_fields(result)
+    for record in fields.values():
+        require_durable_export_values(
+            record, result.get("runtime_root"), result.get("obj_dir")
+        )
+    return fields
 
 
 def _unimplemented_surface_message(report: object) -> str | None:
@@ -519,7 +541,8 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
             "exact worker or rebuild for the requested worker",
         )
     reopened = None
-    if export.native_sdk_execution is not None:
+    scoped_sdk = export.native_sdk_execution is not None
+    if scoped_sdk or export.native_sdk_completion is not None:
         from .native_sdk_products import reopen_native_sdk_export
 
         if selected_worker.worker.kind is not ExecutionWorkerKind.LOCAL:
@@ -527,6 +550,17 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
                 "run.native_sdk_worker_unsupported",
                 "a product with locked SDK dependencies runs on the local worker",
             )
+        # Worker health precedes reopening SDK custody.
+        admit_execution_worker_health(
+            args,
+            selected_worker,
+            _native_sdk_preflight_identity(
+                selected_worker,
+                export.component,
+                target_profile,
+                LifecycleDispatchAction.RUN,
+            ),
+        )
         # Reopen current SDK custody before planning: no fetch, build or grant
         # from the original operation is reused.
         reopened = reopen_native_sdk_export(project, export, args)
@@ -694,7 +728,7 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
             "rebuild after declaring multiple entrypoints",
         )
 
-    if reopened is not None:
+    if scoped_sdk:
         from .native_sdk_products import run_native_sdk_export
 
         # A fresh owned SDK scope under a new short grant; nothing is reused.
