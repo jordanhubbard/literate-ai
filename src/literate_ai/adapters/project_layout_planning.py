@@ -671,7 +671,7 @@ def _prospective_framework_git_state(root: Path, git_state):
 
 
 def observe_project_layout(
-    start: Path, *, predecessor=None
+    start: Path, *, predecessor=None, lock_custody: Path | None = None
 ) -> ProjectLayoutObservation:
     """Return prospective file decisions; never acquire a writer lock or fetch.
 
@@ -681,7 +681,20 @@ def observe_project_layout(
     view, takes the planned framework directory policy instead of a live
     binding, and re-proves the predecessor chain current instead of
     re-discovering live context. Without it this function is unchanged.
+
+    ``lock_custody`` (F1, Codex decision a): the metadata owner's applied
+    journal directory, passed by the composite context that just ran that
+    owner. Its custody-recorded FINITE lock coordinates are classified as
+    coordination (never framework-owned content, no blocker) only after the
+    canonical journal-bound decoder and live native/type/mode/security checks
+    (``admit_metadata_owner_locks``); substituted or unknown records refuse.
+    Without it this function is unchanged.
     """
+    if lock_custody is not None and predecessor is not None:
+        _fail(
+            "predecessor_invalid",
+            "a prospective observation has no applied owner lock custody",
+        )
     selected = Path(start).absolute()
     require_safe_directory(selected if selected.is_dir() else selected.parent)
     if predecessor is not None:
@@ -885,6 +898,15 @@ def observe_project_layout(
         )
     initialized = {item.path: item for item in baseline.files}
     blockers: list[dict[str, str]] = []
+    owner_locks: tuple[str, ...] = ()
+    if lock_custody is not None:
+        from literate_ai.adapters.project_layout_predecessor import (
+            admit_metadata_owner_locks,
+        )
+
+        if context.framework_root == root:
+            _fail("foreign_state", "owner lock custody needs the contained layout")
+        owner_locks = admit_metadata_owner_locks(root, Path(lock_custody), observed)
 
     def block(path: str, owner: str, reason: str) -> None:
         item = {"path": path, "owner": owner, "reason": reason}
@@ -1026,6 +1048,23 @@ def observe_project_layout(
             )
             continue
         if observation["kind"] != "file":
+            continue
+        if path in owner_locks:
+            # The predecessor owner's own recorded lock: coordination only.
+            # Its bytes belong to the lock owner and are not bound as content.
+            members.append(
+                {
+                    "path": path,
+                    "role": "coordination",
+                    "decision": "recorded owner lock custody",
+                    "target": None,
+                    "mode": observation["mode"],
+                    "size": None,
+                    "identity": None,
+                    "provenance": None,
+                    "renewal": None,
+                }
+            )
             continue
         provenance = {
             "initialization": initialized[path].identity.uri
@@ -1226,6 +1265,10 @@ def observe_project_layout(
         or capture_git() != (git_state, framework_git_state)
     ):
         _fail("capture_changed", "containment inputs changed during planning")
+    if lock_custody is not None and (
+        admit_metadata_owner_locks(root, Path(lock_custody), closing) != owner_locks
+    ):
+        _fail("capture_changed", "owner lock custody changed during planning")
     result = {
         "schema": PLAN_SCHEMA,
         "mode": "read-only",
@@ -1269,6 +1312,8 @@ def observe_project_layout(
         "qualification": False,
         "planning_complete": contained and native and not blockers,
     }
+    if lock_custody is not None:
+        result["owner_lock_custody"] = list(owner_locks)
     if legacy_scopes is not None:
         result.update(
             inventory_scope="scoped-legacy-framework",

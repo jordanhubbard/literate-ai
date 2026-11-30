@@ -729,7 +729,9 @@ def metadata_lock_declarations(root: Path, journal: Path) -> dict:
             except FileNotFoundError:
                 break
             if not stat.S_ISDIR(node.st_mode) or stat_is_link_or_reparse(node):
-                invalid(f"lock coordinate ancestor is not a contained directory: {path}")
+                invalid(
+                    f"lock coordinate ancestor is not a contained directory: {path}"
+                )
         declared[path] = {
             "kind": "owner-lock",
             "node": row["node"],
@@ -740,3 +742,45 @@ def metadata_lock_declarations(root: Path, journal: Path) -> dict:
             else None,
         }
     return declared
+
+
+def admit_metadata_owner_locks(root: Path, journal: Path, observed: dict) -> tuple:
+    """The metadata owner's FINITE lock coordinates a later observation admits.
+
+    F1 (Codex decision a). Admission goes ONLY through the canonical decoder
+    of the owner's journal-bound custody record
+    (``metadata_lock_declarations``: schema, project and plan binding through
+    ``_load_journal``, the closed ``lock_custody_coordinates`` set, exact row
+    shapes, confined ancestors). Each admitted coordinate that is present in
+    the live capture must still be the recorded native node with its recorded
+    kind, mode and security identity, else ``foreign_state``: a substituted
+    lock never becomes coordination. Nothing is retired or cleaned here (that
+    stays the S8 output/config owner's job). Any other entry, including an
+    unknown entry inside a lock directory, is NOT admitted and keeps the
+    observer's ordinary classification (it blocks).
+
+    Returns the sorted admitted coordinates present live.
+    """
+    declared = metadata_lock_declarations(root, journal)
+    admitted = []
+    for path, decision in sorted(declared.items()):
+        row = observed.get(path)
+        if row is None:
+            if os.path.lexists(Path(root) / path):
+                raise ProjectLayoutPlanError(
+                    "foreign_state", f"owner lock coordinate was not captured: {path}"
+                )
+            continue
+        node = decision["node"]
+        if (
+            row.get("stamp") is None
+            or list(row["stamp"][:2]) != list(node[:2])
+            or row.get("mode") != node[2]
+            or row.get("kind") != decision["node_kind"]
+            or decision["live_security"] != decision["security"]
+        ):
+            raise ProjectLayoutPlanError(
+                "foreign_state", f"owner lock coordinate was substituted: {path}"
+            )
+        admitted.append(path)
+    return tuple(admitted)

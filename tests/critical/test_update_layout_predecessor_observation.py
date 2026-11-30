@@ -60,8 +60,7 @@ def _without(inventory: dict, excluded: set[str]) -> dict:
     return result
 
 
-@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
-class PredecessorObservationTests(unittest.TestCase):
+class _LegacyFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory()
@@ -83,6 +82,9 @@ class PredecessorObservationTests(unittest.TestCase):
     def issue(self):
         return predecessor.metadata_predecessor(self.root, (_REFERENCE,))
 
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class PredecessorObservationTests(_LegacyFixture):
     def roundtrip(self):
         from literate_ai.adapters.project_layout_migration import (
             _load_journal,
@@ -166,7 +168,9 @@ class PredecessorObservationTests(unittest.TestCase):
             with self.subTest(forged=type(forged).__name__):
                 self.assertEqual(
                     self.code(
-                        lambda: observe_project_layout(self.root, predecessor=forged)
+                        lambda forged=forged: observe_project_layout(
+                            self.root, predecessor=forged
+                        )
                     ),
                     "project.layout.predecessor_invalid",
                 )
@@ -183,6 +187,136 @@ class PredecessorObservationTests(unittest.TestCase):
         shutil.copytree(self.template, other)
         self.assertEqual(
             self.code(lambda: observe_project_layout(other, predecessor=value)),
+            "project.layout.predecessor_invalid",
+        )
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class OwnerLockCustodyObservationTests(_LegacyFixture):
+    """F1 (Codex decision a): the metadata owner's recorded lock coordinates.
+
+    Fixture: CURRENT-source ``LEGACY_ROOT_FIXTURE`` real owner round-trips,
+    not the published 1.3.1 fixtures.
+    """
+
+    def applied(self):
+        from literate_ai.adapters.project_layout_migration import (
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+
+        value, plan = self.issue()
+        prospective = observe_project_layout(self.root, predecessor=value)
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        journal, _intent = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        return prospective, journal
+
+    def lock_paths(self, journal, kind="file"):
+        return {
+            path
+            for path, row in predecessor.metadata_lock_declarations(
+                self.root, journal
+            ).items()
+            if row["node_kind"] == kind and (self.root / path).exists()
+        }
+
+    def check_admitted(self):
+        prospective, journal = self.applied()
+        locks = self.lock_paths(journal)
+        unadmitted = observe_project_layout(self.root)
+        self.assertTrue(
+            locks
+            & {
+                row["path"]
+                for row in unadmitted.inventory["members"]
+                if row["role"] != "coordination"
+                or row["decision"] != "recorded owner lock custody"
+            }
+        )
+        live = observe_project_layout(self.root, lock_custody=journal)
+        inventory = live.inventory
+        self.assertEqual(
+            sorted(inventory["owner_lock_custody"]),
+            sorted(locks | self.lock_paths(journal, "directory")),
+        )
+        rows = {row["path"]: row for row in inventory["members"]}
+        for path in locks:
+            self.assertEqual(rows[path]["role"], "coordination")
+            self.assertEqual(rows[path]["decision"], "recorded owner lock custody")
+            self.assertIsNone(rows[path]["identity"])
+        self.assertFalse([row for row in inventory["blockers"] if row["path"] in locks])
+        # Exactly the prospective blockers: the residue no longer blocks.
+        self.assertEqual(prospective.inventory["blockers"], inventory["blockers"])
+        self.assertEqual(
+            {row["path"] for row in inventory["members"]}
+            - {row["path"] for row in prospective.inventory["members"]},
+            locks,
+        )
+        return journal, locks
+
+    def test_recorded_owner_locks_are_coordination_without_git(self):
+        self.check_admitted()
+
+    def test_recorded_owner_locks_are_coordination_in_git(self):
+        _commit(self.root)
+        self.check_admitted()
+
+    def test_substituted_owner_lock_refuses(self):
+        _prospective, journal = self.applied()
+        lock = self.root / "litai" / ".literate.project.json.write.lock"
+        data = lock.read_bytes()
+        lock.unlink()
+        lock.write_bytes(data)
+        self.assertEqual(
+            self.code(lambda: observe_project_layout(self.root, lock_custody=journal)),
+            "project.layout.foreign_state",
+        )
+
+    def test_unknown_entry_in_the_lock_directory_blocks(self):
+        _prospective, journal = self.applied()
+        (directory,) = (self.root / "litai" / ".litai-locks").iterdir()
+        stray = directory / "stray.lock"
+        stray.write_bytes(b"foreign\n")
+        live = observe_project_layout(self.root, lock_custody=journal)
+        relative = stray.relative_to(self.root).as_posix()
+        self.assertNotIn(relative, live.inventory["owner_lock_custody"])
+        self.assertIn(relative, {row["path"] for row in live.inventory["blockers"]})
+        self.assertTrue(stray.exists())  # nothing is retired here
+
+    def test_unknown_custody_record_refuses(self):
+        import json
+
+        from literate_ai.adapters.project_layout_migration import LOCK_CUSTODY
+
+        _prospective, journal = self.applied()
+        record_path = journal / LOCK_CUSTODY
+        record = json.loads(record_path.read_bytes())
+        row = next(iter(record["rows"].values()))
+        record["rows"]["litai/.literate/foreign.lock"] = row
+        os.chmod(record_path, 0o600)
+        record_path.write_text(json.dumps(record))
+        self.assertEqual(
+            self.code(lambda: observe_project_layout(self.root, lock_custody=journal)),
+            "project.layout.foreign_state",
+        )
+
+    def test_prospective_observation_takes_no_lock_custody(self):
+        value, _plan = self.issue()
+        self.assertEqual(
+            self.code(
+                lambda: observe_project_layout(
+                    self.root, predecessor=value, lock_custody=self.root
+                )
+            ),
             "project.layout.predecessor_invalid",
         )
 
