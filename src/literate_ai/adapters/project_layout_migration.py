@@ -7,10 +7,11 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import tempfile
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -129,47 +130,144 @@ def _ordered_sources(files: dict) -> tuple[str, ...]:
     )
 
 
-def _worktree(root: Path) -> Path:
-    require_safe_directory(root)
-    if os.name != "posix":
-        _fail("migration_platform", "exclusive legacy migration requires POSIX custody")
-    if os.environ.keys() & {
+_GIT_ENVIRONMENT = frozenset(
+    {
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
         "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    }:
-        _fail("git_unavailable", "migration requires actual Git worktree authority")
-    directory = ProjectConfigurationStore.layout_metadata_directory(root)
-    if directory is None or directory.stat().st_dev != root.stat().st_dev:
-        _fail("git_unavailable", "migration requires same-volume Git administration")
+    }
+)
+# The ONE canonical project-scoped root coordinate (design §4.3; constraint 2).
+# It is used only when the project root has no direct Git administration (a
+# Git subdirectory or a project without Git). It is an exclusive, owner-private
+# container for this owner's staging, journal and rolled-back archives, and the
+# envelope record beside them; on envelope success its journals are archived
+# under litai/.literate/history/ and the emptied container is retired by this
+# owner by native identity.
+ROOT_COORDINATION = "." + _JOURNAL
+_ROOT_JOURNAL = "journal"
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutCoordination:
+    """Where the metadata owner keeps its journal for one project root."""
+
+    root: Path
+    container: Path
+    journal: Path
+    scope: str  # "git-toplevel" | "git-subdirectory" | "no-git"
+
+    @property
+    def project_scoped(self) -> bool:
+        return self.scope != "git-toplevel"
+
+    def rolled_back(self, inode: int) -> Path:
+        name = "rolled-back-" if self.project_scoped else f"{_JOURNAL}-rolled-back-"
+        return self.container / f"{name}{inode}"
+
+
+def _inside_git(root: Path) -> bool:
     observed = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
         capture_output=True,
         text=True,
         check=False,
         timeout=10,
     )
-    if observed.returncode or Path(observed.stdout.strip()) != root:
-        _fail("git_unavailable", "migration requires the application worktree root")
-    return directory
+    return observed.returncode == 0 and observed.stdout.strip() == "true"
+
+
+def layout_coordination(root: Path) -> LayoutCoordination:
+    """Resolve the journal coordinate with the layout lease's own rule.
+
+    ``(layout_metadata_directory(root) or root)`` (projects.py) selects the Git
+    administration of a worktree toplevel, else the project root, whose
+    coordinate is the reserved ``.literate-layout-migration`` container. This
+    never creates anything.
+    """
+    root = Path(root)
+    require_safe_directory(root)
+    if os.name != "posix":
+        _fail("migration_platform", "exclusive legacy migration requires POSIX custody")
+    if os.environ.keys() & _GIT_ENVIRONMENT:
+        _fail("git_unavailable", "migration requires actual Git worktree authority")
+    directory = ProjectConfigurationStore.layout_metadata_directory(root)
+    if directory is not None:
+        if directory.stat().st_dev != root.stat().st_dev:
+            _fail(
+                "git_unavailable", "migration requires same-volume Git administration"
+            )
+        observed = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if observed.returncode or Path(observed.stdout.strip()) != root:
+            _fail("git_unavailable", "migration requires the application worktree root")
+        return LayoutCoordination(root, directory, directory / _JOURNAL, "git-toplevel")
+    container = root / ROOT_COORDINATION
+    require_safe_directory(container, allow_missing=True)
+    scope = "git-subdirectory" if _inside_git(root) else "no-git"
+    return LayoutCoordination(root, container, container / _ROOT_JOURNAL, scope)
+
+
+def _claim_container(coordination: LayoutCoordination) -> None:
+    """Create the project-scoped container exclusively, or admit an empty one.
+
+    An existing container is admitted only when it is a safe, private
+    directory of this user that holds no entry other than retained
+    rolled-back archives; a pending journal stays a recovery state.
+    """
+    if not coordination.project_scoped:
+        return
+    container = coordination.container
+    try:
+        os.mkdir(container, 0o700)
+        _flush(container.parent)
+        return
+    except FileExistsError:
+        pass
+    require_safe_directory(container)
+    observed = container.lstat()
+    if (
+        stat.S_IMODE(observed.st_mode) & 0o077
+        or (hasattr(os, "getuid") and observed.st_uid != os.getuid())
+        or any(not name.startswith("rolled-back-") for name in os.listdir(container))
+    ):
+        _fail(
+            "recovery_pending",
+            "the project-scoped layout coordinate holds foreign or pending state",
+        )
+
+
+def _worktree(root: Path) -> Path:
+    """Compatibility: the coordination container (Git admin or root coordinate)."""
+    return layout_coordination(root).container
 
 
 def _require_worktree_members(root: Path, coordinates: tuple[str, ...]) -> None:
-    staged = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--stage", "-z"],
-        capture_output=True,
-        check=False,
-        timeout=10,
-    )
-    if staged.returncode:
-        _fail("git_unavailable", "cannot inspect index boundaries")
     gitlinks = set()
-    for item in staged.stdout.split(b"\0"):
-        if item.startswith(b"160000 "):
-            gitlinks.add(os.fsdecode(item.split(b"\t", 1)[1]))
+    if ProjectConfigurationStore.layout_metadata_directory(root) is not None or (
+        _inside_git(root)
+    ):
+        # In a subdirectory ls-files lists only the project's own prefix,
+        # relative to the project root, so sibling links are out of scope.
+        staged = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--stage", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if staged.returncode:
+            _fail("git_unavailable", "cannot inspect index boundaries")
+        for item in staged.stdout.split(b"\0"):
+            if item.startswith(b"160000 "):
+                gitlinks.add(os.fsdecode(item.split(b"\t", 1)[1]))
     for coordinate in coordinates:
         target = root / coordinate
         for parent in target.parents:
@@ -390,7 +488,7 @@ def _read_selection(
     snapshot = ProjectConfigurationStore.discover(root)
     assert snapshot is not None
     root = snapshot.root
-    git_dir = _worktree(root)
+    coordination = layout_coordination(root)
     if inventory["framework_directory"] is not None:
         if (
             inventory["framework_directory"] != "litai"
@@ -407,8 +505,8 @@ def _read_selection(
         )
 
         plan, selection = plan_contained_catalog_continuation(root, references)
-        return plan, git_dir, {"catalog_continuation": selection}
-    if os.path.lexists(git_dir / _JOURNAL):
+        return plan, coordination, {"catalog_continuation": selection}
+    if os.path.lexists(coordination.journal):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
     required = _required_sources(files)
@@ -578,6 +676,9 @@ def _read_selection(
         "root_node": list(directory_node(root)),
         "inventory_identity": inventory["plan_identity"],
         "git_state": inventory["git_state"],
+        # Project-scoped coordination (G5): Git toplevel, Git subdirectory
+        # (prefix-scoped index plus HEAD) or no Git (native root custody).
+        "coordination_scope": coordination.scope,
         "scope": (
             "legacy retained metadata and imported catalog placement"
             if place_imported_catalogs
@@ -628,7 +729,7 @@ def _read_selection(
         "writes": False,
     }
     result["plan_identity"] = canonical_identity(result).uri
-    return result, git_dir, {"rewritten": rewritten, "edits": new_documents}
+    return result, coordination, {"rewritten": rewritten, "edits": new_documents}
 
 
 def plan_legacy_layout_migration(
@@ -896,9 +997,11 @@ def _move_directory(source: Path, target: Path, node: list[int]) -> None:
     _flush(target.parent)
 
 
-def _journal(root: Path, git_dir: Path, plan: dict, content: dict) -> tuple[Path, dict]:
+def _journal(
+    root: Path, coordination: LayoutCoordination, plan: dict, content: dict
+) -> tuple[Path, dict]:
     with tempfile.TemporaryDirectory(
-        prefix="litai-layout-stage-", dir=git_dir
+        prefix="litai-layout-stage-", dir=coordination.container
     ) as stage:
         incoming = Path(stage) / "intent"
         incoming.mkdir(mode=0o700)
@@ -936,7 +1039,7 @@ def _journal(root: Path, git_dir: Path, plan: dict, content: dict) -> tuple[Path
         _write(incoming / "intent.json", canonical_json_bytes(intent) + b"\n")
         for directory, _, _ in os.walk(incoming, topdown=False):
             _flush(Path(directory))
-        target = git_dir / _JOURNAL
+        target = coordination.journal
         _move_directory(incoming, target, list(directory_node(incoming)))
         return target, intent
 
@@ -951,8 +1054,10 @@ def _guard_git(root: Path, plan: dict) -> None:
         )
 
 
-def _load_journal(git_dir: Path, expected: str) -> tuple[Path, dict]:
-    journal = git_dir / _JOURNAL
+def _load_journal(
+    coordination: LayoutCoordination, expected: str, journal: Path | None = None
+) -> tuple[Path, dict]:
+    journal = coordination.journal if journal is None else journal
     if not journal.is_dir():
         _fail("recovery_unavailable", "no retained migration intent exists")
     try:
@@ -1121,9 +1226,9 @@ def apply_legacy_layout_migration(
     if snapshot is None:
         _fail("migration_profile", "no canonical legacy project is discoverable")
     root = snapshot.root
-    _worktree(root)
+    layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
-        plan, git_dir, content = _read_selection(
+        plan, coordination, content = _read_selection(
             root,
             references,
             place_forward_skills,
@@ -1142,7 +1247,8 @@ def apply_legacy_layout_migration(
             )
 
             return apply_catalog_continuation(content["catalog_continuation"], expected)
-        journal, intent = _journal(root, git_dir, plan, content)
+        _claim_container(coordination)
+        journal, intent = _journal(root, coordination, plan, content)
         future = journal / "future"
         try:
             with _reserve(root, future):
@@ -1197,9 +1303,9 @@ def recover_legacy_layout_migration(
     if not acknowledge:
         _fail("acknowledgement_required", "acknowledge rollback of the exact migration")
     root = Path(root).absolute()
-    _worktree(root)
+    layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
-        git_dir = _worktree(root)
+        coordination = layout_coordination(root)
         from literate_ai.adapters.project_layout_continuation import (
             journal_path,
             recover_catalog_continuation,
@@ -1223,11 +1329,11 @@ def recover_legacy_layout_migration(
                 "framework_scope_conflict",
                 "successor identity requires a catalog journal",
             )
-        journal, intent = _load_journal(git_dir, expected)
+        journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
         _rollback(root, journal, intent)
-        archive = git_dir / f"{_JOURNAL}-rolled-back-{journal.stat().st_ino}"
+        archive = coordination.rolled_back(journal.stat().st_ino)
         _move_directory(journal, archive, list(directory_node(journal)))
     return {
         **intent["plan"],
@@ -1235,6 +1341,72 @@ def recover_legacy_layout_migration(
         "rolled_back": True,
         "journal": str(archive),
     }
+
+
+HISTORY = "litai/.literate/history"
+
+
+def history_path(root: Path, expected: str) -> Path:
+    """The archived coordinate of one completed metadata journal."""
+    return (
+        Path(root)
+        / HISTORY
+        / ("metadata-placement-" + canonical_identity({"layout_plan": expected}).digest)
+    )
+
+
+def archive_completed_migration(root: Path, expected: str) -> dict:
+    """Archive a COMPLETED metadata journal under ``litai/.literate/history/``.
+
+    Only the composer calls this, after the envelope's commit marker exists:
+    from then on the placement is never compensated. It is idempotent across
+    a crash: the journal is validated at whichever of its two coordinates it
+    occupies, moved with this owner's exclusive mover, and an emptied
+    project-scoped container is retired. Nothing remains at the root.
+    """
+    root = Path(root).absolute()
+    coordination = layout_coordination(root)
+    target = history_path(root, expected)
+    live, archived = os.path.lexists(coordination.journal), os.path.lexists(target)
+    if live == archived:
+        _fail(
+            "recovery_conflict",
+            "a completed metadata journal must occupy exactly one coordinate",
+        )
+    journal, intent = _load_journal(coordination, expected, None if live else target)
+    if intent["plan"]["project"] != str(root):
+        _fail("recovery_conflict", "journal belongs to another worktree")
+    if _file(journal / "completed")[1] != b"placement complete\n":
+        _fail("recovery_conflict", "only a completed placement may be archived")
+    if live:
+        history = target.parent
+        require_safe_directory(root / "litai/.literate")
+        try:
+            os.mkdir(history, 0o700)
+            _flush(history.parent)
+        except FileExistsError:
+            require_safe_directory(history)
+        _move_directory(journal, target, list(directory_node(journal)))
+    retained = _retire_container(coordination)
+    return {
+        "journal": str(target),
+        "coordination_scope": coordination.scope,
+        "retained_coordination": retained,
+    }
+
+
+def _retire_container(coordination: LayoutCoordination) -> list[str]:
+    """Remove the emptied project-scoped container; report anything retained."""
+    if not coordination.project_scoped or not os.path.lexists(coordination.container):
+        return []
+    container = coordination.container
+    require_safe_directory(container)
+    remaining = sorted(os.listdir(container))
+    if remaining:
+        return [f"{ROOT_COORDINATION}/{name}" for name in remaining]
+    os.rmdir(container)
+    _flush(container.parent)
+    return []
 
 
 globals().update(_bind_native_identity_boundaries(globals(), ("_guard_git",)))
