@@ -527,7 +527,7 @@ def _json(contents: dict[str, bytes], relative: str) -> dict[str, Any]:
         ) from exc
 
 
-def _git_state(root: Path) -> dict[str, str] | None:
+def _git_state(root: Path, *, pathspec: str | None = None) -> dict[str, str] | None:
     # Git itself resolves the applicable worktree. A canonical project may be
     # nested in a larger repository; absence of a local marker is not absence
     # of index authority. Refuse an unreadable/redirected marker, rather than
@@ -565,7 +565,11 @@ def _git_state(root: Path) -> dict[str, str] | None:
     result = {}
     for label, arguments in (
         ("head", ["rev-parse", "--verify", "HEAD"]),
-        ("index", ["ls-files", "--stage", "-z"]),
+        (
+            "index",
+            ["ls-files", "--stage", "-z"]
+            + ([] if pathspec is None else ["--", pathspec]),
+        ),
     ):
         process = run_bounded_process(
             [
@@ -641,23 +645,84 @@ def _curated_canonical_scopes(snapshot, context, contents):
     return tuple(sorted(scopes)), frozenset(protected), implementation
 
 
-def observe_project_layout(start: Path) -> ProjectLayoutObservation:
-    """Return prospective file decisions; never acquire a writer lock or fetch."""
+def predecessor_created(predecessor):
+    return predecessor.created
+
+
+def _prospective_framework_git_state(root: Path, git_state):
+    """The framework directory's Git state once a predecessor CREATES it.
+
+    The metadata owner never touches the index (``_guard_git``) and its
+    ``litai/`` nodes are untracked new copies, so ``git -C litai`` reports the
+    same HEAD and an empty stage list. That holds only when the index names
+    nothing under ``litai/`` today; otherwise the prediction is refused.
+    """
+    if git_state is None:
+        return None
+    if _git_state(root, pathspec="litai") != {
+        "head": git_state["head"],
+        "index": "sha256:" + hashlib.sha256(b"").hexdigest(),
+    }:
+        _fail(
+            "capture_changed",
+            "the Git index already names the planned framework directory",
+        )
+    return dict(git_state, index="sha256:" + hashlib.sha256(b"").hexdigest())
+
+
+def observe_project_layout(
+    start: Path, *, predecessor=None
+) -> ProjectLayoutObservation:
+    """Return prospective file decisions; never acquire a writer lock or fetch.
+
+    ``predecessor`` (S6): an ISSUED ``PlannedPredecessor``. The observation
+    then carries the predecessor's OWN snapshot/context objects (so every
+    downstream ``is`` pairing binds them), captures through the prospective
+    view, takes the planned framework directory policy instead of a live
+    binding, and re-proves the predecessor chain current instead of
+    re-discovering live context. Without it this function is unchanged.
+    """
     selected = Path(start).absolute()
     require_safe_directory(selected if selected.is_dir() else selected.parent)
-    snapshot = ProjectConfigurationStore.discover(selected)
+    if predecessor is not None:
+        from literate_ai.adapters.project_layout_predecessor import (
+            require_original_predecessor,
+        )
+
+        require_original_predecessor(predecessor)
+        predecessor.require_current()
+        snapshot, context = predecessor.snapshot, predecessor.context
+        if selected != snapshot.root:
+            _fail("predecessor_invalid", "predecessor belongs to another project")
+        if (
+            context.framework_root != snapshot.root / "litai"
+            or "litai" not in predecessor_created(predecessor)
+        ):
+            _fail("predecessor_invalid", "predecessor does not create litai/")
+    else:
+        snapshot = ProjectConfigurationStore.discover(selected)
     if snapshot is None:
         _fail("project_missing", "no project authority found")
     root = snapshot.root
-    context = ProjectConfigurationStore.context(root)
+    if predecessor is None:
+        context = ProjectConfigurationStore.context(root)
 
     def capture_git():
+        state = _git_state(root)
+        if predecessor is not None:
+            return state, _prospective_framework_git_state(root, state)
         return (
-            _git_state(root),
+            state,
             _git_state(context.framework_root)
             if context.framework_root != root
             else None,
         )
+
+    def context_current():
+        if predecessor is not None:
+            predecessor.require_current()
+            return True
+        return ProjectConfigurationStore.context(root) == context
 
     git_state, framework_git_state = capture_git()
     prefix = context.framework_root.relative_to(root).as_posix()
@@ -692,7 +757,14 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
                 census=parent_census,
             )
         if curated_scopes is not None:
-            return _capture(root, selected_scopes=curated_scopes)
+            return _capture(
+                root, selected_scopes=curated_scopes, predecessor=predecessor
+            )
+        if predecessor is not None:
+            # The whole planned framework subtree, as the prospective view.
+            return _capture(
+                root, selected_scopes=(prefix.rstrip("/"),), predecessor=predecessor
+            )
         nodes, data = _capture(context.framework_root)
         return (
             {prefix + path: value for path, value in nodes.items()},
@@ -725,16 +797,28 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
             _fail(
                 "capture_changed", "contained authority changed before curated capture"
             )
-    binding = context.directory_binding
-    if binding is None:
-        _fail("capture_changed", "project directory binding is unavailable")
-    topology = [{"path": ".", "kind": "directory", "mode": stat.S_IMODE(binding[0][2])}]
+    if predecessor is not None:
+        # The root is live (bound by the predecessor's root custody); the
+        # framework directory is CREATED with the predecessor's planned mode.
+        modes = (
+            stat.S_IMODE(root.lstat().st_mode),
+            predecessor_created(predecessor)["litai"]["mode"],
+        )
+    else:
+        binding = context.directory_binding
+        if binding is None:
+            _fail("capture_changed", "project directory binding is unavailable")
+        modes = (
+            stat.S_IMODE(binding[0][2]),
+            stat.S_IMODE(binding[1][2]) if context.framework_root != root else None,
+        )
+    topology = [{"path": ".", "kind": "directory", "mode": modes[0]}]
     if context.framework_root != root:
         topology.append(
             {
                 "path": prefix.rstrip("/"),
                 "kind": "directory",
-                "mode": stat.S_IMODE(binding[1][2]),
+                "mode": modes[1],
             }
         )
     topology.extend(
@@ -748,7 +832,7 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         closing, _ = capture()
         if (
             observed != closing
-            or ProjectConfigurationStore.context(root) != context
+            or not context_current()
             or capture_git() != (git_state, framework_git_state)
         ):
             _fail("capture_changed", "contained native inputs changed during planning")
@@ -830,7 +914,13 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
                     }
                 )
     bases_path = prefix + ".literate/update-bases.json"
-    bases = UpdateBases(root)
+    if predecessor is not None:
+        # Planned bytes of the checkpoint the predecessor creates.
+        bases = UpdateBases.from_observed(
+            root, contents.get(bases_path), maximum_entries=8192, context=context
+        )
+    else:
+        bases = UpdateBases(root)
     if bases.original != contents.get(bases_path):
         _fail("capture_changed", "update provenance changed during capture")
     catalog_bases = bases.scopes["catalog"]
@@ -1132,7 +1222,7 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
     closing, _ = capture()
     if (
         observed != closing
-        or ProjectConfigurationStore.context(root) != context
+        or not context_current()
         or capture_git() != (git_state, framework_git_state)
     ):
         _fail("capture_changed", "containment inputs changed during planning")

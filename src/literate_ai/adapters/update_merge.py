@@ -89,16 +89,26 @@ class UpdateBases:
 
     @classmethod
     def from_observed(
-        cls, root: Path, content: bytes | None, *, maximum_entries: int | None = None
+        cls,
+        root: Path,
+        content: bytes | None,
+        *,
+        maximum_entries: int | None = None,
+        context=None,
     ) -> UpdateBases:
         """Decode an already bounded observation without reopening its checkpoint.
 
         This is store data, not ownership or write authority. Publication still
         requires the original bytes to match the actual current checkpoint.
+        ``context`` is an observation's OWN project context (a planned
+        predecessor's); omitted, the live context is discovered.
         """
         result = cls.__new__(cls)
         result.root = root
-        context = ProjectConfigurationStore.context(root)
+        if context is None:
+            context = ProjectConfigurationStore.context(root)
+        elif context.root != root:
+            raise ValueError("update bases context belongs to another root")
         result.checkpoint = (
             context.framework_path(CHECKPOINT).relative_to(root).as_posix()
         )
