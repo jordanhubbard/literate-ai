@@ -638,6 +638,59 @@ class DeadlineAndDocumentBridgeTests(BridgeTestCase):
         self.assertEqual(seen["deadline_monotonic"], live.monotonic)
         self.assertIs(seen["clock"], live.clock)
 
+    def test_a_foreign_deadline_never_restores_budget(self):
+        # Codex counterexample (codex-foreign-deadline-d326e7e86.json): after the
+        # original expiry a NEW deadline on the same clock was accepted and the
+        # real probe ran. Only the original object's remaining budget counts.
+        clock = _Clock(1000.0)
+        original = DevelopmentEvidenceDeadline(120, clock=clock)
+        probes = []
+        real_subject = type(self.toolchain).execution_subject
+
+        def probe(toolchain, *args, **kwargs):
+            probes.append((clock.now, kwargs.get("timeout_seconds")))
+            return real_subject(toolchain, *args, **kwargs)
+
+        def refused(candidate, code):
+            spawned = mock.patch(
+                "subprocess.Popen", side_effect=AssertionError("spawned")
+            )
+            with spawned, self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+                observation.recheck_subject(deadline=candidate)
+            self.assertEqual(raised.exception.code, code)
+
+        with (
+            mock.patch.object(type(self.toolchain), "execution_subject", probe),
+            outer_observation_pass() as handoff,
+        ):
+            observation = self.unit.bridge.observe(original, handoff)
+            probes.clear()  # the bound run's own archive-free location probe
+            # Equivalent values, different object: refused before any probe.
+            twin = DevelopmentEvidenceDeadline(120, clock=clock)
+            self.assertEqual(twin.monotonic, original.monotonic)
+            refused(twin, "development_evidence.bound_unit:deadline_not_owned")
+            self.assertEqual(probes, [])
+            # Control: the original deadline runs one real matching probe.
+            observation.recheck_subject(deadline=original)
+            self.assertEqual(probes, [(1000.0, 120.0)])
+            # The original, tightened by its owner, is honoured.
+            original.tighten(0.5)
+            clock.now = 1000.6
+            refused(original, "development_evidence.deadline_expired")
+            # The exact counterexample: past the original expiry, a fresh
+            # 120 s deadline on the same clock restores nothing.
+            clock.now = 1121.0
+            fresh = DevelopmentEvidenceDeadline(120, clock=clock)
+            refused(fresh, "development_evidence.bound_unit:deadline_not_owned")
+            refused(original, "development_evidence.deadline_expired")
+            self.assertEqual(probes, [(1000.0, 120.0)])
+            with self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+                observation.require_current()
+            self.assertEqual(
+                raised.exception.code, "development_evidence.deadline_expired"
+            )
+        handoff.retire()
+
     def test_a_real_non_matching_probe_never_rekeys(self):
         # A real second execution in a different constructed environment: its
         # subject differs, so the recheck refuses and the pin stays the first.

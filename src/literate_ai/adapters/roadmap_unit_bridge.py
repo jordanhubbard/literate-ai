@@ -180,15 +180,30 @@ class BridgedBoundUnitObservation:
         if self._handoff.state == "retired" or self._state.archive is None:
             raise _unknown("outer_pass_retired")
 
+    def _remaining(self) -> float:
+        """The ORIGINAL operation budget left, read through the held state."""
+        try:
+            return self._state.remaining()
+        except _BoundUnknown as exc:
+            raise _unknown(exc.reason) from exc
+
     def recheck_subject(self, *, deadline: DevelopmentEvidenceDeadline) -> None:
-        """Probe the current runtime once; it must match the first subject."""
+        """Probe the current runtime once; it must match the first subject.
+
+        ``deadline`` must be the very deadline object this observation was
+        issued under (identity, not equal values): a fresh or foreign deadline
+        never restores budget. The original remaining budget is checked before
+        any probe starts and again after it.
+        """
         deadline = _require_deadline(deadline)
         self._require_live()
+        state = self._state
+        if deadline is not state.outer_deadline:
+            raise _unknown("deadline_not_owned")
         reason = _outer_current_reason(self._handoff)
         if reason is not None:
             raise _unknown(reason)
-        state = self._state
-        remaining = deadline.remaining()
+        remaining = self._remaining()
         try:
             probe = state.toolchain.execution_subject(
                 INTERPRETER_FLAGS,
@@ -208,7 +223,7 @@ class BridgedBoundUnitObservation:
             raise _unknown("subject_changed") from exc
         if os.listdir(state.owned):
             raise _unknown("working_directory_written")
-        deadline.remaining()
+        self._remaining()
 
     def require_current(self) -> None:
         """Owned local checks only: no process, resolver, provider or callback."""
