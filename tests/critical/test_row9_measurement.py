@@ -214,9 +214,11 @@ class FreshReleaseConsumerTests(unittest.TestCase):
     def test_comparison_stays_open_while_anything_is_unknown(self):
         ledger = _recorded_ledger("pass")
         compared = compare_runs(
-            measure_run("cold", ledger), measure_run("warm", ledger)
+            measure_run("baseline", ledger),
+            measure_run("cold", ledger),
+            measure_run("warm", ledger),
         )
-        result = compared["reductions"]["warm_vs_cold_runner_occupancy"]
+        result = compared["reductions"]["warm_vs_baseline_runner_occupancy"]
         self.assertEqual((result["status"], result["value"]), ("unknown", None))
         self.assertIn("first.missing_identity", result["reasons"])
         self.assertEqual(compared["acceptance"], "open")
@@ -254,12 +256,21 @@ class ComparabilityTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.cold_ledger = _identified(_recorded_ledger("import time; time.sleep(0.2)"))
+        cls.baseline_ledger = _identified(
+            _recorded_ledger("import time; time.sleep(0.2)")
+        )
+        cls.cold_ledger = _identified(_recorded_ledger("import time; time.sleep(0.3)"))
         cls.warm_ledger = _identified(_recorded_ledger("import time; time.sleep(0.02)"))
 
-    def run_pair(self, cold_identity, warm_identity, *, warm_ledger=None):
+    def compare(self, baseline_identity, warm_identity, *, warm_ledger=None):
+        baseline = measure_run(
+            "baseline",
+            self.baseline_ledger,
+            interventions=_wired(),
+            identity=baseline_identity,
+        )
         cold = measure_run(
-            "cold", self.cold_ledger, interventions=_wired(), identity=cold_identity
+            "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")
         )
         warm = measure_run(
             "warm",
@@ -267,10 +278,47 @@ class ComparabilityTests(unittest.TestCase):
             interventions=_wired(),
             identity=warm_identity,
         )
-        return compare_runs(cold, warm)["reductions"]["warm_vs_cold_runner_occupancy"]
+        return compare_runs(baseline, cold, warm)["reductions"]
+
+    def run_pair(self, baseline_identity, warm_identity, *, warm_ledger=None):
+        return self.compare(baseline_identity, warm_identity, warm_ledger=warm_ledger)[
+            "warm_vs_baseline_runner_occupancy"
+        ]
+
+    def test_both_qualified_runs_are_compared_with_the_canonical_baseline(self):
+        reductions = self.compare(_identity("baseline"), _identity("warm"))
+        cold = reductions["cold_vs_baseline_runner_occupancy"]
+        warm = reductions["warm_vs_baseline_runner_occupancy"]
+        self.assertEqual(
+            (cold["status"], warm["status"]), ("measured", "measured"), reductions
+        )
+        # A costlier mediated cold path is a negative reduction against the
+        # uncached baseline, never a benefit; warm is never compared to cold.
+        self.assertLess(cold["value"], 0)
+        self.assertGreater(warm["value"], 0)
+        self.assertNotIn("warm_vs_cold_runner_occupancy", reductions)
+        # The reductions are against the baseline's own measured occupancy.
+        base = measure_run("baseline", self.baseline_ledger)["runner_occupancy_seconds"]
+        warm_seconds = measure_run("warm", self.warm_ledger)["runner_occupancy_seconds"]
+        cold_seconds = measure_run("cold", self.cold_ledger)["runner_occupancy_seconds"]
+        self.assertAlmostEqual(warm["value"], 1 - warm_seconds / base)
+        self.assertAlmostEqual(cold["value"], 1 - cold_seconds / base)
+
+    def test_the_baseline_slot_takes_only_a_baseline_run(self):
+        cold_as_baseline = measure_run(
+            "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")
+        )
+        warm = measure_run(
+            "warm", self.warm_ledger, interventions=_wired(), identity=_identity("warm")
+        )
+        result = compare_runs(cold_as_baseline, cold_as_baseline, warm)["reductions"][
+            "warm_vs_baseline_runner_occupancy"
+        ]
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("first.role_mismatch", result["reasons"])
 
     def test_a_compatible_pair_yields_a_number(self):
-        result = self.run_pair(_identity("cold"), _identity("warm"))
+        result = self.run_pair(_identity("baseline"), _identity("warm"))
         self.assertEqual(result["status"], "measured", result["reasons"])
         self.assertGreater(result["value"], 0)
 
@@ -285,18 +333,20 @@ class ComparabilityTests(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 result = self.run_pair(
-                    _identity("cold"), _identity("warm", **{field: value})
+                    _identity("baseline"), _identity("warm", **{field: value})
                 )
                 self.assertEqual((result["status"], result["value"]), ("unknown", None))
                 self.assertIn(f"identity_mismatch.{field}", result["reasons"])
         # A run of another role in the warm slot.
-        result = self.run_pair(_identity("cold"), _identity("cold"))
+        result = self.run_pair(_identity("baseline"), _identity("cold"))
         self.assertIn("second.identity_role_mismatch", result["reasons"])
 
     def test_missing_identity_is_unknown(self):
-        result = self.run_pair(_identity("cold"), None)
+        result = self.run_pair(_identity("baseline"), None)
         self.assertIn("second.missing_identity", result["reasons"])
-        result = self.run_pair(_identity("cold"), _identity("warm", plan_identity=""))
+        result = self.run_pair(
+            _identity("baseline"), _identity("warm", plan_identity="")
+        )
         self.assertIn("second.missing_plan_identity", result["reasons"])
         self.assertIsNone(result["value"])
 
@@ -304,7 +354,7 @@ class ComparabilityTests(unittest.TestCase):
         ambiguous = copy.deepcopy(self.warm_ledger)
         ambiguous["nodes"].append(copy.deepcopy(ambiguous["nodes"][0]))
         result = self.run_pair(
-            _identity("cold"), _identity("warm"), warm_ledger=ambiguous
+            _identity("baseline"), _identity("warm"), warm_ledger=ambiguous
         )
         self.assertEqual(result["status"], "unknown")
         self.assertIn("second.timing_ambiguous", result["reasons"])
