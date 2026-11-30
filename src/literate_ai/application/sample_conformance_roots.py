@@ -20,7 +20,7 @@ plans or requests.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from literate_ai.contracts.identity import ContentIdentity
@@ -152,8 +152,98 @@ def derived_root_expectations(
     return expectations
 
 
+def conformance_expectation_from_owners(
+    prepared,
+    *,
+    project_id: str,
+    project_authority_identity: ContentIdentity,
+    plan_identity: ContentIdentity,
+    receipt_policy,
+    lifecycle_policy_identity: ContentIdentity | None,
+    samples: Iterable[SampleLockAuthority],
+    standard_variants: Mapping[str, tuple[str, ...]],
+    plan_root: Callable[[str, str, ContentIdentity], ContentIdentity],
+    issued_roots: Iterable[object],
+    root_configuration: StandardRootConfiguration,
+):
+    """The full conformance expectation, every field from its own owner.
+
+    ``standard_variants`` names, per sample, the configured variants that run the
+    Standard lifecycle (each needs its own issued root receipt); other variants
+    and samples have no Standard root.
+
+    The outer plan is the driver contract's derivation plan; the revision is
+    rebuilt from the project's validated authority and every sample lock; the
+    request and command are the issued conformance receipt's finalized candidate's
+    (what its finalization owner signed); roots come from
+    :func:`derived_root_expectations`. Nothing is read from the report.
+    """
+
+    from literate_ai.contracts.testing import ProjectTestReceiptFinalizedCandidate
+
+    from .sample_conformance_binding import ConformanceExpectation
+    from .standard_tested_pin_admission import _objects
+
+    if not is_issued_current_evidence(prepared):
+        _error(
+            "conformance.unverified",
+            "the conformance receipt was not issued by the current-evidence owner",
+        )
+    import json
+
+    content = _objects(prepared).get(prepared.current.receipt.identity)
+    if content is None:
+        _error("conformance.unverified", "signed receipt bytes are absent")
+    candidate = ProjectTestReceiptFinalizedCandidate.from_dict(json.loads(content))
+    samples = tuple(samples)
+    locks = tuple(
+        sorted(
+            {lock for authority in samples for lock, _ in authority.locks},
+            key=lambda item: item.uri,
+        )
+    )
+    return ConformanceExpectation(
+        project_id=project_id,
+        project_revision_identity=rebuild_project_authority_identity(
+            project_authority_identity, locks
+        ),
+        plan_identity=plan_identity,
+        lifecycle_request_identity=candidate.lifecycle_request_identity,
+        lifecycle_command_identity=candidate.lifecycle_command_identity,
+        receipt_policy=receipt_policy,
+        lifecycle_policy_identity=lifecycle_policy_identity,
+        samples={authority.sample_id: authority for authority in samples},
+        roots=derived_root_expectations(
+            (
+                SampleLockAuthority(
+                    authority.sample_id,
+                    tuple(standard_variants[authority.sample_id]),
+                    authority.locks,
+                )
+                for authority in samples
+                if standard_variants.get(authority.sample_id)
+            ),
+            plan_root=plan_root,
+            issued=issued_roots,
+            configuration=root_configuration,
+        ),
+    )
+
+
+def require_sample_conformance_from_owners(prepared, **owners):
+    """Admit the issued conformance receipt against owner-derived expectations."""
+
+    from .sample_conformance_binding import require_signed_sample_conformance
+
+    return require_signed_sample_conformance(
+        prepared, conformance_expectation_from_owners(prepared, **owners)
+    )
+
+
 __all__ = [
     "RootKey",
+    "conformance_expectation_from_owners",
+    "require_sample_conformance_from_owners",
     "StandardRootConfiguration",
     "derived_root_expectations",
     "planned_root_plan",

@@ -32,6 +32,7 @@ from literate_ai.application.sample_conformance_roots import (
     StandardRootConfiguration,
     derived_root_expectations,
     planned_root_plan,
+    require_sample_conformance_from_owners,
 )
 from literate_ai.application.standard_tested_pin_binding import (
     StandardTestedPinBindingError,
@@ -552,6 +553,59 @@ class SampleConformanceChainTests(unittest.TestCase):
         )
         prepared, binding, _ = self.conformance(report(), expected)
         self.assertEqual(require_signed_sample_conformance(prepared, expected), binding)
+
+    def owners(self, **changes):
+        values = dict(
+            project_id="literate-ai",
+            project_authority_identity=self.authority,
+            plan_identity=PLAN,
+            receipt_policy=CONFORMANCE_POLICY,
+            lifecycle_policy_identity=LIFECYCLE_POLICY,
+            samples=tuple(self.expected().samples.values()),
+            standard_variants={
+                sample: ("python-bazel",)
+                for sample in ("service-stack", "billing", "durable")
+            },
+            plan_root=lambda sample, variant, lock: _root_plan(sample, lock),
+            issued_roots=tuple(self.genuine.values()),
+            root_configuration=StandardRootConfiguration(
+                project_authority_identity=self.root_authority,
+                runner_identity=ROOT_RUNNER,
+                lifecycle_policy_identity=LIFECYCLE_POLICY,
+                receipt_policy_identity=ROOT_POLICY.identity,
+            ),
+        )
+        values.update(changes)
+        return values
+
+    def test_consumer_derives_every_expectation_from_owners(self):
+        prepared, binding, _ = self.conformance(report(), self.expected())
+        self.assertEqual(
+            require_sample_conformance_from_owners(prepared, **self.owners()), binding
+        )
+        for code, changes in (
+            ("conformance.root_unauthenticated", {"issued_roots": ()}),
+            (
+                "conformance.root_unauthenticated",
+                {"plan_root": lambda s, v, lock: _id("other plan", lock.uri)},
+            ),
+            (
+                "conformance.binding_mismatch",
+                {"plan_identity": _id("other outer plan")},
+            ),
+            ("conformance.unverified", {}),
+        ):
+            with self.subTest(code=code):
+                target = (
+                    dataclasses.replace(prepared)
+                    if code == "conformance.unverified"
+                    else prepared
+                )
+                with self.assertRaises(StandardTestedPinBindingError) as caught:
+                    require_sample_conformance_from_owners(
+                        target, **self.owners(**changes)
+                    )
+                self.assertEqual(caught.exception.code, code)
 
     def test_planner_runs_over_the_roots_own_snapshot(self):
         lock = LOCKS["billing"][0][0]

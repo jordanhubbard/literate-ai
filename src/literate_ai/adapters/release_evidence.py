@@ -250,3 +250,48 @@ class ReleaseSignedReceiptAuthority:
         if self._configured(self._root).identity != self._policy_identity:
             raise ValueError("release policy changed during evidence verification")
         return project, checked
+
+    def require_sample_conformance(
+        self,
+        *,
+        plan_identity,
+        samples,
+        standard_variants,
+        plan_root,
+        issued_roots,
+        root_configuration,
+    ):
+        """Admit the release receipt's sample-conformance binding, freshly.
+
+        The receipt is re-authenticated now; the expectation is derived from the
+        project's own configuration and the supplied owners (driver plan, sample
+        catalogue, Standard planner, issued root receipts), never from the report.
+        """
+
+        from literate_ai.application.sample_conformance_roots import (
+            require_sample_conformance_from_owners,
+        )
+        from literate_ai.contracts.projects import StandardProjectLifecycleDriver
+
+        project, prepared = self.require_current()
+        driver = project.definition.lifecycle_driver
+        receipt_policy = project.definition.test_receipt_policy
+        if receipt_policy is None:
+            raise ValueError("the project configures no test receipt policy")
+        return require_sample_conformance_from_owners(
+            prepared,
+            project_id=project.definition.project_id,
+            project_authority_identity=prepared.current.project_authority,
+            plan_identity=plan_identity,
+            receipt_policy=receipt_policy,
+            lifecycle_policy_identity=(
+                driver.policy_identity
+                if type(driver) is StandardProjectLifecycleDriver
+                else None
+            ),
+            samples=samples,
+            standard_variants=standard_variants,
+            plan_root=plan_root,
+            issued_roots=issued_roots,
+            root_configuration=root_configuration,
+        )
