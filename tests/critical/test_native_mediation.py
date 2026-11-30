@@ -445,7 +445,7 @@ class NamespaceTests(unittest.TestCase):
             return real(descriptor, bytes(data[:1]))
 
         with self._memfd_writes(short):
-            descriptor = m._sealed_memfd("litai-test", b"canary-bytes")
+            descriptor = m._sealed_memfd("litai-test", b"canary-bytes", self.deadline)
         self.addCleanup(os.close, descriptor)
         self.assertEqual(os.pread(descriptor, 64, 0), b"canary-bytes")
         for behaviour, reason in (
@@ -459,9 +459,177 @@ class NamespaceTests(unittest.TestCase):
                 self._memfd_writes(behaviour),
                 self.assertRaises(m.MediationUnknown) as refused,
             ):
-                m._sealed_memfd("litai-test", b"canary-bytes")
+                m._sealed_memfd("litai-test", b"canary-bytes", self.deadline)
             self.assertEqual(refused.exception.reason, reason)
         self.assertEqual(self._descriptors(), before + 1)
+
+    # -- one outer deadline through sealing and the canary launch -----------
+
+    def _clock(self, start: float = 100.0):
+        now = [start]
+        return now, patch.object(m.time, "monotonic", lambda: now[0])
+
+    def _memfd_reads(self, behaviour):
+        real_pread = os.pread
+
+        def pread(descriptor, size, offset):
+            try:
+                target = os.readlink(f"/proc/self/fd/{descriptor}")
+            except OSError:
+                target = ""
+            if target.startswith("/memfd:"):
+                behaviour()
+            return real_pread(descriptor, size, offset)
+
+        return patch.object(m.os, "pread", pread)
+
+    def test_canary_write_exhausting_the_deadline_launches_nothing(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+
+        def slow(real, descriptor, data):
+            now[0] = 102.0
+            return real(descriptor, data)
+
+        with (
+            clock,
+            self._memfd_writes(slow),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, 101.0)
+        self.assertEqual(reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_expired_before_sealing_creates_nothing(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock(101.0)
+        with clock, patch.object(m, "_memfd", side_effect=AssertionError("created")):
+            with self.assertRaises(m.MediationUnknown) as refused:
+                m._sealed_memfd("litai-test", b"x", 101.0)
+        self.assertEqual(refused.exception.reason, "deadline:seal")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_final_readback_exhausting_the_deadline_is_refused(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+
+        def late() -> None:
+            now[0] = 102.0
+
+        with (
+            clock,
+            self._memfd_reads(late),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m._sealed_memfd("litai-test", b"canary-bytes", 101.0)
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+        now[0] = 100.0
+        with (
+            clock,
+            self._memfd_reads(late),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m.bind_namespace(self.specs(), cwd=str(self.root / "d"), deadline=101.0)
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_checks_the_deadline_before_launch(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+        real_verify = m._verify_sealed
+
+        def verify_then_expire(*args, **kwargs):
+            result = real_verify(*args, **kwargs)
+            now[0] = 101.0
+            return result
+
+        with (
+            clock,
+            patch.object(m, "_verify_sealed", verify_then_expire),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, 101.0)
+        self.assertEqual(reason, "deadline:canary")
+        self.assertEqual(self._descriptors(), before)
+
+    # -- one entry bound for initial and discovered entries -----------------
+
+    def _fd_targets(self) -> dict[str, str]:
+        targets = {}
+        for name in os.listdir("/proc/self/fd"):
+            try:
+                targets[name] = os.readlink(f"/proc/self/fd/{name}")
+            except OSError:
+                continue
+        return targets
+
+    def test_discovery_cannot_exceed_the_entry_bound(self) -> None:
+        d = str(self.root / "d")
+        missing = self.root / "missing"
+        specs = [m.NamespaceSpec(d, "directory")] + [
+            m.NamespaceSpec(f"{missing}/{index}", "absent")
+            for index in range(policy.MAX_NAMESPACE_ENTRIES - 1)
+        ]
+        namespace = m.bind_namespace(specs, cwd=d, deadline=self.deadline)
+        self.addCleanup(namespace.close)
+        self.assertEqual(len(namespace.entries), policy.MAX_NAMESPACE_ENTRIES)
+        supervisor = self.supervisor(namespace, discover=True)
+        baseline, total = self._fd_targets(), namespace.total_bytes
+        # An existing key still resolves at the limit.
+        self.assertIs(
+            supervisor.lookup(f"{missing}/0"), namespace.entries[f"{missing}/0"]
+        )
+        with (
+            patch.object(m, "_bind_entry", side_effect=AssertionError("bound")),
+            patch.object(m.os, "lstat", side_effect=AssertionError("probed")),
+            self.assertRaises(m._Refusal) as refused,
+        ):
+            supervisor.lookup(f"{missing}/extra")
+        self.assertEqual(refused.exception.reason, "namespace-entry-bound")
+        self.assertEqual(len(namespace.entries), policy.MAX_NAMESPACE_ENTRIES)
+        self.assertEqual(namespace.total_bytes, total)
+        self.assertEqual(self._fd_targets(), baseline)
+        self.assertEqual(supervisor.discovered, [])
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(
+                specs + [m.NamespaceSpec(f"{missing}/extra", "absent")],
+                cwd=d,
+                deadline=self.deadline,
+            )
+
+    def test_add_refusals_retire_the_new_entry_and_keep_the_old(self) -> None:
+        namespace = self.bind()
+        baseline = self._fd_targets()
+        path = str(self.root / "d" / "a.py")
+        original = namespace.entries[path]
+        duplicate = m._bind_entry(m.NamespaceSpec(path, "file"), self.deadline, 0)
+        with self.assertRaises(m.MediationUnknown):
+            namespace.add(duplicate)
+        self.assertEqual(duplicate.memfd, -1)
+        self.assertIs(namespace.entries[path], original)
+        self.assertGreaterEqual(original.memfd, 0)
+        self.assertEqual(self._fd_targets(), baseline)
+        extra = str(self.root / "d" / "b.txt")
+        with patch.object(policy, "MAX_NAMESPACE_ENTRIES", len(namespace.entries)):
+            fresh = m._bind_entry(
+                m.NamespaceSpec(extra + "x", "absent"), self.deadline, 0
+            )
+            with self.assertRaises(m.MediationUnknown) as refused:
+                namespace.add(fresh)
+        self.assertEqual(refused.exception.reason, "namespace-entry-bound")
+        total = namespace.total_bytes
+        big = m._bind_entry(m.NamespaceSpec(extra, "file"), self.deadline, 0)
+        with (
+            patch.object(policy, "MAX_TOTAL_BYTES", total),
+            patch.object(m, "_require_room", lambda entries, path: None),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            namespace.add(big)
+        self.assertEqual(refused.exception.reason, "bind-total-bound")
+        self.assertEqual(big.memfd, -1)
+        self.assertEqual(namespace.total_bytes, total)
+        self.assertEqual(self._fd_targets(), baseline)
 
     # -- closed namespace custody ------------------------------------------
 

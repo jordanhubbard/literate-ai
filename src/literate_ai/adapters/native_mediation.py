@@ -480,10 +480,12 @@ def _canary_program() -> bytes:
     return filter_bytes(asm.assemble())
 
 
-def _sealed_memfd(name: str, data: bytes) -> int:
+def _sealed_memfd(name: str, data: bytes, deadline: float) -> int:
+    """A sealed copy of ``data`` under the caller's ONE absolute deadline."""
+
+    _require_deadline(deadline, "seal")
     descriptor = _memfd(name)
     try:
-        deadline = time.monotonic() + 5
         _write_all(descriptor, data, deadline)
         fcntl.fcntl(descriptor, _F_ADD_SEALS, _SEALS)
         _verify_sealed(
@@ -568,11 +570,20 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         terminate_process_tree,
     )
 
-    sealed = _sealed_memfd("litai-canary", b"canary")
+    try:
+        sealed = _sealed_memfd("litai-canary", b"canary", deadline)
+    except MediationUnknown as exc:
+        return exc.reason
+    try:
+        _require_deadline(deadline, "canary")
+    except MediationUnknown as exc:
+        os.close(sealed)
+        return exc.reason
     ownership = create_process_tree_ownership()
     process = None
     pidfd = listener = -1
     try:
+        _require_deadline(deadline, "canary")
         process = subprocess.Popen(
             [
                 stage_python,
@@ -619,7 +630,9 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         if process.wait(remaining) != 0:
             return "canary-exit"
         return None
-    except (OSError, subprocess.TimeoutExpired, MediationUnknown):
+    except MediationUnknown as exc:
+        return exc.reason
+    except (OSError, subprocess.TimeoutExpired):
         return "canary-failed"
     finally:
         if process is not None:
@@ -826,13 +839,29 @@ class BoundNamespace:
         if self._closed:
             raise MediationUnknown("namespace-closed")
 
-    def add(self, entry: _Entry) -> None:
-        """Discovery only: never part of a reviewed identity."""
+    def admit(self, path: str) -> None:
+        """Preflight for one new key, BEFORE any bind, open, read or allocation."""
 
         self.require_open()
+        _require_room(self.entries, path)
+
+    def add(self, entry: _Entry) -> None:
+        """The only way to grow a bound namespace (discovery; never reviewed).
+
+        Ownership, duplicate, entry-count and byte budgets are rechecked; a
+        refused entry is retired here, so its held objects never leak.
+        """
+
+        try:
+            self.admit(entry.path)
+            size = entry.size if entry.is_file else 0
+            if self.total_bytes + size > policy.MAX_TOTAL_BYTES:
+                raise MediationUnknown("bind-total-bound")
+        except MediationUnknown:
+            _retire(entry)
+            raise
         self.entries[entry.path] = entry
-        if entry.is_file:
-            self.total_bytes += entry.size
+        self.total_bytes += size
         self._renumber()
 
     def close(self) -> None:
@@ -856,6 +885,15 @@ class BoundNamespace:
         self.close()
 
 
+def _require_room(entries: Mapping[str, _Entry], path: str) -> None:
+    """The one entry bound, shared by initial binding and discovery."""
+
+    if path in entries:
+        raise MediationUnknown(f"namespace-duplicate:{path}")
+    if len(entries) >= policy.MAX_NAMESPACE_ENTRIES:
+        raise MediationUnknown("namespace-entry-bound")
+
+
 def _retire(entry: _Entry) -> None:
     descriptors = (entry.memfd, entry.dirfd)
     entry.memfd = entry.dirfd = -1
@@ -876,6 +914,7 @@ def _write_all(descriptor: int, data: bytes, deadline: float) -> None:
         if written <= 0:
             raise MediationUnknown("bind-write-stalled")
         view = view[written:]
+    _require_deadline(deadline, "bind")
 
 
 def _verify_sealed(
@@ -898,6 +937,7 @@ def _verify_sealed(
         offset += len(chunk)
     if os.pread(memfd, 1, size) or served.hexdigest() != digest:
         raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+    _require_deadline(deadline, "bind")
     return sealed
 
 
@@ -1047,8 +1087,7 @@ def bind_namespace(
     total = 0
     try:
         for spec in specs:
-            if spec.path in entries:
-                raise MediationUnknown(f"namespace-duplicate:{spec.path}")
+            _require_room(entries, spec.path)
             entry = _bind_entry(spec, deadline, total)
             entries[spec.path] = entry
             if entry.is_file:
@@ -1409,6 +1448,10 @@ class _Supervisor:
             # bound from the host; only a reviewed synthetic entry may answer it.
             raise _Refusal(errno.EACCES, "kernel-state-path", key)
         try:
+            self.namespace.admit(key)
+        except MediationUnknown as exc:
+            raise _Refusal(errno.EACCES, exc.reason, key) from exc
+        try:
             facts = os.lstat(key)
             if stat.S_ISLNK(facts.st_mode):
                 kind = "link"
@@ -1428,7 +1471,10 @@ class _Supervisor:
             )
         except MediationUnknown as exc:
             raise _Refusal(errno.EACCES, "unbindable-path", key) from exc
-        self.namespace.add(entry)
+        try:
+            self.namespace.add(entry)
+        except MediationUnknown as exc:
+            raise _Refusal(errno.EACCES, exc.reason, key) from exc
         self.discovered.append((kind, key))
         self.refuse("discovered", key)
         return entry
