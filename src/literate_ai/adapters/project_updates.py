@@ -80,9 +80,30 @@ def _identity(content: bytes) -> ContentIdentity:
     return ContentIdentity(HashAlgorithm.SHA256, hashlib.sha256(content).hexdigest())
 
 
+def _planned_context(observation):
+    """The planned project context of a predecessor-bound observation, else None.
+
+    Only ``PredecessorUpdateObservation`` plans against a context that is not
+    the live one; every other reader keeps the live discovery it always used.
+    """
+    planned = getattr(observation, "planned_context", None)
+    return None if planned is None else planned()
+
+
+def _context(root: Path, observation=None):
+    planned = _planned_context(observation)
+    return ProjectConfigurationStore.context(root) if planned is None else planned
+
+
+def _framework_coordinate(root: Path, relative: str, observation=None) -> str:
+    """A framework-relative record as the observation's root-relative key."""
+    base = _context(root, observation).framework_root.relative_to(root).as_posix()
+    return relative if base == "." else f"{base}/{relative}"
+
+
 def _read_contract(root: Path, relative: str, contract_type, observation=None):
     return _read_contract_at(
-        ProjectConfigurationStore.context(root).framework_root,
+        _context(root, observation).framework_root,
         relative,
         contract_type,
         observation,
@@ -125,9 +146,11 @@ def _local_identity(
 def _catalog_import_paths(root: Path, observation=None) -> frozenset[str]:
     """Return destinations recorded as catalog-inherited, not template-scaffolded."""
 
-    root = ProjectConfigurationStore.context(root).framework_root
     if observation is not None:
-        raw = observation.read(CatalogImportsFile.PATH, optional=True)
+        raw = observation.read(
+            _framework_coordinate(root, CatalogImportsFile.PATH, observation),
+            optional=True,
+        )
         if raw is None:
             return frozenset()
         imports = CatalogImportsFile.from_dict(
@@ -137,6 +160,7 @@ def _catalog_import_paths(root: Path, observation=None) -> frozenset[str]:
             file.path for imported in imports.imports for file in imported.files
         )
 
+    root = ProjectConfigurationStore.context(root).framework_root
     imports_path = root / CatalogImportsFile.PATH
     if not imports_path.is_file():
         return frozenset()
@@ -190,7 +214,10 @@ def _project_owned_generation_input_paths(
             relative = manifest.relative_to(root).as_posix()
             if relative in imported_paths:
                 continue
-            if manifest.is_symlink() or not manifest.is_file():
+            if _planned_context(observation) is None and (
+                manifest.is_symlink() or not manifest.is_file()
+            ):
+                # A planned observation's reader refuses non-regular nodes itself.
                 raise ProjectUpdateError(
                     "project.update_local_component_invalid",
                     f"project-owned Component is not a regular file: {relative}",
@@ -219,8 +246,12 @@ def _project_owned_generation_input_paths(
             )
             for selector in selectors:
                 candidate = (
-                    configured_catalog_path(
-                        root, root, selector.uri, kind=selector.kind
+                    (
+                        configured_catalog_path(
+                            root, root, selector.uri, kind=selector.kind
+                        )
+                        if _planned_context(observation) is None
+                        else observation.catalog_path(selector.uri, selector.kind)
                     )
                     .relative_to(root)
                     .as_posix()
@@ -270,6 +301,26 @@ def _retained_legacy_shim_authority_paths(
     legitimately retires them.
     """
 
+    if _planned_context(observation) is not None:
+        # Predecessor-bound planning reads the planned namespace only. Retained
+        # conversion-shim authority is not owner-planned in this mode yet: its
+        # presence refuses (typed) instead of a live probe answering for the
+        # legacy coordinates.
+        if (
+            observation.read(
+                _framework_coordinate(
+                    root, _LEGACY_HARNESS_INVENTORY_PATH, observation
+                ),
+                optional=True,
+            )
+            is None
+        ):
+            return frozenset()
+        raise ProjectUpdateError(
+            "project.update_predecessor_unsupported",
+            "retained conversion-shim authority is not planned against a "
+            "predecessor yet",
+        )
     context = ProjectConfigurationStore.context(root)
     inventory_path = context.framework_path(_LEGACY_HARNESS_INVENTORY_PATH)
     if inventory_path.is_symlink() or not inventory_path.is_file():
@@ -558,7 +609,7 @@ def _protect_dangling_roadmap_queue_owners(
     of applying it, so the operator resolves the collision explicitly.
     """
 
-    context = ProjectConfigurationStore.context(root)
+    context = _context(root, observation)
     relative = context.framework_root.relative_to(context.root).as_posix()
     namespace = RoadmapPaths.for_framework(None if relative == "." else relative)
     active_work_index = next(
@@ -749,6 +800,11 @@ class FilesystemProjectUpdateAdapter:
             observation=observation,
             **({"placement": placement} if placement is not None else {}),
         )
+        if baseline.profile == "native" and _planned_context(observation) is not None:
+            raise ProjectUpdateError(
+                "project.update_predecessor_unsupported",
+                "a native profile is never planned against a layout predecessor",
+            )
         if baseline.profile == "native":
             imports_path = project.framework_root / CatalogImportsFile.PATH
             if (
@@ -769,7 +825,11 @@ class FilesystemProjectUpdateAdapter:
             inherited = self._protected_paths
         else:
             imported = _catalog_import_paths(root, observation)
-            logical_skills = contained_catalog_coordinates(root)
+            logical_skills = (
+                contained_catalog_coordinates(root)
+                if _planned_context(observation) is None
+                else observation.catalog_coordinates()
+            )
             inherited = (
                 imported
                 | frozenset(logical_skills)
@@ -799,9 +859,14 @@ class FilesystemProjectUpdateAdapter:
                 else set()
             )
             inherited |= _SHARED | retained_root
-        if (
-            project.framework_root != root
-            and (project.framework_root / "literate.release.json").is_file()
+        if project.framework_root != root and (
+            (project.framework_root / "literate.release.json").is_file()
+            if _planned_context(observation) is None
+            else observation.read(
+                _framework_coordinate(root, "literate.release.json", observation),
+                optional=True,
+            )
+            is not None
         ):
             inherited |= {"literate.release.json", "litai/literate.release.json"}
         paths = sorted((set(baseline_by_path) | set(upstream_content)) - inherited)

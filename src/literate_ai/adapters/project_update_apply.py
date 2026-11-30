@@ -193,6 +193,7 @@ def apply_project_update(
     resolutions: dict | None = None,
     native_lock: Path | None = None,
     _role_observation=None,
+    _journal=None,
 ) -> AppliedProjectUpdate:
     """Write one rollback-safe subset and optionally validate the complete result."""
 
@@ -386,6 +387,25 @@ def apply_project_update(
     except RoadmapDependencyError as exc:
         raise ProjectUpdateError(exc.code, exc.message) from exc
     native = profile == "native"
+    if _journal is not None:
+        # G7: the same owner, with durable before/after custody.
+        return _apply_journaled(
+            _journal,
+            plan,
+            root,
+            native=native,
+            role_observation=_role_observation,
+            selected_items=selected_items,
+            write_content=write_content,
+            snapshots=snapshots,
+            bases=bases,
+            upstream_content=upstream_content,
+            validator=validator,
+            refused=refused,
+            merged=merged,
+            resolutions=resolutions,
+            adopt_added=adopt_added,
+        )
     lock_paths = () if native_lock is None else (native_lock,)
     native_paths = (*write_content, bases.checkpoint, *lock_paths)
 
@@ -559,6 +579,191 @@ def apply_project_update(
                 "update applied, handoff unavailable: " + str(error)
             ) from error
     return result
+
+
+def _advance_checkpoint(plan, bases, upstream_content, selected_items) -> list[dict]:
+    """The owner's checkpoint advance (as in the unjournaled apply) as a write."""
+    for item in plan.files:
+        if item in selected_items or item.classification in (
+            ProjectUpdateClassification.UNCHANGED,
+            ProjectUpdateClassification.ALREADY_CURRENT,
+        ):
+            content = upstream_content.get(item.path)
+            if content is not None or item in selected_items:
+                bases.advance("framework", item.path, content)
+    checkpoint = bases.serialized()
+    if checkpoint == bases.original:
+        return []
+    return [{"path": bases.checkpoint, "before": bases.original, "after": checkpoint}]
+
+
+def planned_content_writes(
+    plan: ProjectUpdatePlan,
+    root: Path,
+    *,
+    adopt_added: bool = False,
+    resolutions: dict | None = None,
+    observation=None,
+) -> list[dict]:
+    """Every write a journaled apply of ``plan`` performs, read-only.
+
+    The same owner rules as ``apply_project_update``: the selected subset,
+    each pre-image's bytes, each post-image's derived bytes (upstream, clean
+    merge or reviewed resolution) and the advanced update-base checkpoint,
+    including advances recorded for unchanged files. ``observation`` plans the
+    same rules against a predecessor-bound namespace.
+    """
+    from literate_ai.adapters.project_initialization import INITIALIZATION_BASELINE_FILE
+    from literate_ai.contracts import ProjectInitializationBaseline
+    from literate_ai.projects import ProjectError, load_project
+
+    from .project_updates import _context, _local_bytes
+    from .update_merge import UpdateBases, resolution_content
+
+    root = Path(root)
+    resolutions = resolutions or {}
+    if _context(root, observation).framework_root == root:
+        raise ProjectUpdateError(
+            "project.update_journal_unsupported",
+            "the content journal serves a contained project only",
+        )
+    baseline = _read_contract(
+        root, INITIALIZATION_BASELINE_FILE, ProjectInitializationBaseline, observation
+    )
+    if baseline.identity != plan.baseline_identity:
+        raise ProjectUpdateError(
+            "project.update_base_changed", "initialization baseline changed; re-plan"
+        )
+    if baseline.profile == "native":
+        raise ProjectUpdateError(
+            "project.update_journal_unsupported",
+            "the content journal serves the generated profile only",
+        )
+    try:
+        project = load_project(root) if observation is None else observation.project(root)
+    except ProjectError as error:
+        raise ProjectUpdateError(error.code, str(error)) from error
+    if project is None or project.definition.identity != plan.project_identity:
+        raise ProjectUpdateError(
+            "project.update_project_changed",
+            "project definition changed after planning; re-plan before applying",
+        )
+    placement = _template_placement(project, profile=baseline.profile)
+    upstream_content = _upstream_template(
+        {item.path for item in plan.files if item.baseline_identity is not None},
+        profile=baseline.profile,
+        observation=observation,
+        **({"placement": placement} if placement is not None else {}),
+    )
+    bases = UpdateBases(root) if observation is None else observation.bases()
+    if (
+        plan.update_bases_identity is not None
+        and _identity(bases.original or b"") != plan.update_bases_identity
+    ):
+        raise ProjectUpdateError(
+            "project.update_base_changed", "update baseline changed; re-plan"
+        )
+    selected = _selected_update_paths(
+        plan, adopt_added=adopt_added, resolutions=resolutions
+    )
+    writes, chosen = [], []
+    for item in plan.files:
+        if item.compatibility is not None or item.path not in selected:
+            continue
+        ours = _local_bytes(root, item.path, observation)
+        content = upstream_content.get(item.path)
+        writes.append(
+            {
+                "path": item.path,
+                "before": ours,
+                "after": resolution_content(
+                    item, ours, content, resolutions, _observation=observation
+                ),
+            }
+        )
+        chosen.append(item)
+    return writes + _advance_checkpoint(plan, bases, upstream_content, chosen)
+
+
+def _apply_journaled(
+    journal,
+    plan,
+    root,
+    *,
+    native,
+    role_observation,
+    selected_items,
+    write_content,
+    snapshots,
+    bases,
+    upstream_content,
+    validator,
+    refused,
+    merged,
+    resolutions,
+    adopt_added,
+) -> AppliedProjectUpdate:
+    """Write the exact selected subset and the advanced checkpoint through the
+    content owner's journal (PROJECT-LAYOUT-001 G7, §6.3).
+
+    The selection, every input check and the validator are the owner's own,
+    computed above exactly as for an unjournaled apply. Only the writes differ:
+    each pre-image node is retained in the journal and each post-image is
+    created and witnessed there before its no-replace publication, so a crash
+    leaves an exact reverse sequence. An ordinary failure recovers in process
+    through the same journal recovery and re-raises.
+    """
+    from .project_update_journal import ContentJournal
+
+    if type(journal) is not ContentJournal:
+        raise TypeError("an issued content journal is required")
+    if native or role_observation is not None:
+        raise ProjectUpdateError(
+            "project.update_journal_unsupported",
+            "the content journal serves the contained generated update only",
+        )
+    if Path(journal.root) != root:
+        raise ProjectUpdateError(
+            "project.update_journal_invalid", "content journal belongs elsewhere"
+        )
+    writes = [
+        {
+            "path": item.path,
+            "before": snapshots[item.path][0],
+            "after": write_content[item.path],
+        }
+        for item in selected_items
+    ]
+    writes.extend(
+        _advance_checkpoint(plan, bases, upstream_content, list(selected_items))
+    )
+    journal.apply(writes, validator=validator)
+    adopted = [
+        item.path
+        for item in selected_items
+        if item.classification is ProjectUpdateClassification.UPSTREAM_ADDED
+    ]
+    applied = [
+        item.path
+        for item in selected_items
+        if item.classification is not ProjectUpdateClassification.UPSTREAM_ADDED
+    ]
+    return AppliedProjectUpdate(
+        tuple(sorted(applied)),
+        tuple(sorted(adopted)),
+        {key: tuple(sorted(value)) for key, value in refused.items()},
+        merged=tuple(sorted(merged)),
+        resolutions=tuple(
+            {**resolutions[path], "applied": True} for path in sorted(resolutions)
+        ),
+        adopted_because=(
+            None
+            if not adopted
+            else "requested"
+            if adopt_added
+            else "the project has not diverged from its baseline"
+        ),
+    )
 
 
 __all__ = [

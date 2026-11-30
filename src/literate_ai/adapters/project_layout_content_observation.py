@@ -1,0 +1,611 @@
+"""The content owner's predecessor-bound reader (PROJECT-LAYOUT-001 S6, §5.2).
+
+``PredecessorUpdateObservation`` implements the existing
+``FilesystemProjectUpdateAdapter(_observation=)`` reader protocol over the
+namespace an ISSUED ``PlannedPredecessor`` chain will produce, without any
+write, copy or scratch tree:
+
+- the planned framework subtree (``litai/``) comes from ONE capture by the
+  shared capture owner (``observe_project_layout(predecessor=)``), which
+  proves the chain current, its sources bound and its destinations absent;
+- a coordinate outside that subtree is answered from the chain itself
+  (created -> planned bytes; removed -> absent) or, when no link touches it,
+  by a bounded direct live read whose native stamp is bound and re-proved;
+- every read re-proves the root's native custody and the planned framework
+  directory's absence; ``close`` re-proves the whole chain (the issuing
+  owners' own inputs) and every bound live stamp.
+
+It grants nothing: a plan made through it is marked prospective, and the
+content mutator refuses it (S6 constraint 2). Owner-planning gaps refuse with
+``project.update_predecessor_unsupported`` instead of a live probe that would
+answer for the legacy namespace.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path, PurePosixPath
+
+from literate_ai._filesystem import stat_is_link_or_reparse
+from literate_ai.adapters.initialized_records import (
+    _MAXIMUM_UPDATE_INPUT_BYTES,
+    ProjectUpdateError,
+)
+
+_LIVE_STAMP = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+# ONE shared bound on every live node this reader opens, lists or stat's
+# (distinct nodes, charged once, BEFORE the I/O; G3 ``framework_read_budget``
+# semantics). Re-proving an already charged node at close is not a new node.
+_MAX_LIVE_NODES = 4096
+
+
+def _unsupported(message: str):
+    raise ProjectUpdateError("project.update_predecessor_unsupported", message)
+
+
+def _changed(message: str):
+    raise ProjectUpdateError("project.update_local_changed", message)
+
+
+def _stamp(node) -> tuple:
+    return tuple(getattr(node, name) for name in _LIVE_STAMP)
+
+
+class PredecessorUpdateObservation:
+    """Read the content owner's inputs as the predecessor chain plans them."""
+
+    def __init__(self, predecessor):
+        from literate_ai.adapters.exclusive_directory import directory_node
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+            require_observation_predecessor,
+        )
+        from literate_ai.adapters.project_layout_predecessor import (
+            require_original_predecessor,
+        )
+
+        require_original_predecessor(predecessor)
+        self._predecessor = predecessor
+        self.root = Path(predecessor.root)
+        self._snapshot = predecessor.snapshot
+        self._context = predecessor.context
+        if self._context.root != self.root or self._snapshot.root != self.root:
+            _unsupported("predecessor context belongs to another project root")
+        prefix = self._context.framework_root.relative_to(self.root).as_posix()
+        if prefix in {".", ""}:
+            _unsupported("predecessor does not plan a contained framework root")
+        self._prefix = prefix
+        if tuple(directory_node(self.root)) != tuple(predecessor.root_node):
+            _changed("project root custody changed before content planning")
+        observed = observe_project_layout(self.root, predecessor=predecessor)
+        if require_observation_predecessor(observed) is not predecessor:
+            _unsupported("observation is not bound to this predecessor")
+        self._observed = observed
+        rows = dict(observed.observations)
+        self._rows = rows
+        self._contents = dict(observed.contents)
+        self._live: dict[str, tuple] = {}
+        self._charged: set[str] = set()
+        self._listings: dict[str, tuple | None] = {}
+        self._json: set[tuple[str, int]] = set()
+
+    # -- protocol helpers -------------------------------------------------
+
+    def planned_context(self):
+        """The predecessor's OWN planned context (never rediscovered live)."""
+        return self._context
+
+    def _inside(self, relative: str) -> bool:
+        return relative == self._prefix or relative.startswith(self._prefix + "/")
+
+    def _require_custody(self) -> None:
+        from literate_ai.adapters.exclusive_directory import directory_node
+
+        if tuple(directory_node(self.root)) != tuple(self._predecessor.root_node):
+            _changed("project root custody changed during content planning")
+        if os.path.lexists(self.root / self._prefix):
+            _changed("planned framework directory appeared during content planning")
+
+    def _relative(self, value) -> str:
+        from literate_ai.contracts.paths import canonical_relative_posix_path
+
+        if isinstance(value, Path):
+            if not value.is_absolute():
+                value = self.root / value
+            try:
+                value = value.relative_to(self.root).as_posix()
+            except ValueError:
+                _unsupported("content input lies outside the planned project")
+        relative = canonical_relative_posix_path(
+            value, label="content input"
+        ).as_posix()
+        if relative.split("/", 1)[0] == ".git":
+            _unsupported("content input names Git administration")
+        return relative
+
+    def _chain(self, relative: str):
+        """``("created", bytes|None)``, ``("removed", None)`` or None (untouched)."""
+        link = self._predecessor
+        while link is not None:
+            if relative in link.created:
+                if link.created[relative]["kind"] != "file":
+                    return "directory", None
+                return "created", link.contents[relative]
+            if relative in link.removed:
+                return "removed", None
+            if relative in link.renamed or any(
+                row["source"] == relative for row in link.renamed.values()
+            ):
+                _unsupported(f"renamed predecessor coordinate: {relative}")
+            link = link.previous
+        return None
+
+    def _charge(self, relative: str) -> None:
+        """Charge one live node to the shared bound before touching it."""
+        if relative in self._charged:
+            return
+        if len(self._charged) >= _MAX_LIVE_NODES:
+            _unsupported(
+                f"content planning exceeds its shared live read bound of "
+                f"{_MAX_LIVE_NODES} nodes (stopped at {relative})"
+            )
+        self._charged.add(relative)
+
+    def _live_read(self, relative: str) -> bytes | None:
+        from literate_ai.adapters.initialized_records import _project_path
+
+        self._charge(relative)
+        path = _project_path(self.root, relative)
+        try:
+            before = path.lstat()
+        except FileNotFoundError:
+            stamp, content = None, None
+        else:
+            if (
+                stat_is_link_or_reparse(before)
+                or not stat.S_ISREG(before.st_mode)
+                or before.st_nlink != 1
+            ):
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    f"content input is not a direct regular file: {relative}",
+                )
+            if before.st_size > _MAXIMUM_UPDATE_INPUT_BYTES:
+                raise ProjectUpdateError(
+                    "project.update_file_oversized",
+                    f"content input exceeds the size limit: {relative}",
+                )
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            flags |= getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                if _stamp(os.fstat(stream.fileno())) != _stamp(before):
+                    _changed(f"content input changed while opened: {relative}")
+                content = stream.read(_MAXIMUM_UPDATE_INPUT_BYTES + 1)
+            stamp = _stamp(before)
+            if _stamp(path.lstat()) != stamp or len(content) != before.st_size:
+                _changed(f"content input changed while read: {relative}")
+        bound = self._live.get(relative)
+        if bound is not None and bound != (stamp, content):
+            _changed(f"content input changed during planning: {relative}")
+        self._live[relative] = (stamp, content)
+        return content
+
+    # -- the FilesystemProjectUpdateAdapter reader protocol ----------------
+
+    def read(self, relative, *, optional=False):
+        relative = self._relative(relative)
+        self._require_custody()
+        if self._inside(relative):
+            row = self._rows.get(relative)
+            if row is not None and row.get("kind") != "file":
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    f"planned content input is not a regular file: {relative}",
+                )
+            content = self._contents.get(relative)
+            if row is not None and content is None:
+                _unsupported(f"planned content input has no captured bytes: {relative}")
+        else:
+            fact = self._chain(relative)
+            if fact is None:
+                content = self._live_read(relative)
+            elif fact[0] == "directory":
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    f"planned content input is a directory: {relative}",
+                )
+            else:
+                content = fact[1]
+        if content is None and not optional:
+            raise ProjectUpdateError(
+                "project.update_file_unreadable",
+                f"planned content input is absent: {relative}",
+            )
+        return content
+
+    def json_value(self, content, label):
+        if len(content) > _MAXIMUM_UPDATE_INPUT_BYTES:
+            raise ProjectUpdateError(
+                "project.update_evidence_oversized", f"{label} exceeds its bound"
+            )
+        return json.loads(content)
+
+    def project(self, selected):
+        from literate_ai.projects import LoadedProject, ProjectError
+
+        selected = Path(selected)
+        if not selected.is_absolute() or os.path.abspath(selected) != str(self.root):
+            raise ProjectError(
+                "project.not_found", "planning must select the exact planned project"
+            )
+        self._require_custody()
+        return LoadedProject(
+            self.root, self._snapshot.definition, _snapshot=self._snapshot
+        )
+
+    def bases(self):
+        from literate_ai.adapters.update_merge import CHECKPOINT, UpdateBases
+
+        coordinate = self._context.framework_path(CHECKPOINT)
+        content = self.read(coordinate.relative_to(self.root).as_posix(), optional=True)
+        return UpdateBases.from_observed(
+            self.root, content, maximum_entries=8192, context=self._context
+        )
+
+    def paths_beneath(self, directory):
+        relative = self._relative(Path(directory))
+        self._require_custody()
+        if self._inside(relative):
+            names = {
+                name
+                for name in self._rows
+                if self._rows[name].get("kind") == "file"
+                and (name == relative or name.startswith(relative + "/"))
+            }
+        else:
+            names = set(self._live_listing(relative))
+            link = self._predecessor
+            produced, gone = set(), set()
+            while link is not None:
+                for name, row in link.created.items():
+                    if row["kind"] == "file" and name not in gone:
+                        produced.add(name)
+                gone.update(name for name in link.removed if name not in produced)
+                if link.renamed:
+                    _unsupported("renamed predecessor coordinates are not planned")
+                link = link.previous
+            names = (names - gone) | {
+                name for name in produced if name.startswith(relative + "/")
+            }
+        return tuple(self.root / name for name in sorted(names))
+
+    def _live_listing(self, relative: str) -> tuple[str, ...]:
+        """A bounded native walk; every directory listing is bound for close."""
+        from literate_ai.adapters.initialized_records import _project_path
+
+        found: list[str] = []
+        pending = [relative]
+        while pending:
+            current = pending.pop()
+            self._charge(current)
+            path = _project_path(self.root, current)
+            try:
+                node = path.lstat()
+            except FileNotFoundError:
+                self._listings[current] = None
+                continue
+            if stat_is_link_or_reparse(node) or not stat.S_ISDIR(node.st_mode):
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    f"catalog root is not a direct directory: {current}",
+                )
+            entries = []
+            with os.scandir(path) as listing:
+                for entry in listing:
+                    entries.append(entry.name)
+                    child = f"{current}/{entry.name}"
+                    self._charge(child)
+                    item = entry.stat(follow_symlinks=False)
+                    if stat_is_link_or_reparse(item):
+                        raise ProjectUpdateError(
+                            "project.update_path_unsafe",
+                            f"catalog member is a link: {child}",
+                        )
+                    if stat.S_ISDIR(item.st_mode):
+                        pending.append(child)
+                    elif stat.S_ISREG(item.st_mode):
+                        found.append(child)
+            listing_fact = (_stamp(node), tuple(sorted(entries)))
+            bound = self._listings.get(current)
+            if bound is not None and bound != listing_fact:
+                _changed(f"catalog directory changed during planning: {current}")
+            self._listings[current] = listing_fact
+        return tuple(found)
+
+    def component_paths(self, directory):
+        return tuple(
+            path for path in self.paths_beneath(directory) if path.name == "component.md"
+        )
+
+    def skill_sources(self, project):
+        from literate_ai.application.agent_skill_catalog import AgentSkillCatalog
+
+        documents = {}
+        for directory in project.roots("skill"):
+            for path in self.paths_beneath(directory):
+                name = path.relative_to(self.root).as_posix()
+                documents[PurePosixPath(name)] = self.read(name)
+        name = self._relative(project.agent_skill)
+        documents[PurePosixPath(name)] = self.read(name)
+        return {
+            str(path): documents[path]
+            for path in AgentSkillCatalog.manifest_paths_from_documents(documents)
+        }
+
+    def template_text(self, relative):
+        from literate_ai.adapters.project_initialization import _template_text
+
+        return _template_text(relative)
+
+    def reserve_merge(self, base, ours, theirs):
+        return _MAXIMUM_UPDATE_INPUT_BYTES
+
+    def _exists(self, relative: str) -> bool:
+        """Whether ``relative`` exists in the PLANNED namespace (any kind)."""
+        relative = self._relative(relative)
+        if self._inside(relative):
+            return relative in self._rows or any(
+                name.startswith(relative + "/") for name in self._rows
+            )
+        fact = self._chain(relative)
+        if fact is not None:
+            return fact[0] != "removed"
+        self._charge(relative)
+        return os.path.lexists(self.root / relative)
+
+    def _framework_read(self, relative: str) -> bytes | None:
+        return self.read(f"{self._prefix}/{relative}", optional=True)
+
+    def catalog_coordinates(self) -> dict[str, str]:
+        """``contained_catalog_coordinates`` for the PLANNED project.
+
+        The same decisions as ``projects._contained_catalog_coordinates``,
+        each read answered by the planned namespace: the planned manifest's
+        roots, the planned import provenance parsed by the import owner's own
+        parser, the planned initialization pair, and planned existence of every
+        old-root coordinate (a removed source is absent; a live untouched one
+        is checked live and charged).
+        """
+        from literate_ai.adapters.catalog_import import (
+            CatalogImportError,
+            _parse_provenance,
+        )
+        from literate_ai.adapters.initialized_records import _parse_contract_bytes
+        from literate_ai.contracts import (
+            CatalogImportsFile,
+            ProjectInitializationBaseline,
+            ProjectInitializationOrigin,
+        )
+        from literate_ai.projects import (
+            CATALOG_PLACEMENT_ROOTS,
+            ProjectError,
+            catalog_placement_root,
+        )
+
+        definition = self._snapshot.definition
+        if definition.framework_directory != self._prefix:
+            _unsupported("planned manifest names another framework directory")
+
+        def names():
+            for kind, primary in CATALOG_PLACEMENT_ROOTS.items():
+                for name in (primary, "samples") if kind == "component" else (primary,):
+                    yield kind, name
+
+        enabled = {
+            name
+            for kind, name in names()
+            if f"litai/{name}" in getattr(definition, f"{kind}_roots")
+        }
+        if not enabled:
+            return {}
+        origin_bytes = self._framework_read(".literate/initialization-origin.json")
+        imports_bytes = self._framework_read(CatalogImportsFile.PATH)
+        for relative, content in (
+            (".literate/initialization-origin.json", origin_bytes),
+            (CatalogImportsFile.PATH, imports_bytes),
+        ):
+            if content is None and self._exists(relative):
+                raise ProjectError(
+                    "catalog.provenance_missing",
+                    "catalog provenance is absent from its declared location",
+                )
+        imports = None
+        if imports_bytes is not None:
+            try:
+                imports = _parse_provenance(
+                    (origin_bytes, imports_bytes), contained=True
+                )[1]
+            except CatalogImportError as exc:
+                raise ProjectError(exc.code, str(exc)) from exc
+        imported_paths = (
+            {row.path for entry in imports.imports for row in entry.files}
+            if imports is not None
+            else set()
+        )
+        mixed = {
+            name
+            for kind, name in names()
+            if name in enabled and name in getattr(definition, f"{kind}_roots")
+        }
+        coordinates: dict[str, str] = {}
+        baseline_bytes = self._framework_read(".literate/initialization-baseline.json")
+        if mixed and baseline_bytes is not None:
+            if origin_bytes is None:
+                raise ProjectError(
+                    "project.skill_placement_conflict",
+                    "initialized catalog evidence disappeared during coordinate read",
+                )
+            origin = _parse_contract_bytes(
+                origin_bytes,
+                ".literate/initialization-origin.json",
+                ProjectInitializationOrigin,
+            )
+            baseline = _parse_contract_bytes(
+                baseline_bytes,
+                ".literate/initialization-baseline.json",
+                ProjectInitializationBaseline,
+            )
+            if baseline.origin_identity != origin.identity:
+                raise ProjectError(
+                    "project.skill_placement_conflict",
+                    "initialized catalog origin and baseline differ",
+                )
+            for item in baseline.files:
+                if item.path in imported_paths or not item.path.startswith("litai/"):
+                    continue
+                logical = item.path.removeprefix("litai/")
+                if logical.split("/", 1)[0] not in mixed:
+                    continue
+                if logical in coordinates or self._exists(logical):
+                    raise ProjectError(
+                        "project.skill_placement_conflict",
+                        f"old-root or duplicate initialized catalog file: {logical}",
+                    )
+                coordinates[logical] = item.path
+        if imports is None:
+            if coordinates or all(
+                name not in getattr(definition, f"{kind}_roots")
+                for kind, name in names()
+                if name in enabled
+            ):
+                return coordinates
+            raise ProjectError(
+                "project.skill_placement_missing",
+                "contained Skill import authority is absent",
+            )
+        for entry in imports.imports:
+            touched = {
+                catalog_placement_root(entry.kind, row.path)
+                for row in entry.files
+                if row.path.startswith("litai/")
+            }
+            if not touched.intersection(enabled):
+                continue
+            if len(touched) != 1:
+                raise ProjectError(
+                    "project.skill_placement_conflict",
+                    f"catalog has multiple placement roots: {entry.name}",
+                )
+            name = next(iter(touched))
+            prefix = f"litai/{name}/{entry.name}"
+            if any(
+                row.path != prefix and not row.path.startswith(prefix + "/")
+                for row in entry.files
+            ):
+                raise ProjectError(
+                    "project.skill_placement_conflict",
+                    f"catalog has mixed import ownership: {entry.name}",
+                )
+            for item in entry.files:
+                logical = item.path.removeprefix("litai/")
+                if logical in coordinates or self._exists(logical):
+                    raise ProjectError(
+                        "project.skill_placement_conflict",
+                        "old-root or duplicate catalog file shadows authority: "
+                        + logical,
+                    )
+                coordinates[logical] = item.path
+        return coordinates
+
+    def catalog_path(self, uri: str, kind: str) -> Path:
+        """``configured_catalog_path(root, root, uri, kind=)`` for the planned
+        project: the same decisions over the planned coordinates."""
+        from literate_ai.projects import ProjectError
+
+        configured = self.root / uri
+        if (
+            kind
+            not in {
+                "specification-to-source-skill",
+                "agent-skill",
+                "source-to-specification-skill",
+                "workflow",
+                "routing-policy",
+            }
+            or Path(uri).is_absolute()
+        ):
+            return configured
+        old = Path(os.path.abspath(configured))
+        if not old.is_relative_to(self.root):
+            return configured
+        relative = old.relative_to(self.root).as_posix()
+        if not relative.startswith(
+            ("skills/", "litai/skills/", "workflows/", "routing/")
+        ):
+            return configured
+        coordinates = self.catalog_coordinates()
+        # base == boundary: the "./flavor.md" sibling rule never applies here.
+        destination = coordinates.get(relative)
+        if destination is None:
+            root_name = relative.split("/", 1)[0]
+            field = {
+                "skills": "skill_roots",
+                "workflows": "workflow_roots",
+                "routing": "routing_roots",
+            }.get(root_name)
+            if field is not None:
+                declared = getattr(self._snapshot.definition, field)
+                if f"litai/{root_name}" in declared and root_name not in declared:
+                    if self._occupied(relative):
+                        raise ProjectError(
+                            "project.skill_placement_conflict",
+                            "old-root source shadows an explicitly contained "
+                            "catalog reference",
+                        )
+                    destination = f"litai/{relative}"
+            if destination is None:
+                return configured
+        if not self._inside(destination):
+            _unsupported(f"placed catalog selector leaves the planned root: {uri}")
+        return self.root / destination
+
+    def _occupied(self, relative: str) -> bool:
+        """``original_source_occupies_coordinate`` in the planned namespace."""
+        if self._exists(relative):
+            return True
+        top = relative.split("/", 1)[0]
+        link = self._predecessor
+        while link is not None:
+            if any(
+                name == top or name.startswith(top + "/")
+                for name in (*link.removed, *link.created)
+            ):
+                _unsupported(
+                    f"portable-alias collision is undecidable in the planned "
+                    f"namespace: {relative}"
+                )
+            link = link.previous
+        from literate_ai.adapters.retained_layout import (
+            original_source_occupies_coordinate,
+        )
+
+        self._charge(relative)
+        return original_source_occupies_coordinate(self.root, relative)
+
+    # -- closing boundary ----------------------------------------------------
+
+    def close(self) -> None:
+        """Re-prove the chain (issuing owners' inputs) and every bound read."""
+        self._predecessor.require_current()
+        self._require_custody()
+        for relative, bound in sorted(self._listings.items()):
+            if bound is not None:
+                self._live_listing(relative)
+        for relative, bound in sorted(self._live.items()):
+            if self._live_read(relative) is None and bound[0] is not None:
+                _changed(f"content input disappeared during planning: {relative}")
+
+
+__all__ = ["PredecessorUpdateObservation"]

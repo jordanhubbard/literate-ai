@@ -559,7 +559,19 @@ def load_resolutions(path, files):
         source = Path(path)
         if source.stat().st_size > MAX_BYTES:
             raise ValueError("review exceeds byte limit")
-        value = json.loads(source.read_bytes())
+        return parse_resolutions(source.read_bytes(), files)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ProjectUpdateError("project.update_resolution_invalid", str(exc)) from exc
+
+
+def parse_resolutions(content: bytes, files):
+    """``load_resolutions`` over already-held bytes (one read, one identity)."""
+    from .project_updates import ProjectUpdateError
+
+    try:
+        if len(content) > MAX_BYTES:
+            raise ValueError("review exceeds byte limit")
+        value = json.loads(content)
         if isinstance(value, dict):
             value = value.get("result", value).get("conflict_reviews")
         if not isinstance(value, list):

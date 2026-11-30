@@ -848,9 +848,22 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "writes": False,
                 "exit_status": 1,
             }
-        plan = composer.plan_update_layout(
-            state.root, decisions, state=state, content=content()
-        )
+        from literate_ai.adapters.project_layout_content_step import content_inputs
+
+        choices = content()
+        resolutions = getattr(args, "resolutions", None)
+        try:
+            # The content owner joins the bound choices with the exact reviewed
+            # resolution bytes (its digest must equal the bound choice).
+            raw = None if resolutions is None else Path(resolutions).read_bytes()
+        except OSError as exc:
+            raise CliFailure(
+                "repository_update.resolutions_unreadable", str(exc)
+            ) from exc
+        with content_inputs(choices, raw):
+            plan = composer.plan_update_layout(
+                state.root, decisions, state=state, content=choices
+            )
         for key, paths in decisions.items():
             # A decision flag must name a listed blocker (cli precedent).
             listed = {row.get("path") for row in plan["blockers"]}
@@ -882,9 +895,10 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "project.layout.acknowledgement_required",
                 "containing the project requires --acknowledge and --expect-plan",
             )
-        return composer.apply_update_layout(
-            state.root, expected, decisions, content=content()
-        )
+        with content_inputs(choices, raw):
+            return composer.apply_update_layout(
+                state.root, expected, decisions, content=choices
+            )
     except ProjectLayoutPlanError as exc:
         raise CliFailure(exc.code, exc.message) from exc
     except ProjectError as exc:
