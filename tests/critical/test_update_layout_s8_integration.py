@@ -529,6 +529,47 @@ class ComposerOutputRegistrationTests(unittest.TestCase):
         finally:
             os.close(descriptor)
 
+    def test_directory_substitution_at_issuance_refuses_and_preserves_both(self):
+        """Codex directory counter: the created ``litai/.litai-cache-locks`` is
+        swapped for an empty foreign directory at the native-identity read
+        seam. Its issued record must carry the CREATION witness, so the
+        foreign directory is never admitted; both directories are kept."""
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_output_owner as owner
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        plan = self.metadata_apply()
+        real = owner._node
+        target = self.root / "litai" / ".litai-cache-locks"
+        state = {}
+
+        def substitute(path, kind):
+            if Path(path) == target and kind == "directory" and not state:
+                state["original"] = self.root / "litai" / ".private-original"
+                os.rename(target, state["original"])
+                target.mkdir()
+                state["inodes"] = (
+                    state["original"].stat().st_ino,
+                    target.stat().st_ino,
+                )
+            return real(path, kind)
+
+        with patch.object(owner, "_node", substitute):
+            journal = self.s8_apply_then_compensate()
+        self.assertTrue(state)
+        self.assertEqual(
+            (state["original"].stat().st_ino, target.stat().st_ino), state["inodes"]
+        )
+        issued = [p.read_text() for p in (journal / "created").glob("*.issued.json")]
+        self.assertFalse(
+            [text for text in issued if '"litai/.litai-cache-locks"' in text]
+        )
+        with self.assertRaises(ProjectLayoutPlanError):
+            self.rollback(plan)
+        self.assertEqual(target.stat().st_ino, state["inodes"][1])  # kept
+        self.assertTrue(state["original"].is_dir())  # original preserved
+
     def test_contained_manifest_names_contained_outputs(self):
         from literate_ai.adapters.project_layout_migration import (
             plan_legacy_layout_migration,

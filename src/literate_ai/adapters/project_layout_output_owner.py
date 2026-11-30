@@ -909,6 +909,7 @@ class _Issuer:
         node: list[int] | tuple,
         content: bytes | None = None,
         descriptor: int | None = None,
+        security: dict | None = None,
     ) -> None:
         """Record the ORIGINAL creation witness: the native node from the
         creating (or holding) descriptor, the exact bytes written, and the
@@ -927,11 +928,12 @@ class _Issuer:
                 _fail("recovery_conflict", "custody requires exact bounded bytes")
         if _node(path, kind) != node:
             _fail("foreign_state", f"{path.name} was replaced before its custody")
-        security = (
-            _held_security(path, descriptor)
-            if kind == "file" and descriptor is not None
-            else native_security_identity(path)
-        )
+        if security is None:
+            security = (
+                _held_security(path, descriptor)
+                if kind == "file" and descriptor is not None
+                else native_security_identity(path)
+            )
         if _node(path, kind) != node:
             _fail("foreign_state", f"{path.name} was replaced during its custody")
         self._write(
@@ -949,6 +951,56 @@ class _Issuer:
                 "security": security,
             },
         )
+
+
+def _create_directory_witnessed(path: Path) -> tuple[list[int], dict]:
+    """Create ONE directory and return the witness of THAT creation.
+
+    ``mkdir`` is the creating call (an existing name refuses: it is not
+    this owner's). POSIX opens the new directory ``O_DIRECTORY|O_NOFOLLOW``,
+    requires the name to resolve to that descriptor, and takes the node and
+    security from it. Windows holds a reparse-aware handle WITHOUT delete
+    sharing (the directory cannot be renamed while held), requires the
+    name's native file ID to equal it, and reads security through it.
+    """
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    path = Path(path)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", f"{path.name} appeared before this owner created it"
+        ) from exc
+    if os.name != "nt":
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            opened, named = os.fstat(descriptor), path.lstat()
+            if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+                _fail("foreign_state", f"{path.name} was replaced after creation")
+            return (
+                [opened.st_dev, opened.st_ino, opened.st_mode],
+                native_security_identity_of_handle(descriptor),
+            )
+        finally:
+            os.close(descriptor)
+    from literate_ai._cache_lock import _Kernel32Windows  # pragma: no cover
+
+    kernel = _Kernel32Windows()
+    handle = kernel.open_reparse_aware(str(path), share_delete=False)
+    try:
+        identity = kernel.file_identity(handle)
+        probe = kernel.open_reparse_aware(str(path))
+        try:
+            if kernel.file_identity(probe) != identity:
+                _fail("foreign_state", f"{path.name} was replaced after creation")
+        finally:
+            kernel.close(probe)
+        return _node(path, "directory"), native_security_identity_of_handle(handle)
+    finally:
+        kernel.close(handle)
 
 
 def _identity_matches_path(path: Path, descriptor: int) -> bool:
@@ -1151,20 +1203,35 @@ def _acquire_gates(
                     )
                     for item in created
                 ]
+                # Directories are created HERE (the creating call), and each
+                # is issued from the witness of that creation: an fd opened on
+                # the new directory, verified against the name.
+                for item, kind, sequence in pending:
+                    if kind != "directory":
+                        continue
+                    node, security = _create_directory_witnessed(item)
+                    issuer.issue(
+                        sequence,
+                        item,
+                        "cache lock gate",
+                        "directory",
+                        node=node,
+                        security=security,
+                    )
                 descriptor = enter(stack)
                 opened = os.fstat(descriptor)
                 if not _identity_matches_path(coordinate, descriptor):
                     _fail("foreign_state", "the cache lock gate was replaced")
                 for item, kind, sequence in pending:
+                    if kind != "file":
+                        continue
                     issuer.issue(
                         sequence,
                         item,
                         "cache lock gate",
-                        kind,
-                        node=[opened.st_dev, opened.st_ino, opened.st_mode]
-                        if kind == "file"
-                        else _node(item, "directory"),
-                        descriptor=descriptor if kind == "file" else None,
+                        "file",
+                        node=[opened.st_dev, opened.st_ino, opened.st_mode],
+                        descriptor=descriptor,
                     )
             else:
                 gates.hold(key, enter)
