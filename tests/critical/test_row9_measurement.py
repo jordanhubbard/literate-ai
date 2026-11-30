@@ -211,6 +211,98 @@ class FreshReleaseConsumerTests(unittest.TestCase):
         self.assertEqual(measured["qualification"]["plan"], observer.plan)
         self.assertEqual(measured["acceptance"], "open")
 
+    def gate(self, observer, **changes):
+        values = dict(
+            tier="local",
+            action="test",
+            platform=None,
+            node_id="n0001",
+            started_at="2026-11-30T10:00:00+00:00",
+            finished_at="2026-11-30T10:01:00+00:00",
+            outcome="passed",
+            interval_kind="gate-call",
+        )
+        values.update(changes)
+        observer.on_gate(**values)
+
+    def test_the_published_protocol_is_recorded_exactly(self):
+        observer = QualificationObserver()
+        observer.on_plan(self.real_plan())
+        self.gate(observer)
+        self.gate(
+            observer,
+            tier="ci",
+            action="ci",
+            platform="linux",
+            node_id=None,
+            interval_kind="ci-wait",
+        )
+        observer.on_complete(outcome="passed", observer_errors=())
+        report = observer.report()
+        self.assertEqual(report["status"], "observed", report)
+        self.assertEqual([gate["status"] for gate in report["gates"]], ["observed"] * 2)
+        # The CI wait is reported as a wait, never as a job lease.
+        self.assertEqual(len(report["ci_wait_intervals"]), 1)
+        measured = measure_run(
+            "fresh-release", _recorded_ledger("pass"), observer=observer
+        )
+        self.assertEqual(measured["qualification"], report)
+        self.assertEqual(measured["ci_job_lease"]["leases"], [])
+
+    def test_every_observer_error_or_gap_is_unknown(self):
+        def observed(errors=(), complete=True, **gate):
+            observer = QualificationObserver()
+            observer.on_plan(self.real_plan())
+            self.gate(observer, **gate)
+            observer.qualification_observer_errors = tuple(errors)
+            if complete:
+                observer.on_complete(outcome="passed", observer_errors=tuple(errors))
+            return observer.report()
+
+        gate_error = {
+            "method": "on_gate",
+            "tier": "worker",
+            "action": "test",
+            "platform": "freebsd",
+            "error": "TypeError",
+        }
+        report = observed([gate_error])
+        self.assertEqual(report["status"], "unknown")
+        self.assertEqual(report["gates"][-1]["status"], "unknown")
+        self.assertEqual(report["gates"][0]["status"], "observed")
+        matched = observed([{**gate_error, "tier": "local", "platform": None}])
+        self.assertEqual(matched["gates"][0]["status"], "unknown")
+        run_error = observed([{"method": "on_plan", "error": "TypeError"}])
+        self.assertIn("observer_error:on_plan", run_error["reasons"])
+        self.assertIn("completion_not_observed", observed(complete=False)["reasons"])
+        self.assertEqual(observed(interval_kind="ci-wait")["status"], "unknown")
+        self.assertEqual(observed(outcome="maybe")["status"], "unknown")
+
+    def test_signature_matches_the_owners_published_protocol(self):
+        import inspect
+
+        from literate_ai import project_releases
+
+        owner = getattr(project_releases, "QualificationObserver", None)
+        if owner is None:
+            self.skipTest("Unsupported: owner route 1 is not on this base")
+        for name in ("on_plan", "on_gate", "on_complete"):
+            self.assertEqual(
+                [
+                    (item.name, item.kind)
+                    for item in inspect.signature(
+                        getattr(owner, name)
+                    ).parameters.values()
+                ],
+                [
+                    (item.name, item.kind)
+                    for item in inspect.signature(
+                        getattr(QualificationObserver, name)
+                    ).parameters.values()
+                ],
+                name,
+            )
+
     def test_comparison_stays_open_while_anything_is_unknown(self):
         ledger = _recorded_ledger("pass")
         compared = compare_runs(
@@ -304,6 +396,84 @@ class ComparabilityTests(unittest.TestCase):
         self.assertAlmostEqual(warm["value"], 1 - warm_seconds / base)
         self.assertAlmostEqual(cold["value"], 1 - cold_seconds / base)
 
+    def fresh(self, observer):
+        from literate_ai.release_qualification import plan_qualification
+
+        _, policy = load_release_policy(ROOT)
+        observer.on_plan(
+            plan_qualification(
+                policy.qualification, host=("linux", "aarch64"), workers=()
+            )
+        )
+        fields = dict(
+            tier="local",
+            action="test",
+            platform=None,
+            node_id="n0001",
+            started_at="2026-11-30T10:00:00+00:00",
+            finished_at="2026-11-30T10:01:00+00:00",
+            outcome="passed",
+            interval_kind="gate-call",
+        )
+        observer.on_gate(**fields)
+        return measure_run(
+            "fresh-release",
+            self.cold_ledger,
+            interventions=_wired(),
+            identity=_identity("fresh-release"),
+            observer=observer,
+        )
+
+    def test_observer_errors_make_the_fresh_comparison_itself_unknown(self):
+        """Codex counterexample: a failed on_gate left fresh_release measured."""
+        baseline = measure_run(
+            "baseline",
+            self.baseline_ledger,
+            interventions=_wired(),
+            identity=_identity("baseline"),
+        )
+        cold = measure_run(
+            "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")
+        )
+        warm = measure_run(
+            "warm", self.warm_ledger, interventions=_wired(), identity=_identity("warm")
+        )
+        complete = QualificationObserver()
+        fresh = self.fresh(complete)
+        complete.on_complete(outcome="passed", observer_errors=())
+        fresh = {**fresh, "qualification": complete.report()}
+        result = compare_runs(baseline, cold, warm, fresh)["fresh_release"]
+        self.assertEqual((result["status"], result["reasons"]), ("measured", []))
+        errors = (
+            {
+                "method": "on_gate",
+                "tier": "worker",
+                "action": "test",
+                "platform": "freebsd",
+                "error": "TypeError",
+            },
+        )
+        failing = QualificationObserver()
+        fresh = self.fresh(failing)
+        failing.qualification_observer_errors = errors
+        failing.on_complete(outcome="passed", observer_errors=errors)
+        fresh = {**fresh, "qualification": failing.report()}
+        result = compare_runs(baseline, cold, warm, fresh)["fresh_release"]
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("fresh.qualification_unknown", result["reasons"])
+        self.assertIn(
+            "fresh.qualification.gate_unknown:worker/test/freebsd", result["reasons"]
+        )
+        self.assertEqual(
+            result["diagnostics"]["qualification"]["gates"][0]["status"], "observed"
+        )
+        incomplete = QualificationObserver()
+        fresh = self.fresh(incomplete)
+        result = compare_runs(
+            baseline, cold, warm, {**fresh, "qualification": incomplete.report()}
+        )["fresh_release"]
+        self.assertIn("fresh.qualification.completion_not_observed", result["reasons"])
+
     def test_the_baseline_slot_takes_only_a_baseline_run(self):
         cold_as_baseline = measure_run(
             "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")
@@ -362,3 +532,96 @@ class ComparabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerRouteDriveTests(unittest.TestCase):
+    """This observer through the owner's REAL hook (route 1), where it exists.
+
+    Uses the owner's own bounded harness: the real planner and the real local
+    gate subprocess of a fixture project, labelled worker and CI doubles. Nothing
+    dispatches to a real host worker or CI. Skips where route 1 is absent.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from tests.critical import test_row9_owner_routes as routes
+        except ImportError:
+            raise unittest.SkipTest(
+                "Unsupported: owner route 1 is not on this base"
+            ) from None
+        cls.routes = routes
+
+    def harness(self):
+        harness = self.routes.QualificationObserverTests(
+            "test_observer_receives_the_real_plan_and_every_gate"
+        )
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        return harness
+
+    def drive(self, observer, *, worker_outcome="pass", ci=False):
+        harness = self.harness()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = harness.project(temporary, worker_outcome=worker_outcome)
+            if ci:
+                path = root / "literate.release.json"
+                policy = json.loads(path.read_text())
+                policy["qualification"]["ci"] = {"platforms": ["linux"]}
+                harness.write_record(path, policy)
+                harness.git(root, "commit", "-am", "CI platform")
+            try:
+                harness.qualify(root, observer=observer)
+            except self.routes.ProjectReleaseError as exc:
+                return exc
+        return None
+
+    def test_every_gate_is_observed_through_the_real_hook(self):
+        observer = QualificationObserver()
+        self.assertIsNone(self.drive(observer))
+        report = observer.report()
+        self.assertEqual(report["status"], "observed", report)
+        self.assertEqual(report["observer_errors"], [])
+        self.assertEqual(report["outcome"], "passed")
+        self.assertEqual(
+            sorted((g["tier"], g["action"], g["platform"]) for g in report["gates"]),
+            [
+                ("local", "build", None),
+                ("local", "test", None),
+                ("worker", "build", "linux"),
+                ("worker", "test", "linux"),
+            ],
+        )
+        self.assertEqual(report["ci_wait_intervals"], [])
+
+    def test_ci_wait_is_reported_as_a_wait(self):
+        observer = QualificationObserver()
+        self.drive(observer, worker_outcome="release.worker_unreachable", ci=True)
+        report = observer.report()
+        self.assertEqual(len(report["ci_wait_intervals"]), 1)
+        ci = [g for g in report["gates"] if g["tier"] == "ci"]
+        self.assertEqual([g["interval_kind"] for g in ci], ["ci-wait"])
+        self.assertIn("unavailable", {g["outcome"] for g in report["gates"]})
+
+    def test_a_failing_callback_makes_its_gates_unknown(self):
+        class Failing(QualificationObserver):
+            def on_gate(self, **fields):
+                if fields["tier"] == "worker":
+                    raise RuntimeError("row9 control")
+                super().on_gate(**fields)
+
+        observer = Failing()
+        self.drive(observer)
+        report = observer.report()
+        self.assertEqual(report["status"], "unknown")
+        statuses = {(g["tier"], g["action"]): g["status"] for g in report["gates"]}
+        self.assertEqual(statuses[("local", "build")], "observed")
+        self.assertEqual(statuses[("worker", "build")], "unknown")
+        self.assertEqual(statuses[("worker", "test")], "unknown")
+        self.assertEqual(len(observer.qualification_observer_errors), 2)
+
+    def test_a_failed_qualification_is_observed_as_failed(self):
+        observer = QualificationObserver()
+        raised = self.drive(observer, worker_outcome="release.gate_failed")
+        self.assertEqual(raised.code, "release.gate_failed")
+        self.assertEqual(observer.report()["outcome"], "failed")

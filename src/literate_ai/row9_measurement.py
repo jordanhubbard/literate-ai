@@ -293,17 +293,33 @@ DEFAULT_INTERVENTION_POINTS = (
 # --- the fresh-release consumer ------------------------------------------------------
 
 
+QUALIFICATION_TIERS = ("local", "worker", "ci")
+GATE_OUTCOMES = ("passed", "failed", "unavailable", "error")
+# ``gate-call``: the time around a local or worker gate call. ``ci-wait``: the
+# coordinator's WAIT on an observed CI run. Neither is a provider job lease;
+# leases come only from GitHub job metadata (``job_leases``).
+INTERVAL_KINDS = ("gate-call", "ci-wait")
+RUN_OUTCOMES = ("passed", "failed")
+
+
 @dataclass
 class QualificationObserver:
     """Consumer of the real ``litai release qualify`` orchestration.
 
-    ``on_plan`` receives the real platform x action matrix plan the orchestrator
-    computed; ``on_gate`` receives each gate run it started, with its evidence node.
-    The observer only records; it never chooses or changes a tier.
+    It implements exactly the owner's published protocol
+    (``project_releases.QualificationObserver``, "Owner routes 1-3"): ``on_plan``
+    once with the real plan, ``on_gate`` once per finished gate, ``on_complete``
+    last. The observer only records; it never chooses or changes a tier. The
+    owner records every observer error (and sets ``qualification_observer_errors``
+    even when ``on_complete`` is missing or fails); :meth:`report` treats every
+    gate or run with an error as UNKNOWN.
     """
 
     plan: dict[str, object] | None = None
     gates: list[dict[str, object]] = field(default_factory=list)
+    completion: dict[str, object] | None = None
+    # Set by the owner, never by this consumer.
+    qualification_observer_errors: tuple[dict[str, object], ...] = ()
 
     def on_plan(self, plan) -> None:
         to_dict = getattr(plan, "to_dict", None)
@@ -312,11 +328,126 @@ class QualificationObserver:
         self.plan = to_dict()
 
     def on_gate(
-        self, *, tier: str, action: str, platform: str | None, node_id: str | None
+        self,
+        *,
+        tier: str,
+        action: str,
+        platform: str | None,
+        node_id: str | None,
+        started_at: str,
+        finished_at: str,
+        outcome: str,
+        interval_kind: str,
     ) -> None:
         self.gates.append(
-            {"tier": tier, "action": action, "platform": platform, "node_id": node_id}
+            {
+                "tier": tier,
+                "action": action,
+                "platform": platform,
+                "node_id": node_id,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "outcome": outcome,
+                "interval_kind": interval_kind,
+            }
         )
+
+    def on_complete(
+        self, *, outcome: str, observer_errors: tuple[dict[str, object], ...]
+    ) -> None:
+        self.completion = {
+            "outcome": outcome,
+            "observer_errors": tuple(observer_errors),
+        }
+
+    def _errors(self) -> list[dict[str, object]]:
+        errors = list(self.qualification_observer_errors)
+        if self.completion is not None:
+            errors.extend(
+                item
+                for item in self.completion["observer_errors"]
+                if item not in errors
+            )
+        return [dict(item) for item in errors]
+
+    def report(self) -> dict[str, object]:
+        """The observed qualification; UNKNOWN wherever an error or gap exists."""
+        errors = self._errors()
+        run_reasons = []
+        if self.plan is None:
+            run_reasons.append("plan_not_observed")
+        if self.completion is None:
+            run_reasons.append("completion_not_observed")
+        elif self.completion["outcome"] not in RUN_OUTCOMES:
+            run_reasons.append("completion_outcome_invalid")
+        gates = []
+        for gate in self.gates:
+            reasons = []
+            if gate["tier"] not in QUALIFICATION_TIERS:
+                reasons.append("tier_invalid")
+            if gate["outcome"] not in GATE_OUTCOMES:
+                reasons.append("outcome_invalid")
+            if gate["interval_kind"] not in INTERVAL_KINDS:
+                reasons.append("interval_kind_invalid")
+            elif gate["interval_kind"] != (
+                "ci-wait" if gate["tier"] == "ci" else "gate-call"
+            ):
+                reasons.append("interval_kind_mismatch")
+            for error in errors:
+                if all(
+                    error.get(name) == gate[name]
+                    for name in ("tier", "action", "platform")
+                    if name in error
+                ):
+                    reasons.append(f"observer_error:{error.get('method')}")
+            gates.append(
+                {
+                    **gate,
+                    "status": "unknown" if reasons else "observed",
+                    "reasons": reasons,
+                }
+            )
+        for error in errors:
+            if "tier" not in error:
+                run_reasons.append(f"observer_error:{error.get('method')}")
+            elif not any(
+                all(
+                    error.get(name) == gate[name]
+                    for name in ("tier", "action", "platform")
+                    if name in error
+                )
+                for gate in self.gates
+            ):
+                # The gate's own callback failed: the gate ran but is unrecorded.
+                gates.append(
+                    {
+                        **{
+                            name: error.get(name)
+                            for name in ("tier", "action", "platform")
+                        },
+                        "status": "unknown",
+                        "reasons": [f"observer_error:{error.get('method')}"],
+                    }
+                )
+        unknown_gates = [gate for gate in gates if gate["status"] == "unknown"]
+        return {
+            "plan": self.plan,
+            "gates": gates,
+            # The coordinator's waits on CI, labelled; never a provider job lease.
+            "ci_wait_intervals": [
+                {
+                    "action": gate["action"],
+                    "started_at": gate["started_at"],
+                    "finished_at": gate["finished_at"],
+                }
+                for gate in self.gates
+                if gate["interval_kind"] == "ci-wait"
+            ],
+            "outcome": None if self.completion is None else self.completion["outcome"],
+            "observer_errors": errors,
+            "status": "unknown" if run_reasons or unknown_gates else "observed",
+            "reasons": run_reasons,
+        }
 
 
 # --- owner-supplied identities ------------------------------------------------------
@@ -412,11 +543,7 @@ def measure_run(
         "unknown_nodes": accounting["unknown"],
         "interventions": log.coverage(),
         "external_job_intervals": list(external),
-        "qualification": (
-            {"plan": observer.plan, "gates": list(observer.gates)}
-            if observer is not None
-            else None
-        ),
+        "qualification": (observer.report() if observer is not None else None),
         "identity": identity.to_dict() if identity is not None else None,
         "timing_issues": timing["issues"],
         "integration": "open",
@@ -479,6 +606,34 @@ def _reduction(base, run, roles) -> dict[str, object]:
     }
 
 
+def _qualification_reasons(qualification) -> list[str]:
+    """The fresh comparison's own reasons for an incomplete qualification.
+
+    The observed orchestration is part of what a fresh-release run measures: any
+    observer error, unobserved plan or completion, or unknown gate makes the
+    comparison itself unknown, not merely labelled.
+    """
+    if not isinstance(qualification, Mapping):
+        return ["fresh.qualification_not_observed"]
+    if qualification.get("status") == "observed":
+        return []
+    reasons = ["fresh.qualification_unknown"]
+    reasons.extend(
+        f"fresh.qualification.{item}" for item in qualification.get("reasons", ())
+    )
+    for gate in qualification.get("gates", ()):
+        if gate.get("status") != "observed":
+            label = "/".join(
+                str(gate.get(name)) for name in ("tier", "action", "platform")
+            )
+            reasons.append(f"fresh.qualification.gate_unknown:{label}")
+    if qualification.get("observer_errors"):
+        reasons.append(
+            f"fresh.qualification.observer_errors:{len(qualification['observer_errors'])}"
+        )
+    return reasons
+
+
 def compare_runs(
     baseline: Mapping[str, object] | None,
     cold: Mapping[str, object] | None,
@@ -503,6 +658,9 @@ def compare_runs(
             if reason.startswith("second.")
         ]
     )
+    qualification = None if fresh is None else fresh.get("qualification")
+    if fresh is not None:
+        fresh_reasons.extend(_qualification_reasons(qualification))
     return {
         "schema": SCHEMA,
         "reductions": {
@@ -516,6 +674,8 @@ def compare_runs(
         "fresh_release": {
             "status": "unknown" if fresh_reasons else "measured",
             "reasons": fresh_reasons,
+            # Raw observed intervals and gates, kept as diagnostics only.
+            "diagnostics": {"qualification": qualification},
         },
         "integration": "open",
         "acceptance": "open",

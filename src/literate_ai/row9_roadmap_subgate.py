@@ -1,11 +1,12 @@
-"""Row 9 front door v2: the roadmap-subgate verdict contract (inactive).
+"""Row 9 front door: the roadmap-subgate verdict contract.
 
 This module is the typed contract for one reviewed front door: the read-only
 roadmap-dependency subgate (``scripts/check_roadmap_dependencies.py``) served
-through the consumer's run-or-reuse operation. It has NO production caller and it
-never calls the consumer owner: the owner's operation, its observers and its
-bound unit are passed in by a caller that does not exist yet. Wiring the script is
-production activation and stays open until it is reviewed.
+through the consumer's run-or-reuse operation. It never calls the consumer owner
+itself: the script's ``_qualified`` (the one call site the inactivity guard
+allows) passes in the owner's operation result, observer and bound unit, and only
+when the operator-private configuration opts in. With no opt-in the script runs
+the canonical check unchanged.
 
 It decides one thing: what the subgate may report from the owner's result.
 
@@ -51,6 +52,7 @@ CANONICAL_PASS_LINE = "Roadmap completion dependencies: acyclic"
 EXIT_PASS = 0
 EXIT_FAIL = 1
 EXIT_UNKNOWN = 2
+CONFIGURATION_FILE = "development-evidence.json"
 
 _PREFIX = "development_evidence."
 
@@ -432,7 +434,21 @@ class RoutingHint:
 
 def routing_hint(path: Path | None = None) -> RoutingHint:
     """Read the owner's bootstrap profile reader; engaged only for a reviewed
-    profile. Absent, disabled or invalid configuration keeps the canonical route."""
+    profile. Absent, disabled or invalid configuration keeps the canonical route.
+
+    An absent file is answered from the same path the owner reads
+    (``resolve_user_paths().config_root / "development-evidence.json"``) with
+    one ``lexists``, before importing the owner's reader: the reader would
+    return None for it too, so the unconfigured route stays light.
+    """
+    import os
+
+    if path is None:
+        from literate_ai.adapters.user_paths import resolve_user_paths
+
+        path = Path(resolve_user_paths().config_root) / CONFIGURATION_FILE
+    if os.name == "posix" and not os.path.lexists(path):
+        return RoutingHint(False, "not_configured")
     from literate_ai.adapters.development_evidence_configuration import (
         DevelopmentEvidenceConfigurationError,
         read_development_evidence_profile,
