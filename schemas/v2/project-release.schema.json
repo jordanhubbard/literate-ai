@@ -465,7 +465,40 @@
         "action": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
         "worker_id": {"type": "string", "minLength": 1, "maxLength": 256},
         "argv": {"$ref": "urn:literate-ai:schema:v2:project-release-contracts#/$defs/argv"},
-        "evidence_node_id": {"type": ["string", "null"]}
+        "evidence_node_id": {"type": ["string", "null"]},
+        "evidence_handoff": {
+          "type": "object", "additionalProperties": false,
+          "required": ["state", "digest"],
+          "properties": {
+            "state": {"type": "string", "pattern": "^(verified|refused:[A-Za-z:-]+|unknown:[a-z-]+|unsupported:[a-z-]+)$"},
+            "digest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+            "locator": {
+              "type": "object", "additionalProperties": false,
+              "required": ["run_id", "node_id", "path", "nonce"],
+              "properties": {
+                "run_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                "node_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                "path": {"const": "worker-evidence-handoff.tar.gz"},
+                "nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+              }
+            },
+            "logs": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "stdout": {"$ref": "urn:literate-ai:schema:v2:project-release-contracts#/$defs/qualification_run_log"},
+                "stderr": {"$ref": "urn:literate-ai:schema:v2:project-release-contracts#/$defs/qualification_run_log"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "qualification_run_log": {
+      "type": "object", "additionalProperties": false,
+      "required": ["digest", "bytes"],
+      "properties": {
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
       }
     },
     "release_qualification": {

@@ -1352,6 +1352,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if evidence_run is not None and owns_evidence_run:
             evidence_run.close(state)
+            # worker-evidence-handoff: the ONE producer call. It acts only when
+            # the controller requested a handoff for this reserved worker gate,
+            # and never changes the exit status or the gate results.
+            from literate_ai.worker_evidence_handoff import produce_for_run
+
+            produce_for_run(
+                evidence_run,
+                suite=arguments.suite,
+                gates=tuple(arguments.gates),
+                run_state=state,
+            )
 
 
 if __name__ == "__main__":

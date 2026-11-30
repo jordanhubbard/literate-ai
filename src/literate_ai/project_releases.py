@@ -3195,6 +3195,230 @@ def _sync_worker_checkout(
     return checkout
 
 
+# Worker routes whose release gate runs a reviewed producer: Windows runs
+# scripts/windows_release_gate.py; POSIX workers run make release-check, whose
+# scripts/run_checkpointed_gates.py (test_checkpointing.main) produces it.
+_WORKER_EVIDENCE_ROUTES = frozenset({"windows", "linux", "macos", "freebsd"})
+
+
+def _worker_evidence_route(
+    root: Path, worker: ExecutionWorker
+) -> tuple[str, tuple[str, ...]] | None:
+    """The reviewed E4 suite and gates a worker's release gate records.
+
+    None for a route with no reviewed producer: it is explicitly unqualified.
+    """
+
+    if worker.requirements.os_family not in _WORKER_EVIDENCE_ROUTES:
+        return None
+
+    from literate_ai.application.receipt_evidence_steps import (
+        POSIX_GATE_SUITE,
+        WINDOWS_GATE_SUITE,
+        WINDOWS_RELEASE_GATES,
+        reviewed_release_gates,
+    )
+
+    if worker.requirements.os_family == "windows":
+        return WINDOWS_GATE_SUITE, tuple(WINDOWS_RELEASE_GATES)
+    return POSIX_GATE_SUITE, tuple(reviewed_release_gates(root))
+
+
+def _worker_evidence_requested() -> bool:
+    """A handoff is requested exactly when the controller records E4 evidence."""
+
+    return os.environ.get("LITAI_RECEIPT_EVIDENCE") == "enabled"
+
+
+_WORKER_EVIDENCE_FILE = "worker-evidence-handoff.tar.gz"
+
+
+def _collect_worker_evidence(
+    root: Path,
+    worker: ExecutionWorker,
+    checkout,
+    *,
+    stderr: bytes,
+    revision: str,
+    argv: tuple[str, ...],
+    evidence_run: EvidenceRun | None,
+    evidence_node: EvidenceNode | None,
+    runner: BoundedRemoteProcessRunner,
+    timeout_seconds: float,
+):
+    """Seal, exact-name retrieval, verification and readback for ONE reservation.
+
+    Returns a ``WorkerEvidence``. Nothing here changes the gate's own result.
+    """
+
+    from literate_ai.application.receipt_evidence_steps import reviewed_gate_pins
+    from literate_ai.worker_evidence_handoff import (
+        MAXIMUM_COMPRESSED_BYTES,
+        WorkerEvidence,
+        handoff_path,
+        handoff_relative,
+        parse_seal,
+        reverify_attached_evidence,
+        verify_worker_evidence,
+    )
+
+    token = checkout.token
+    if _worker_evidence_route(root, worker) is None:
+        return WorkerEvidence("unsupported:unqualified")
+    seal = parse_seal(stderr, token)
+    if seal is None:
+        return WorkerEvidence("unknown:seal-missing")
+    if seal == "absent":
+        return WorkerEvidence("unknown:absent")
+    if isinstance(seal, str) and seal.startswith("absent:"):
+        # The producer refused to build an archive (e.g. a bound): UNKNOWN.
+        return WorkerEvidence(f"unknown:producer-{seal.removeprefix('absent:')}")
+    if evidence_run is None or evidence_node is None:
+        return WorkerEvidence("unknown:no-ledger", seal[0])
+    digest, _size = seal
+    destination = evidence_node.directory / _WORKER_EVIDENCE_FILE
+    try:
+        evidence_node.directory.mkdir(parents=True, exist_ok=True)
+        RemoteWorkerTransport(worker).download(
+            handoff_path(checkout.directory, token),
+            destination,
+            cwd=root,
+            timeout_seconds=timeout_seconds,
+            runner=runner,
+            maximum_bytes=MAXIMUM_COMPRESSED_BYTES,
+            expected_digest=digest,
+        )
+        content = destination.read_bytes()
+    except (SshTransportError, OSError):
+        return WorkerEvidence("unknown:download", digest)
+    suite, gates = _worker_evidence_route(root, worker) or ("", ())
+    pins = reviewed_gate_pins(root, suite, gates)
+    locator = {
+        "run_id": str(evidence_run.run_id),
+        "node_id": evidence_node.node_id,
+        "path": _WORKER_EVIDENCE_FILE,
+        "nonce": token,
+    }
+    expectations = {
+        "head": revision,
+        "declared_invocation": argv,
+        "suite": suite,
+        "gates": gates,
+        "gate_pins": pins,
+    }
+    outcome = verify_worker_evidence(
+        content, seal_digest=digest, nonce=token, locator=locator, **expectations
+    )
+    evidence_node.add_output(
+        role="worker-evidence-handoff",
+        path=destination,
+        media_type="application/gzip",
+        digest=outcome.digest,
+        bytes=len(content),
+    )
+    if outcome.verified:
+        # Readback: the retained bytes, through the locator, redo every check.
+        outcome = reverify_attached_evidence(
+            Path(evidence_run.root).parent, outcome.to_record(), **expectations
+        )
+    if outcome.verified:
+        # Only a verified archive may be removed from the worker, by exact name.
+        try:
+            runner.run(
+                remote_execute_arguments(
+                    worker,
+                    checkout.discard(handoff_relative(token)),
+                    timeout_seconds,
+                    login_shell=worker.requirements.os_family != "windows",
+                ),
+                cwd=root,
+                timeout_seconds=timeout_seconds,
+            )
+        except SshTransportError:
+            evidence_node.add_pins(worker_evidence_cleanup="failed")
+    else:
+        # Refused or unknown archives stay on the worker for triage.
+        evidence_node.add_pins(
+            worker_evidence_triage=handoff_path(checkout.directory, token)
+        )
+    return outcome
+
+
+def _collect_gate_logs(
+    root: Path,
+    worker: ExecutionWorker,
+    checkout,
+    *,
+    stderr: bytes,
+    evidence_node: EvidenceNode | None,
+    runner: BoundedRemoteProcessRunner,
+    timeout_seconds: float,
+) -> tuple[str, dict[str, bytes], dict[str, dict[str, object]]]:
+    """D74: the gate's retained full logs, by exact name, digest-verified.
+
+    Returns ``(state, logs, records)``. ``state`` is one of:
+    - ``verified``;
+    - ``refused:digest``;
+    - ``unknown:<seal-missing|absent|oversize|download>``.
+    ``logs`` holds the raw bytes of each stream; ``records`` the digest and size
+    of each. Only verified logs are ever returned as content.
+    """
+
+    import tempfile
+
+    from literate_ai.adapters.release_worker_checkout import (
+        GATE_LOG_STREAMS,
+        MAXIMUM_GATE_LOG_BYTES,
+    )
+    from literate_ai.worker_evidence_handoff import parse_log_seal
+
+    seal = parse_log_seal(stderr, checkout.token)
+    if seal is None:
+        return "unknown:seal-missing", {}, {}
+    for stream in GATE_LOG_STREAMS:
+        state, _size = seal[stream]
+        if state in {"absent", "oversize"}:
+            return f"unknown:{state}", {}, {}
+    directory = (
+        evidence_node.directory
+        if evidence_node is not None
+        else Path(tempfile.mkdtemp(prefix="litai-gate-logs-"))
+    )
+    logs: dict[str, bytes] = {}
+    records: dict[str, dict[str, object]] = {}
+    for stream in GATE_LOG_STREAMS:
+        digest, size = seal[stream]
+        destination = directory / f"worker-gate-{stream}.log"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            RemoteWorkerTransport(worker).download(
+                f"{checkout.directory}/{checkout.log_relative(stream)}",
+                destination,
+                cwd=root,
+                timeout_seconds=timeout_seconds,
+                runner=runner,
+                maximum_bytes=MAXIMUM_GATE_LOG_BYTES,
+                expected_digest=digest,
+            )
+            content = destination.read_bytes()
+        except (SshTransportError, OSError):
+            return "unknown:download", {}, {}
+        observed = "sha256:" + hashlib.sha256(content).hexdigest()
+        if evidence_node is not None:
+            evidence_node.add_output(
+                role=f"worker-gate-{stream}",
+                path=destination,
+                media_type="text/plain",
+                digest=observed,
+                bytes=len(content),
+            )
+        if observed != digest or len(content) != size:
+            return "refused:digest", {}, {}
+        logs[stream] = content
+        records[stream] = {"digest": observed, "bytes": len(content)}
+    return "verified", logs, records
+
+
 def _run_release_gate_on_one_worker(
     root: Path,
     policy: ReleasePolicy,
@@ -3252,7 +3476,24 @@ def _run_release_gate_on_one_worker(
                 evidence_node if isinstance(evidence_node, EvidenceNode) else None
             ),
         )
-        gate_command = checkout.gate(revision, argv, overlay)
+        requested = _worker_evidence_requested()
+        handoff = None
+        if requested and _worker_evidence_route(root, worker) is not None:
+            from literate_ai.worker_evidence_handoff import (
+                handoff_relative,
+                instrumentation_overlay,
+            )
+
+            overlay = {
+                **overlay,
+                **instrumentation_overlay(
+                    token=checkout.token, declared_invocation=argv
+                ),
+            }
+            handoff = handoff_relative(checkout.token)
+        gate_command = checkout.gate(
+            revision, argv, overlay, handoff=handoff, retained_logs=True
+        )
         if isinstance(evidence_node, EvidenceNode):
             evidence_node.add_pins(checkout_state="uncertain")
         try:
@@ -3309,9 +3550,80 @@ def _run_release_gate_on_one_worker(
                 "release.worker_checkout_uncertain",
                 f"worker {worker.worker_id!r} did not confirm the reservation closed",
             )
+        handoff_outcome = None
+        if requested:
+            handoff_outcome = _collect_worker_evidence(
+                root,
+                worker,
+                checkout,
+                stderr=stderr,
+                revision=revision,
+                argv=tuple(argv),
+                evidence_run=evidence_run,
+                evidence_node=(
+                    evidence_node if isinstance(evidence_node, EvidenceNode) else None
+                ),
+                runner=runner,
+                timeout_seconds=min(
+                    _WORKER_SYNC_TIMEOUT_SECONDS, policy.gate_timeout_seconds
+                ),
+            )
+            if isinstance(evidence_node, EvidenceNode):
+                evidence_node.add_pins(
+                    worker_evidence_state=handoff_outcome.state,
+                    worker_evidence_digest=handoff_outcome.digest,
+                )
+        sync_timeout = min(_WORKER_SYNC_TIMEOUT_SECONDS, policy.gate_timeout_seconds)
+        log_state, logs, log_records = _collect_gate_logs(
+            root,
+            worker,
+            checkout,
+            stderr=stderr,
+            evidence_node=(
+                evidence_node if isinstance(evidence_node, EvidenceNode) else None
+            ),
+            runner=runner,
+            timeout_seconds=sync_timeout,
+        )
+        if log_state == "verified":
+            # The FULL retained logs, not the channel's bounded tails.
+            stdout_text = logs["stdout"].decode("utf-8", errors="replace")
+            stderr_text = logs["stderr"].decode("utf-8", errors="replace")
+        if isinstance(evidence_node, EvidenceNode):
+            evidence_node.add_pins(worker_gate_logs=log_state)
+        passed_and_verified = (
+            not completed.returncode
+            and log_state == "verified"
+            and (handoff_outcome is None or handoff_outcome.verified)
+        )
+        triage = []
+        for relative in (
+            checkout.log_relative("stdout"),
+            checkout.log_relative("stderr"),
+        ):
+            if passed_and_verified:
+                try:
+                    runner.run(
+                        remote_execute_arguments(
+                            worker,
+                            checkout.discard(relative),
+                            sync_timeout,
+                            login_shell=worker.requirements.os_family != "windows",
+                        ),
+                        cwd=root,
+                        timeout_seconds=sync_timeout,
+                    )
+                except SshTransportError:
+                    pass
+            else:
+                triage.append(f"{checkout.directory}/{relative}")
+        if triage and isinstance(evidence_node, EvidenceNode):
+            evidence_node.add_pins(worker_gate_logs_triage=triage)
         duration_ms = round((time.monotonic() - started) * 1000)
         if completed.returncode:
-            raise ProjectReleaseError(
+            # The ORIGINAL gate failure is what is raised; the handoff state is
+            # only a note and never masks it.
+            failure = ProjectReleaseError(
                 "release.gate_failed",
                 f"release gate on worker {worker.worker_id!r} failed with exit "
                 f"status {completed.returncode}: "
@@ -3320,6 +3632,32 @@ def _run_release_gate_on_one_worker(
                         gate_command, completed.returncode, stdout_text, stderr_text
                     )
                 ),
+            )
+            if handoff_outcome is not None:
+                failure.add_note(f"worker evidence handoff: {handoff_outcome.state}")
+            failure.add_note(f"worker gate logs: {log_state}")
+            raise failure
+        if log_state != "verified":
+            # A passing gate whose full logs are not verified is never a pass.
+            raise ProjectReleaseError(
+                "release.worker_logs_refused"
+                if log_state.startswith("refused:")
+                else "release.worker_logs_unknown",
+                f"worker {worker.worker_id!r} gate logs are {log_state}",
+            )
+        if handoff_outcome is not None and not handoff_outcome.verified:
+            # A REQUESTED handoff that is not verified blocks admission: the
+            # cell is never covered on an adjacent label alone.
+            raise ProjectReleaseError(
+                "release.worker_evidence_refused"
+                if handoff_outcome.state.startswith("refused:")
+                else (
+                    "release.worker_evidence_unsupported"
+                    if handoff_outcome.state.startswith("unsupported:")
+                    else "release.worker_evidence_unknown"
+                ),
+                f"worker {worker.worker_id!r} E4 evidence handoff is "
+                f"{handoff_outcome.state}",
             )
         return {
             "worker_id": worker.worker_id,
@@ -3336,6 +3674,16 @@ def _run_release_gate_on_one_worker(
                 "stdout_digest": _digest_text(stdout_text),
                 "stderr_digest": _digest_text(stderr_text),
             },
+            **(
+                {
+                    "evidence_handoff": {
+                        **handoff_outcome.to_record(),
+                        "logs": log_records,
+                    }
+                }
+                if handoff_outcome is not None
+                else {}
+            ),
         }
 
 
@@ -3831,6 +4179,11 @@ def _run_tiered_qualification(
                     "worker_id": outcome["worker_id"],
                     "argv": gate["argv"],
                     "evidence_node_id": result.get("evidence_node_id"),
+                    **(
+                        {"evidence_handoff": result["evidence_handoff"]}
+                        if "evidence_handoff" in result
+                        else {}
+                    ),
                 }
             )
     remaining = [
@@ -4932,6 +5285,54 @@ def _qualify_release(
     return {**record, "record": str(destination)}
 
 
+def _reverify_worker_evidence(
+    root: Path, record: dict[str, object], *, revision: str
+) -> None:
+    """Readback before reuse: every attached worker handoff is re-verified.
+
+    The record's ``state`` label is never trusted. A handoff that does not
+    re-verify from its retained bytes refuses the record.
+    """
+
+    from literate_ai.application.receipt_evidence_steps import (
+        POSIX_GATE_SUITE,
+        WINDOWS_GATE_SUITE,
+        WINDOWS_RELEASE_GATES,
+        reviewed_gate_pins,
+        reviewed_release_gates,
+    )
+    from literate_ai.evidence_ledger import evidence_root
+    from literate_ai.worker_evidence_handoff import (
+        HANDOFF_ROUTES,
+        reverify_attached_evidence,
+    )
+
+    for run in record.get("runs", []):
+        if not isinstance(run, dict) or "evidence_handoff" not in run:
+            continue
+        argv = tuple(run.get("argv") or ())
+        windows_script = HANDOFF_ROUTES[WINDOWS_GATE_SUITE]
+        if any(str(item).replace("\\", "/") == windows_script for item in argv):
+            suite, gates = WINDOWS_GATE_SUITE, tuple(WINDOWS_RELEASE_GATES)
+        else:
+            suite, gates = POSIX_GATE_SUITE, tuple(reviewed_release_gates(root))
+        outcome = reverify_attached_evidence(
+            evidence_root(root),
+            run["evidence_handoff"],
+            head=revision,
+            declared_invocation=argv,
+            suite=suite,
+            gates=gates,
+            gate_pins=reviewed_gate_pins(root, suite, gates),
+        )
+        if not outcome.verified:
+            raise ProjectReleaseError(
+                "release.worker_evidence_unverified",
+                f"worker {run.get('worker_id')!r} evidence handoff does not "
+                f"re-verify: {outcome.state}",
+            )
+
+
 def _left_tier_qualification(
     root: Path,
     policy: ReleasePolicy,
@@ -4962,6 +5363,7 @@ def _left_tier_qualification(
         raise ProjectReleaseError(
             "release.qualification_invalid", "cannot read the qualification record"
         ) from exc
+    _reverify_worker_evidence(root, record, revision=revision)
     # Whether CI is required is derived from the policy and the coverage cells,
     # never taken from the record's own flag. The record is local evidence that
     # anyone able to write this checkout could also forge; it waives only
