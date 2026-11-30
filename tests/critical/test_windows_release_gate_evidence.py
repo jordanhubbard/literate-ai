@@ -63,6 +63,9 @@ class WindowsReleaseGateEvidenceTests(unittest.TestCase):
         variables = {"OBJ_DIR": str(base / "obj")}
         if enabled:
             variables["LITAI_RECEIPT_EVIDENCE"] = "enabled"
+        else:
+            # An inherited flag (the signing E4 job sets it) must not leak in.
+            variables["LITAI_RECEIPT_EVIDENCE"] = ""
         with (
             mock.patch.dict(os.environ, variables),
             mock.patch.object(module, "_run", run),
