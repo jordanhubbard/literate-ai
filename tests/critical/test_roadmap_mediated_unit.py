@@ -796,6 +796,50 @@ class MediatedBoundLifetimeTests(_MediatedHost):
         self.assertEqual(raised.exception.reason, "mediation_witness_not_live")
         handoff.retire()  # idempotent: nothing left to release
 
+    def test_foreign_close_after_the_owner_closed_the_authority(self) -> None:
+        # Codex counterexample (codex-combined-closed-authority-foreign-cleanup-
+        # af15.json): once the owner had closed the authority, a foreign
+        # thread's close saw ``authority.closed`` and released the owner's
+        # archive and owned directory.
+        state, real_close = self.held_mediated_state()
+        owned, archive = state.owned, state.archive
+        self.assertTrue(state.authority.close())
+        self.assertTrue(state.authority.closed)
+        self.assertEqual(_in_thread(lambda: real_close(state)), {"result": None})
+        self.assertIs(state.owned, owned)
+        self.assertIs(state.archive, archive)
+        self.assertTrue(owned.is_dir())
+        self.assertFalse(archive.closed)
+        # A child forked without exec releases nothing either.
+        self.assertEqual(
+            _in_child(lambda: (real_close(state), state.owned is not None)[1]),
+            True,
+        )
+        self.assertTrue(owned.is_dir())
+        self.assertFalse(archive.closed)
+
+    def test_owner_close_after_a_closed_authority_releases_exactly_once(self) -> None:
+        state, real_close = self.held_mediated_state()
+        owned, archive = state.owned, state.archive
+        self.assertTrue(state.authority.close())
+        calls = []
+        archive_type = type(archive)
+        real_archive_close = archive_type.close
+
+        def archive_close(item):
+            calls.append(item)
+            return real_archive_close(item)
+
+        with patch.object(archive_type, "close", archive_close):
+            real_close(state)
+            real_close(state)  # idempotent: nothing left to release
+        self.assertEqual(calls, [archive])
+        self.assertTrue(archive.closed)
+        self.assertIsNone(state.archive)
+        self.assertIsNone(state.owned)
+        self.assertFalse(owned.exists())
+        self.assertTrue(state.authority.closed)
+
     def test_every_unwind_path_retires_the_authority_before_the_archive(self) -> None:
         def unknown(_state):
             raise runner._BoundUnknown("forced_unknown")

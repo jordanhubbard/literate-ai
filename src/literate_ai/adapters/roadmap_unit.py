@@ -1595,22 +1595,24 @@ class _BoundState:
         without exec this does nothing at all, so a child can never remove the
         parent's working directory or retire the parent's state.
 
-        A mediated state (S4d-2b) first retires its ``MediationAuthority``
-        under that authority's own owner guard (process, thread object and
-        fork token): every witness is retired and the namespace closed before
-        the archive and the owned directory it holds are released. When that
-        guard refuses (another thread), nothing is released here; the owner's
-        own unwinding releases everything.
+        A mediated state (S4d-2b) is released only by the authority's original
+        owner (process, thread object and fork token), checked BEFORE anything
+        is touched and independently of whether the authority is already
+        closed: another thread releases nothing, even after the owner closed
+        the authority. The owner retires the authority (every witness, then
+        the namespace) before the archive and the owned directory it holds
+        are released; a repeated owner close stays idempotent.
         """
         if os.getpid() != self.owner_pid:
             return
         authority = self.authority
         if authority is not None:
+            if not authority._owner_call():
+                return
             try:
                 authority.close()
             finally:
-                if authority.closed:
-                    self._release()
+                self._release()
             return
         self._release()
 
