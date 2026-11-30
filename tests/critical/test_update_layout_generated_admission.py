@@ -20,6 +20,7 @@ from literate_ai.adapters.project_layout_planning import (
     plan_project_layout,
 )
 from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+from tests.e2e import test_retained_harness_receipts as converted
 from tests.support.fixtures_test_repository_initialization_e2e import initialize_root
 
 _REFERENCE = "docs/user/project-layout.md"
@@ -123,6 +124,45 @@ class GeneratedAdmissionTests(unittest.TestCase):
         self.assertEqual(
             plan_project_layout(self.root)["application_partition"], "unsupported"
         )
+
+
+class ConvertedProvenanceLossTests(unittest.TestCase):
+    """A converted project that lost every live conversion record stays converted."""
+
+    _RECORDS = (
+        "conversion-authority.json",
+        "harness-inventory.json",
+        "legacy-harness-baseline.json",
+        "legacy-wrapper-parity.json",
+        "legacy-lift-shift.json",
+    )
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "converted"
+        converted._legacy_project(self.root)
+        converted._adapter().initialize(
+            self.root,
+            flavor_selectors=converted._selectors(self.root),
+            source_intelligence_provider="none",
+            convert=True,
+        )
+
+    def test_complete_conversion_record_loss_refuses_typed(self):
+        for name in self._RECORDS:
+            path = self.root / ".literate" / name
+            if path.exists():
+                path.unlink()
+        commit_fixture(self.root)
+        inventory = plan_project_layout(self.root)
+        self.assertEqual(inventory["application_partition"], "unsupported")
+        self.assertIn(
+            "conversion authority", {row["owner"] for row in inventory["blockers"]}
+        )
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            plan_legacy_layout_migration(self.root, (), place_forward_skills=False)
+        self.assertEqual(raised.exception.code, "project.layout.conversion_provenance")
 
 
 if __name__ == "__main__":

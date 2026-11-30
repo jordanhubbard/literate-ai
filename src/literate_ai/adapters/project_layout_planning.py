@@ -77,6 +77,21 @@ _CONVERSION_RECORDS = frozenset(
     }
 )
 
+# Coordinates only the converting initializer records in its baseline. Any of
+# them in the origin-bound initialization baseline is positive converted
+# provenance, whatever later happened to the live conversion records.
+CONVERSION_INITIALIZED = frozenset(
+    {
+        *(".literate/" + name for name in _CONVERSION_RECORDS),
+        "litai.harness.mk",
+        "components/legacy-project-wrapper/component.md",
+        "flavors/legacy-project-shim/flavor.md",
+        "skills/specification-to-source/legacy-project-shim/SKILL.md",
+        "workflows/legacy-adoption/workflow.md",
+        "routing/legacy-adoption.json",
+    }
+)
+
 
 class ProjectLayoutPlanError(ValueError):
     def __init__(self, suffix: str, message: str) -> None:
@@ -552,12 +567,24 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
     conversion_records = sorted(
         name for name in _CONVERSION_RECORDS if prefix + ".literate/" + name in contents
     )
-    # Generated admission (G2): an initialized generated project has no
-    # conversion producer records. Its application is everything outside the
-    # framework locations; a documentation root may mix product and framework
-    # documents, so a document with no framework provenance is application.
+    # Generated admission (G2) is POSITIVE: the origin-bound initialization
+    # baseline must record a generated initializer (no converter-owned
+    # coordinate), the manifest must carry no conversion receipt policy, and
+    # no conversion producer record may remain. Absence of live conversion
+    # records alone never selects this partition: a converted project that
+    # lost them stays converted and refuses (its parity stays mandatory).
+    converted_provenance = sorted(
+        path
+        for path in (row.path for row in baseline.files)
+        if path in CONVERSION_INITIALIZED
+    )
+    if snapshot.definition.test_receipt_policy is not None:
+        converted_provenance.append(manifest + "#test_receipt_policy")
     generated_partition = (
-        not native and implementation is None and not conversion_records
+        not native
+        and implementation is None
+        and not conversion_records
+        and not converted_provenance
     )
     if not contained and any(
         unicodedata.normalize("NFC", name.casefold()) == "litai"
@@ -569,6 +596,13 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
             manifest,
             "project context",
             "catalog/reference continuation requires its explicit reviewed transaction",
+        )
+    if not native and implementation is None and converted_provenance:
+        block(
+            manifest,
+            "conversion authority",
+            "converted initialization provenance has lost its conversion producer "
+            "records; restore them through their owner",
         )
     if not native and implementation is None and not generated_partition:
         block(

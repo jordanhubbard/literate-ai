@@ -422,7 +422,13 @@ def _read_selection(
             _fail("migration_profile", "conversion authority does not own this project")
         _require_qualified_parity(_load_retained_documents(project))
     elif inventory.get("application_partition") != "generated":
-        _fail("migration_profile", "generated admission requires its partition")
+        # Positive generated provenance is missing (for example a converted
+        # project whose conversion records were lost): never bypass parity.
+        _fail(
+            "conversion_provenance",
+            "generated admission requires positive generated initializer "
+            "provenance; converted provenance requires its conversion records",
+        )
     parent, lineage = FilesystemRepositoryLineageStore(root).load()
     if _IMPORTS in files:
         _contained_catalog_records(json.loads(_file(root / _IMPORTS)[1]))
