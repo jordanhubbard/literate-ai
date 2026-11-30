@@ -48,6 +48,89 @@ workspace = claim_cargo_workspace(root, digest)
 print(json.dumps({"digest": digest, "workspace": str(workspace)}))
 """
 
+# Exact private environment for claimant children. Nothing is inherited from the
+# ambient process: the import path is named here, and only Windows' SYSTEMROOT
+# (which the interpreter needs to initialise) is copied, by name.
+_CLAIMANT_PLATFORM_VARIABLES = ("SYSTEMROOT",) if os.name == "nt" else ()
+
+
+def _claimant_environment() -> dict[str, str]:
+    environment = {
+        "PYTHONPATH": os.pathsep.join([str(_REPOSITORY / "src"), str(_REPOSITORY)]),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONHASHSEED": "0",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONUTF8": "1",
+    }
+    for name in _CLAIMANT_PLATFORM_VARIABLES:
+        if name not in os.environ:
+            raise AssertionError(f"{name} is required to start a Windows child")
+        environment[name] = os.environ[name]
+    return environment
+
+
+class CargoClaimantEnvironmentTests(unittest.TestCase):
+    """The claimant children's environment is exact and never inherited."""
+
+    _SENTINEL = "LITAI_TEST_AMBIENT_SENTINEL"
+
+    def test_environment_is_independent_of_ambient_variables(self) -> None:
+        expected = _claimant_environment()
+        for name, ambient in (
+            # Windows CI has no ambient PYTHONPATH; Linux make sets one.
+            ("unset", None),
+            ("foreign", os.pathsep.join(["/ambient/one", "/ambient/two"])),
+        ):
+            with self.subTest(pythonpath=name):
+                with patch.dict(os.environ, {self._SENTINEL: "ambient"}):
+                    if ambient is None:
+                        os.environ.pop("PYTHONPATH", None)
+                    else:
+                        os.environ["PYTHONPATH"] = ambient
+                    self.assertEqual(_claimant_environment(), expected)
+        self.assertNotIn(self._SENTINEL, expected)
+        self.assertEqual(
+            set(expected) - set(_CLAIMANT_PLATFORM_VARIABLES),
+            {
+                "PYTHONPATH",
+                "PYTHONDONTWRITEBYTECODE",
+                "PYTHONHASHSEED",
+                "PYTHONNOUSERSITE",
+                "PYTHONUTF8",
+            },
+        )
+
+    def test_child_does_not_inherit_ambient_variables(self) -> None:
+        # Negative control on inheritance: an ambient sentinel and a foreign
+        # PYTHONPATH must not reach a child started with the private fixture.
+        probe = (
+            "import json, os, sys; "
+            "from literate_ai.adapters.lifecycle import standard_cargo; "
+            "print(json.dumps({'sentinel': os.environ.get(sys.argv[1]), "
+            "'pythonpath': os.environ.get('PYTHONPATH'), "
+            "'module': standard_cargo.__file__}))"
+        )
+        with patch.dict(
+            os.environ,
+            {self._SENTINEL: "ambient", "PYTHONPATH": "/ambient/only"},
+        ):
+            environment = _claimant_environment()
+            result = subprocess.run(
+                [sys.executable, "-c", probe, self._SENTINEL],
+                capture_output=True,
+                env=environment,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observed = json.loads(result.stdout)
+        self.assertIsNone(observed["sentinel"])
+        self.assertEqual(observed["pythonpath"], environment["PYTHONPATH"])
+        self.assertTrue(
+            Path(observed["module"]).resolve().is_relative_to(_REPOSITORY / "src")
+        )
+
 
 class CargoWorkspaceClaimTests(unittest.TestCase):
     def assert_owned(self, workspace: Path, digest: str) -> None:
@@ -153,11 +236,7 @@ class CargoWorkspaceClaimTests(unittest.TestCase):
                 root = Path(directory) / "objects"
                 go = Path(directory) / "go"
                 digests = _sharing(f"{round_number:x}" * _SHORT, "7", "8")
-                environment = dict(os.environ)
-                environment["PYTHONPATH"] = os.pathsep.join(
-                    [str(_REPOSITORY / "src"), str(_REPOSITORY)]
-                    + [environment["PYTHONPATH"]] * ("PYTHONPATH" in environment)
-                )
+                environment = _claimant_environment()
                 processes = [
                     subprocess.Popen(
                         [sys.executable, "-c", _CLAIMANT, str(root), digest, str(go)],
