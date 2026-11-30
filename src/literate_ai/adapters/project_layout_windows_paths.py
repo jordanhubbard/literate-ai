@@ -10,6 +10,11 @@ and ``CreateDirectoryW``'s 248 for directories, unless the running process is
 long-path aware (``RtlAreLongPathsEnabled``: process manifest AND machine
 policy). Other tools that later read the tree may not be, so callers that need
 a portable tree pass ``long_paths=False`` explicitly.
+
+Long-path awareness removes only the overall MAX_PATH rule. The per-component
+limit of the target volume (``GetVolumeInformationW``
+``lpMaximumComponentLength``) always applies on Windows and is queried natively
+for the volume that holds the project root; it is never assumed to be 255.
 """
 
 from __future__ import annotations
@@ -46,6 +51,45 @@ def windows_long_paths_enabled() -> bool:
     return bool(function())
 
 
+def windows_maximum_component_length(root: str | os.PathLike[str]) -> int:
+    """Query the root volume's maximum component length; refuse if unknown."""
+    if os.name != "nt":
+        raise ProjectLayoutPlanError(
+            "windows_path", "volume component limit is only defined on Windows"
+        )
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    volume_path = kernel.GetVolumePathNameW
+    volume_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    volume_path.restype = wintypes.BOOL
+    information = kernel.GetVolumeInformationW
+    information.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    )
+    information.restype = wintypes.BOOL
+    mount = ctypes.create_unicode_buffer(32768)
+    limit = wintypes.DWORD()
+    if not volume_path(os.fspath(root), mount, len(mount)) or not information(
+        mount.value, None, 0, None, ctypes.byref(limit), None, None, 0
+    ):
+        raise ProjectLayoutPlanError(
+            "windows_path",
+            f"volume component limit unavailable ({ctypes.get_last_error()})",
+        )
+    if not 0 < limit.value <= 32767:
+        raise ProjectLayoutPlanError("windows_path", "volume component limit invalid")
+    return int(limit.value)
+
+
 def _name_reason(part: str) -> str | None:
     if part.endswith((" ", ".")):
         return "trailing dot or space"
@@ -68,17 +112,21 @@ def windows_layout_path_blockers(
     directories: Iterable[str] = (),
     windows: bool | None = None,
     long_paths: bool | None = None,
+    component_limit: int | None = None,
 ) -> list[dict[str, str]]:
     """Return one typed blocker row per refused coordinate, in input order.
 
     ``coordinates`` are root-relative POSIX spellings of every effect target,
     including owner journal and archive coordinates. Name rules apply on every
-    host. The absolute-length rule applies only when ``windows`` (default: the
-    running host) and the root is then read as a Windows path.
+    host. The absolute-length and volume component rules apply only when
+    ``windows`` (default: the running host) and the root is then read as a
+    Windows path. ``component_limit`` defaults to the native volume query.
     """
     windows = os.name == "nt" if windows is None else windows
     if long_paths is None:
         long_paths = windows_long_paths_enabled() if windows else False
+    if windows and component_limit is None:
+        component_limit = windows_maximum_component_length(root)
     directories = set(directories)
     root_text = str(PureWindowsPath(os.fspath(root))) if windows else os.fspath(root)
     blockers: list[dict[str, str]] = []
@@ -104,6 +152,13 @@ def windows_layout_path_blockers(
             previous = aliases.setdefault(alias, coordinate)
             if previous != coordinate:
                 reason = f"case or normalization alias of {previous}"
+        if reason is None and windows:
+            longest = max(_units(part) for part in coordinate.split("/"))
+            if longest > component_limit:
+                reason = (
+                    f"path component is {longest} characters; "
+                    f"volume limit {component_limit}"
+                )
         if reason is None and windows and not long_paths:
             limit = MAX_DIRECTORY_PATH if coordinate in directories else MAX_PATH
             absolute = str(PureWindowsPath(root_text, *coordinate.split("/")))
@@ -141,4 +196,5 @@ __all__ = [
     "require_windows_layout_paths",
     "windows_layout_path_blockers",
     "windows_long_paths_enabled",
+    "windows_maximum_component_length",
 ]

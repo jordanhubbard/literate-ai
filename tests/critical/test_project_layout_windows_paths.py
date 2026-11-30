@@ -1,7 +1,10 @@
 """Typed Windows layout path preflight (PROJECT-LAYOUT-001 S4).
 
-Name, alias and modeled absolute-length rules are pure and run on every host.
-The native long-path probe and a real over-limit creation run only on Windows.
+Name, alias, component-limit and modeled absolute-length rules are pure and run
+on every host. The Windows-only class is probe/model evidence: it queries the
+native long-path state and volume component limit and checks the preflight
+against the real root length. It creates no over-limit path; actual native
+behaviour is left to the final native owner apply/compensate/recover cells.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
     def blockers(self, coordinates, **options):
         options.setdefault("windows", True)
         options.setdefault("long_paths", False)
+        options.setdefault("component_limit", 255)
         return paths.windows_layout_path_blockers(ROOT, coordinates, **options)
 
     def test_reserved_device_names_are_typed_on_every_host(self):
@@ -88,13 +92,34 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
         coordinate = "litai/" + "\U0001f600" * -(-(paths.MAX_PATH - prefix) // 2)
         self.assertEqual(_codes(self.blockers([coordinate]))[0][0], coordinate)
 
-    def test_long_path_awareness_removes_only_the_length_rule(self):
-        refused = "litai/" + "x" * 300
-        self.assertEqual(self.blockers([refused], long_paths=True), [])
+    def test_long_path_awareness_removes_only_the_overall_length_rule(self):
+        nested = "litai/" + "/".join(["x" * 200] * 3)
+        self.assertEqual(_codes(self.blockers([nested]))[0][0], nested)
+        self.assertEqual(self.blockers([nested], long_paths=True), [])
         self.assertEqual(
             _codes(self.blockers(["litai/CON"], long_paths=True)),
             [("litai/CON", paths.WINDOWS_PATH_CODE)],
         )
+
+    def test_component_limit_applies_with_and_without_long_paths(self):
+        oversized = "litai/" + "x" * 300
+        for aware in (False, True):
+            with self.subTest(long_paths=aware):
+                rows = self.blockers([oversized], long_paths=aware)
+                self.assertEqual(_codes(rows), [(oversized, paths.WINDOWS_PATH_CODE)])
+                self.assertIn("volume limit 255", rows[0]["reason"])
+        # The limit is the queried value, never an assumed constant.
+        self.assertEqual(
+            self.blockers(["litai/" + "x" * 100], component_limit=128), []
+        )
+        self.assertEqual(
+            len(self.blockers(["litai/" + "x" * 129], component_limit=128)), 1
+        )
+
+    def test_component_limit_is_not_queried_off_windows(self):
+        with patch.object(paths, "windows_maximum_component_length") as query:
+            paths.windows_layout_path_blockers("/srv/p", ["litai/x"], windows=False)
+        query.assert_not_called()
 
     def test_long_path_default_is_conservative_off_windows(self):
         with patch.object(paths.os, "name", "posix"):
@@ -107,11 +132,12 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
                 ["litai/ok.md", "litai/PRN", "litai/nul"],
                 windows=True,
                 long_paths=False,
+                component_limit=255,
             )
         self.assertEqual(raised.exception.code, paths.WINDOWS_PATH_CODE)
         self.assertIn("litai/PRN", raised.exception.message)
         paths.require_windows_layout_paths(
-            ROOT, ["litai/ok.md"], windows=True, long_paths=False
+            ROOT, ["litai/ok.md"], windows=True, long_paths=False, component_limit=255
         )
 
     def test_non_canonical_coordinates_are_refused(self):
@@ -121,12 +147,21 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.name == "nt", "native Windows MAX_PATH probe; POSIX hosts run the model only"
+    os.name == "nt",
+    "native Windows long-path and volume component probes; POSIX runs the model only",
 )
 class WindowsLayoutPathNativeTests(unittest.TestCase):
     def test_native_probe_and_real_root_length(self):
         aware = paths.windows_long_paths_enabled()
         self.assertIsInstance(aware, bool)
+        with tempfile.TemporaryDirectory() as temporary:
+            limit = paths.windows_maximum_component_length(Path(temporary))
+            self.assertGreater(limit, 0)
+            rows = paths.windows_layout_path_blockers(
+                Path(temporary), ["litai/" + "x" * (limit + 1)]
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertIn("volume limit", rows[0]["reason"])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             room = paths.MAX_PATH - 2 - len(str(root)) - len("litai\\")
