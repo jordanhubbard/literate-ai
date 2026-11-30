@@ -179,75 +179,153 @@ def parse_development_evidence_key(raw: bytes) -> DevelopmentEvidenceKey:
     return DevelopmentEvidenceKey(public_key, private_key)
 
 
+def _directory_identity(directory: Path, descriptor: int) -> tuple:
+    """Held directory policy plus the path's ancestry, without following links."""
+    require_safe_directory(directory)
+    held = os.fstat(descriptor)
+    if (
+        not stat.S_ISDIR(held.st_mode)
+        or held.st_uid != os.geteuid()
+        or stat.S_IMODE(held.st_mode) & 0o077
+    ):
+        _refuse("key_destination_invalid")
+    chain = []
+    for path in (directory, *directory.parents):
+        metadata = path.lstat()
+        if not stat.S_ISDIR(metadata.st_mode):
+            _refuse("key_destination_changed")
+        chain.append((str(path), metadata.st_dev, metadata.st_ino))
+    if chain[0][1:] != (held.st_dev, held.st_ino):
+        _refuse("key_destination_changed")
+    return (held.st_mode, held.st_uid, tuple(chain))
+
+
 def create_development_evidence_key(destination: Path) -> bytes:
     """Generate one new purpose-bound key document at ``destination`` (k2).
 
-    This is the creation step only, for an explicit operator command that has
-    its own source review before any real invocation; nothing in this package
-    calls it, and it must not be run as part of development. It generates a new
-    key with PyCA's existing ``Ed25519PrivateKey.generate``; it never reads,
-    imports or converts an existing key. The private bytes go to a private
-    temporary file in the destination's own private directory, are fsynced, and
-    are linked to ``destination`` only if nothing exists there, so an existing
-    winner is never overwritten; the temporary name is always removed. Only the
-    public key is returned. No configuration, trust policy or revocation is
-    created, and nothing is trusted or activated.
+    The creation owner for one explicit, separately reviewed operator command;
+    it must not be run as part of development. It generates a new key with
+    PyCA's existing ``Ed25519PrivateKey.generate`` and never reads, imports or
+    converts an existing key. Only the public key is returned. No
+    configuration, trust policy or revocation is created; nothing is trusted or
+    activated.
+
+    The destination's directory is opened once and held by descriptor; every
+    write, link, unlink and fsync is relative to it, and its private policy and
+    path ancestry are re-observed before the link and after the final fsync.
+    The commit point is the no-clobber ``link`` of a fully written, fsynced
+    private file; durability is the directory fsync after it.
+
+    Outcomes, exactly:
+
+    - refused before the link (``key_destination_invalid``, ``_exists``,
+      ``_changed``, ``key_create_failed``): no file of this operation remains,
+      and an existing or concurrent winner is untouched;
+    - failed or refused after the link (``key_create_failed``, or
+      ``key_destination_changed`` when the held directory is no longer the one
+      at the path): the linked document was removed from the held directory,
+      only after its inode was verified to be this operation's, and that
+      removal was fsynced; a different object at the destination is left
+      untouched;
+    - ``key_create_unconfirmed``: cleanup itself failed, so a complete, fsynced
+      purpose document of this operation may remain at the destination and its
+      directory entry's durability is unknown; it is not trusted or configured.
     """
     destination = Path(destination)
     if not destination.is_absolute() or ".." in destination.parts:
         _refuse("key_destination_invalid")
-    directory = destination.parent
+    directory, name = destination.parent, destination.name
     try:
         require_safe_directory(directory)
-        parent = directory.lstat()
+        descriptor = os.open(
+            directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
     except (OSError, UnsafeFilesystemPathError):
         _refuse("key_destination_invalid")
-    if (
-        not stat.S_ISDIR(parent.st_mode)
-        or parent.st_uid != os.geteuid()
-        or stat.S_IMODE(parent.st_mode) & 0o077
-    ):
-        _refuse("key_destination_invalid")
-    if os.path.lexists(destination):
-        _refuse("key_destination_exists")
-    private_key = Ed25519PrivateKey.generate().private_bytes_raw()
-    document = development_evidence_key_document(private_key)
-    public_key = parse_development_evidence_key(document).public_key
-    temporary = directory / f".key-{secrets.token_hex(16)}.tmp"
+    temporary = f".key-{secrets.token_hex(16)}.tmp"
+    created = None
+    linked = False
+
+    def current(expected: tuple) -> None:
+        try:
+            unchanged = _directory_identity(directory, descriptor) == expected
+        except (OSError, UnsafeFilesystemPathError, DevelopmentEvidenceKeyError):
+            unchanged = False
+        if not unchanged:
+            _refuse("key_destination_changed")
+
+    def own(entry: str) -> bool:
+        try:
+            metadata = os.stat(entry, dir_fd=descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return (metadata.st_dev, metadata.st_ino) == created
+
+    def discard_temporary() -> None:
+        if created is not None and own(temporary):
+            os.unlink(temporary, dir_fd=descriptor)
+
     try:
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-            0o600,
-        )
         try:
-            view = memoryview(document)
-            while view:
-                view = view[os.write(descriptor, view) :]
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+            expected = _directory_identity(directory, descriptor)
+        except (OSError, UnsafeFilesystemPathError):
+            _refuse("key_destination_invalid")
         try:
-            # link() never replaces an existing destination: a winner stays.
-            os.link(temporary, destination, follow_symlinks=False)
-        except FileExistsError:
-            _refuse("key_destination_exists")
-    except OSError:
-        _refuse("key_create_failed")
-    finally:
-        try:
-            os.unlink(temporary)
+            os.stat(name, dir_fd=descriptor, follow_symlinks=False)
         except FileNotFoundError:
             pass
-    try:
-        directory_descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        else:
+            _refuse("key_destination_exists")
+        private_key = Ed25519PrivateKey.generate().private_bytes_raw()
+        document = development_evidence_key_document(private_key)
+        public_key = parse_development_evidence_key(document).public_key
         try:
-            os.fsync(directory_descriptor)
-        finally:
-            os.close(directory_descriptor)
-    except OSError:
-        _refuse("key_create_failed")
-    return public_key
+            handle = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=descriptor,
+            )
+            try:
+                metadata = os.fstat(handle)
+                created = (metadata.st_dev, metadata.st_ino)
+                view = memoryview(document)
+                while view:
+                    view = view[os.write(handle, view) :]
+                os.fsync(handle)
+            finally:
+                os.close(handle)
+            current(expected)
+            try:
+                # link() never replaces an existing destination: a winner stays.
+                os.link(
+                    temporary,
+                    name,
+                    src_dir_fd=descriptor,
+                    dst_dir_fd=descriptor,
+                    follow_symlinks=False,
+                )
+            except FileExistsError:
+                _refuse("key_destination_exists")
+            linked = True
+            os.unlink(temporary, dir_fd=descriptor)
+            os.fsync(descriptor)
+            current(expected)
+        except (OSError, DevelopmentEvidenceKeyError) as failure:
+            try:
+                discard_temporary()
+                if linked:
+                    if own(name):
+                        os.unlink(name, dir_fd=descriptor)
+                    os.fsync(descriptor)
+            except OSError:
+                _refuse("key_create_unconfirmed")
+            if isinstance(failure, DevelopmentEvidenceKeyError):
+                raise
+            _refuse("key_create_failed")
+        return public_key
+    finally:
+        os.close(descriptor)
 
 
 __all__ = [
