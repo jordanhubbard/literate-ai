@@ -28,6 +28,10 @@ a UTF-8 JSON manifest containing exactly:
   `access` (the resolved access record defined below); and
 - `authoring_package` — an absolute path to the durable authoring package directory.
 
+`LITAI_CAPABILITY_DOCUMENT_PAIR` is bound when the consumer executes, not while its
+generated tests run; those tests SHALL exercise the consumer against an in-test stub
+of this manifest contract.
+
 Consumers SHALL read this manifest and SHALL NOT import, copy, or depend on private
 provider layout, build scripts, intermediate renders, or asset sources.
 
