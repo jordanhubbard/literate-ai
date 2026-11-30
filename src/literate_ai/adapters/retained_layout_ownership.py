@@ -53,7 +53,7 @@ from .retained_scaffold_coordinates import (
     retained_scaffold_path,
     retained_shim_authority,
 )
-from .update_merge import CHECKPOINT, UpdateBases
+from .update_merge import CHECKPOINT, UpdateBaseEntryBudgetExceeded, UpdateBases
 
 _KEY = object()
 _ORIGIN = ".literate/initialization-origin.json"
@@ -212,6 +212,17 @@ def _initializer_role_inputs(
     try:
         bases = UpdateBases.from_observed(
             root, checkpoint.content, maximum_entries=limit
+        )
+    except UpdateBaseEntryBudgetExceeded as error:
+        # Typed decoder budget refusal against THIS owner's derived bound: under
+        # source discovery that bound is the shared remainder, so it is shared
+        # exhaustion. Malformed or mismatched checkpoints never take this path,
+        # and an explicit caller budget keeps the original ownership refusal.
+        if _source_discovery is not None and error.maximum_entries == limit:
+            _exceeded("canonical checkpoint exceeds ownership metadata budget")
+        _fail(
+            "original initializer manifest bytes disagree with canonical checkpoint: "
+            + str(error)
         )
     except ValueError as error:
         _fail(

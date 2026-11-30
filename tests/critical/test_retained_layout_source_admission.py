@@ -1557,14 +1557,23 @@ class SourceAdmissionCatalogTests(unittest.TestCase):
         )
         self.assertTrue(all(shown == baseline_files for _, shown in presented))
         # The baseline-size comparison admits a remainder equal to the baseline:
-        # it neither refuses directly nor routes an exhaustion. This control is
-        # scoped to that comparison; a later, separately owned check (for
-        # example the canonical checkpoint's own entry bound) may still refuse.
+        # it neither refuses directly nor routes an exhaustion. Any later refusal
+        # against the same shared remainder (input reads, the checkpoint's typed
+        # entry budget, the provider budget) must be the shared exhaustion.
         self.assertFalse(
             [item for item in observed if "bound disagrees" in item[2]], observed
         )
+        self.assertFalse(
+            [item for item in observed if item[0] == "ownership"], observed
+        )
         if refusal is not None:
-            self.assertNotIn("bound disagrees", str(refusal))
+            self.assertEqual(
+                str(refusal),
+                "catalog.copy-plan: shared catalog input allowance exhausted",
+            )
+            self.assertTrue(
+                [item for item in observed if item[0] == "exceeded"], observed
+            )
 
     def test_origin_mismatch_keeps_the_ownership_refusal(self):
         # Even with the shared remainder below the baseline, a genuine origin
