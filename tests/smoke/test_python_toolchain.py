@@ -150,5 +150,76 @@ class PythonToolchainDiscoveryTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 1)
 
 
+class PythonToolchainSharedLibraryCoverageTests(unittest.TestCase):
+    """Identity v2 records whether the shared runtime library was observable."""
+
+    def _selected(self) -> python_builder_module.PythonToolchain:
+        environment = dict(os.environ)
+        selected = discover_python_toolchain(
+            environment, pinned_command=(sys.executable,), minimum_version=(3, 0)
+        )
+        selected.require_unchanged(environment)
+        selected._require_files_unchanged()
+        return selected
+
+    @unittest.skipIf(
+        sys.platform.startswith("linux"), "Linux reads the probe's /proc/self/maps"
+    )
+    def test_hosts_without_proc_maps_record_unobserved_coverage(self) -> None:
+        # macOS and Windows: no libpython is claimed and builds keep working.
+        selected = self._selected()
+        self.assertEqual(selected.shared_runtime_library_coverage, "unobserved")
+        self.assertEqual(selected.shared_runtime_libraries, ())
+        self.assertEqual(selected.shared_runtime_library_files, ())
+        self.assertEqual(
+            selected.identity_document()["shared_runtime_libraries"],
+            {"coverage": "unobserved", "files": []},
+        )
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
+    def test_linux_records_observed_coverage(self) -> None:
+        selected = self._selected()
+        self.assertEqual(selected.shared_runtime_library_coverage, "proc-self-maps")
+        for (path, digest), (held, device, inode, size) in zip(
+            selected.shared_runtime_libraries,
+            selected.shared_runtime_library_files,
+            strict=True,
+        ):
+            facts = os.stat(path)
+            self.assertEqual(held, path)
+            self.assertEqual(
+                (device, inode, size), (facts.st_dev, facts.st_ino, facts.st_size)
+            )
+            self.assertEqual(digest, python_builder_module._held_path_digest(path))
+
+    @unittest.skipUnless(os.name == "posix", "replaces the probe's maps path")
+    def test_unobservable_maps_are_recorded_and_never_break_selection(self) -> None:
+        """A real probe child whose maps view is missing, as without /proc."""
+
+        observed = self._selected()
+        script = python_builder_module._PYTHON_PROBE_SCRIPT.replace(
+            "/proc/self/maps", "/nonexistent-litai-proc/self/maps"
+        )
+        self.assertNotEqual(script, python_builder_module._PYTHON_PROBE_SCRIPT)
+        with patch.object(python_builder_module, "_PYTHON_PROBE_SCRIPT", script):
+            unobserved = self._selected()
+        self.assertEqual(unobserved.shared_runtime_library_coverage, "unobserved")
+        self.assertEqual(unobserved.shared_runtime_libraries, ())
+        self.assertEqual(
+            (unobserved.runtime_executable, unobserved.runtime_digest),
+            (observed.runtime_executable, observed.runtime_digest),
+        )
+        if observed.shared_runtime_library_coverage == "unobserved":
+            self.assertEqual(unobserved.identity, observed.identity)
+        else:
+            # Never the same identity as an observation that had coverage.
+            self.assertNotEqual(unobserved.identity, observed.identity)
+            # A selection made without coverage does not revalidate as one that
+            # had it, and vice versa: the coverage is part of the record.
+            with self.assertRaises(BuildError) as error:
+                unobserved.require_unchanged(dict(os.environ))
+            self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+
+
 if __name__ == "__main__":
     unittest.main()

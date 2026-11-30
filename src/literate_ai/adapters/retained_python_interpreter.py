@@ -17,8 +17,10 @@ from pathlib import Path
 from weakref import WeakKeyDictionary
 
 from literate_ai.adapters.builders.python import (
+    BuildError,
     PythonToolchain,
     _resolved_python_command,
+    _running_shared_runtime_libraries,
 )
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.projects import PinnedInputClosure
@@ -161,6 +163,14 @@ def observed_retained_python_interpreter(
     input_paths = str(input_entry.path), str(input_entry.boundary)
     labels = tuple(inputs._labels.items())
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
+    # Identity v2 binds the shared libpython. This process reads its own maps
+    # (no probe child) and holds each library, within the same file bound.
+    try:
+        coverage, libraries, library_files = _running_shared_runtime_libraries(
+            maximum_bytes=limit
+        )
+    except BuildError as exc:
+        raise ValueError("retained.python.shared-runtime-library-unavailable") from exc
     tool = PythonToolchain(
         command=selected,
         launcher_executable=str(launcher),
@@ -171,6 +181,9 @@ def observed_retained_python_interpreter(
         version=metadata[1],
         version_info=metadata[2],
         cache_tag=metadata[3],
+        shared_runtime_libraries=libraries,
+        shared_runtime_library_coverage=coverage,
+        shared_runtime_library_files=library_files,
     )
     expected = expected_identity.uri
     if tool.identity != expected:
@@ -221,6 +234,12 @@ def observed_retained_python_interpreter(
             if selected_now != selected or launcher_now != launcher:
                 raise ValueError("retained.python.interpreter-selection-changed")
             inputs.require_unchanged()
+            try:
+                tool._require_shared_runtime_libraries_unchanged()
+            except BuildError as exc:
+                raise ValueError(
+                    "retained.python.original-interpreter-changed"
+                ) from exc
             selected_now, launcher_now = _resolved_python_command(command, configured)
             if selected_now != selected or launcher_now != launcher:
                 raise ValueError("retained.python.interpreter-selection-changed")
