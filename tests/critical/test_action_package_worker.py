@@ -97,6 +97,17 @@ class ConfiguredPackageWorkerTests(unittest.TestCase):
 
 
 class RetainedPackageReceiverScopeTests(unittest.TestCase):
+    def assert_refusal_cause(self, result, log, code):
+        """Only the intended admission refusal counts, never expiry or decode."""
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        causes = (
+            [tuple(json.loads(line)) for line in log.read_text().splitlines()]
+            if log.exists()
+            else []
+        )
+        self.assertEqual(causes, [("decode", None), ("admit", code)], result.stderr)
+
     def test_private_package_receiver_rejects_other_actions_before_generic_dispatch(
         self,
     ):
@@ -147,6 +158,28 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
                 "import RetainedUnitVerificationSelection\n"
                 "from literate_ai.contracts import ContentIdentity\n"
                 "from literate_ai.contracts.execution_dispatch import ExecutionWorker\n"
+                "import os\n"
+                "import literate_ai.action_worker as receiver\n"
+                "from literate_ai.adapters.action_retained_unit_package_worker "
+                "import ConfiguredRetainedUnitPackageWorker as Retained\n"
+                # Test-only observation: record each pre-dispatch refusal cause
+                # and phase without changing any receiver result or exit code.
+                "def observed(phase,call):\n"
+                " def wrapped(*args,**kwargs):\n"
+                "  log=os.environ.get('LITAI_TEST_REFUSAL_LOG')\n"
+                "  try:result=call(*args,**kwargs)\n"
+                "  except BaseException as exc:\n"
+                "   if log:\n"
+                "    with open(log,'a') as f:f.write(json.dumps("
+                "[phase,getattr(exc,'code',type(exc).__name__)])+'\\n')\n"
+                "   raise\n"
+                "  if log:\n"
+                "   with open(log,'a') as f:f.write(json.dumps([phase,None])+'\\n')\n"
+                "  return result\n"
+                " return wrapped\n"
+                "receiver.decode_attested_action_request=observed("
+                "'decode',receiver.decode_attested_action_request)\n"
+                "Retained.admit_request=observed('admit',Retained.admit_request)\n"
                 "v=json.loads(Path(sys.argv[1]).read_text())\n"
                 "registered=Path(sys.argv[1]).read_bytes()\n"
                 "def registered_current():\n"
@@ -204,6 +237,11 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
             environment = {
                 **os.environ,
                 "LITAI_ACTION_WORKER_IDENTITY": worker.identity.uri,
+            }
+            refusal_log = root / "refusal.jsonl"
+            refusal_environment = {
+                **environment,
+                "LITAI_TEST_REFUSAL_LOG": str(refusal_log),
             }
             deadline = ActionDispatchDeadline(datetime.now(UTC) + timedelta(seconds=60))
             challenge = canonical_json_bytes(
@@ -286,6 +324,7 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
                     request = LifecycleActionDispatchRequest(
                         identity, changed, route, 0, (), deadline.identity, (payload,)
                     )
+                    refusal_log.unlink(missing_ok=True)
                     result = subprocess.run(
                         command,
                         input=encode_action_request(
@@ -295,11 +334,14 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
                             capability=observed.capability_identity,
                         ),
                         capture_output=True,
-                        env=environment,
+                        env=refusal_environment,
                         timeout=30,
                     )
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertEqual(result.stdout, b"")
+                    self.assert_refusal_cause(
+                        result, refusal_log, "retained_unit_package.request_mismatch"
+                    )
                     self.assertFalse(touched.exists())
                     self.assertEqual(tuple(cas.iter_refs()), before)
                     self.assertEqual(tuple(workspace.iterdir()), ())
@@ -412,10 +454,8 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
                     "b" * 64, 100, media_type="application/json"
                 ).to_dict(),
             }
-            for substituted in (
-                retained_unit_package_input({**verification, "operation": "execute"}),
-                retained_unit_verification_input(changed_index),
-            ):
+
+            def substitute(substituted, bound_deadline):
                 substituted_identity = record_identity(substituted)
                 request = LifecycleActionDispatchRequest(
                     identity,
@@ -425,23 +465,61 @@ class RetainedPackageReceiverScopeTests(unittest.TestCase):
                     verification_route,
                     0,
                     (),
-                    deadline.identity,
+                    bound_deadline.identity,
                     (substituted_identity,),
                 )
-                result = subprocess.run(
+                refusal_log.unlink(missing_ok=True)
+                return subprocess.run(
                     command,
                     input=encode_action_request(
                         request,
-                        deadline,
+                        bound_deadline,
                         {substituted_identity: substituted},
                         capability=measured.capability_identity,
                     ),
                     capture_output=True,
-                    env=environment,
+                    env=refusal_environment,
                     timeout=30,
                 )
+
+            execution_family = retained_unit_package_input(
+                {**verification, "operation": "execute"}
+            )
+            for name, substituted in (
+                ("execution-family", execution_family),
+                ("changed-index", retained_unit_verification_input(changed_index)),
+            ):
+                with self.subTest(substitution=name):
+                    result = substitute(substituted, deadline)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                    self.assert_refusal_cause(
+                        result, refusal_log, "retained_unit_package.request_mismatch"
+                    )
+                    self.assertFalse(touched.exists())
+                    self.assertEqual(tuple(cas.iter_refs()), before)
+                    self.assertEqual(tuple(workspace.iterdir()), ())
+            # Control: the same substitution bound to an already expired
+            # deadline satisfies every outcome-only check above, but its
+            # refusal is expiry at decode, so it must not count.
+            with self.subTest(control="expired-deadline"):
+                expired = ActionDispatchDeadline(
+                    datetime.now(UTC) - timedelta(seconds=1)
+                )
+                result = substitute(execution_family, expired)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b"")
                 self.assertFalse(touched.exists())
                 self.assertEqual(tuple(cas.iter_refs()), before)
                 self.assertEqual(tuple(workspace.iterdir()), ())
+                self.assertEqual(
+                    [
+                        tuple(json.loads(line))
+                        for line in refusal_log.read_text().splitlines()
+                    ],
+                    [("decode", "action_wire.expired")],
+                )
+                with self.assertRaises(self.failureException):
+                    self.assert_refusal_cause(
+                        result, refusal_log, "retained_unit_package.request_mismatch"
+                    )
