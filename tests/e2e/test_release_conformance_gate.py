@@ -16,6 +16,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,6 +54,7 @@ from literate_ai.project_releases import (
     _require_authenticated_release_receipt,
     load_release_policy,
 )
+from literate_ai.security.evidence.records import REVOCATION_FLOOR_VERSION
 from tests.e2e.test_sample_conformance_chain import (
     CONFORMANCE_POLICY,
     ROOT_POLICY,
@@ -141,8 +143,12 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
         super().setUpClass()
         cls.api = FakeGitHub()
         cls.addClassCleanup(cls.api.close)
+        # D53: the local revocation floors live in an isolated state root.
+        cls.state = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.state.cleanup)
         cls.environment = mock.patch.dict(
-            os.environ, {"SSL_CERT_FILE": str(cls.api.cert)}
+            os.environ,
+            {"SSL_CERT_FILE": str(cls.api.cert), "LITAI_STATE_DIR": cls.state.name},
         )
         cls.environment.start()
         cls.addClassCleanup(cls.environment.stop)
@@ -202,9 +208,13 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
     ) -> dict:
         """Step 0: reviewed configuration, committed before the release commit."""
 
+        # A new profile requires the D53 signed revocation floor.
         binding = provision_release_evidence(
             project,
-            policy=trust_policy(private_signer()),
+            policy=dataclasses.replace(
+                trust_policy(private_signer()),
+                revocation_floor=REVOCATION_FLOOR_VERSION,
+            ),
             repository=REPOSITORY_NAME,
             tag_prefix=tag_prefix,
             revocations_release=revocations_release,
@@ -246,6 +256,23 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
     def publish(cls, project: Path, head, authority, candidate, binding, **extra):
         """Steps 2-5: sign this exact head, store, read back, publish, re-verify."""
 
+        from literate_ai.adapters.revocation_floor import (
+            observe_revocation_floor,
+            revocation_store_key,
+        )
+        from literate_ai.project_releases import load_release_policy
+
+        # The producer signs the newest revocations version it observed.
+        revocations = load_release_policy(project)[1].authenticated_receipt[
+            "revocations_release"
+        ]
+        extra.setdefault(
+            "revocation_floor",
+            observe_revocation_floor(
+                cls.store(REPOSITORY_NAME, revocations),
+                revocation_store_key(REPOSITORY_NAME, revocations),
+            ),
+        )
         prepared = signed_chain(
             candidate,
             binding,
@@ -692,6 +719,229 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
             _require_authenticated_release_receipt(project, policy),
             checked["authenticated_receipt_identity"],
         )
+
+    def prepared_release(self, name):
+        """Plan and prepare with the unchanged owners; sign nothing yet.
+
+        COMPONENT SCOPE: this class patches the lock reader and the Standard
+        planner (setUpClass), so the evidence-run tests built on this helper
+        prove the coordinator's sequencing and refusals, not the actual-owner
+        chain. The actual-owner proof is the single final combined control
+        (batch-plan item 67); test_release_conformance_actual_owners covers
+        the unpatched owners on a real component root.
+
+        Returns the project, the plan path, the prepared head, a git helper and
+        a function that signs this project's conformance matrix for a head.
+        """
+
+        from literate_ai.project_releases import create_release_plan, prepare_release
+
+        project = self.conformance_project(name)
+        roots = self.publish_roots(project, report())
+        (project / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## Unreleased\n\n- Qualified conformance.\n"
+        )
+        self.configure(project, "v", conformance=self.conformance_config(roots))
+        path = _release_policy_path(project)
+        policy_document = json.loads(path.read_text())
+        policy_document["schema"] = "literate-ai/release-policy@1"
+        path.write_text(json.dumps(policy_document, indent=2) + "\n")
+        self.commit_and_tag(project, "unused")
+        remote = project.parent / f"{name}-remote.git"
+
+        def git(*arguments, cwd=project):
+            return subprocess.run(
+                ["git", "-C", str(cwd), *arguments],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**os.environ, **GIT_IDENTITY},
+            ).stdout.strip()
+
+        git("branch", "-M", "main")
+        git("init", "-q", "--bare", str(remote), cwd=project.parent)
+        git("remote", "add", "origin", str(remote))
+        git("push", "-q", "-u", "origin", "main")
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=remote)
+        plan = create_release_plan(project, transition="patch", explicit_version=None)
+        plan_path = project.parent / f"{name}-plan.json"
+        plan_path.write_text(json.dumps(plan))
+        prepare_release(project, plan_path)
+        refresh_authority_review(project)
+        authority = validated_project_authority_identity(
+            project, synchronize_source_intelligence=False
+        )
+        revision = rebuild_project_authority_identity(authority, self.locks)
+        git("add", "-A")
+        git("commit", "-q", "-m", f"Prepare {plan['next_version']}")
+        git("push", "-q", "origin", "main")
+        head = git("rev-parse", "HEAD")
+
+        def sign(for_head=head, project_authority=authority, **extra):
+            from literate_ai.adapters.release_evidence_publication import (
+                producer_revocation_floor,
+            )
+
+            candidate, binding, handoff = self.conformance_receipt(
+                report(), revision=revision
+            )
+            # D53: the producer's own floor path, as scripts/receipt_evidence.py
+            # sign uses it (the tracked policy requires the floor).
+            extra.setdefault(
+                "revocation_floor", producer_revocation_floor(project, store=self.store)
+            )
+            return signed_chain(
+                candidate,
+                binding,
+                project_authority=project_authority,
+                manifest=evidence_manifest(head=for_head),
+                conformance_handoff=handoff,
+                **extra,
+            )
+
+        return project, plan, plan_path, head, git, sign
+
+    def run_evidence(self, project, plan_path, prepared):
+        from literate_ai.adapters.release_evidence_run import run_release_evidence
+
+        return run_release_evidence(
+            project,
+            plan_path,
+            prepared,
+            token="test-token",
+            output=project.parent / f"{project.name}-checked.json",
+            store=self.store,
+            clock=lambda: NOW,
+        )
+
+    def published(self, project, head):
+        _, policy = load_release_policy(project)
+        binding = policy.authenticated_receipt
+        release = release_evidence.evidence_release(project, binding)
+        store = self.store(REPOSITORY_NAME, release)
+        try:
+            store.get_named(f"current-{head}.json")
+        except Exception:  # noqa: BLE001 - absent means not published
+            return False
+        return True
+
+    def test_the_evidence_run_publishes_then_passes_the_real_check(self):
+        from literate_ai.adapters.release_evidence_run import STEPS
+        from literate_ai.project_releases import publish_release
+
+        project, plan, plan_path, head, git, sign = self.prepared_release("run-ok")
+        record = self.run_evidence(project, plan_path, sign())
+        self.assertEqual(record["steps"], list(STEPS))
+        self.assertEqual(record["head"], head)
+        self.assertEqual(record["publication"]["head"], head)
+        self.assertTrue(record["authenticated_receipt_identity"])
+        # The run never tags; only the unchanged release owner does, afterwards.
+        self.assertEqual(git("tag", "--list"), "")
+        receipt = publish_release(
+            project,
+            project.parent / "run-ok-checked.json",
+            authorize_external_write=True,
+        )
+        self.assertEqual(receipt["revision"], head)
+        self.assertEqual(git("tag", "--list"), plan["tag"])
+
+    def test_the_evidence_run_stops_at_the_first_refusing_step(self):
+        from literate_ai.adapters.release_evidence_run import ReleaseEvidenceRunError
+
+        project, _plan, plan_path, head, git, sign = self.prepared_release("run-no")
+        output = project.parent / "run-no-checked.json"
+        # head: a matrix signed for another head, or an authored untracked file.
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign(for_head="c" * 40))
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed), ("head", ())
+        )
+        (project / "stray.md").write_text("untracked authored source\n")
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign())
+        self.assertEqual(caught.exception.step, "head")
+        (project / "stray.md").unlink()
+        # publish: the matrix names another project authority; nothing is
+        # published and the release check never runs.
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign(project_authority=_id("other")))
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed), ("publish", ("head",))
+        )
+        self.assertFalse(output.exists())
+        # check: published evidence, but the release plan is not this release's.
+        changed = json.loads(plan_path.read_text())
+        changed["next_version"] = "9.9.9"
+        stale = project.parent / "run-no-stale-plan.json"
+        stale.write_text(json.dumps(changed))
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, stale, sign())
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed),
+            ("check", ("head", "publish")),
+        )
+        self.assertTrue(self.published(project, head))
+        self.assertEqual(git("tag", "--list"), "")
+
+    def test_the_producer_floor_follows_the_tracked_policy(self):
+        from literate_ai.adapters.release_evidence_publication import (
+            producer_revocation_floor,
+        )
+        from literate_ai.adapters.revocation_floor import (
+            observe_revocation_floor,
+            revocation_store_key,
+        )
+
+        project = self.conformance_project("producer-floor")
+        self.configure(project, "v")
+        key = revocation_store_key(REPOSITORY_NAME, "evidence-revocations")
+        floor = producer_revocation_floor(project, store=self.store)
+        self.assertEqual(
+            floor,
+            observe_revocation_floor(
+                self.store(REPOSITORY_NAME, "evidence-revocations"), key
+            ),
+        )
+        # An old (pre-D53) profile keeps its bytes and behaviour: no floor, and
+        # the revocations store is not even read.
+        old = trust_policy(private_signer())
+        self.assertIsNone(old.revocation_floor)
+        policy_file = project / "release-evidence" / "policy.json"
+        policy_file.write_bytes(canonical_json_bytes(old.to_dict()) + b"\n")
+        path = _release_policy_path(project)
+        document = json.loads(path.read_text())
+        document["authenticated_receipt"]["policy_identity"] = old.identity.uri
+        path.write_text(json.dumps(document, indent=2) + "\n")
+        before = len(self.api.state["requests"])
+        self.assertIsNone(producer_revocation_floor(project, store=self.store))
+        self.assertEqual(len(self.api.state["requests"]), before)
+
+    def test_publication_refuses_a_signed_floor_the_store_rolled_back(self):
+        from literate_ai.adapters.revocation_floor import (
+            RevocationFloorError,
+            revocation_store_key,
+        )
+        from literate_ai.security.evidence.records import RevocationFloor
+
+        project, _plan, _plan_path, head, _git, sign = self.prepared_release(
+            "floor-rollback"
+        )
+        # The producer observed a version the store no longer holds.
+        ahead = RevocationFloor(
+            revocation_store_key(REPOSITORY_NAME, "evidence-revocations"),
+            99,
+            "0" * 64,
+        )
+        with self.assertRaises(RevocationFloorError) as caught:
+            publish_release_evidence(
+                project,
+                sign(revocation_floor=ahead),
+                token="test-token",
+                store=self.store,
+                clock=lambda: NOW,
+            )
+        self.assertEqual(caught.exception.code, "evidence.revocations.rolled-back")
+        self.assertFalse(self.published(project, head))
 
     def test_evidence_for_another_revision_is_never_published(self):
         project = self.conformance_project("other-revision")

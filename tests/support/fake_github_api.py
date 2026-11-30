@@ -103,6 +103,46 @@ class FakeGitHub:
                 parts = path.path.strip("/").split("/")
                 releases = state.setdefault("releases", {})
                 assets = state.setdefault("assets", {})
+                if parts[3:] == ["actions", "runners", "generate-jitconfig"]:
+                    # Repository JIT runner minting (state key "runners").
+                    if state.get("jit_status", 201) != 201:
+                        return self._send(state["jit_status"], b'{"secret":"leak"}')
+                    value = json.loads(content)
+                    runners = state.setdefault("runners", {})
+                    if any(r["name"] == value["name"] for r in runners.values()):
+                        return self._send(409)
+                    identity = state.get("next_runner_id", 4242) + len(runners)
+                    runner = {
+                        "id": identity,
+                        "name": state.get("jit_runner_name", value["name"]),
+                        "labels": [{"name": label} for label in value["labels"]],
+                        "runner_group_id": value["runner_group_id"],
+                    }
+                    runners[identity] = runner
+                    state.setdefault("jit_requests", []).append(value)
+                    if state.get("jit_drop_connection"):
+                        # Registered, then the connection drops: no answer.
+                        self.close_connection = True
+                        self.wfile.flush()
+                        self.connection.shutdown(2)
+                        return None
+                    answered = {
+                        k: v
+                        for k, v in runner.items()
+                        if k not in state.get("jit_omit", ())
+                    }
+                    return self._send(
+                        201,
+                        json.dumps(
+                            {
+                                "runner": answered,
+                                "encoded_jit_config": state.get(
+                                    "jit_config", "JIT-SECRET-CONFIG"
+                                ),
+                            }
+                        ).encode(),
+                        [("Content-Type", "application/json")],
+                    )
                 if parts[3:] == ["releases"]:
                     value = json.loads(content)
                     if value["tag_name"] in releases:
@@ -138,6 +178,19 @@ class FakeGitHub:
                     return self._send(
                         201, b"{}", [("Content-Type", "application/json")]
                     )
+                return self._send(404)
+
+            def do_DELETE(self):
+                state = owner.state
+                parts = urlsplit(self.path).path.strip("/").split("/")
+                state["requests"].append(("DELETE", self.path))
+                if self.headers.get("Authorization") != "Bearer test-token":
+                    return self._send(401)
+                if parts[3:5] == ["actions", "runners"] and len(parts) == 6:
+                    if state.get("delete_status"):
+                        return self._send(state["delete_status"])
+                    removed = state.setdefault("runners", {}).pop(int(parts[5]), None)
+                    return self._send(404 if removed is None else 204)
                 return self._send(404)
 
             def do_PUT(self):
@@ -223,6 +276,13 @@ class FakeGitHub:
                     )
                 # repos/o/r/actions/...
                 tail = parts[4:]
+                if tail[:1] == ["runners"] and len(tail) == 2:
+                    if self.headers.get("Authorization") != "Bearer test-token":
+                        return self._send(401)
+                    runner = state.setdefault("runners", {}).get(int(tail[1]))
+                    if runner is None:
+                        return self._send(404, b"{}")
+                    return self._json(runner)
                 run = state["run"]
                 if tail[:1] == ["runs"] and tail[2:3] == ["attempts"]:
                     if len(tail) == 4:

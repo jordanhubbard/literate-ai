@@ -220,6 +220,12 @@ def collect_release_action(args, environ) -> int:
 
 def sign(args, environ) -> int:
     _require_enabled(environ)
+    if bool(args.release_plan) != bool(args.check_output) or (
+        args.release_plan and not args.publish
+    ):
+        raise ReceiptEvidenceScriptError(
+            "--release-plan and --check-output go together, with --publish"
+        )
     if not args.key_file:
         raise ReceiptEvidenceScriptError("signing requires an explicit --key-file")
     token = environ.get("GITHUB_TOKEN")
@@ -262,7 +268,13 @@ def sign(args, environ) -> int:
         workflow_path=".github/workflows/ci.yml",
         expected=expected_names(workflow, rows, planned),
     )
+    from literate_ai.adapters.release_evidence_publication import (
+        producer_revocation_floor,
+    )
+
     project = load_project(ROOT)
+    # D53: under a floor trust policy, sign the observed revocations floor.
+    floor = producer_revocation_floor(ROOT)
     prepared = sign_run(
         root=ROOT,
         listing=listing,
@@ -284,10 +296,24 @@ def sign(args, environ) -> int:
         signer=Ed25519EvidenceSigner(key),
         store_id=args.store_id,
         retained_until=args.retained_until,
+        revocation_floor=floor,
     )
     write_prepared(prepared, Path(args.out), receipt_evidence_plan_bytes(prepared))
     result = {"out": args.out, "objects": len(prepared.objects)}
-    if args.publish:
+    if args.publish and args.release_plan:
+        # The full operable run: head, publication (store, readbacks, the
+        # gate's own authentication), then the unchanged release check. It
+        # never tags; ``litai release publish`` does, afterwards.
+        from literate_ai.adapters.release_evidence_run import run_release_evidence
+
+        result["run"] = run_release_evidence(
+            ROOT,
+            Path(args.release_plan),
+            prepared,
+            token=token,
+            output=Path(args.check_output),
+        )
+    elif args.publish:
         # The coordinator path: separate store, readbacks and the gate's own
         # authentication, for exactly this tagged head (see
         # release_evidence_publication).
@@ -425,6 +451,8 @@ def parser() -> argparse.ArgumentParser:
     item.add_argument("--retained-until", type=int, required=True)
     item.add_argument("--out", required=True)
     item.add_argument("--publish", action="store_true")
+    item.add_argument("--release-plan", help="run the release check after publishing")
+    item.add_argument("--check-output", help="the release check's prepared record")
     item.set_defaults(handler=sign)
     item = commands.add_parser("publish-revocations")
     item.add_argument("--revocations", required=True)

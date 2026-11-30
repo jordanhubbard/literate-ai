@@ -55,7 +55,10 @@ from literate_ai.application.receipt_evidence_matrix import (
 from literate_ai.contracts import canonical_json_bytes
 from literate_ai.projects import load_project
 from literate_ai.security.evidence import EvidenceSignerRule, EvidenceTrustPolicy
-from literate_ai.security.evidence.records import PREDICATE_TYPES
+from literate_ai.security.evidence.records import (
+    PREDICATE_TYPES,
+    REVOCATION_FLOOR_VERSION,
+)
 from literate_ai.security.evidence.storage import verify_evidence_bytes
 from literate_ai.security.evidence.trust import EvidenceRevocations
 
@@ -86,11 +89,13 @@ def receipt_trust_policy(
     maximum_clock_skew_seconds: int,
     maximum_revocation_age_seconds: int,
     minimum_retention_seconds: int,
+    revocation_floor: int = REVOCATION_FLOOR_VERSION,
 ) -> EvidenceTrustPolicy:
     """The reviewed trust policy for one receipt-evidence signer.
 
     The signer may sign only the derive run, the matrix and the named cells of
-    this repository's CI workflow, into ``store_id``.
+    this repository's CI workflow, into ``store_id``. A new profile requires the
+    D53 signed revocation floor (``revocation_floor``, versioned).
     """
 
     targets = [
@@ -118,6 +123,7 @@ def receipt_trust_policy(
         maximum_clock_skew_seconds,
         maximum_revocation_age_seconds,
         minimum_retention_seconds,
+        revocation_floor,
     )
 
 
@@ -134,9 +140,13 @@ def provision_release_evidence(
 
     The caller commits both (the policy file and the binding in the release
     policy) as reviewed configuration before the release commit; nothing here
-    edits the release policy.
+    edits the release policy. A NEW profile must require the D53 revocation
+    floor; an already committed policy keeps its pinned behaviour.
     """
 
+    from .revocation_floor import require_floor_profile
+
+    require_floor_profile(policy)
     root = Path(root)
     path = root / POLICY_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,6 +174,36 @@ def _default_store(repository, release, *, token=None, target=None):
         writable=token is not None,
         target_commitish=target,
     )
+
+
+def producer_revocation_floor(root: Path, *, store: Callable | None = None):
+    """The revocations floor the producer must sign, or ``None`` (D53).
+
+    Only a tracked trust policy that requires the floor gets one: it is the
+    newest version (and its digest) of the reviewed revocations release, read
+    with a fresh read-only client. A policy without ``revocation_floor`` keeps
+    its earlier behaviour exactly: nothing is read and no floor is signed.
+    """
+
+    from literate_ai.project_releases import load_release_policy
+
+    from .revocation_floor import observe_revocation_floor, revocation_store_key
+
+    root = Path(root)
+    _, release_policy = load_release_policy(root)
+    binding = release_policy.authenticated_receipt
+    if binding is None or binding.get("mode") != TAG_EVIDENCE:
+        return None
+    policy = EvidenceTrustPolicy.from_dict(
+        json.loads((root / binding["policy_path"]).read_text(encoding="utf-8"))
+    )
+    if policy.identity.uri != binding["policy_identity"]:
+        raise ValueError("the tracked trust policy changed")
+    if policy.revocation_floor is None:
+        return None
+    repository, release = binding["repository"], binding["revocations_release"]
+    reader = (store or _default_store)(repository, release)
+    return observe_revocation_floor(reader, revocation_store_key(repository, release))
 
 
 def publish_revocations(
@@ -281,6 +321,11 @@ def publish_release_evidence(
         current_state=state,
         project_authority=authority,
     )
+    from .revocation_floor import enforce_revocation_floor, revocation_store_key
+
+    floor_store = revocation_store_key(repository, binding["revocations_release"])
+    # D53: refuse a rolled-back revocations store BEFORE anything is published.
+    enforce_revocation_floor(policy, current, state.observed(), store_key=floor_store)
     retain_prepared_current_evidence(current, writer)
     writer.put_named(f"plan-{head}.json", canonical_json_bytes(plan.to_dict()) + b"\n")
     writer.put_named(
@@ -298,7 +343,14 @@ def publish_release_evidence(
         current_state=state,
         project_authority=authority,
     )
+    # ... and again on the final observed chain; the local floor advances only
+    # after the final unchanged-revocations recheck.
+    advance = enforce_revocation_floor(
+        policy, current, state.observed(), store_key=floor_store
+    )
     state.require_unchanged()
+    if advance is not None:
+        advance.commit(state.observed())
     _, gate = ReleaseSignedReceiptAuthority.from_release_policy(root).require_current()
     if gate.current != current.current:
         raise ValueError("the release gate authenticated another current map")
@@ -315,6 +367,7 @@ def publish_release_evidence(
 
 __all__ = [
     "POLICY_PATH",
+    "producer_revocation_floor",
     "provision_release_evidence",
     "publish_release_evidence",
     "publish_revocations",
