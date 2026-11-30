@@ -355,8 +355,22 @@ def normalize_declared(rows: dict, bound: dict, declared: dict) -> dict:
             continue
         expected = bound.get(path)
         if decision["kind"] == "owner-lock":
-            # The issuing owner's own lock coordinate (recreated on demand by
-            # its owner; absence is no state change, design §3.2 row 26).
+            # The issuing owner's own lock coordinate is exempt from the
+            # closure ONLY with its recorded custody proof: same native node,
+            # kind, mode and security identity (a lock's bytes belong to its
+            # owner). A substituted lock refuses before any later effect.
+            node = decision.get("node")
+            if (
+                not isinstance(node, (list, tuple))
+                or len(node) != 3
+                or list(row["stamp"][:2]) != list(node[:2])
+                or row.get("mode") != node[2]
+                or row.get("kind") != decision.get("node_kind")
+                or decision.get("live_security") != decision.get("security")
+            ):
+                raise ProjectLayoutPlanError(
+                    "foreign_state", f"owner lock coordinate was substituted: {path}"
+                )
             continue
         if decision["kind"] == "parent":
             # A parent directory of declared effects keeps its native identity
@@ -591,14 +605,42 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
         while parent != Path("."):
             declared.setdefault(parent.as_posix(), {"kind": "parent"})
             parent = parent.parent
-    # The owner's own reservation locks under the created litai/.
-    from literate_ai.adapters.project_layout_migration import _known_locks
+    return declared
 
-    for lock in _known_locks(root, root / "litai"):
-        relative = lock.relative_to(root)
-        declared[relative.as_posix()] = {"kind": "owner-lock"}
-        parent = relative.parent
-        while parent.as_posix() not in declared and parent != Path("."):
-            declared[parent.as_posix()] = {"kind": "owner-lock"}
-            parent = parent.parent
+
+def metadata_lock_declarations(root: Path, journal: Path) -> dict:
+    """The owner's lock coordinates, ONLY as its journal recorded them held.
+
+    The metadata owner records each lock file and lock parent's native node,
+    kind and security identity while its reservation still holds them
+    (``lock-custody.json``). A later normalization exempts such a row only
+    when the live node, kind, mode and security equal that proof; a
+    substituted or foreign lock is never waived by its name.
+    """
+    import json
+
+    from literate_ai.adapters.project_layout_migration import LOCK_CUSTODY, _file
+
+    try:
+        rows = json.loads(_file(Path(journal) / LOCK_CUSTODY)[1])
+    except (OSError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "closure_changed", "the owner's lock custody record is unavailable"
+        ) from exc
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    declared = {}
+    for path, row in rows.items():
+        live = Path(root) / path
+        declared[path] = {
+            "kind": "owner-lock",
+            "node": row["node"],
+            "node_kind": row["kind"],
+            "security": row["security"],
+            "live_security": native_security_identity(live)
+            if os.path.lexists(live)
+            else None,
+        }
     return declared

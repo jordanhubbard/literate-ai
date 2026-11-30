@@ -1394,6 +1394,38 @@ def _journal(
         return target, intent
 
 
+LOCK_CUSTODY = "lock-custody.json"
+
+
+def _lock_custody(root: Path, plan: dict) -> dict:
+    """Native custody of this owner's held lock files and their lock-only
+    parents (directories the placement itself creates are declared, and
+    validated, as created directories instead)."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    rows = {}
+    created = {root / path for path in created_directory_sources(plan)}
+    for lock in _known_locks(root, root / "litai"):
+        paths = [lock]
+        parent = lock.parent
+        while parent != root / "litai" and parent not in created:
+            paths.append(parent)
+            parent = parent.parent
+        for path in paths:
+            relative = path.relative_to(root).as_posix()
+            if relative in rows or not os.path.lexists(path):
+                continue
+            node = path.lstat()
+            rows[relative] = {
+                "node": [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)],
+                "kind": "directory" if stat.S_ISDIR(node.st_mode) else "file",
+                "security": native_security_identity(path),
+            }
+    return rows
+
+
 def created_directory_sources(plan: dict) -> dict[str, str]:
     """Each directory the placement CREATES under ``litai`` -> its source.
 
@@ -1703,6 +1735,13 @@ def _apply_legacy_layout_migration(
                         "recovery_conflict",
                         "contained authority did not become canonical",
                     )
+                # While this owner still HOLDS its reservation, record the
+                # native custody of its own lock coordinates under litai/, so
+                # successors exempt them only by that proof (never by name).
+                _write(
+                    journal / LOCK_CUSTODY,
+                    canonical_json_bytes(_lock_custody(root, plan)) + b"\n",
+                )
                 _write(journal / "completed", b"placement complete\n")
                 _flush(journal)
         except (OSError, ValueError, RuntimeError) as exc:

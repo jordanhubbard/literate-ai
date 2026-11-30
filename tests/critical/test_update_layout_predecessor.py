@@ -205,7 +205,13 @@ class PlannedPredecessorTests(unittest.TestCase):
         )
         live, live_contents = _capture(self.root, selected_scopes=scopes)
         _, intent = _load_journal(layout_coordination(self.root), plan["plan_identity"])
-        declared = predecessor.metadata_declarations(self.root, intent)
+        journal, _ = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        declared = {
+            **predecessor.metadata_declarations(self.root, intent),
+            **predecessor.metadata_lock_declarations(self.root, journal),
+        }
         normalized = predecessor.normalize_declared(live, bound, declared)
         self.assertEqual(normalized, predecessor.normalize_bound(bound, declared))
         self.assertEqual(
@@ -227,6 +233,45 @@ class PlannedPredecessorTests(unittest.TestCase):
         }
         with self.assertRaises(ProjectLayoutPlanError):
             predecessor.normalize_declared(live, bound, changed)
+
+    def test_substituted_owner_lock_refuses(self):
+        """Codex counter (owner-lock-normalization): a lock replaced by a
+        different inode with foreign content is never waived by its name."""
+        from literate_ai.adapters.project_layout_migration import (
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+
+        value, plan = self.issue()
+        scopes = ("litai", "SKILL.md")
+        bound, _ = _capture(self.root, selected_scopes=scopes, predecessor=value)
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        lock = self.root / "litai/.literate.project.json.write.lock"
+        original = lock.stat()
+        replacement = lock.with_name("substitute")
+        replacement.write_bytes(b"foreign\n")
+        os.chmod(replacement, original.st_mode & 0o7777)
+        os.replace(replacement, lock)
+        self.assertNotEqual(lock.stat().st_ino, original.st_ino)
+        live, _ = _capture(self.root, selected_scopes=scopes)
+        journal, intent = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        declared = {
+            **predecessor.metadata_declarations(self.root, intent),
+            **predecessor.metadata_lock_declarations(self.root, journal),
+        }
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            predecessor.normalize_declared(live, bound, declared)
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assertEqual(lock.read_bytes(), b"foreign\n")  # preserved
 
     def test_require_current_reruns_the_issuing_owner(self):
         value, _ = self.issue()
