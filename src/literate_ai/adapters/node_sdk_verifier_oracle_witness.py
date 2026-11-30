@@ -80,6 +80,7 @@ _DICT_NAMES = {
         "_entries",
         "_total_bytes",
         "_labels",
+        "_absences",
     ),
 }
 _CLASSES = (
@@ -160,6 +161,19 @@ def _dictionary(value, cls):
         return tuple(dict.__getitem__(data, name) for name in names)
     finally:
         value = data = None
+
+
+def _require_no_absences(absences):
+    # This legacy profile observes present pinned files only. Recorded absences
+    # carry their own ancestry guards, which it does not replay, so it fences the
+    # original empty exact dictionary and refuses any other absence storage.
+    try:
+        if type(absences) is not dict or dict.__len__(absences) != 0:
+            raise ValueError(
+                "oracle observation refuses recorded pinned-input absences"
+            )
+    finally:
+        absences = None
 
 
 def _membership(oracle_ref, loaded_ref, authority_ref=None):
@@ -310,7 +324,16 @@ def capture_node_oracle_observation(oracle):
             raise TypeError("oracle file authority is not original pinned storage")
         authority_ref = weakref.ref(authority)
         pin_values = _dictionary(authority, PinnedInputClosure)
-        maximum_files, maximum_file, maximum_total, entries, total, labels = pin_values
+        (
+            maximum_files,
+            maximum_file,
+            maximum_total,
+            entries,
+            total,
+            labels,
+            absences,
+        ) = pin_values
+        _require_no_absences(absences)
         if (
             any(
                 type(value) is not int
@@ -353,6 +376,7 @@ def capture_node_oracle_observation(oracle):
             pin_values[:3],
             total,
             labels,
+            absences,
         ]
         files = []
         observed_total = 0
@@ -487,6 +511,7 @@ def capture_node_oracle_observation(oracle):
                     _dictionary(current_authority, PinnedInputClosure),
                 ):
                     raise ValueError("original oracle authority storage changed")
+                _require_no_absences(view["pin_values"][6])
                 current = tuple(dict.items(view["pin_values"][3]))
                 if len(current) != len(view["entries"]) or any(
                     a[0] is not b[0] or a[1] is not b[1]
@@ -536,6 +561,6 @@ def capture_node_oracle_observation(oracle):
         files = path = boundary = content = names = key = cases = inputs = (
             input_values
         ) = declarations = None
-        identities = None
+        identities = absences = None
         name = label = None
         metadata_guard = metadata_release = ancestry = None
