@@ -310,7 +310,7 @@ def build() -> Path:
     # Current-status label: this edition must never read as a completed release.
     shape(s, "roundRect", 74, 566, 370, 74, C["code"], radius="rounded-lg", stroke=C["orange"], strokeWidth=2)
     text(s, "STATUS AS OF 2026-11-29", 92, 578, 334, 20, 13, C["orange"], True)
-    text(s, "1.4.0 release in progress, not complete. See slide 24.", 92, 602, 334, 24, 14, C["white"], True, fit=True)
+    text(s, "1.4.0 release in progress, not complete. See slide 24.", 92, 602, 334, 32, 13, C["white"], True, fit=True)
     text(s, "2026", 1160, 668, 50, 18, 12, C["muted"], True, align="right")
     notes(s, [
         "Opening frame. This deck argues for a focused application-layer investment; it is not a product-completion announcement.",
@@ -958,9 +958,9 @@ def build() -> Path:
         y = 270 + i * 60
         shape(s, "roundRect", 70, y, 1140, 52, C["panel"], radius="rounded-lg")
         shape(s, "roundRect", 82, y + 11, 104, 30, color, radius="rounded-full")
-        text(s, state, 88, y + 17, 92, 18, 12, C["ink"], True, align="center")
-        text(s, label, 204, y + 15, 250, 22, 15, C["white"], True, fit=True)
-        text(s, detail, 466, y + 8, 728, 38, 13, C["fog"], fit=True)
+        text(s, state, 88, y + 18, 92, 18, 12, C["ink"], True, align="center")
+        text(s, label, 204, y + 15, 216, 22, 15, C["white"], True, fit=True)
+        text(s, detail, 432, y + 17, 762, 32, 13, C["fog"], fit=True)
     caption_bar(s, "No claim of release, qualification or publication until every open row closes.", 648, C["code"], C["orange2"], True)
     footer(s, 24, True)
     notes(s, [
