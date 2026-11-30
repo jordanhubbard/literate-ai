@@ -1,0 +1,391 @@
+"""The composer's renewal successor step (PROJECT-LAYOUT-001 S6, D1 = A).
+
+Fixture: CURRENT-source converted e2e project (recorded wrapper Component with
+its lock/audit pair, Git), the converted initializer origin modelled; NOT the
+published 1.3.1 fixtures, NOT native-platform qualification. The composer is
+driven through its ``steps``/``audit``/``after_step`` seams with the REAL
+metadata, framework and renewal owners.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from literate_ai.adapters import component_lock_operations as operations
+from literate_ai.adapters import project_layout_framework_renewal as renewal
+from literate_ai.adapters import project_layout_renewal_step as step_module
+from literate_ai.adapters import project_layout_update as composer
+from literate_ai.adapters.project_layout_framework_step import framework_step
+from literate_ai.adapters.project_layout_lease import current_layout_lease
+from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+from literate_ai.adapters.project_layout_renewal_step import (
+    producer_identity,
+    renewal_journals,
+    renewal_step,
+)
+from literate_ai.contracts import ContentIdentity, canonical_identity
+from literate_ai.projects import ProjectConfigurationStore
+from tests.critical.test_update_layout_framework_predecessor import (
+    _REFERENCE,
+    LegacyFixture,
+    commit,
+)
+
+_DECISIONS = {"rewrite_reference": (_REFERENCE,)}
+
+
+def _no_findings(*_args, **_kwargs):
+    return ()
+
+
+@unittest.skipUnless(os.name == "posix", "converted owner fixture")
+class RenewalStepTests(LegacyFixture):
+    @classmethod
+    def setUpClass(cls):
+        from tests.e2e import test_retained_harness_receipts as converted
+
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "template"
+        converted._legacy_project(cls.template)
+        converted._adapter().initialize(
+            cls.template,
+            flavor_selectors=converted._selectors(cls.template),
+            source_intelligence_provider="none",
+            convert=True,
+        )
+        cls.converted_origin = converted._origin()
+
+    def setUp(self):
+        super().setUp()
+        commit(self.root)
+        self.steps = (composer.MetadataStep(), framework_step(), renewal_step())
+
+    def origin(self):
+        from literate_ai.adapters import project_layout_framework_resources as res
+
+        return patch.object(
+            res, "_read_current_origin", return_value=self.converted_origin
+        )
+
+    def plan(self):
+        with self.origin():
+            return composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
+
+    def apply(self, plan, **options):
+        options.setdefault("audit", _no_findings)
+        with self.origin():
+            return composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                _DECISIONS,
+                steps=self.steps,
+                **options,
+            )
+
+    def renewal(self, plan):
+        (row,) = [row for row in plan["steps"] if row["owner"] == "renewal"]
+        return row
+
+    def test_renewal_plans_one_closed_input_set_per_producer_pair(self):
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        row = self.renewal(plan)
+        framework = next(item for item in plan["steps"] if item["owner"] == "framework")
+        self.assertTrue(row["effects"])
+        for effect in row["effects"]:
+            self.assertEqual(effect["kind"], "producer-renewal")
+            self.assertEqual(effect["placed_by"], "framework")
+            self.assertEqual(effect["proof"], "P7")
+            self.assertTrue(effect["path"].startswith("litai/components/"))
+            self.assertEqual(
+                set(effect["inputs"]),
+                {
+                    "resolution_plan",
+                    "target",
+                    "target_profile",
+                    "selection_policy",
+                    "catalog",
+                    "catalog_audit",
+                    "root_authoring",
+                    "resolver",
+                    "derived_lock",
+                    "derived_audit",
+                },
+            )
+            for key, value in effect["inputs"].items():
+                if key != "target":
+                    ContentIdentity.parse_uri(value)
+            self.assertEqual(effect["inputs"]["target"], effect["target"])
+            self.assertEqual(effect["context"]["flavors"], [])
+            self.assertTrue(
+                all(
+                    path.startswith("litai/")
+                    for path in effect["context"]["flavor_roots"]
+                )
+            )
+            self.assertEqual(effect["producer"], producer_identity())
+            self.assertEqual(len(effect["outputs"]), 2)
+            self.assertTrue(
+                all(path.startswith(effect["path"] + "/") for path in effect["outputs"])
+            )
+            self.assertEqual(set(effect["before"]), set(effect["outputs"]))
+            self.assertIn(effect["action"], {"current", "renew"})
+        self.assertEqual(
+            row["plan_identity"],
+            canonical_identity(
+                {
+                    "owner": "renewal",
+                    "framework": framework["plan_identity"],
+                    "catalog": None,
+                    "effects": row["effects"],
+                }
+            ).uri,
+        )
+        # Planning wrote nothing.
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_apply_re_plans_natively_with_exact_equality(self):
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        bound = self.renewal(plan)
+        seen = {}
+        original = step_module.native_renewal_rows
+
+        def spy(root, framework):
+            rows, prepared = original(root, framework)
+            seen["rows"] = rows
+            return rows, prepared
+
+        with patch.object(step_module, "native_renewal_rows", spy):
+            result = self.apply(plan)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(seen["rows"], bound["effects"])
+        for effect in bound["effects"]:
+            for path in effect["outputs"]:
+                self.assertTrue((self.root / path).is_file())
+
+    def test_changed_producer_input_after_framework_refuses_before_renewal(self):
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        (effect,) = self.renewal(plan)["effects"][:1]
+        component = self.root / effect["path"] / "component.md"
+
+        def after(name):
+            if name == "framework":
+                component.write_bytes(component.read_bytes() + b"\nChanged.\n")
+
+        result = self.apply(plan, after_step=after)
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertEqual(result["error"]["code"], "project.layout.closure_changed")
+        statuses = {row["owner"]: row["status"] for row in result["compensation"]}
+        self.assertEqual(statuses["renewal"], "refused_before_write")
+        self.assertFalse(
+            renewal_journals(self.root, self.renewal(plan)["plan_identity"])
+        )
+
+    def test_prospective_preparation_is_refused_by_every_renewal_mutator(self):
+        prepared = []
+        original = step_module._prepare
+
+        def spy(*args, **kwargs):
+            value = original(*args, **kwargs)
+            prepared.append(value[0])
+            return value
+
+        with patch.object(step_module, "_prepare", spy):
+            plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertTrue(prepared)
+        framework = next(item for item in plan["steps"] if item["owner"] == "framework")
+        with ProjectConfigurationStore.layout_lock(self.root):
+            lease = current_layout_lease(self.root)
+            for value in prepared:
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    renewal.renew_placed_framework_component(
+                        self.root,
+                        framework["plan_identity"],
+                        prepared=value,
+                        layout_lease=lease,
+                    )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.prospective_apply"
+                )
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    renewal.renew_framework_component(
+                        None,
+                        None,
+                        prepared=value,
+                        layout_lease=lease,
+                        plan_identity=framework["plan_identity"],
+                    )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.prospective_apply"
+                )
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_substituted_producer_code_changes_the_bound_producer_identity(self):
+        before = producer_identity()
+
+        def substitute(*args, **kwargs):  # pragma: no cover - never called
+            raise AssertionError
+
+        with patch.object(operations, "prepare_component_lock", substitute):
+            self.assertNotEqual(producer_identity(), before)
+        self.assertEqual(producer_identity(), before)
+
+    def test_renewal_without_the_framework_predecessor_blocks_typed(self):
+        steps = (composer.MetadataStep(), renewal_step())
+        with self.origin():
+            plan = composer.plan_update_layout(self.root, _DECISIONS, steps=steps)
+        self.assertFalse(plan["applicable"])
+        codes = {row["code"] for row in plan["blockers"]}
+        self.assertIn("project.layout.predecessor_unavailable", codes)
+
+
+class ForeignRenewalJournalTests(unittest.TestCase):
+    """Codex counter (codex-renewal-foreign-intent-helper-counter.json): a
+    foreign directory under the owner's journal prefix whose intent is only
+    ``{"bound": <expected>}`` is never discovered, applied or archived."""
+
+    def test_forged_bound_intent_refuses_at_every_entry(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        expected = "sha256:" + "a" * 64
+        journal = root / "litai/.literate/framework-renewal-foreign"
+        journal.mkdir(parents=True)
+        forged = json.dumps({"bound": expected}).encode()
+        (journal / "intent.json").write_bytes(forged)
+        step = renewal_step()
+        for call in (
+            lambda: renewal_journals(root, expected),
+            lambda: step.applied(root, expected),
+            lambda: step.compensate(root, expected),
+            lambda: step.archive(root, expected),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                call()
+            self.assertEqual(
+                raised.exception.code,
+                "project.layout.framework_producer_renewal_conflict",
+            )
+        self.assertEqual((journal / "intent.json").read_bytes(), forged)
+
+
+@unittest.skipUnless(os.name == "posix", "recorded target fixture")
+class RenewalJournalWitnessTests(unittest.TestCase):
+    """A pair the producer must RENEW (a genuinely new local Flavor policy
+    authored after placement): the v2 journal's owner-issued native witnesses
+    and ``bound``, and the shared discovery / terminal-archive predicates."""
+
+    BOUND = "sha256:" + "b" * 64
+
+    def renewed(self):
+        import shutil
+
+        from literate_ai.adapters import project_layout_framework_transaction as tx
+        from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
+        from tests.critical import test_project_layout_recorded_target as support
+
+        helper = support.RecordedTargetJourneyTests("runTest")
+        self.addCleanup(helper.doCleanups)
+        project, public, selected, endpoint = helper.fixture()
+        root = project.root
+        with ProjectConfigurationStore.layout_lock(root):
+            tx.apply_framework_authority(selected, public["plan_identity"])
+        alternate = root / "local-flavor-fixture/alternate"
+        shutil.copytree(root / "litai/flavors/legacy-project-shim", alternate)
+        flavor = alternate / "flavor.md"
+        value = flavor.read_text()
+        value = value.replace(
+            'name: "build-legacy-shim"', 'name: "build-legacy-shim-alternate"', 1
+        ).replace("../../skills/", "../../litai/skills/")
+        flavor.write_text(value)
+        spec = alternate / "openspec/spec.md"
+        spec.write_bytes(spec.read_bytes() + b"\nAlternate local policy.\n")
+        with (
+            ProjectConfigurationStore.layout_lock(root),
+            project_lifecycle_lock(root, operation="test.renew", layout_locked=True),
+        ):
+            prepared = helper.prepare(project, endpoint, alternate=True)
+            result = renewal.renew_placed_framework_component(
+                root,
+                public["plan_identity"],
+                prepared=prepared,
+                layout_lease=current_layout_lease(root),
+                bound=self.BOUND,
+            )
+        self.assertTrue(result["writes"], result)
+        (journal,) = renewal.bound_renewal_journals(root, self.BOUND)
+        return root, public, journal
+
+    def test_v2_journal_binds_native_witnesses_and_its_step(self):
+        root, _public, journal = self.renewed()
+        record = json.loads((journal / "intent.json").read_bytes())
+        self.assertEqual(
+            record["schema"], "literate-ai/project-layout-framework-producer-renewal@2"
+        )
+        self.assertEqual(record["bound"], self.BOUND)
+        for row in record["entries"].values():
+            self.assertIn("after_security", row)
+            self.assertIn("before_security", row)
+        marker = json.loads((journal / "renewed").read_bytes())
+        self.assertEqual(marker["marker"], "renewed")
+        self.assertEqual(renewal.terminal_renewal_journals(root, self.BOUND), [journal])
+        self.assertEqual(renewal.bound_renewal_journals(root, "sha256:" + "c" * 64), [])
+
+    def substitute(self, path):
+        # Same bytes and mode, a NEW inode (the original kept alive aside).
+        aside = path.with_name(path.name + ".aside")
+        content = path.read_bytes()
+        mode = path.stat().st_mode & 0o7777
+        os.rename(path, aside)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        try:
+            os.write(descriptor, content)
+        finally:
+            os.close(descriptor)
+        # Keep the original node alive OUTSIDE the journal, so only the
+        # substitution (never an unknown member) is what differs.
+        keep = tempfile.mkdtemp(dir=path.parents[4])
+        os.rename(aside, Path(keep) / path.name)
+
+    def test_substituted_retained_slot_refuses(self):
+        root, _public, journal = self.renewed()
+        (slot,) = sorted((journal / "before").iterdir())[:1]
+        self.substitute(slot)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            renewal.bound_renewal_journals(root, self.BOUND)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_producer_renewal_conflict"
+        )
+
+    def test_substituted_marker_refuses(self):
+        root, _public, journal = self.renewed()
+        self.substitute(journal / "renewed")
+        with self.assertRaises(ProjectLayoutPlanError):
+            renewal.bound_renewal_journals(root, self.BOUND)
+
+    def test_archive_requires_the_renewed_marker(self):
+        root, _public, journal = self.renewed()
+        os.rename(journal / "renewed", journal.parent / "renewed.aside")
+        # Discovery (recovery) still finds the in-progress journal ...
+        self.assertEqual(renewal.bound_renewal_journals(root, self.BOUND), [journal])
+        # ... but the terminal archive proof refuses it.
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            renewal.terminal_renewal_journals(root, self.BOUND)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_producer_renewal_conflict"
+        )
+        with self.assertRaises(ProjectLayoutPlanError):
+            renewal_step().archive(root, self.BOUND)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -42,7 +42,19 @@ from literate_ai.contracts import (
 from literate_ai.contracts.paths import canonical_relative_posix_path
 from literate_ai.projects import ProjectConfigurationSnapshot, ProjectConfigurationStore
 
-_SCHEMA = "literate-ai/project-layout-framework-producer-renewal@1"
+_SCHEMA_V1 = "literate-ai/project-layout-framework-producer-renewal@1"
+# v2: the owner-issued NATIVE witnesses of every file it creates, taken from
+# the CREATING descriptor (``filesystem._write_witnessed``): ``intent.json``
+# binds its own node and security (``intent_node``/``intent_security``), each
+# staged after-image binds its security (``after_security``; its node is
+# ``after_node``), the private directories bind their security
+# (``journal_security``), and each terminal marker is a canonical record of
+# its OWN creation witness and this intent's identity. ``bound`` is the update
+# composer's bound renewal step identity (else null), so the composer locates
+# this journal from its envelope's bound step.
+_SCHEMA = "literate-ai/project-layout-framework-producer-renewal@2"
+_MARKER_SCHEMA = "literate-ai/project-layout-framework-producer-renewal-marker@1"
+_V2_FIELDS = ("bound", "journal_security", "intent_node", "intent_security")
 _MARKERS = {
     "renewed": b"normal producer renewal complete\n",
     "rolled-back": b"normal producer renewal rolled back\n",
@@ -60,6 +72,63 @@ _SOURCE_PHYSICAL = component_namespace.original_component_physical_binding
 
 def _fail(message):
     raise ProjectLayoutPlanError("framework_producer_renewal_conflict", message)
+
+
+def _native_security(path):
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    return native_security_identity(path)
+
+
+def _write_marker(journal, record, name):
+    """Publish one terminal marker; v2 binds its OWN creation witness."""
+    if record["schema"] == _SCHEMA_V1:
+        filesystem._write(journal / name, _MARKERS[name])
+        return
+    identity = canonical_identity(record).uri
+
+    def build(node, security):
+        return (
+            canonical_json_bytes(
+                {
+                    "schema": _MARKER_SCHEMA,
+                    "marker": name,
+                    "intent": identity,
+                    "node": node,
+                    "security": security,
+                }
+            )
+            + b"\n"
+        )
+
+    filesystem._write_witnessed(journal / name, build)
+
+
+def _marker_current(journal, record, name):
+    content = filesystem._file(journal / name)[1]
+    if record["schema"] == _SCHEMA_V1:
+        if content != _MARKERS[name]:
+            _fail("normal producer marker changed")
+        return
+    try:
+        marker = json.loads(content, object_pairs_hook=native._unique)
+    except ValueError:
+        _fail("normal producer marker changed")
+    if (
+        type(marker) is not dict
+        or set(marker) != {"schema", "marker", "intent", "node", "security"}
+        or marker["schema"] != _MARKER_SCHEMA
+        or marker["marker"] != name
+        or marker["intent"] != canonical_identity(record).uri
+        or canonical_json_bytes(marker) + b"\n" != content
+    ):
+        _fail("normal producer marker changed")
+    if [marker["node"], marker["security"]] != list(
+        framework._live_witness(journal / name)
+    ):
+        _fail("normal producer marker is not its owner-issued node")
 
 
 def _bindings():
@@ -128,12 +197,30 @@ def _guard_journal(root, journal, record, frame_journal, frame, lease, namespace
         _fail("normal producer intent changed")
     if not native._names(journal) <= {"intent.json", *_DIRECTORIES, *_MARKERS}:
         _fail("normal producer journal gained unknown data")
-    for marker, content in _MARKERS.items():
-        if (
-            os.path.lexists(journal / marker)
-            and filesystem._file(journal / marker)[1] != content
+    for marker in _MARKERS:
+        if os.path.lexists(journal / marker):
+            _marker_current(journal, record, marker)
+    if record["schema"] != _SCHEMA_V1:
+        if [record["intent_node"], record["intent_security"]] != list(
+            framework._live_witness(journal / "intent.json")
         ):
-            _fail("normal producer marker changed")
+            _fail("normal producer intent is not its owner-issued node")
+        if _native_security(journal) != record["journal_security"]["."] or any(
+            _native_security(journal / name) != record["journal_security"][name]
+            for name in _DIRECTORIES
+        ):
+            _fail("normal producer private directory security changed")
+        _slots_current(journal, record)
+        for coordinate, row in record["entries"].items():
+            staged = journal / "after" / row["slot"]
+            holder = staged if os.path.lexists(staged) else root / coordinate
+            view = native._view(holder)
+            if (
+                view is not None
+                and view[0] == row["after_node"]
+                and _native_security(holder) != row["after_security"]
+            ):
+                _fail("normal producer after-image security changed")
     slots = {row["slot"] for row in record["entries"].values()}
     for name, node in record["journal_directories"].items():
         if (
@@ -189,25 +276,43 @@ def _decode(root, expected, component, target, frame):
         if type(record) is not dict:
             _fail("normal producer intent is not an object")
         identity = record.pop("identity")
+        fields = {
+            "schema",
+            "plan_identity",
+            "framework_intent_identity",
+            "selection",
+            "entries",
+            "original_directories",
+            "new_directories",
+            "journal_node",
+            "journal_directories",
+        }
+        if record.get("schema") == _SCHEMA:
+            fields |= set(_V2_FIELDS)
         if (
             type(record) is not dict
-            or set(record)
-            != {
-                "schema",
-                "plan_identity",
-                "framework_intent_identity",
-                "selection",
-                "entries",
-                "original_directories",
-                "new_directories",
-                "journal_node",
-                "journal_directories",
-            }
-            or record["schema"] != _SCHEMA
+            or set(record) != fields
+            or record["schema"] not in {_SCHEMA_V1, _SCHEMA}
             or record["plan_identity"] != expected
             or canonical_identity(record).uri != identity
         ):
             _fail("unsupported or changed normal producer intent")
+        if record["schema"] == _SCHEMA:
+            from literate_ai.adapters.project_layout_predecessor import (
+                _security_shape,
+            )
+
+            if record["bound"] is not None:
+                ContentIdentity.parse_uri(record["bound"])
+            framework._native_witness(
+                (record["intent_node"], record["intent_security"])
+            )
+            if (
+                type(record["journal_security"]) is not dict
+                or set(record["journal_security"]) != {".", *_DIRECTORIES}
+                or not all(map(_security_shape, record["journal_security"].values()))
+            ):
+                _fail("normal producer directory security witnesses malformed")
         selected = record["selection"]
         if (
             type(selected) is not dict
@@ -279,8 +384,16 @@ def _decode(root, expected, component, target, frame):
                 "to",
                 "before_mode",
                 "after_mode",
+                *(
+                    ("after_security", "before_security")
+                    if record["schema"] == _SCHEMA
+                    else ()
+                ),
             }:
                 _fail("normal producer row fields changed")
+            if record["schema"] == _SCHEMA:
+                framework._native_witness((row["after_node"], row["after_security"]))
+                framework._native_witness((row["node"], row["before_security"]))
             if (
                 row["source"] != source
                 or row["destination"] != coordinate
@@ -355,9 +468,12 @@ def _stage(
     frame,
     lease,
     namespace,
+    bound=None,
 ):
     _bindings()
     _ADMIT(prepared)
+    if bound is not None:
+        ContentIdentity.parse_uri(bound)
     framework._guard(root, frame["plan"], lease, namespace)
     framework._guard_intent(root, frame_journal, frame)
     journal = _path(root, expected, component["source_root"], target)
@@ -391,11 +507,17 @@ def _stage(
             original["mode"],
         ):
             _fail("normal producer no longer has its original placed preimage")
+        before_security = _native_security(root / coordinate)
         slot = f"{index:05d}"
-        filesystem._write(incoming / "after" / slot, payloads[coordinate])
+        payload = payloads[coordinate]
+        witness = filesystem._write_witnessed(
+            incoming / "after" / slot, lambda _node, _security, data=payload: data
+        )
         after_node, after_bytes, after_mode = filesystem._file(
             incoming / "after" / slot
         )
+        if witness is None or list(witness[0]) != list(after_node):
+            _fail("normal producer after-image is not its creating node")
         rows[coordinate] = {
             "source": source,
             "slot": slot,
@@ -406,6 +528,8 @@ def _stage(
             "to": filesystem._identity(after_bytes),
             "before_mode": mode,
             "after_mode": after_mode,
+            "after_security": witness[1],
+            "before_security": before_security,
         }
     parents = {
         ".": frame["plan"]["root_node"],
@@ -437,15 +561,26 @@ def _stage(
         "journal_directories": {
             name: list(directory_node(incoming / name)) for name in _DIRECTORIES
         },
+        "bound": bound,
+        "journal_security": {
+            ".": _native_security(incoming),
+            **{name: _native_security(incoming / name) for name in _DIRECTORIES},
+        },
     }
     # target_names belongs to the original framework Component record. The
     # concrete normal producer target above is the renewal selection's field.
     del record["selection"]["target_names"]
-    filesystem._write(
-        incoming / "intent.json",
-        canonical_json_bytes({**record, "identity": canonical_identity(record).uri})
-        + b"\n",
-    )
+
+    def build(node, security):
+        # The intent binds its OWN creating descriptor's native witness.
+        record["intent_node"] = node
+        record["intent_security"] = security
+        return (
+            canonical_json_bytes({**record, "identity": canonical_identity(record).uri})
+            + b"\n"
+        )
+
+    filesystem._write_witnessed(incoming / "intent.json", build)
     for path in [*(incoming / name for name in _DIRECTORIES), incoming]:
         filesystem._flush(path)
     _bindings()
@@ -558,6 +693,7 @@ def _renew_prepared_component(
     *,
     require_owner,
     move,
+    bound=None,
 ):
     """Common finite publisher; live origin checks add restrictions, never grants."""
     check = _bindings
@@ -579,6 +715,7 @@ def _renew_prepared_component(
             frame,
             layout_lease,
             namespace,
+            bound=bound,
         )
 
         def guard():
@@ -589,7 +726,7 @@ def _renew_prepared_component(
             _ADMIT(prepared)
 
         def complete():
-            filesystem._write(journal / "renewed", _MARKERS["renewed"])
+            _write_marker(journal, record, "renewed")
             filesystem._flush(journal)
 
         return publish(
@@ -606,7 +743,9 @@ def _renew_prepared_component(
         )
 
 
-def renew_placed_framework_component(root, plan_identity, *, prepared, layout_lease):
+def renew_placed_framework_component(
+    root, plan_identity, *, prepared, layout_lease, bound=None
+):
     """Issue this call's new destination owner; never restore a source actor.
 
     A real current Root lease, actual normal preparation and exact native
@@ -790,7 +929,147 @@ def renew_placed_framework_component(root, plan_identity, *, prepared, layout_le
         frame,
         require_owner=require_destination,
         move=move,
+        bound=bound,
     )
+
+
+def _slots_current(journal, record):
+    """v2: every RETAINED slot is its exact recorded node, bytes and full
+    security (before: the placed preimage; after: the staged after-image)."""
+    for row in record["entries"].values():
+        for name, node, identity, security in (
+            ("before", row["node"], row["from"], row["before_security"]),
+            ("after", row["after_node"], row["to"], row["after_security"]),
+        ):
+            path = journal / name / row["slot"]
+            if not os.path.lexists(path):
+                continue
+            live_node, content, _mode = filesystem._file(path)
+            if (
+                list(live_node) != list(node)
+                or filesystem._identity(content) != identity
+                or _native_security(path) != security
+            ):
+                _fail("normal producer retained slot is not its recorded node")
+
+
+def _journal_proof(root, journal, decoded):
+    """Shared canonical proof of one decoded v2 journal's own members."""
+    if list(directory_node(journal)) != decoded["journal_node"]:
+        _fail("normal producer journal directory changed")
+    if (
+        filesystem._file(journal / "intent.json")[1]
+        != canonical_json_bytes(
+            {**decoded, "identity": canonical_identity(decoded).uri}
+        )
+        + b"\n"
+    ):
+        _fail("normal producer intent changed")
+    if [decoded["intent_node"], decoded["intent_security"]] != list(
+        framework._live_witness(journal / "intent.json")
+    ):
+        _fail("normal producer intent is not its owner-issued node")
+    if not native._names(journal) <= {"intent.json", *_DIRECTORIES, *_MARKERS}:
+        _fail("normal producer journal gained unknown data")
+    slots = {row["slot"] for row in decoded["entries"].values()}
+    for member, node in decoded["journal_directories"].items():
+        if (
+            list(directory_node(journal / member)) != node
+            or not native._names(journal / member) <= slots
+        ):
+            _fail("normal producer private slot directory changed")
+    if _native_security(journal) != decoded["journal_security"]["."] or any(
+        _native_security(journal / member) != decoded["journal_security"][member]
+        for member in _DIRECTORIES
+    ):
+        _fail("normal producer private directory security changed")
+    _slots_current(journal, decoded)
+    for marker in _MARKERS:
+        if os.path.lexists(journal / marker):
+            _marker_current(journal, decoded, marker)
+
+
+def _terminal(journal, decoded):
+    """Shared terminal predicate: the canonical ``renewed`` marker, and no
+    ``rolled-back`` marker."""
+    if not os.path.lexists(journal / "renewed") or os.path.lexists(
+        journal / "rolled-back"
+    ):
+        _fail("normal producer renewal is not terminally renewed")
+    _marker_current(journal, decoded, "renewed")
+
+
+def terminal_renewal_journals(root, bound):
+    """Archive proof: every bound journal is TERMINALLY renewed."""
+    found = []
+    for journal, decoded in _bound_decoded(root, bound):
+        _terminal(journal, decoded)
+        found.append(journal)
+    return found
+
+
+def bound_renewal_journals(root, bound):
+    """Discovery (recovery, applied): bound journals in ANY state, each
+    proved by the shared canonical predicates."""
+    return [journal for journal, _decoded in _bound_decoded(root, bound)]
+
+
+def _bound_decoded(root, bound):
+    """The v2 renewal journals bound to the composer step ``bound``.
+
+    Every candidate under ``litai/.literate`` with the owner's journal prefix
+    is decoded by the ORIGINAL canonical decoder against its framework
+    journal (bounded no-follow reads), must sit at exactly the owner's own
+    coordinate for its (framework plan, Component, target), and must prove
+    its owner-issued native witnesses (intent node/security, directory nodes
+    and security, slot membership, markers). A candidate that does not decode
+    refuses (foreign data under the owner's prefix is never skipped or
+    granted). Only decoded v2 journals whose ``bound`` equals ``bound`` are
+    returned.
+    """
+    ContentIdentity.parse_uri(bound)
+    root = Path(root).absolute()
+    directory = root / "litai/.literate"
+    try:
+        names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        if not name.startswith("framework-renewal-"):
+            continue
+        candidate = directory / name
+        if not stat.S_ISDIR(os.lstat(candidate).st_mode):
+            _fail("foreign data under the normal producer journal prefix")
+        try:
+            raw = filesystem._file(candidate / "intent.json")[1]
+            record = json.loads(raw, object_pairs_hook=native._unique)
+            plan_identity = record["plan_identity"]
+            selection = record["selection"]
+            frame_journal, frame = framework._decode(root, plan_identity)
+            (component,) = [
+                row
+                for row in frame["components"]
+                if row["source_root"] == selection["source_root"]
+                and selection["target"] in row["target_names"]
+            ]
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            if isinstance(error, ProjectLayoutPlanError):
+                raise
+            raise ProjectLayoutPlanError(
+                "framework_producer_renewal_conflict",
+                "foreign data under the normal producer journal prefix",
+            ) from error
+        journal, decoded = _decode(
+            root, plan_identity, component, selection["target"], frame
+        )
+        if journal != candidate:
+            _fail("normal producer journal is not at its owner coordinate")
+        if decoded["schema"] == _SCHEMA_V1 or decoded["bound"] != bound:
+            continue
+        _journal_proof(root, journal, decoded)
+        found.append((journal, decoded))
+    return found
 
 
 def recover_framework_renewals(root, expected, frame_journal, frame, lease, namespace):
@@ -831,7 +1110,7 @@ def recover_framework_renewals(root, expected, frame_journal, frame, lease, name
                 )
                 _guard(root, journal, record, frame_journal, frame, lease, namespace)
         if not os.path.lexists(journal / "rolled-back"):
-            filesystem._write(journal / "rolled-back", _MARKERS["rolled-back"])
+            _write_marker(journal, record, "rolled-back")
         filesystem._flush(journal)
         _guard(root, journal, record, frame_journal, frame, lease, namespace)
 
@@ -881,11 +1160,20 @@ _ORIGINALS = tuple(
                 "_move",
                 "_parent_node",
                 "_current",
+                "_live_witness",
+                "_native_witness",
             ),
         ),
         (
             filesystem,
-            ("_file", "_write", "_flush", "_identity", "_require_worktree_members"),
+            (
+                "_file",
+                "_write",
+                "_write_witnessed",
+                "_flush",
+                "_identity",
+                "_require_worktree_members",
+            ),
         ),
         (
             native,
