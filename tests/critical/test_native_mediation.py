@@ -1,0 +1,2446 @@
+"""Native-input mediation (ADR 0079, S4d-1): policy tables, filter, namespace, controls.
+
+Filter tests interpret the compiled seccomp program on every platform. Namespace
+and supervisor-handler tests need Linux. End-to-end controls run a real mediated
+child and need every required kernel feature; elsewhere they skip, which is the
+Unknown path, never an unmediated run.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import errno
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from literate_ai.adapters import native_mediation as m
+from literate_ai.contracts import native_mediation as policy
+
+ALLOW = m.SECCOMP_RET_ALLOW
+NOTIFY = m.SECCOMP_RET_USER_NOTIF
+KILL = m.SECCOMP_RET_KILL_PROCESS
+LINUX = sys.platform == "linux"
+
+EDGE_VALUES = (
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    0x10,
+    0x14,
+    0x20,
+    0x22,
+    0x800,
+    0x5401,
+    0x5413,
+    0x5450,
+    0x5451,
+    1030,
+    1034,
+    0x7FFFFFFF,
+    0x80000000,
+    0xFFFFFFFF,
+    0x100000000,
+    0x100000004,
+    0xFFFFFFFF00000000,
+    0xFFFFFFFF00000004,
+    0xFFFFFFFFFFFFFFFF,
+)
+
+
+def _reference_holds(condition: policy.ArgumentCondition, value: int) -> bool:
+    """Independent statement of each condition, for comparison with the filter."""
+
+    value &= 0xFFFFFFFFFFFFFFFF
+    low, high = value & 0xFFFFFFFF, value >> 32
+    if condition.kind == "high-zero":
+        return high == 0
+    if condition.kind == "low-clear":
+        return low & condition.mask == 0
+    if condition.kind == "low-in":
+        return high == 0 and low in condition.values
+    if condition.kind == "nonzero":
+        return value != 0
+    if condition.kind == "zero":
+        return value == 0
+    raise AssertionError(condition.kind)
+
+
+def _reference(number: int, arguments: tuple[int, ...]) -> int:
+    number &= 0xFFFFFFFF
+    if number in {nr for nr, _name in policy.KERNEL_ALLOW}:
+        return ALLOW
+    for nr, _name, conditions in policy.KERNEL_ALLOW_IF:
+        if nr == number:
+            if all(_reference_holds(c, arguments[c.argument]) for c in conditions):
+                return ALLOW
+            return NOTIFY
+    return NOTIFY
+
+
+class PolicyTableTests(unittest.TestCase):
+    def test_tables_are_disjoint_and_named(self) -> None:
+        allow = [nr for nr, _name in policy.KERNEL_ALLOW]
+        allow_if = [nr for nr, _name, _c in policy.KERNEL_ALLOW_IF]
+        emulated = [nr for nr, _name in policy.EMULATED]
+        checked = [nr for nr, _name in policy.CHECKED]
+        refused = [nr for nr, *_rest in policy.REFUSED]
+        for table in (allow, allow_if, emulated, checked, refused):
+            self.assertEqual(len(table), len(set(table)))
+        groups = [set(allow), set(allow_if), set(emulated), set(refused)]
+        for index, first in enumerate(groups):
+            for second in groups[index + 1 :]:
+                self.assertEqual(first & second, set())
+        # mmap is kernel-allowed without PROT_EXEC and checked with it; nothing else.
+        self.assertEqual(set(checked) & set(allow_if), {222})
+        self.assertEqual(
+            set(checked) & (set(allow) | set(emulated) | set(refused)), set()
+        )
+        for nr in allow + allow_if + emulated + checked + refused:
+            self.assertIsNotNone(policy.syscall_name(nr))
+        for _nr, _name, code, _reason in policy.REFUSED:
+            self.assertIn(code, {"EPERM", "ENOSYS", "EACCES"})
+
+    def test_path_and_mapping_creators_never_kernel_allowed(self) -> None:
+        allow = {name for _nr, name in policy.KERNEL_ALLOW}
+        for name in (
+            "openat",
+            "openat2",
+            "newfstatat",
+            "statx",
+            "execve",
+            "execveat",
+            "clone",
+            "clone3",
+            "mmap",
+            "mprotect",
+            "shmat",
+            "io_uring_setup",
+            "memfd_create",
+            "personality",
+            "seccomp",
+        ):
+            self.assertNotIn(name, allow)
+
+    def test_policy_identity_is_stable_and_covers_tables(self) -> None:
+        first = policy.native_mediation_policy_identity()
+        self.assertEqual(first, policy.native_mediation_policy_identity())
+        with patch.object(policy, "KERNEL_ALLOW", policy.KERNEL_ALLOW[:-1]):
+            self.assertNotEqual(first, policy.native_mediation_policy_identity())
+        self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
+        self.assertTrue(m.STAGE_DIGEST.startswith("sha256:"))
+        self.assertTrue(m.mediation_policy_identity().startswith("sha256:"))
+
+    def test_bounds_are_positive(self) -> None:
+        for name, value in policy.native_mediation_policy_document()["bounds"].items():
+            self.assertGreater(value, 0, name)
+
+
+class FilterTests(unittest.TestCase):
+    program = m.mediation_filter_program()
+
+    def test_every_number_takes_its_table_disposition(self) -> None:
+        numbers = list(range(0, 1100)) + [
+            -1,
+            -100,
+            0x7FFFFFFF,
+            0x80000000,
+            0xFFFFFFFF,
+            4096,
+            1 << 20,
+            (1 << 32) + 63,
+        ]
+        zero = (0, 0, 0, 0, 0, 0)
+        for number in numbers:
+            with self.subTest(number=number):
+                self.assertEqual(
+                    m.evaluate_filter(self.program, number, zero),
+                    _reference(number, zero),
+                )
+        # The default branch is the supervisor, never ALLOW.
+        self.assertEqual(self.program[-1], (m.BPF_RET_K, 0, 0, NOTIFY))
+
+    def test_conditional_arguments_halves_and_sign_extension(self) -> None:
+        for number, _name, conditions in policy.KERNEL_ALLOW_IF:
+            arguments_used = sorted({c.argument for c in conditions})
+            for argument in arguments_used:
+                for value in EDGE_VALUES:
+                    values = [0, 1, 0, 0, 0, 0]
+                    values[argument] = value
+                    values = tuple(values)
+                    with self.subTest(number=number, argument=argument, value=value):
+                        self.assertEqual(
+                            m.evaluate_filter(self.program, number, values),
+                            _reference(number, values),
+                        )
+        prot_exec = (0, 4096, policy.PROT_EXEC | policy.PROT_READ, 2, 3, 0)
+        for number in (222, 226, 288):
+            self.assertEqual(m.evaluate_filter(self.program, number, prot_exec), NOTIFY)
+        rwx_high = (0, 4096, 0xFFFFFFFF00000003, 0x22, 3, 0)
+        self.assertEqual(m.evaluate_filter(self.program, 222, rwx_high), NOTIFY)
+
+    def test_foreign_abi_is_killed(self) -> None:
+        for arch in (0, 0xC000003E, 0x40000003, 0x40000028, 0x800000B7, 0xFFFFFFFF):
+            for number in (0, 56, 63, 222, 0xFFFFFFFF):
+                with self.subTest(arch=arch, number=number):
+                    self.assertEqual(
+                        m.evaluate_filter(self.program, number, arch=arch), KILL
+                    )
+
+    def test_instruction_pointer_is_irrelevant(self) -> None:
+        for ip in (0, 1, 0xFFFFFFFFFFFFFFFF):
+            self.assertEqual(
+                m.evaluate_filter(self.program, 63, instruction_pointer=ip), ALLOW
+            )
+
+    def test_interpreter_refuses_unknown_instructions(self) -> None:
+        with self.assertRaises(ValueError):
+            m.evaluate_filter(((0x07, 0, 0, 0),), 0)
+        with self.assertRaises(ValueError):
+            m.evaluate_filter(((m.BPF_LD_W_ABS, 0, 0, 2),), 0)
+        bad = list(self.program)
+        bad[-1] = (m.BPF_RET_K, 0, 0, ALLOW)
+        # A default-ALLOW mutation is visible to the table comparison.
+        self.assertNotEqual(m.evaluate_filter(bad, 56), _reference(56, (0,) * 6))
+
+    def test_module_imports_without_posix_fcntl(self) -> None:
+        """Windows has no fcntl: the portable policy and filter must still load."""
+
+        spec = importlib.util.spec_from_file_location(
+            "litai_native_mediation_without_fcntl", m.__file__
+        )
+        isolated = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"fcntl": None, spec.name: isolated}):
+            spec.loader.exec_module(isolated)
+        self.assertIsNone(isolated.fcntl)
+        self.assertEqual(isolated.mediation_filter_program(), self.program)
+        self.assertEqual(
+            isolated.evaluate_filter(self.program, 56),
+            m.evaluate_filter(self.program, 56),
+        )
+        support = isolated.mediation_support(
+            stage_python=sys.executable, deadline=time.monotonic() + 5
+        )
+        self.assertFalse(support.supported)
+        self.assertIn(
+            support.reason, {"platform", "machine", "posix-primitives-unavailable"}
+        )
+
+    def test_filter_bytes_round_trip(self) -> None:
+        raw = m.filter_bytes(self.program)
+        self.assertEqual(len(raw), 8 * len(self.program))
+        decoded = [struct.unpack_from("<HBBI", raw, i) for i in range(0, len(raw), 8)]
+        self.assertEqual(tuple(decoded), self.program)
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class NamespaceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-ns-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "d").mkdir()
+        (self.root / "d" / "b.txt").write_bytes(b"bee")
+        (self.root / "d" / "a.py").write_bytes(b"print(1)\n")
+        os.symlink("a.py", self.root / "d" / "link")
+        self.deadline = time.monotonic() + 30
+
+    def specs(self, *extra: m.NamespaceSpec) -> list[m.NamespaceSpec]:
+        d = str(self.root / "d")
+        return [
+            m.NamespaceSpec(d, "directory"),
+            m.NamespaceSpec(d + "/a.py", "file"),
+            m.NamespaceSpec(d + "/b.txt", "image"),
+            m.NamespaceSpec(d + "/link", "link"),
+            m.NamespaceSpec(d + "/absent", "absent"),
+            *extra,
+        ]
+
+    def bind(self, *extra: m.NamespaceSpec) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            self.specs(*extra), cwd=str(self.root / "d"), deadline=self.deadline
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def test_binding_seals_copies_and_normalizes_facts(self) -> None:
+        namespace = self.bind()
+        entry = namespace.entries[str(self.root / "d" / "a.py")]
+        self.assertEqual(os.pread(entry.memfd, 100, 0), b"print(1)\n")
+        with self.assertRaises(OSError):
+            os.pwrite(entry.memfd, b"x", 0)
+        facts = m._entry_facts(entry)
+        self.assertEqual(facts[0], m._encode_device())
+        self.assertEqual(facts[1], entry.index)
+        self.assertEqual((facts[4], facts[5]), (0, 0))
+        packed = m._pack_stat(facts)
+        self.assertEqual(len(packed), 128)
+        self.assertEqual(len(m._pack_statx(facts)), 256)
+        directory = namespace.entries[str(self.root / "d")]
+        self.assertEqual(
+            [name for name, _kind in directory.names], ["a.py", "b.txt", "link"]
+        )
+
+    def test_identity_ignores_inodes_and_follows_content(self) -> None:
+        first = self.bind().identity
+        path = self.root / "d" / "a.py"
+        directory = self.root / "d"
+        facts = path.stat()
+        dir_facts = directory.stat()
+        replacement = self.root / "d" / "a.new"
+        replacement.write_bytes(b"print(1)\n")
+        os.replace(replacement, path)
+        os.utime(path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+        os.utime(directory, ns=(dir_facts.st_atime_ns, dir_facts.st_mtime_ns))
+        self.assertNotEqual(path.stat().st_ino, facts.st_ino)
+        self.assertEqual(self.bind().identity, first)
+        path.write_bytes(b"print(2)\n")
+        os.utime(path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+        self.assertNotEqual(self.bind().identity, first)
+
+    def test_refusals_at_bind(self) -> None:
+        d = str(self.root / "d")
+        cases = [
+            [m.NamespaceSpec(d + "/b.txt", "absent")],
+            [m.NamespaceSpec(d + "/link", "file")],
+            [m.NamespaceSpec(d + "/a.py", "link")],
+            [m.NamespaceSpec("/proc/self/status", "synthetic-absent")],
+            [m.NamespaceSpec(d, "directory"), m.NamespaceSpec(d, "directory")],
+        ]
+        for specs in cases:
+            with self.subTest(specs=specs), self.assertRaises(m.MediationUnknown):
+                m.bind_namespace(specs, cwd=d, deadline=self.deadline)
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(
+                [m.NamespaceSpec(d + "/a.py", "file")], cwd=d, deadline=self.deadline
+            )
+        with (
+            patch.object(policy, "MAX_FILE_BYTES", 4),
+            self.assertRaises(m.MediationUnknown),
+        ):
+            self.bind()
+        with (
+            patch.object(policy, "MAX_DIRECTORY_ENTRIES", 2),
+            self.assertRaises(m.MediationUnknown),
+        ):
+            self.bind()
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(self.specs(), cwd=d, deadline=time.monotonic() - 1)
+        with self.assertRaises(ValueError):
+            m.NamespaceSpec("relative", "file")
+        with self.assertRaises(ValueError):
+            m.NamespaceSpec("/a/../b", "file")
+
+    # -- sealed-copy write integrity (short, zero and lying writes) ---------
+
+    def _memfd_writes(self, behaviour):
+        real_write = os.write
+
+        def write(descriptor, data):
+            try:
+                target = os.readlink(f"/proc/self/fd/{descriptor}")
+            except OSError:
+                target = ""
+            if target.startswith("/memfd:"):
+                return behaviour(real_write, descriptor, data)
+            return real_write(descriptor, data)
+
+        return patch.object(m.os, "write", write)
+
+    def _descriptors(self) -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    def _served(self, namespace: m.BoundNamespace, path: str) -> bytes:
+        entry = namespace.entries[path]
+        return os.pread(entry.memfd, entry.size + 1, 0)
+
+    def test_positive_bind_serves_exactly_the_digested_bytes(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(bytes(range(256)) * 9000)
+        namespace = self.bind()
+        served = self._served(namespace, str(big))
+        entry = namespace.entries[str(big)]
+        self.assertEqual(served, big.read_bytes())
+        self.assertEqual(entry.digest, "sha256:" + hashlib.sha256(served).hexdigest())
+        self.assertEqual(entry.size, len(served))
+
+    def test_short_writes_are_completed(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(bytes(range(256)) * 9000)
+
+        def short(real, descriptor, data):
+            return real(descriptor, bytes(data[: max(1, len(data) // 2)]))
+
+        with self._memfd_writes(short):
+            namespace = self.bind()
+        self.assertEqual(self._served(namespace, str(big)), big.read_bytes())
+
+    def test_zero_byte_writes_are_refused_without_leaks(self) -> None:
+        before = self._descriptors()
+        with self._memfd_writes(lambda real, descriptor, data: 0):
+            with self.assertRaises(m.MediationUnknown) as refused:
+                self.bind()
+        self.assertEqual(refused.exception.reason, "bind-write-stalled")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_slow_writes_respect_the_deadline(self) -> None:
+        big = self.root / "d" / "b.txt"
+        big.write_bytes(b"x" * 65536)
+        before = self._descriptors()
+
+        def crawl(real, descriptor, data):
+            time.sleep(0.01)
+            return real(descriptor, bytes(data[:1]))
+
+        self.deadline = time.monotonic() + 0.5
+        with (
+            self._memfd_writes(crawl),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_failed_readback_leaves_no_binding_and_no_leak(self) -> None:
+        before = self._descriptors()
+
+        def lying(real, descriptor, data):
+            real(descriptor, bytes(data[: len(data) // 2]))
+            return len(data)  # claims everything; the sealed copy is short
+
+        with (
+            self._memfd_writes(lying),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertTrue(refused.exception.reason.startswith("bind-sealed-mismatch:"))
+        self.assertEqual(self._descriptors(), before)
+
+        def corrupting(real, descriptor, data):
+            return real(descriptor, bytes(b ^ 1 for b in data))
+
+        with (
+            self._memfd_writes(corrupting),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            self.bind()
+        self.assertTrue(refused.exception.reason.startswith("bind-sealed-mismatch:"))
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_sealed_copy_shares_the_write_and_readback_rules(self) -> None:
+        before = self._descriptors()
+
+        def short(real, descriptor, data):
+            return real(descriptor, bytes(data[:1]))
+
+        with self._memfd_writes(short):
+            descriptor = m._sealed_memfd("litai-test", b"canary-bytes", self.deadline)
+        self.addCleanup(os.close, descriptor)
+        self.assertEqual(os.pread(descriptor, 64, 0), b"canary-bytes")
+        for behaviour, reason in (
+            (lambda real, fd, data: 0, "bind-write-stalled"),
+            (
+                lambda real, fd, data: real(fd, bytes(data[:2])) and len(data),
+                "bind-sealed-mismatch:litai-test",
+            ),
+        ):
+            with (
+                self._memfd_writes(behaviour),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                m._sealed_memfd("litai-test", b"canary-bytes", self.deadline)
+            self.assertEqual(refused.exception.reason, reason)
+        self.assertEqual(self._descriptors(), before + 1)
+
+    # -- one outer deadline through sealing and the canary launch -----------
+
+    def _clock(self, start: float = 100.0):
+        now = [start]
+        return now, patch.object(m.time, "monotonic", lambda: now[0])
+
+    def _memfd_reads(self, behaviour):
+        real_pread = os.pread
+
+        def pread(descriptor, size, offset):
+            try:
+                target = os.readlink(f"/proc/self/fd/{descriptor}")
+            except OSError:
+                target = ""
+            if target.startswith("/memfd:"):
+                behaviour()
+            return real_pread(descriptor, size, offset)
+
+        return patch.object(m.os, "pread", pread)
+
+    def test_canary_write_exhausting_the_deadline_launches_nothing(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+
+        def slow(real, descriptor, data):
+            now[0] = 102.0
+            return real(descriptor, data)
+
+        with (
+            clock,
+            self._memfd_writes(slow),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, 101.0)
+        self.assertEqual(reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_expired_before_sealing_creates_nothing(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock(101.0)
+        with clock, patch.object(m, "_memfd", side_effect=AssertionError("created")):
+            with self.assertRaises(m.MediationUnknown) as refused:
+                m._sealed_memfd("litai-test", b"x", 101.0)
+        self.assertEqual(refused.exception.reason, "deadline:seal")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_final_readback_exhausting_the_deadline_is_refused(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+
+        def late() -> None:
+            now[0] = 102.0
+
+        with (
+            clock,
+            self._memfd_reads(late),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m._sealed_memfd("litai-test", b"canary-bytes", 101.0)
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+        now[0] = 100.0
+        with (
+            clock,
+            self._memfd_reads(late),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m.bind_namespace(self.specs(), cwd=str(self.root / "d"), deadline=101.0)
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(self._descriptors(), before)
+
+    def test_canary_checks_the_deadline_before_launch(self) -> None:
+        before = self._descriptors()
+        now, clock = self._clock()
+        real_verify = m._verify_sealed
+
+        def verify_then_expire(*args, **kwargs):
+            result = real_verify(*args, **kwargs)
+            now[0] = 101.0
+            return result
+
+        with (
+            clock,
+            patch.object(m, "_verify_sealed", verify_then_expire),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, 101.0)
+        self.assertEqual(reason, "deadline:canary")
+        self.assertEqual(self._descriptors(), before)
+
+    # -- one entry bound for initial and discovered entries -----------------
+
+    def _fd_targets(self) -> dict[str, str]:
+        targets = {}
+        for name in os.listdir("/proc/self/fd"):
+            try:
+                targets[name] = os.readlink(f"/proc/self/fd/{name}")
+            except OSError:
+                continue
+        return targets
+
+    def test_discovery_cannot_exceed_the_entry_bound(self) -> None:
+        d = str(self.root / "d")
+        missing = self.root / "missing"
+        specs = [m.NamespaceSpec(d, "directory")] + [
+            m.NamespaceSpec(f"{missing}/{index}", "absent")
+            for index in range(policy.MAX_NAMESPACE_ENTRIES - 1)
+        ]
+        namespace = m.bind_namespace(specs, cwd=d, deadline=self.deadline)
+        self.addCleanup(namespace.close)
+        self.assertEqual(len(namespace.entries), policy.MAX_NAMESPACE_ENTRIES)
+        supervisor = self.supervisor(namespace, discover=True)
+        baseline, total = self._fd_targets(), namespace.total_bytes
+        # An existing key still resolves at the limit.
+        self.assertIs(
+            supervisor.lookup(f"{missing}/0"), namespace.entries[f"{missing}/0"]
+        )
+        with (
+            patch.object(m, "_bind_entry", side_effect=AssertionError("bound")),
+            patch.object(m.os, "lstat", side_effect=AssertionError("probed")),
+            self.assertRaises(m._Refusal) as refused,
+        ):
+            supervisor.lookup(f"{missing}/extra")
+        self.assertEqual(refused.exception.reason, "namespace-entry-bound")
+        self.assertEqual(len(namespace.entries), policy.MAX_NAMESPACE_ENTRIES)
+        self.assertEqual(namespace.total_bytes, total)
+        self.assertEqual(self._fd_targets(), baseline)
+        self.assertEqual(supervisor.discovered, [])
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(
+                specs + [m.NamespaceSpec(f"{missing}/extra", "absent")],
+                cwd=d,
+                deadline=self.deadline,
+            )
+
+    def test_add_refusals_retire_the_new_entry_and_keep_the_old(self) -> None:
+        namespace = self.bind()
+        baseline = self._fd_targets()
+        path = str(self.root / "d" / "a.py")
+        original = namespace.entries[path]
+        duplicate = m._bind_entry(m.NamespaceSpec(path, "file"), self.deadline, 0)
+        with self.assertRaises(m.MediationUnknown):
+            namespace.add(duplicate)
+        self.assertEqual(duplicate.memfd, -1)
+        self.assertIs(namespace.entries[path], original)
+        self.assertGreaterEqual(original.memfd, 0)
+        self.assertEqual(self._fd_targets(), baseline)
+        extra = str(self.root / "d" / "b.txt")
+        with patch.object(policy, "MAX_NAMESPACE_ENTRIES", len(namespace.entries)):
+            fresh = m._bind_entry(
+                m.NamespaceSpec(extra + "x", "absent"), self.deadline, 0
+            )
+            with self.assertRaises(m.MediationUnknown) as refused:
+                namespace.add(fresh)
+        self.assertEqual(refused.exception.reason, "namespace-entry-bound")
+        total = namespace.total_bytes
+        big = m._bind_entry(m.NamespaceSpec(extra, "file"), self.deadline, 0)
+        with (
+            patch.object(policy, "MAX_TOTAL_BYTES", total),
+            patch.object(m, "_require_room", lambda entries, path: None),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            namespace.add(big)
+        self.assertEqual(refused.exception.reason, "bind-total-bound")
+        self.assertEqual(big.memfd, -1)
+        self.assertEqual(namespace.total_bytes, total)
+        self.assertEqual(self._fd_targets(), baseline)
+
+    # -- canary custody across ownership faults -----------------------------
+
+    def _ownership(self, release_error: BaseException | None = None):
+        class _Ownership:
+            popen_options: dict = {}
+            released = 0
+
+            def bind(self, pid: int) -> None:
+                return None
+
+            def release(self) -> None:
+                type(self).released += 1
+                if release_error is not None:
+                    raise release_error
+
+        return _Ownership()
+
+    def _canary_targets(self) -> list[str]:
+        return [t for t in self._fd_targets().values() if "litai-canary" in t]
+
+    def test_canary_ownership_allocation_fault_leaks_nothing(self) -> None:
+        baseline = self._fd_targets()
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                side_effect=OSError(errno.EMFILE, "injected"),
+            ),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(reason, "canary-failed")
+        self.assertEqual(self._canary_targets(), [])
+        self.assertEqual(self._fd_targets(), baseline)
+
+    def test_canary_release_fault_still_closes_every_handle(self) -> None:
+        baseline = self._fd_targets()
+        ownership = self._ownership(RuntimeError("release"))
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                return_value=ownership,
+            ),
+            patch.object(
+                m.subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "injected")
+            ),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(str(raised.exception), "release")
+        self.assertEqual(type(ownership).released, 1)
+        self.assertEqual(self._fd_targets(), baseline)
+
+    def test_canary_primary_error_survives_a_release_fault(self) -> None:
+        baseline = self._fd_targets()
+        ownership = self._ownership(RuntimeError("release"))
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                return_value=ownership,
+            ),
+            patch.object(m.subprocess, "Popen", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(type(ownership).released, 1)
+        self.assertEqual(self._fd_targets(), baseline)
+
+    # -- closed namespace custody ------------------------------------------
+
+    def test_close_retires_handles_and_refuses_use(self) -> None:
+        namespace = self.bind()
+        held = [
+            descriptor
+            for entry in namespace.entries.values()
+            for descriptor in (entry.memfd, entry.dirfd)
+            if descriptor >= 0
+        ]
+        namespace.close()
+        self.assertTrue(namespace.closed)
+        for entry in namespace.entries.values():
+            self.assertEqual(
+                (entry.memfd, entry.dirfd, entry.memfd_key), (-1, -1, None)
+            )
+        self.assertEqual(namespace.by_memfd, {})
+        # A descriptor that now reuses a retired number survives a second close.
+        reused = [os.open(os.devnull, os.O_RDONLY) for _ in held]
+        for descriptor in reused:
+            self.addCleanup(os.close, descriptor)
+        self.assertTrue(set(reused) & set(held))
+        namespace.close()
+        for descriptor in reused:
+            os.fstat(descriptor)
+        with self.assertRaises(m.MediationUnknown) as refused:
+            namespace.add(m._Entry("/x", "absent"))
+        self.assertEqual(refused.exception.reason, "namespace-closed")
+        with (
+            patch.object(m, "mediation_support", side_effect=AssertionError("probed")),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            run = m.run_mediated(
+                namespace,
+                executable=str(self.root / "d" / "b.txt"),
+                arguments=[],
+                environment={},
+                deadline=self.deadline,
+                stage_python=sys.executable,
+            )
+        self.assertEqual(run.refusals, ("namespace-closed",))
+        self.assertIsNone(run.namespace_identity)
+        for descriptor in reused:
+            os.fstat(descriptor)
+
+    def test_failed_bind_retires_every_handle(self) -> None:
+        before = self._descriptors()
+        specs = self.specs(m.NamespaceSpec(str(self.root / "d" / "a.py") + "x", "file"))
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(specs, cwd=str(self.root / "d"), deadline=self.deadline)
+        self.assertEqual(self._descriptors(), before)
+
+    def test_dirent_records_are_whole_aligned_and_ordered(self) -> None:
+        namespace = self.bind()
+        records = m._dirent_records(namespace.entries[str(self.root / "d")])
+        names = []
+        for index, record in enumerate(records, start=1):
+            ino, off, length, _kind = struct.unpack_from("<QqHB", record)
+            self.assertEqual((ino, off, length), (index, index, len(record)))
+            self.assertEqual(length % 8, 0)
+            names.append(record[19:].split(b"\0", 1)[0])
+        self.assertEqual(names, [b".", b"..", b"a.py", b"b.txt", b"link"])
+
+    # -- supervisor handlers, exercised against this process ---------------
+
+    def supervisor(self, namespace: m.BoundNamespace, **overrides) -> m._Supervisor:
+        class _Process:
+            pid = os.getpid()
+
+        values = {
+            "namespace": namespace,
+            "process": _Process(),
+            "pidfd": os.pidfd_open(os.getpid()),
+            "listener": -1,
+            "exec_memfd": -1,
+            "deadline": self.deadline,
+            "discover": False,
+            "pipes": {},
+        }
+        values.update(overrides)
+        supervisor = m._Supervisor(**values)
+        self.addCleanup(os.close, values["pidfd"])
+        supervisor.valid = lambda identifier: True
+        return supervisor
+
+    def test_resolution_rules(self) -> None:
+        namespace = self.bind(m.NamespaceSpec("/proc/self/maps", "synthetic-absent"))
+        supervisor = self.supervisor(namespace)
+        d = str(self.root / "d")
+        pid = os.getpid()
+        key, trailing = supervisor.resolve(pid, policy.AT_FDCWD, b"a.py")
+        self.assertEqual((key, trailing), (d + "/a.py", False))
+        key, _t = supervisor.resolve(
+            pid, policy.AT_FDCWD, (d + "/./../d/b.txt").encode()
+        )
+        self.assertIsNotNone(key)
+        unbound = str(self.root) + "/nothere/../d/a.py"
+        with self.assertRaises(m._Refusal):  # '..' out of an unbound parent
+            supervisor.named(pid, policy.AT_FDCWD, unbound.encode(), False)
+        with self.assertRaises(m._Refusal) as refused:
+            supervisor.named(pid, policy.AT_FDCWD, b"/etc/hostname", False)
+        self.assertEqual(refused.exception.reason, "unlisted-path")
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, b"absent", False)
+        self.assertEqual(answer.exception.value, -errno.ENOENT)
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, b"a.py/", False)
+        self.assertEqual(answer.exception.value, -errno.ENOTDIR)
+        self.assertEqual(
+            supervisor.named(pid, policy.AT_FDCWD, b"link", False).path, d + "/a.py"
+        )
+        self.assertEqual(
+            supervisor.named(pid, policy.AT_FDCWD, b"link", True).kind, "link"
+        )
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, f"/proc/{pid}/maps".encode(), False)
+        self.assertEqual(answer.exception.value, -errno.ENOENT)
+        with self.assertRaises(m._Refusal) as refused:
+            supervisor.resolve(pid, 12345, b"relative")
+        self.assertEqual(refused.exception.reason, "dirfd-untracked")
+        with self.assertRaises(m._Refusal):
+            supervisor.resolve(pid, policy.AT_FDCWD, b"/x" * 300)
+
+    def test_discovery_never_binds_kernel_state(self) -> None:
+        supervisor = self.supervisor(self.bind(), discover=True)
+        for key in ("/proc/self/status", "/sys/kernel", "/dev/null", "/proc"):
+            with self.subTest(key=key), self.assertRaises(m._Refusal) as refused:
+                supervisor.lookup(key)
+            self.assertEqual(refused.exception.reason, "kernel-state-path")
+
+    def test_strings_are_bounded(self) -> None:
+        buffer = ctypes.create_string_buffer(b"a" * (policy.MAX_PATH_BYTES + 8))
+        with self.assertRaises(m.MediationUnknown):
+            m._read_string(os.getpid(), ctypes.addressof(buffer))
+        short = ctypes.create_string_buffer(b"/ok\0")
+        self.assertEqual(m._read_string(os.getpid(), ctypes.addressof(short)), b"/ok")
+
+    def test_mapping_rules(self) -> None:
+        namespace = self.bind()
+        supervisor = self.supervisor(namespace)
+        d = str(self.root / "d")
+        image = os.open(
+            f"/proc/self/fd/{namespace.entries[d + '/b.txt'].memfd}", os.O_RDONLY
+        )
+        plain = os.open(
+            f"/proc/self/fd/{namespace.entries[d + '/a.py'].memfd}", os.O_RDONLY
+        )
+        other = os.open(d + "/b.txt", os.O_RDONLY)
+        for descriptor in (image, plain, other):
+            self.addCleanup(os.close, descriptor)
+        rx, rwx = policy.PROT_READ | policy.PROT_EXEC, 7
+        private = policy.MAP_PRIVATE
+        cases = [
+            (
+                (rwx, private | policy.MAP_ANONYMOUS, image),
+                "anonymous-executable-mapping",
+            ),
+            (
+                (rx, private | policy.MAP_ANONYMOUS, image),
+                "anonymous-executable-mapping",
+            ),
+            ((rx, private | policy.MAP_ANONYMOUS, -1), "anonymous-executable-mapping"),
+            ((rwx, private, image), "writable-executable-mapping"),
+            ((rx, policy.MAP_SHARED, image), "executable-mapping-not-private"),
+            ((rx, private | 0x100, image), "executable-mapping-flags"),
+            ((rx | 0x40, private, image), "executable-mapping-prot"),
+            ((rx | (1 << 32), private, image), "mapping-high-bits"),
+            ((rx, private | (1 << 32), image), "mapping-high-bits"),
+            ((rx, private, plain), "executable-mapping-not-image"),
+            ((rx, private, other), "executable-mapping-unbound"),
+        ]
+        for (prot, flags, descriptor), reason in cases:
+            with self.subTest(reason=reason, prot=prot, flags=flags):
+                with self.assertRaises(m._Refusal) as refused:
+                    supervisor.h_mmap(
+                        os.getpid(),
+                        1,
+                        [0, 4096, prot, flags, descriptor & 0xFFFFFFFF, 0],
+                    )
+                self.assertEqual(refused.exception.reason, reason)
+        accepted = supervisor.h_mmap(
+            os.getpid(),
+            1,
+            [0, 4096, rx, private | policy.MAP_FIXED | policy.MAP_DENYWRITE, image, 0],
+        )
+        self.assertTrue(accepted.startswith("continue image"))
+        for number in (226, 288):
+            for prot in (rx, rwx, policy.PROT_EXEC):
+                with self.assertRaises(m._Refusal) as refused:
+                    supervisor.dispatch(
+                        os.getpid(), 1, number, [0, 4096, prot, 0, 0, 0]
+                    )
+                self.assertEqual(refused.exception.reason, "executable-protection")
+
+    def test_directory_cursor_follows_descriptions(self) -> None:
+        namespace = self.bind()
+        supervisor = self.supervisor(namespace)
+        entry = namespace.entries[str(self.root / "d")]
+        first = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        second = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        alias = os.dup(first)
+        duplicate = int(__import__("fcntl").fcntl(first, 1030, 0))
+        for descriptor in (first, second, alias, duplicate):
+            self.addCleanup(os.close, descriptor)
+        supervisor.directories += [
+            m._Description(first, entry, m._dirent_records(entry)),
+            m._Description(second, entry, m._dirent_records(entry)),
+        ]
+        pid = os.getpid()
+        buffer = ctypes.create_string_buffer(4096)
+        record = len(m._dirent_records(entry)[0])
+
+        def getdents(descriptor: int, count: int) -> int:
+            with self.assertRaises(m._Emulated) as answer:
+                supervisor.h_getdents(
+                    pid, 1, [descriptor, ctypes.addressof(buffer), count]
+                )
+            return answer.exception.value
+
+        self.assertEqual(getdents(first, record), record)  # "." only
+        self.assertEqual(getdents(alias, 4096) > 0, True)  # same description continues
+        self.assertEqual(getdents(duplicate, 4096), 0)  # exhausted for every alias
+        self.assertEqual(getdents(second, 4096) > 0, True)  # independent offset
+        self.assertEqual(getdents(second, 1), 0)
+        with self.assertRaises(m._Emulated) as answer:  # rewind through an alias
+            supervisor.h_lseek(pid, 1, [alias, 0, 0])
+        self.assertEqual(answer.exception.value, 0)
+        self.assertEqual(getdents(first, 1), -errno.EINVAL)  # nothing fits
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.h_lseek(pid, 1, [first, 0, 1])
+        self.assertEqual(answer.exception.value, 0)
+        with self.assertRaises(m._Refusal):
+            supervisor.h_lseek(pid, 1, [first, 99, 0])
+        with self.assertRaises(m._Refusal):
+            supervisor.h_lseek(pid, 1, [first, 0, 2])
+        self.assertEqual(supervisor.h_lseek(pid, 1, [0, 0, 0]), "continue")
+        with self.assertRaises(m._Emulated):
+            supervisor.h_lseek(pid, 1, [second, 0, 0])
+        # ``count`` is child-controlled: the answer is bounded by the policy.
+        with patch.object(policy, "MAX_DIRENT_RESPONSE_BYTES", record):
+            self.assertEqual(getdents(second, 0xFFFFFFFF), record)
+
+    def test_untracked_descriptors_are_refused(self) -> None:
+        supervisor = self.supervisor(self.bind())
+        descriptor = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        with self.assertRaises(m._Refusal):
+            supervisor.h_getdents(os.getpid(), 1, [descriptor, 0, 4096])
+        with self.assertRaises(m._Refusal):
+            supervisor.descriptor_facts(os.getpid(), descriptor)
+
+    def test_named_refusals_and_default(self) -> None:
+        supervisor = self.supervisor(self.bind())
+        for number, _name, code, reason in policy.REFUSED:
+            if number in {221, 281}:
+                continue
+            with self.subTest(number=number), self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [0] * 6)
+            self.assertEqual(
+                (refused.exception.reason, refused.exception.code),
+                (reason, getattr(errno, code)),
+            )
+        for number in (43, 179 + 10000, 0xFFFFFFFF):
+            with self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [0] * 6)
+            self.assertEqual(refused.exception.reason, "unexpected-syscall")
+        supervisor.exec_done = True  # after the bootstrap, every exec is refused
+        for number in (221, 281):
+            with self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [3, 0, 0, 0, 0x1000, 0])
+            self.assertEqual(refused.exception.reason, "exec-refused")
+
+
+def _support() -> m.MediationSupport:
+    return m.mediation_support(
+        stage_python=sys.executable, deadline=time.monotonic() + 30
+    )
+
+
+_SUPPORT = None
+
+
+def _supported() -> bool:
+    global _SUPPORT
+    if not LINUX:
+        return False
+    if _SUPPORT is None:
+        _SUPPORT = _support()
+    return _SUPPORT.supported
+
+
+_ENVIRONMENT = {
+    "LC_ALL": "C",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONHASHSEED": "0",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONSAFEPATH": "1",
+    "PYTHONUTF8": "1",
+    "TZ": "UTC0",
+}
+
+
+def _loader_seed(executable: str) -> list[tuple[str, str]]:
+    with open(executable, "rb") as stream:
+        interpreter = m.elf_interpreter_of_descriptor(stream.fileno())
+    if interpreter is None:
+        raise unittest.SkipTest("runtime has no PT_INTERP")
+    seed = []
+    key = interpreter
+    for _depth in range(policy.MAX_LINK_DEPTH):
+        if not os.path.islink(key):
+            seed.append(("image", key))
+            return seed
+        seed.append(("link", key))
+        target = os.readlink(key)
+        if not target.startswith("/"):
+            target = key.rsplit("/", 1)[0] + "/" + target
+        key = m._normalize(target)
+    raise unittest.SkipTest("loader link chain too deep")
+
+
+class _Mediated(unittest.TestCase):
+    runtime = os.path.realpath(sys.executable)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _supported():
+            raise unittest.SkipTest(
+                f"mediation unsupported: {_SUPPORT and _SUPPORT.reason}"
+            )
+        cls.cwd = tempfile.mkdtemp(prefix="litai-med-")
+        for name in ("one", "two", "three"):
+            Path(cls.cwd, name).write_text(name)
+        cls.seed = [
+            ("directory", cls.cwd),
+            ("image", cls.runtime),
+            *_loader_seed(cls.runtime),
+            *((kind, path) for path, kind, _target in policy.SYNTHETIC_ANSWERS),
+        ]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.cwd, True)
+
+    def run_code(
+        self, items, code: str, *, seconds: float = 60, discover: bool = False
+    ):
+        deadline = time.monotonic() + seconds
+        specs = [m.NamespaceSpec(path, kind) for kind, path in items]
+        with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+            return m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=deadline,
+                stage_python=sys.executable,
+                discover=discover,
+            )
+
+    def draft(self, code: str) -> list[tuple[str, str]]:
+        items = list(self.seed)
+        for _attempt in range(12):
+            run = self.run_code(items, code, discover=True)
+            images = {path for kind, path in run.discovered if kind == "image"}
+            known = {path for _kind, path in items}
+            new = [
+                (kind, path)
+                for kind, path in run.discovered
+                if kind != "image" and path not in known
+            ]
+            before = list(items)
+            items = [
+                ("image" if path in images else kind, path) for kind, path in items
+            ]
+            items += [("image" if path in images else kind, path) for kind, path in new]
+            if items == before:
+                return items
+        self.fail("namespace draft did not converge")
+
+
+class MediatedRunTests(_Mediated):
+    def test_loader_and_interpreter_start_with_no_refusal(self) -> None:
+        items = self.draft("pass")
+        run = self.run_code(items, "import sys; print(sys.flags.safe_path)")
+        self.assertEqual(run.refusals, ())
+        self.assertEqual((run.returncode, run.stdout), (0, b"True\n"))
+        self.assertTrue(run.unknown)
+        answers = {(name, answer) for name, answer, _count in run.counts}
+        self.assertIn(("openat", "addfd"), answers)
+        self.assertIn(("mmap", "continued"), answers)
+        self.assertIn(("execveat", "continued"), answers)
+        self.assertNotIn(("openat", "continued"), answers)
+        self.assertNotIn(("newfstatat", "continued"), answers)
+        self.assertIn("kernel-provided-inputs", run.open_residuals)
+        again = self.run_code(items, "import sys; print(sys.flags.safe_path)")
+        self.assertEqual(
+            (again.namespace_identity, again.launch_identity, again.policy_identity),
+            (run.namespace_identity, run.launch_identity, run.policy_identity),
+        )
+
+    def test_controls_are_sticky_unknown(self) -> None:
+        items = self.draft("pass")
+        controls = {
+            "open('/etc/hostname')": "unlisted-path:/etc/hostname",
+            "import os; os.fork()": "clone-refused",
+            "import os; os.execv('/bin/true', ['true'])": "exec-refused",
+            "import os; os.lseek(os.open('.', os.O_RDONLY), 77, 0)": "directory-seek",
+            "open('one', 'w')": "write-open",
+        }
+        for code, reason in controls.items():
+            with self.subTest(code=code):
+                run = self.run_code(items, code)
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals), run.refusals
+                )
+
+    def test_unlisted_pyc_is_unknown_even_when_the_child_succeeds(self) -> None:
+        items = self.draft("pass")
+        bytecode = [path for kind, path in items if path.endswith(".pyc")]
+        if not bytecode:
+            self.skipTest("runtime read no bytecode")
+        reduced = [item for item in items if item[1] != bytecode[0]]
+        run = self.run_code(reduced, "pass")
+        self.assertEqual(run.returncode, 0)
+        self.assertIn(f"unlisted-path:{bytecode[0]}", run.refusals)
+
+    def test_directory_listing_through_aliases(self) -> None:
+        code = (
+            "import os\n"
+            "d = os.open('.', os.O_RDONLY | os.O_DIRECTORY)\n"
+            "a = sorted(os.listdir(d)); b = sorted(os.listdir(os.dup(d)))\n"
+            "c = sorted(os.listdir('.'))\n"
+            "print(a == b == c, a)\n"
+        )
+        items = self.draft(code)
+        run = self.run_code(items, code)
+        self.assertEqual(run.refusals, ())
+        self.assertEqual(run.stdout, b"True ['one', 'three', 'two']\n")
+
+    def test_anonymous_executable_mapping_with_image_descriptor(self) -> None:
+        code = (
+            "import mmap, os\n"
+            "fd = os.open('/lib/aarch64-linux-gnu/libc.so.6', os.O_RDONLY)\n"
+            "try:\n"
+            "    mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,\n"
+            "              prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)\n"
+            "except OSError as exc:\n"
+            "    print('refused', exc.errno)\n"
+        )
+        if not os.path.exists("/lib/aarch64-linux-gnu/libc.so.6"):
+            self.skipTest("no aarch64 libc at the control path")
+        items = self.draft(code)
+        run = self.run_code(items, code)
+        self.assertIn("anonymous-executable-mapping", run.refusals)
+        self.assertIn(b"refused", run.stdout)
+
+    def test_deadline_kills_and_reaps(self) -> None:
+        items = self.draft("pass")
+        started = time.monotonic()
+        run = self.run_code(items, "while True: pass", seconds=4)
+        self.assertLess(time.monotonic() - started, 4 + 12)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_unanswered_notification_is_killed_at_the_deadline(self) -> None:
+        items = list(self.seed)
+        started = time.monotonic()
+        with patch.object(m._Supervisor, "handle", lambda self, notice: None):
+            run = self.run_code(items, "pass", seconds=3)
+        self.assertLess(time.monotonic() - started, 3 + 12)
+        self.assertIn("bootstrap-exec-missing", run.refusals)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_launch_ownership_faults_leak_nothing(self) -> None:
+        def targets() -> dict[str, str]:
+            found = {}
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    found[name] = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+            return found
+
+        supported = m.MediationSupport(True, "injected")
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        deadline = time.monotonic() + 60
+        with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+            baseline = targets()
+            arguments = {
+                "executable": self.runtime,
+                "arguments": ["-S", "-c", "pass"],
+                "environment": _ENVIRONMENT,
+                "deadline": deadline,
+                "stage_python": sys.executable,
+            }
+            with (
+                patch.object(m, "mediation_support", return_value=supported),
+                patch(
+                    "literate_ai.adapters._processes.create_process_tree_ownership",
+                    side_effect=OSError(errno.EMFILE, "injected"),
+                ),
+                patch.object(
+                    m.subprocess, "Popen", side_effect=AssertionError("spawned")
+                ),
+            ):
+                run = m.run_mediated(namespace, **arguments)
+            self.assertEqual(run.refusals, (f"launch-error:{errno.EMFILE}",))
+            self.assertEqual(targets(), baseline)
+
+            class _Ownership:
+                popen_options: dict = {}
+
+                def bind(self, pid: int) -> None:
+                    return None
+
+                def release(self) -> None:
+                    raise RuntimeError("release")
+
+            with (
+                patch.object(m, "mediation_support", return_value=supported),
+                patch(
+                    "literate_ai.adapters._processes.create_process_tree_ownership",
+                    return_value=_Ownership(),
+                ),
+                patch.object(
+                    m.subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "injected")
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                m.run_mediated(namespace, **arguments)
+            self.assertEqual(targets(), baseline)
+
+    def test_stdin_is_bound_into_the_launch_identity(self) -> None:
+        code = "import sys; d = sys.stdin.buffer.read(); print(len(d), d[:4])"
+        items = self.draft(code)
+        specs = [m.NamespaceSpec(path, kind) for kind, path in items]
+        runs = {}
+        large = bytes(range(256)) * 1200
+        for label, payload in (
+            ("a", b"A"),
+            ("a-again", b"A"),
+            ("b", b"B"),
+            ("empty", b""),
+            ("large", large),
+        ):
+            deadline = time.monotonic() + 60
+            with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+                runs[label] = m.run_mediated(
+                    namespace,
+                    executable=self.runtime,
+                    arguments=["-S", "-c", code],
+                    environment=_ENVIRONMENT,
+                    stdin=payload,
+                    deadline=deadline,
+                    stage_python=sys.executable,
+                )
+            self.assertEqual(runs[label].refusals, (), label)
+            expected = f"{len(payload)} {payload[:4]!r}\n".encode()
+            self.assertEqual(runs[label].stdout, expected, label)
+        identity = {label: run.launch_identity for label, run in runs.items()}
+        self.assertEqual(identity["a"], identity["a-again"])
+        self.assertEqual(len(set(identity.values())), 4)
+        for run in runs.values():
+            self.assertEqual(run.namespace_identity, runs["a"].namespace_identity)
+
+    def test_stdin_preflight_refuses_before_any_copy(self) -> None:
+        class Spy(bytearray):
+            touched: list[str] = []
+
+            def __bytes__(self):
+                Spy.touched.append("bytes")
+                raise AssertionError("copied")
+
+            def __len__(self):
+                Spy.touched.append("len")
+                raise AssertionError("measured")
+
+            def __buffer__(self, flags):
+                Spy.touched.append("buffer")
+                raise AssertionError("exported")
+
+        class Subclass(bytes):
+            pass
+
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        supported = m.MediationSupport(True, "injected")
+        cases = (
+            (Spy(b"abcd"), "stdin-type"),
+            (memoryview(b"abcd"), "stdin-type"),
+            (Subclass(b"abcd"), "stdin-type"),
+            ("abcd", "stdin-type"),
+            (b"abcd", "stdin-bound"),
+        )
+        with (
+            m.bind_namespace(
+                specs, cwd=self.cwd, deadline=time.monotonic() + 60
+            ) as namespace,
+            patch.object(policy, "MAX_STDIN_BYTES", 3),
+            patch.object(m, "mediation_support", return_value=supported),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            for payload, reason in cases:
+                with self.subTest(payload=type(payload).__name__):
+                    run = m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", "pass"],
+                        environment=_ENVIRONMENT,
+                        stdin=payload,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                    self.assertEqual(run.refusals, (reason,))
+        self.assertEqual(Spy.touched, [])
+
+    def test_launch_checks_the_outer_deadline_before_any_launch(self) -> None:
+        def targets() -> dict[str, str]:
+            found = {}
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    found[name] = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+            return found
+
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        supported = m.MediationSupport(True, "injected")
+        now = [100.0]
+        from literate_ai.adapters import _processes
+
+        def advancing(real):
+            def call(*args, **kwargs):
+                result = real(*args, **kwargs)
+                now[0] = 102.0
+                return result
+
+            return call
+
+        stages = (
+            ("deadline:resolve", m, "elf_interpreter_of_descriptor"),
+            ("deadline:prepare", m, "canonical_identity"),
+            ("deadline:launch", _processes, "create_process_tree_ownership"),
+        )
+        with m.bind_namespace(
+            specs, cwd=self.cwd, deadline=time.monotonic() + 60
+        ) as namespace:
+            baseline = targets()
+            for reason, owner, name in stages:
+                now[0] = 100.0
+                with (
+                    self.subTest(stage=name),
+                    patch.object(m.time, "monotonic", lambda: now[0]),
+                    patch.object(m, "mediation_support", return_value=supported),
+                    patch.object(owner, name, advancing(getattr(owner, name))),
+                    patch.object(
+                        m.subprocess, "Popen", side_effect=AssertionError("spawned")
+                    ),
+                ):
+                    run = m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", "pass"],
+                        environment=_ENVIRONMENT,
+                        deadline=101.0,
+                        stage_python=sys.executable,
+                    )
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals), run.refusals
+                )
+                self.assertIsNone(run.returncode)
+                self.assertEqual(targets(), baseline)
+
+    def test_unsupported_is_unknown_without_a_child(self) -> None:
+        unsupported = m.MediationSupport(False, "injected")
+        with (
+            patch.object(m, "mediation_support", return_value=unsupported),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            run = self.run_code(list(self.seed), "pass")
+        self.assertEqual(run.refusals, ("unsupported:injected",))
+        self.assertIsNone(run.returncode)
+
+
+@unittest.skipUnless(LINUX, "support detection reads Linux facts")
+class SupportTests(unittest.TestCase):
+    def test_missing_features_are_unsupported(self) -> None:
+        deadline = time.monotonic() + 30
+        cases = {
+            "platform": patch.object(m.sys, "platform", "darwin"),
+            "machine": patch.object(m.platform, "machine", return_value="s390x"),
+        }
+        if _supported():
+            cases["notification-sizes"] = patch.object(
+                m, "_syscall", side_effect=lambda *a: 0
+            )
+        for reason, patcher in cases.items():
+            with self.subTest(reason=reason), patcher:
+                support = m.mediation_support(
+                    stage_python=sys.executable, deadline=deadline
+                )
+            self.assertFalse(support.supported)
+            self.assertEqual(support.reason, reason)
+        with patch.object(m, "_proc_read", return_value=b"0\n"):
+            support = m.mediation_support(
+                stage_python=sys.executable, deadline=deadline
+            )
+        self.assertFalse(support.supported)
+        expired = m.mediation_support(
+            stage_python=sys.executable, deadline=time.monotonic() - 1
+        )
+        self.assertFalse(expired.supported)
+
+    def test_elf_interpreter(self) -> None:
+        self.assertIsNone(m.elf_interpreter(b"not elf"))
+        with open(os.path.realpath(sys.executable), "rb") as stream:
+            interpreter = m.elf_interpreter_of_descriptor(stream.fileno())
+            stream.seek(0)
+            whole = stream.read()
+        self.assertEqual(m.elf_interpreter(whole), interpreter)
+        if interpreter is not None:
+            self.assertTrue(interpreter.startswith("/"))
+        # A truncated image never yields an interpreter.
+        self.assertIsNone(m.elf_interpreter(whole[:64]))
+
+
+# ---------------------------------------------------------------------------
+# S4d-2a: virtual keys, normalized kernel facts, deadline, protocol, authority
+# ---------------------------------------------------------------------------
+
+
+class S4d2PolicyTests(unittest.TestCase):
+    def test_kernel_inputs_are_emulated_not_kernel_allowed(self) -> None:
+        program = m.mediation_filter_program()
+        allow = {name for _nr, name in policy.KERNEL_ALLOW}
+        allow_if = {name for _nr, name, _c in policy.KERNEL_ALLOW_IF}
+        emulated = {name for _nr, name in policy.EMULATED}
+        for number, name in ((17, "getcwd"), (179, "sysinfo"), (261, "prlimit64")):
+            self.assertNotIn(name, allow | allow_if)
+            self.assertIn(name, emulated)
+            # Every argument shape reaches the supervisor.
+            for arguments in ((0,) * 6, (0, 3, 0, 1, 0, 0), (0, 9, 0, 0, 0, 0)):
+                self.assertEqual(m.evaluate_filter(program, number, arguments), NOTIFY)
+
+    def test_virtual_keys_and_normalized_facts_are_policy(self) -> None:
+        document = policy.native_mediation_policy_document()
+        self.assertEqual(document["namespace"], policy.NAMESPACE_EMULATION_VERSION)
+        self.assertTrue(policy.OWNED_CWD_KEY.startswith(policy.VIRTUAL_ROOT + "/"))
+        self.assertTrue(
+            policy.STARTUP_ARCHIVE_KEY.startswith(policy.VIRTUAL_ROOT + "/")
+        )
+        for name in ("sysinfo", "resource_limits", "auxv", "pipe", "uname", "stdin"):
+            self.assertIn(name, document)
+            with self.subTest(name=name):
+                changed = dict(document)
+                changed[name] = None
+                self.assertNotEqual(
+                    m.canonical_identity(changed).uri,
+                    policy.native_mediation_policy_identity(),
+                )
+        stage = m.STAGE_DIGEST
+        with patch.object(m, "_STAGE", m._STAGE + "\n"):
+            self.assertEqual(m.STAGE_DIGEST, stage)  # computed once, from _STAGE
+        self.assertIn('s["limits"]', m._STAGE)
+        bound = {name for _nr, name in policy.AUXV_BOUND}
+        skipped = {name for _nr, name in policy.AUXV_PROCESS_SPECIFIC}
+        self.assertIn("AT_RANDOM", skipped)
+        self.assertNotIn("AT_RANDOM", bound)
+        self.assertEqual(len(m._SYSINFO_ANSWER), 112)
+        self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
+        self.assertTrue(policy.UNBOUND_KERNEL_INPUTS)
+
+    def test_namespace_specs_cannot_claim_virtual_keys(self) -> None:
+        for path, kind in (
+            (policy.OWNED_CWD_KEY, "directory"),
+            (policy.STARTUP_ARCHIVE_KEY, "file"),
+            ("/x", "owned-directory"),
+            ("/x", "held-archive"),
+        ):
+            with self.subTest(path=path, kind=kind), self.assertRaises(ValueError):
+                m.NamespaceSpec(path, kind)
+
+
+class MediationDeadlineTests(unittest.TestCase):
+    def test_one_deadline_only_tightens_on_its_own_clock(self) -> None:
+        now = [10.0]
+        deadline = m.MediationDeadline(20.0, clock=lambda: now[0])
+        deadline.tighten(30.0)
+        self.assertEqual(deadline.value, 20.0)
+        deadline.tighten(15.0)
+        self.assertEqual(deadline.value, 15.0)
+        self.assertEqual(deadline.remaining(), 5.0)
+        # The module clock is irrelevant: only the deadline's own clock counts.
+        with patch.object(m.time, "monotonic", return_value=1e9):
+            deadline.require("phase")
+            self.assertEqual(m._remaining(deadline), 5.0)
+            m._require_deadline(deadline, "phase")
+        now[0] = 15.0
+        with self.assertRaises(m.MediationUnknown) as refused:
+            deadline.require("phase")
+        self.assertEqual(refused.exception.reason, "deadline:phase")
+        with self.assertRaises(TypeError):
+            m.MediationDeadline("soon")
+
+
+def _auxv(*pairs: tuple[int, int]) -> bytes:
+    return b"".join(struct.pack("<QQ", kind, value) for kind, value in pairs) + bytes(
+        16
+    )
+
+
+@unittest.skipUnless(LINUX, "kernel-input facts are Linux facts")
+class KernelInputTests(unittest.TestCase):
+    def facts(self, raw: bytes, platform: bytes = b"aarch64\0") -> list:
+        def read(pid, address, size):
+            self.assertEqual(address, 0x2A000)
+            return (platform + bytes(size))[:size]
+
+        with patch.object(m, "_read_memory", side_effect=read):
+            return m._auxv_facts(os.getpid(), raw)
+
+    def test_auxv_binds_values_and_platform_strings_never_pointers(self) -> None:
+        base = [(6, 4096), (16, 0xEFFFFFFF), (26, 0x3FF), (15, 0x2A000), (23, 0)]
+        first = self.facts(_auxv(*base, (25, 0xAAAA), (3, 0x5555), (33, 0x7777)))
+        again = self.facts(_auxv(*base, (25, 0xBBBB), (3, 0x6666), (33, 0x8888)))
+        self.assertEqual(first, again)  # AT_RANDOM and addresses never bound
+        self.assertIn(["AT_PLATFORM", "aarch64"], first)
+        self.assertNotIn(0x2A000, [value for _name, value in first])
+        other = self.facts(_auxv(*base), platform=b"aarch64x\0")
+        self.assertNotEqual(first, other)
+
+    def test_auxv_refusals(self) -> None:
+        cases = {
+            "inherited-auxv-unreviewed:99": _auxv((99, 1)),
+            "inherited-auxv-secure": _auxv((23, 1)),
+            "inherited-auxv-duplicate:6": _auxv((6, 4096), (6, 4096)),
+            "inherited-auxv-malformed": b"\0" * 15,
+        }
+        for reason, raw in cases.items():
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as e,
+            ):
+                self.facts(raw)
+            self.assertEqual(e.exception.reason, reason)
+        with self.assertRaises(m.MediationUnknown) as e:
+            self.facts(_auxv((15, 0x2A000)), platform=b"x" * 80)
+        self.assertEqual(e.exception.reason, "inherited-auxv-string")
+
+    def test_kernel_inputs_identity_follows_every_bound_input(self) -> None:
+        facts = {
+            "uname": ["Linux", "7.0", "#1", "aarch64"],
+            "auxv": [["AT_HWCAP", 1], ["AT_PLATFORM", "aarch64"]],
+            "limits": [["Max stack size", "8388608", "8388608", "bytes"]],
+        }
+        first = m.kernel_inputs_identity(facts)
+        self.assertEqual(first, m.kernel_inputs_identity(dict(facts)))
+        for name, value in (
+            ("uname", ["Linux", "7.1", "#1", "aarch64"]),
+            ("auxv", [["AT_HWCAP", 3], ["AT_PLATFORM", "aarch64"]]),
+            ("limits", [["Max stack size", "8388608", "unlimited", "bytes"]]),
+        ):
+            with self.subTest(name=name):
+                self.assertNotEqual(
+                    m.kernel_inputs_identity({**facts, name: value}), first
+                )
+        with self.assertRaises(ValueError):
+            m.kernel_inputs_identity({"uname": []})
+
+    def test_limits_table_parses_and_refuses(self) -> None:
+        raw = m._proc_read("/proc/self/limits", 65536)
+        rows = m._limits_table(raw)
+        self.assertIn("Max stack size", {row[0] for row in rows})
+        with self.assertRaises(m.MediationUnknown):
+            m._limits_table(b"garbage\n")
+
+
+def _private_directory(**kwargs) -> str:
+    path = tempfile.mkdtemp(prefix="litai-owned-", **kwargs)
+    os.chmod(path, 0o700)
+    return path
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class OwnedNamespaceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-ns2-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "a.py").write_bytes(b"print(1)\n")
+        self.deadline = time.monotonic() + 30
+
+    def owned(self) -> str:
+        path = _private_directory(dir=self.root)
+        return path
+
+    def bind(self, owned: str) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            [m.NamespaceSpec(str(self.root / "a.py"), "file")],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=owned,
+            deadline=self.deadline,
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def supervisor(self, namespace, **overrides) -> m._Supervisor:
+        class _Process:
+            pid = os.getpid()
+
+        values = {
+            "namespace": namespace,
+            "process": _Process(),
+            "pidfd": os.pidfd_open(os.getpid()),
+            "listener": -1,
+            "exec_memfd": -1,
+            "deadline": self.deadline,
+            "discover": False,
+            "pipes": {},
+        }
+        values.update(overrides)
+        self.addCleanup(os.close, values["pidfd"])
+        supervisor = m._Supervisor(**values)
+        supervisor.valid = lambda identifier: True
+        return supervisor
+
+    def test_fresh_owned_directories_are_one_semantic_input(self) -> None:
+        first_path = self.owned()
+        first = self.bind(first_path)
+        # Different parent descriptor allocation and a different physical name.
+        spare = [os.open(os.devnull, os.O_RDONLY) for _ in range(7)]
+        for descriptor in spare:
+            self.addCleanup(os.close, descriptor)
+        second_path = self.owned()
+        second = self.bind(second_path)
+        self.assertNotEqual(first_path, second_path)
+        a = first.entries[policy.OWNED_CWD_KEY]
+        b = second.entries[policy.OWNED_CWD_KEY]
+        self.assertNotEqual(a.physical, b.physical)
+        self.assertNotEqual(a.dirfd, b.dirfd)
+        self.assertEqual(first.identity, second.identity)
+        self.assertEqual(m._entry_facts(a), m._entry_facts(b))
+        facts = m._entry_facts(a)
+        self.assertEqual((facts[2], facts[9], facts[10]), (0o40700, 0, 0))
+        self.assertNotIn(
+            first_path, json.dumps([e.document() for e in first.entries.values()])
+        )
+
+    def test_owned_directory_refusals_and_custody(self) -> None:
+        listed = self.owned()
+        Path(listed, "x").write_text("x")
+        public = self.owned()
+        os.chmod(public, 0o755)
+        for path, reason in (
+            (listed, "owned-cwd-written"),
+            (public, "bind-owned-cwd-not-private"),
+            (str(self.root / "missing"), "bind-owned-cwd"),
+        ):
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as e,
+            ):
+                self.bind(path)
+            self.assertEqual(e.exception.reason, reason)
+        with self.assertRaises(m.MediationUnknown) as e:
+            m.bind_namespace(
+                [], cwd=str(self.root), owned_cwd=self.owned(), deadline=self.deadline
+            )
+        self.assertEqual(e.exception.reason, "namespace-cwd")
+        path = self.owned()
+        namespace = self.bind(path)
+        namespace.require_intact(self.deadline)
+        Path(path, "written").write_text("x")
+        with self.assertRaises(m.MediationUnknown) as e:
+            namespace.require_intact(self.deadline)
+        self.assertEqual(e.exception.reason, "owned-cwd-written")
+        os.unlink(Path(path, "written"))
+        namespace.require_intact(self.deadline)
+        os.rmdir(path)
+        os.mkdir(path, 0o700)
+        with self.assertRaises(m.MediationUnknown) as e:
+            namespace.require_intact(self.deadline)
+        self.assertEqual(e.exception.reason, "owned-cwd-replaced")
+
+    def test_require_intact_reverifies_sealed_bytes(self) -> None:
+        namespace = self.bind(self.owned())
+        entry = namespace.entries[str(self.root / "a.py")]
+        namespace.require_intact(self.deadline)
+        entry.digest = "sha256:" + "0" * 64
+        with self.assertRaises(m.MediationUnknown):
+            namespace.require_intact(self.deadline)
+        with self.assertRaises(m.MediationUnknown):
+            namespace.require_intact(time.monotonic() - 1)
+
+    def test_held_archive_needs_the_sealed_archive_owner(self) -> None:
+        with self.assertRaises(m.MediationUnknown) as e:
+            m.bind_namespace(
+                [],
+                cwd=policy.OWNED_CWD_KEY,
+                owned_cwd=self.owned(),
+                startup_archive=object(),
+                deadline=self.deadline,
+            )
+        self.assertIn(
+            e.exception.reason,
+            {"startup-archive-type", "startup-archive-owner-unavailable"},
+        )
+
+    def test_emulated_kernel_answers(self) -> None:
+        namespace = self.bind(self.owned())
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        supervisor = self.supervisor(
+            namespace, pipes={0: os.fstat(read).st_ino, 1: 1, 2: 2}
+        )
+        pid = os.getpid()
+        buffer = ctypes.create_string_buffer(512)
+        address = ctypes.addressof(buffer)
+
+        def answer(handler, *args):
+            with self.assertRaises(m._Emulated) as result:
+                handler(pid, 1, list(args) + [0] * (6 - len(args)))
+            return result.exception.value
+
+        # getcwd: the virtual key, never the physical directory.
+        value = policy.OWNED_CWD_KEY.encode() + b"\0"
+        self.assertEqual(answer(supervisor.h_getcwd, address, 512), len(value))
+        self.assertEqual(buffer.raw[: len(value)], value)
+        self.assertEqual(answer(supervisor.h_getcwd, address, 3), -errno.ERANGE)
+        # sysinfo: the reviewed normalized answer.
+        self.assertEqual(answer(supervisor.h_sysinfo, address), 0)
+        self.assertEqual(buffer.raw[:112], m._SYSINFO_ANSWER)
+        # prlimit64: reviewed queries only.
+        self.assertEqual(answer(supervisor.h_prlimit, 0, 3, 0, address), 0)
+        self.assertEqual(struct.unpack_from("<QQ", buffer.raw), (8 * 1024 * 1024,) * 2)
+        self.assertEqual(answer(supervisor.h_prlimit, 0, 7, 0, 0), 0)
+        for args, reason in (
+            ((0, 9, 0, address), "resource-query-unreviewed"),
+            ((0, 3, address, 0), "resource-limit-change"),
+            ((1, 3, 0, address), "resource-other-process"),
+        ):
+            with self.subTest(reason=reason), self.assertRaises(m._Refusal) as e:
+                supervisor.h_prlimit(pid, 1, list(args) + [0, 0])
+            self.assertEqual(e.exception.reason, reason)
+        # uname: bound fields, normalized host name.
+        self.assertEqual(answer(supervisor.h_uname, address), 0)
+        fields = [buffer.raw[i * 65 : i * 65 + 65].split(b"\0")[0] for i in range(6)]
+        self.assertEqual(fields[1], policy.NORMALIZED_NODENAME.encode())
+        self.assertEqual(fields[0], os.uname().sysname.encode())
+        # stdio pipe facts are normalized; another FIFO is refused.
+        self.assertEqual(supervisor.descriptor_facts(pid, read), m._pipe_facts(0))
+        other_read, other_write = os.pipe()
+        self.addCleanup(os.close, other_read)
+        self.addCleanup(os.close, other_write)
+        with self.assertRaises(m._Refusal):
+            supervisor.descriptor_facts(pid, other_read)
+
+
+# A child speaking the interactive protocol: ready, one payload line, a result
+# line, then it waits for the release line and exits.
+_EXCHANGE_CODE = (
+    "import sys\n"
+    "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+    "line = sys.stdin.buffer.readline()\n"
+    "sys.stdout.write('result:%d\\n' % len(line)); sys.stdout.flush()\n"
+    "sys.stdin.buffer.readline()\n"
+)
+
+
+class S4d2MediatedTests(_Mediated):
+    """Real mediated children (S4d-2a): owned cwd, protocol, authority."""
+
+    _items: dict[str, list] = {}
+
+    def items_for(self, code: str) -> list[tuple[str, str]]:
+        if code not in self._items:
+            drafted = self.draft(code)
+            self._items[code] = [
+                item for item in drafted if item != ("directory", self.cwd)
+            ]
+        return self._items[code]
+
+    def namespace(self, code: str, *, owned: str | None = None) -> m.BoundNamespace:
+        owned = owned or _private_directory()
+        self.addCleanup(shutil.rmtree, owned, True)
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.items_for(code)]
+        return m.bind_namespace(
+            specs,
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=owned,
+            deadline=time.monotonic() + 60,
+        )
+
+    def launch(self, namespace, code=_EXCHANGE_CODE, *, authority=None, deadline=None):
+        child = m.MediatedChild.launch(
+            namespace,
+            executable=self.runtime,
+            arguments=["-S", "-c", code],
+            environment=_ENVIRONMENT,
+            deadline=deadline or m.MediationDeadline(time.monotonic() + 60),
+            stage_python=sys.executable,
+            stdin=None,
+            exchange=True,
+            authority=authority,
+        )
+        self.assertIsInstance(child, m.MediatedChild, getattr(child, "refusals", None))
+        self.addCleanup(child.close)
+        return child
+
+    def exchange(self, child, payload=b"abc\n", release=b"\n"):
+        self.assertEqual(child.read_line(64), b"ready")
+        child.require_running_loader()
+        child.write_frame("payload", payload)
+        result = child.read_line(64)
+        child.write_frame("release", release)
+        child.close_stdin()
+        return result
+
+    def test_owned_cwd_and_normalized_facts_are_what_the_child_sees(self) -> None:
+        code = (
+            "import os, resource\n"
+            "s = os.stat('.'); p = os.fstat(0)\n"
+            "print(os.getcwd(), oct(s.st_mode), s.st_mtime_ns, s.st_uid)\n"
+            "print(p.st_ino, oct(p.st_mode), p.st_size)\n"
+            "print(os.uname().nodename, os.sysconf('SC_PHYS_PAGES') * "
+            "os.sysconf('SC_PAGE_SIZE'))\n"
+            "print(resource.getrlimit(resource.RLIMIT_STACK))\n"
+        )
+        runs = []
+        for _ in range(2):
+            with self.namespace(code) as namespace:
+                runs.append(
+                    m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                )
+        first, second = runs
+        self.assertEqual(first.refusals, (), first.refusals)
+        lines = first.stdout.decode().splitlines()
+        self.assertEqual(lines[0], f"{policy.OWNED_CWD_KEY} 0o40700 0 0")
+        self.assertEqual(lines[1], f"{policy.PIPE_INODE_BASE} 0o10600 0")
+        totalram = dict(policy.NORMALIZED_SYSINFO)["totalram"]
+        self.assertEqual(lines[2], f"{policy.NORMALIZED_NODENAME} {totalram}")
+        self.assertEqual(lines[3], str((8 * 1024 * 1024,) * 2))
+        # Fresh owned directories: equal semantic identities, equal output.
+        for name in (
+            "stdout",
+            "namespace_identity",
+            "launch_identity",
+            "policy_identity",
+            "kernel_inputs_identity",
+        ):
+            self.assertEqual(getattr(first, name), getattr(second, name), name)
+        self.assertIsNotNone(first.kernel_inputs_identity)
+        self.assertIn(self.runtime, first.executable_images)
+
+    def test_unreviewed_resource_queries_and_changes_are_refused(self) -> None:
+        code = (
+            "import resource\n"
+            "try:\n    resource.getrlimit(resource.RLIMIT_AS)\n"
+            "except OSError as e:\n    print('as', e.errno)\n"
+            "try:\n    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n"
+            "except (OSError, ValueError) as e:\n    print('set', type(e).__name__)\n"
+        )
+        with self.namespace(code) as namespace:
+            run = m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+            )
+        self.assertIn("resource-query-unreviewed:9", run.refusals)
+        self.assertIn("resource-limit-change:7", run.refusals)
+
+    def test_exchange_issues_a_live_witness_only_for_a_clean_run(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            self.assertEqual(self.exchange(child), b"result:4")
+            images = set(child.executable_images)
+            run, witness = child.finish(projection="sha256:subject")
+            self.assertEqual(run.refusals, ())
+            self.assertIn(child.loader_key, images)
+            self.assertTrue(witness.is_live())
+            self.assertTrue(authority.verify(witness, "sha256:subject"))
+            self.assertFalse(authority.verify(witness, "sha256:other"))
+            self.assertEqual(witness.identities["transcript"], run.transcript_identity)
+            self.assertFalse(authority.namespace.closed)
+            # Copies are refused; a forged or field-copied object is never live.
+            import copy
+            import pickle
+
+            for clone in (copy.copy, copy.deepcopy, pickle.dumps):
+                with self.subTest(clone=clone), self.assertRaises(TypeError):
+                    clone(witness)
+            forged = object.__new__(m.MediationWitness)
+            for name in m.MediationWitness.__slots__:
+                object.__setattr__(forged, name, getattr(witness, name))
+            self.assertFalse(forged.is_live())
+            self.assertFalse(authority.verify(forged, "sha256:subject"))
+            with self.assertRaises(TypeError):
+                m.MediationWitness(object(), authority, child, "p", {})
+            # Another thread and a forked process never see it live.
+            seen = []
+            import threading
+
+            worker = threading.Thread(target=lambda: seen.append(witness.is_live()))
+            worker.start()
+            worker.join()
+            self.assertEqual(seen, [False])
+            read, write = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - forked child
+                try:
+                    os.write(
+                        write,
+                        b"1" if authority.verify(witness, "sha256:subject") else b"0",
+                    )
+                    authority.close()
+                finally:
+                    os._exit(0)
+            os.close(write)
+            self.assertEqual(os.read(read, 1), b"0")
+            os.close(read)
+            os.waitpid(pid, 0)
+            self.assertTrue(witness.is_live())  # the fork's close touched nothing
+            self.assertFalse(authority.namespace.closed)
+            namespace = authority.namespace
+        self.assertFalse(witness.is_live())
+        self.assertTrue(namespace.closed)
+        self.assertFalse(authority.verify(witness, "sha256:subject"))
+        # A closed authority never issues again.
+        with self.assertRaises(m.MediationUnknown):
+            authority._issue(child, "sha256:subject", {})
+
+    def test_witness_from_another_authority_or_retired_is_not_live(self) -> None:
+        with (
+            m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as first,
+            m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as second,
+        ):
+            child = self.launch(first.namespace, authority=first)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            self.assertTrue(first.verify(witness, "p"))
+            self.assertFalse(second.verify(witness, "p"))
+            first.retire(witness)
+            self.assertFalse(witness.is_live())
+            self.assertFalse(first.verify(witness, "p"))
+            # A child launched against another authority's namespace: Unknown.
+            run = m.MediatedChild.launch(
+                first.namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", "pass"],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+                stdin=None,
+                exchange=True,
+                authority=second,
+            )
+            self.assertEqual(run.refusals, ("authority-not-live",))
+
+    def test_logical_frames_not_transport_chunks(self) -> None:
+        transcripts = []
+        real_write = os.write
+
+        def tiny(descriptor, data):
+            return real_write(descriptor, bytes(data[:3]))
+
+        for patcher in (contextlib.nullcontext(), patch.object(m.os, "write", tiny)):
+            with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+                child = self.launch(authority.namespace, authority=authority)
+                with patcher:
+                    self.assertEqual(
+                        self.exchange(child, payload=b"0123456789abcdef\n"),
+                        b"result:17",
+                    )
+                run, witness = child.finish(projection="p")
+                self.assertEqual(run.refusals, ())
+                self.assertIsNotNone(witness)
+                transcripts.append(run.transcript_identity)
+        self.assertEqual(transcripts[0], transcripts[1])
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            self.exchange(child, payload=b"0123456789abcdeg\n")
+            run, _witness = child.finish(projection="p")
+        self.assertNotEqual(run.transcript_identity, transcripts[0])
+
+    def test_protocol_faults_refuse_the_witness(self) -> None:
+        def zero(_descriptor, _data):
+            return 0
+
+        cases = {}
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            # Zero-byte write: refused, never counted as delivered.
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with (
+                patch.object(m.os, "write", zero),
+                self.assertRaises(m.MediationUnknown),
+            ):
+                child.write_frame("payload", b"abc\n")
+            cases["zero"] = child.finish(projection="p")
+            # Release never sent: the mandatory exchange is incomplete.
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            child.write_frame("payload", b"abc\n")
+            child.read_line(64)
+            child.close_stdin()
+            cases["no-release"] = child.finish(projection="p")
+            # Extra output after the result.
+            extra = _EXCHANGE_CODE + "print('extra')\n"
+        with m.MediationAuthority(self.namespace(extra)) as authority:
+            child = self.launch(authority.namespace, extra, authority=authority)
+            self.exchange(child)
+            cases["extra"] = child.finish(projection="p")
+        early = "import sys\nsys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+        with m.MediationAuthority(self.namespace(early)) as authority:
+            # The child exits before its result, then the release is broken.
+            child = self.launch(authority.namespace, early, authority=authority)
+            child.read_line(64)
+            with self.assertRaises(m.MediationUnknown) as refused:
+                child.read_line(64)
+            self.assertEqual(refused.exception.reason, "stdout-closed-early")
+            cases["early"] = child.finish(projection="p")
+            child = self.launch(authority.namespace, early, authority=authority)
+            child.read_line(64)
+            with self.assertRaises(m.MediationUnknown):
+                child.write_frame("payload", b"x" * (1 << 20))
+            cases["broken"] = child.finish(projection="p")
+        expected = {
+            "zero": "stdin-stalled",
+            "no-release": "exchange-incomplete",
+            "extra": "unexpected-output",
+            "early": "stdout-closed-early",
+            "broken": "stdin-broken",
+        }
+        for name, (run, witness) in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(witness)
+                self.assertIn(expected[name], run.refusals)
+                self.assertTrue(run.unknown)
+
+    def test_caps_apply_before_any_copy_or_hash(self) -> None:
+        class Spy(bytes):
+            touched: list[str] = []
+
+            def __len__(self):
+                Spy.touched.append("len")
+                raise AssertionError("measured")
+
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with patch.object(
+                m.hashlib, "sha256", side_effect=AssertionError("hashed")
+            ):
+                for data, reason in (
+                    (Spy(b"abc"), "stdin-type"),
+                    (bytearray(b"abc"), "stdin-type"),
+                    (memoryview(b"abc"), "stdin-type"),
+                ):
+                    with (
+                        self.subTest(reason=reason),
+                        self.assertRaises(m.MediationUnknown) as refused,
+                    ):
+                        child.write_frame("payload", data)
+                    # The first refusal is sticky; later calls report it.
+                    self.assertIn(refused.exception.reason, {reason, "child-refused"})
+            run, witness = child.finish(projection="p")
+            self.assertIsNone(witness)
+            self.assertIn("stdin-type", run.refusals)
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            with (
+                patch.object(policy, "MAX_STDIN_BYTES", 3),
+                patch.object(m.hashlib, "sha256", side_effect=AssertionError("hashed")),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                child.write_frame("payload", b"abcd")
+            self.assertEqual(refused.exception.reason, "stdin-bound")
+            child.close()
+        self.assertEqual(Spy.touched, [])
+        # Cumulative stdout cap: never more than one byte past it is read.
+        noisy = "import sys\nsys.stdout.write('x' * 5000); sys.stdout.flush()\n"
+        with self.namespace(noisy) as namespace:
+            reads = []
+            real_read = os.read
+
+            def spy(descriptor, size):
+                reads.append(size)
+                return real_read(descriptor, size)
+
+            with (
+                patch.object(policy, "MAX_STDOUT_BYTES", 1000),
+                patch.object(m.os, "read", spy),
+            ):
+                run = m.run_mediated(
+                    namespace,
+                    executable=self.runtime,
+                    arguments=["-S", "-c", noisy],
+                    environment=_ENVIRONMENT,
+                    deadline=time.monotonic() + 60,
+                    stage_python=sys.executable,
+                )
+        self.assertIn("stdout-bound", run.refusals)
+        self.assertLessEqual(len(run.stdout), 1000)
+        self.assertLessEqual(max(reads), 65536)
+
+    def test_one_tightened_deadline_governs_every_step(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            deadline = m.MediationDeadline(time.monotonic() + 60)
+            child = self.launch(
+                authority.namespace, authority=authority, deadline=deadline
+            )
+            self.assertIs(child.deadline, deadline)
+            child.read_line(64)
+            deadline.tighten(time.monotonic() - 1)
+            started = time.monotonic()
+            with self.assertRaises(m.MediationUnknown) as refused:
+                child.write_frame("payload", b"abc\n")
+            self.assertEqual(refused.exception.reason, "deadline:write")
+            run, witness = child.finish(projection="p")
+            self.assertLess(time.monotonic() - started, 15)
+        self.assertIsNone(witness)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_child_cleanup_never_closes_the_authority_namespace(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            child.close()  # abandoned mid-exchange
+            self.assertFalse(authority.namespace.closed)
+            child = self.launch(authority.namespace, authority=authority)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            self.assertTrue(authority.verify(witness, "p"))
+
+    def test_current_mappings_are_sealed_images_within_the_history(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            executable, data = child.current_mappings()
+            self.assertIn(child.loader_key, executable)
+            self.assertIn(self.runtime, executable)
+            self.assertLessEqual(set(executable), set(child.executable_images))
+            self.assertEqual(data, ())
+            child.close()
+
+    def test_time_and_randomness_counterfactual_stays_unknown(self) -> None:
+        """Equal bound identities do NOT make clocks or randomness irrelevant."""
+
+        code = "import os, time\nprint(time.time_ns(), os.urandom(8).hex())\n"
+        runs = []
+        for _ in range(2):
+            with self.namespace(code) as namespace:
+                runs.append(
+                    m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                )
+        first, second = runs
+        self.assertEqual(first.refusals, (), first.refusals)
+        for name in (
+            "namespace_identity",
+            "launch_identity",
+            "policy_identity",
+            "kernel_inputs_identity",
+        ):
+            self.assertEqual(getattr(first, name), getattr(second, name))
+        self.assertNotEqual(first.stdout, second.stdout)
+        for run in runs:
+            self.assertTrue(run.unknown)
+            self.assertIn("kernel-provided-inputs", run.open_residuals)
+
+
+# ---------------------------------------------------------------------------
+# Inherited-state negative controls: every check refuses (Unknown) on its own
+# ---------------------------------------------------------------------------
+
+
+def _limits_text(overrides: dict[str, tuple[str, str]] | None = None) -> bytes:
+    rows = {
+        label: (str(soft), str(hard))
+        for _n, _r, label, soft, hard in policy.RESOURCE_LIMITS
+    }
+    rows.update(overrides or {})
+    lines = [
+        "Limit                     Soft Limit           Hard Limit           Units     "
+    ]
+    lines.append(f"{'Max cpu time':<26}{'unlimited':<21}{'unlimited':<21}seconds   ")
+    for label, (soft, hard) in rows.items():
+        lines.append(f"{label:<26}{soft:<21}{hard:<21}bytes     ")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+@unittest.skipUnless(LINUX, "inherited-state checks read Linux /proc facts")
+class InheritedStateTests(unittest.TestCase):
+    PID = 999_999_001
+
+    def setUp(self) -> None:
+        self.owned = _private_directory()
+        self.addCleanup(shutil.rmtree, self.owned, True)
+        self.namespace = m.bind_namespace(
+            [],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=self.owned,
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(self.namespace.close)
+        self.loader = os.memfd_create("litai-loader-control")
+        self.addCleanup(os.close, self.loader)
+        facts = os.fstat(self.loader)
+        self.maps = (
+            "aaaa-bbbb r-xp 00000000 "
+            f"{os.major(facts.st_dev):02x}:{os.minor(facts.st_dev):02x} "
+            f"{facts.st_ino} /memfd:litai-loader-control (deleted)\n"
+            "cccc-dddd r-xp 00000000 00:00 0 [vdso]\n"
+            "eeee-ffff rw-p 00000000 00:00 0 [heap]\n"
+        )
+
+        class _Process:
+            pid = self.PID
+
+        self.supervisor = m._Supervisor(
+            namespace=self.namespace,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=self.loader,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={0: 100, 1: 101, 2: 102},
+        )
+        self.good = {
+            "status": {
+                "NoNewPrivs": "1",
+                "Seccomp": "2",
+                "Seccomp_filters": "1",
+                "Threads": "1",
+                "SigBlk": "0000000000000000",
+                "SigIgn": "0000000000000000",
+                "Umask": "0022",
+            },
+            "personality": b"00000000\n",
+            "fds": ["0", "1", "2"],
+            "pipes": {"0": 100, "1": 101, "2": 102},
+            "cwd": os.fstat(self.namespace.entries[policy.OWNED_CWD_KEY].dirfd),
+            "maps": self.maps.encode(),
+            "limits": _limits_text(),
+            "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
+        }
+
+    def check(self, **changes) -> dict:
+        facts = {**self.good, **changes}
+        prefix = f"/proc/{self.PID}/"
+        real_stat, real_listdir = os.stat, os.listdir
+
+        class _Stat:
+            def __init__(self, ino, dev=0):
+                self.st_ino, self.st_dev = ino, dev
+
+        def fake_read(path, limit=policy.MAX_PROC_READ_BYTES):
+            name = path.removeprefix(prefix)
+            return {
+                "personality": facts["personality"],
+                "maps": facts["maps"],
+                "limits": facts["limits"],
+                "auxv": facts["auxv"],
+            }[name]
+
+        def fake_stat(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith(prefix):
+                name = path.removeprefix(prefix)
+                if name == "cwd":
+                    return facts["cwd"]
+                return _Stat(facts["pipes"][name.removeprefix("fd/")])
+            return real_stat(path, *args, **kwargs)
+
+        def fake_listdir(path):
+            if path == prefix + "fd":
+                return list(facts["fds"])
+            return real_listdir(path)
+
+        with (
+            patch.object(m, "_status_fields", return_value=dict(facts["status"])),
+            patch.object(m, "_proc_read", side_effect=fake_read),
+            patch.object(m.os, "stat", fake_stat),
+            patch.object(m.os, "listdir", fake_listdir),
+        ):
+            self.supervisor.check_inherited_state(self.PID)
+        return self.supervisor.kernel_facts
+
+    def refused(self, reason: str, **changes) -> None:
+        with self.assertRaises(m.MediationUnknown) as refusal:
+            self.check(**changes)
+        self.assertEqual(refusal.exception.reason, reason)
+
+    def test_positive_path_binds_kernel_facts(self) -> None:
+        facts = self.check()
+        self.assertEqual(set(facts), {"uname", "auxv", "limits"})
+        self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
+        self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
+
+    def test_every_status_check_refuses(self) -> None:
+        for name, bad in (
+            ("NoNewPrivs", "0"),
+            ("Seccomp", "0"),
+            ("Seccomp_filters", "2"),
+            ("Threads", "2"),
+        ):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: bad}
+                self.refused(f"inherited-{name}", status=status)
+        for name in ("SigBlk", "SigIgn"):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: "0000000000000400"}
+                self.refused(f"inherited-{name}", status=status)
+        with self.subTest(field="Umask"):
+            self.refused(
+                "inherited-umask", status={**self.good["status"], "Umask": "0077"}
+            )
+        with self.subTest(field="missing"):
+            status = dict(self.good["status"])
+            del status["Threads"]
+            self.refused("inherited-Threads", status=status)
+
+    def test_personality_descriptors_stdio_and_cwd_refuse(self) -> None:
+        self.refused("inherited-personality", personality=b"00040000\n")
+        self.refused("inherited-descriptors", fds=["0", "1", "2", "7"])
+        self.refused("inherited-descriptors", fds=["0", "1"])
+        many = [str(n) for n in range(policy.MAX_TARGET_DESCRIPTORS + 1)]
+        self.refused("inherited-descriptor-bound", fds=many)
+        for number in ("0", "1", "2"):
+            with self.subTest(stdio=number):
+                pipes = {**self.good["pipes"], number: 999}
+                self.refused("inherited-stdio", pipes=pipes)
+        self.refused("inherited-cwd", cwd=os.stat("/"))
+
+    def test_executable_mappings_refuse(self) -> None:
+        foreign = self.maps + "1111-2222 r-xp 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.refused("inherited-executable-mapping", maps=foreign.encode())
+        anonymous = self.maps + "1111-2222 rwxp 00000000 00:00 0 \n"
+        self.refused("inherited-executable-mapping", maps=anonymous.encode())
+        # A non-executable foreign mapping is not an executable-provenance fact.
+        data = self.maps + "1111-2222 r--p 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.check(maps=data.encode())
+
+    def test_every_resource_limit_refuses(self) -> None:
+        for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
+            for changed in ((str(soft + 1), str(hard)), (str(soft), "unlimited")):
+                with self.subTest(resource=resource, changed=changed):
+                    self.refused(
+                        f"inherited-limit:{resource}",
+                        limits=_limits_text({label: changed}),
+                    )
+        self.refused("inherited-limits-unreadable", limits=b"garbage\n")
+
+    def test_auxv_refuses(self) -> None:
+        self.refused("inherited-auxv-secure", auxv=_auxv((23, 1)))
+        self.refused("inherited-auxv-unreviewed:77", auxv=_auxv((77, 1)))
+        self.refused("inherited-auxv-malformed", auxv=struct.pack("<QQ", 6, 4096))
+
+    def test_a_failed_check_is_a_fatal_sticky_refusal(self) -> None:
+        responses = []
+        self.supervisor.exec_done = True
+        self.supervisor.respond = lambda identifier, value, **kw: responses.append(
+            value
+        )
+        with patch.object(
+            self.supervisor,
+            "check_inherited_state",
+            side_effect=m.MediationUnknown("inherited-umask"),
+        ):
+            self.supervisor.handle(
+                (1, self.PID, 0, 63, policy.AUDIT_ARCH_AARCH64, 0, 0, 0, 0, 0, 0, 0)
+            )
+        self.assertTrue(self.supervisor.fatal)
+        self.assertEqual(self.supervisor.refusals, ["inherited-umask"])
+        self.assertEqual(responses, [-errno.EPERM])
+        self.assertTrue(self.supervisor.state_checked)
+
+
+class InheritedStateNativeTests(_Mediated):
+    """The real stage, altered one inherited fact at a time: always Unknown."""
+
+    def test_altered_stage_state_is_refused_by_the_real_supervisor(self) -> None:
+        items = self.draft("pass")
+        stage = m._STAGE
+        variants = {
+            "inherited-umask": ("os.umask(0o022)", "os.umask(0o077)"),
+            "inherited-SigBlk": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, (signal.SIGUSR1,))",
+            ),
+            "inherited-SigIgn": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())\n"
+                "signal.signal(signal.SIGUSR2, signal.SIG_IGN)",
+            ),
+            "inherited-descriptors": (
+                "if libc.prctl(L(38)",
+                "os.dup2(0, 9)\nif libc.prctl(L(38)",
+            ),
+            "inherited-cwd": (
+                'os.fchdir(s["cwd"])',
+                'os.fchdir(s["cwd"]); os.chdir("/")',
+            ),
+            "inherited-personality": (
+                "if libc.prctl(L(38)",
+                "libc.personality(L(0x0040000))\nif libc.prctl(L(38)",
+            ),
+            "inherited-limit:RLIMIT_NOFILE": (
+                'for resource, soft, hard in s["limits"]:',
+                's["limits"] = [x for x in s["limits"] if x[0] != 7]\n'
+                'for resource, soft, hard in s["limits"]:',
+            ),
+        }
+        for reason, (old, new) in variants.items():
+            self.assertEqual(stage.count(old), 1, old)
+            with (
+                self.subTest(reason=reason),
+                patch.object(m, "_STAGE", stage.replace(old, new)),
+            ):
+                run = self.run_code(items, "pass")
+                self.assertIn(reason, run.refusals)
+                self.assertTrue(run.unknown)
+        # The unaltered stage passes the same checks.
+        run = self.run_code(items, "pass")
+        self.assertEqual(run.refusals, ())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,3321 @@
+"""Same-execution native-input mediation for one child process (ADR 0079, S4d-1).
+
+A supervisor runs one child under a seccomp ``SECCOMP_RET_USER_NOTIF`` filter
+compiled from the reviewed tables in ``contracts/native_mediation.py``:
+
+- **Namespace.** ``bind_namespace`` turns reviewed path specs into held objects:
+  every file is copied once into a sealed memfd and digested; directories are
+  held with a normalized listing; links, absences and synthetic answers are
+  bound facts. The kernel never resolves a path the child supplies.
+- **Descriptor custody.** An ``openat`` is answered by opening a NEW description
+  of the held object in the supervisor and injecting it with
+  ``SECCOMP_IOCTL_NOTIF_ADDFD`` + ``SECCOMP_ADDFD_FLAG_SEND``. Path-taking calls
+  are never continued; stat, access, readlink, getdents and uname are emulated
+  from bound, normalized facts.
+- **Executable provenance.** Executable pages come only from a fresh private
+  mapping of a sealed image without ``MAP_ANONYMOUS`` or ``PROT_WRITE``;
+  ``mprotect``/``pkey_mprotect`` with ``PROT_EXEC`` are refused, so nothing that
+  is or was writable ever becomes executable.
+- **Launch.** A ctypes bootstrap stage resets inherited state, installs the
+  filter and ``execveat``s the sealed dynamic loader; the loader opens the
+  runtime executable through the namespace. The stage's exec is the only
+  continued call that reads child memory, and it is checked for a single task.
+- **Default deny.** Anything not allowed in the kernel or answered by a reviewed
+  handler is refused, and every refusal is a sticky Unknown.
+
+The result is ALWAYS Unknown in this slice. ``MediatedRun`` is an observation
+record: it closes no residual and grants no coverage, marker, record, trust,
+signing, skip or reuse authority; a constructed or serialized record is not
+evidence that a run was mediated.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import errno
+import hashlib
+import json
+import os
+import platform
+import secrets
+import select
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from literate_ai.contracts import native_mediation as policy
+from literate_ai.contracts.identity import canonical_identity
+
+try:  # POSIX only. The portable policy, filter compiler and interpreter need none
+    import fcntl  # of it; without it mediation is unsupported (Unknown).
+except ImportError:  # pragma: no cover - exercised by an import-isolation test
+    fcntl = None
+
+# ---------------------------------------------------------------------------
+# Errors and results
+# ---------------------------------------------------------------------------
+
+
+class MediationUnknown(Exception):
+    """Mediation cannot establish its facts; the result is Unknown."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+@dataclass(frozen=True, slots=True)
+class MediationSupport:
+    supported: bool
+    reason: str
+    facts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedRun:
+    """What one mediated child did. An observation, never an authority.
+
+    ``refusals`` lists every sticky Unknown reason. ``unknown`` is True by
+    construction in this slice: no residual closes and no decision reads it.
+    """
+
+    refusals: tuple[str, ...]
+    returncode: int | None
+    stdout: bytes
+    stderr: bytes
+    notifications: int
+    counts: tuple[tuple[str, str, int], ...]
+    journal: tuple[tuple[str, str, str], ...]
+    namespace_identity: str | None
+    policy_identity: str
+    launch_identity: str | None
+    kernel_inputs: tuple[tuple[str, str], ...]
+    discovered: tuple[tuple[str, str], ...] = ()
+    open_residuals: tuple[str, ...] = policy.OPEN_RESIDUALS
+    kernel_inputs_identity: str | None = None
+    transcript_identity: str | None = None
+    executable_images: tuple[str, ...] = ()
+
+    @property
+    def unknown(self) -> bool:
+        return True
+
+    @property
+    def refused(self) -> bool:
+        return bool(self.refusals)
+
+
+# ---------------------------------------------------------------------------
+# Classic BPF: compile the reviewed tables and interpret programs for tests
+# ---------------------------------------------------------------------------
+
+BPF_LD_W_ABS = 0x20
+BPF_JMP_JA = 0x05
+BPF_JMP_JEQ_K = 0x15
+BPF_JMP_JSET_K = 0x45
+BPF_RET_K = 0x06
+SECCOMP_RET_KILL_PROCESS = 0x80000000
+SECCOMP_RET_USER_NOTIF = 0x7FC00000
+SECCOMP_RET_ALLOW = 0x7FFF0000
+_NR_OFFSET = 0
+_ARCH_OFFSET = 4
+
+
+def _arg_offset(index: int, high: bool) -> int:
+    return 16 + 8 * index + (4 if high else 0)
+
+
+class _Assembler:
+    def __init__(self) -> None:
+        self.code: list[list[object]] = []
+        self.labels: dict[str, int] = {}
+        self._serial = 0
+
+    def fresh(self, prefix: str) -> str:
+        self._serial += 1
+        return f"{prefix}{self._serial}"
+
+    def label(self, name: str) -> None:
+        if name in self.labels:
+            raise ValueError(f"duplicate BPF label {name}")
+        self.labels[name] = len(self.code)
+
+    def load(self, offset: int) -> None:
+        self.code.append([BPF_LD_W_ABS, None, None, offset])
+
+    def jump(self, opcode: int, k: int, true: str | None, false: str | None) -> None:
+        self.code.append([opcode, true, false, k])
+
+    def always(self, target: str) -> None:
+        self.code.append([BPF_JMP_JA, None, None, target])
+
+    def ret(self, value: int) -> None:
+        self.code.append([BPF_RET_K, None, None, value])
+
+    def assemble(self) -> tuple[tuple[int, int, int, int], ...]:
+        out = []
+        for index, (code, true, false, k) in enumerate(self.code):
+            if code == BPF_JMP_JA:
+                out.append((code, 0, 0, self._offset(index, k, 0xFFFFFFFF)))
+            else:
+                out.append(
+                    (
+                        int(code),
+                        self._offset(index, true, 255),
+                        self._offset(index, false, 255),
+                        int(k),
+                    )
+                )
+        return tuple(out)
+
+    def _offset(self, index: int, target: object, limit: int) -> int:
+        if target is None:
+            return 0
+        distance = self.labels[str(target)] - (index + 1)
+        if not 0 <= distance <= limit:
+            raise ValueError("BPF jump out of range")
+        return distance
+
+
+def _emit_condition(
+    asm: _Assembler, condition: policy.ArgumentCondition, refuse: str
+) -> None:
+    low = _arg_offset(condition.argument, False)
+    high = _arg_offset(condition.argument, True)
+    if condition.kind in {"high-zero", "low-in"}:
+        asm.load(high)
+        asm.jump(BPF_JMP_JEQ_K, 0, None, refuse)
+    if condition.kind == "low-clear":
+        asm.load(low)
+        asm.jump(BPF_JMP_JSET_K, condition.mask, refuse, None)
+    elif condition.kind == "low-in":
+        accepted = asm.fresh("in")
+        asm.load(low)
+        for value in condition.values:
+            asm.jump(BPF_JMP_JEQ_K, value, accepted, None)
+        asm.always(refuse)
+        asm.label(accepted)
+    elif condition.kind == "nonzero":
+        accepted = asm.fresh("nz")
+        asm.load(low)
+        asm.jump(BPF_JMP_JEQ_K, 0, None, accepted)
+        asm.load(high)
+        asm.jump(BPF_JMP_JEQ_K, 0, refuse, None)
+        asm.label(accepted)
+    elif condition.kind == "zero":
+        asm.load(low)
+        asm.jump(BPF_JMP_JEQ_K, 0, None, refuse)
+        asm.load(high)
+        asm.jump(BPF_JMP_JEQ_K, 0, None, refuse)
+
+
+def mediation_filter_program() -> tuple[tuple[int, int, int, int], ...]:
+    """The seccomp program for the reviewed aarch64 tables.
+
+    Foreign ABI: KILL_PROCESS. ``KERNEL_ALLOW``: ALLOW. ``KERNEL_ALLOW_IF``:
+    ALLOW when every condition holds, else USER_NOTIF. Everything else:
+    USER_NOTIF, where the supervisor answers or refuses.
+    """
+
+    asm = _Assembler()
+    asm.load(_ARCH_OFFSET)
+    asm.jump(BPF_JMP_JEQ_K, policy.AUDIT_ARCH_AARCH64, "native", None)
+    asm.ret(SECCOMP_RET_KILL_PROCESS)
+    asm.label("native")
+    asm.load(_NR_OFFSET)
+    for number, _name in policy.KERNEL_ALLOW:
+        asm.jump(BPF_JMP_JEQ_K, number, "allow", None)
+    asm.always("conditional")
+    asm.label("allow")
+    asm.ret(SECCOMP_RET_ALLOW)
+    asm.label("conditional")
+    for number, _name, conditions in policy.KERNEL_ALLOW_IF:
+        following = asm.fresh("next")
+        refuse = asm.fresh("notify")
+        asm.load(_NR_OFFSET)
+        asm.jump(BPF_JMP_JEQ_K, number, None, following)
+        for condition in conditions:
+            _emit_condition(asm, condition, refuse)
+        asm.ret(SECCOMP_RET_ALLOW)
+        asm.label(refuse)
+        asm.ret(SECCOMP_RET_USER_NOTIF)
+        asm.label(following)
+    asm.ret(SECCOMP_RET_USER_NOTIF)
+    return asm.assemble()
+
+
+def filter_bytes(program: Sequence[tuple[int, int, int, int]]) -> bytes:
+    return b"".join(struct.pack("<HBBI", *instruction) for instruction in program)
+
+
+def evaluate_filter(
+    program: Sequence[tuple[int, int, int, int]],
+    number: int,
+    arguments: Sequence[int] = (0, 0, 0, 0, 0, 0),
+    *,
+    arch: int = policy.AUDIT_ARCH_AARCH64,
+    instruction_pointer: int = 0,
+) -> int:
+    """Interpret ``program`` on one ``seccomp_data``; the filter's return value.
+
+    Supports exactly the instructions ``mediation_filter_program`` emits and
+    raises on anything else, so a generator change cannot pass untested.
+    """
+
+    data = struct.pack(
+        "<IIQ6Q",
+        number & 0xFFFFFFFF,
+        arch & 0xFFFFFFFF,
+        instruction_pointer & 0xFFFFFFFFFFFFFFFF,
+        *(value & 0xFFFFFFFFFFFFFFFF for value in arguments),
+    )
+    accumulator = 0
+    pc = 0
+    for _step in range(len(program) + 1):
+        if not 0 <= pc < len(program):
+            raise ValueError("BPF program counter out of range")
+        code, true, false, k = program[pc]
+        pc += 1
+        if code == BPF_LD_W_ABS:
+            if k % 4 or k + 4 > len(data):
+                raise ValueError("BPF load out of range")
+            (accumulator,) = struct.unpack_from("<I", data, k)
+        elif code == BPF_JMP_JEQ_K:
+            pc += true if accumulator == k else false
+        elif code == BPF_JMP_JSET_K:
+            pc += true if accumulator & k else false
+        elif code == BPF_JMP_JA:
+            pc += k
+        elif code == BPF_RET_K:
+            return k
+        else:
+            raise ValueError(f"unsupported BPF instruction {code:#x}")
+    raise ValueError("BPF program did not return")
+
+
+# ---------------------------------------------------------------------------
+# Linux primitives (ctypes)
+# ---------------------------------------------------------------------------
+
+_SYS_SECCOMP = 277
+_SYS_PIDFD_GETFD = 438
+_SYS_KCMP = 272
+_SYS_PROCESS_VM_READV = 270
+_SYS_PROCESS_VM_WRITEV = 271
+_SECCOMP_SET_MODE_FILTER = 1
+_SECCOMP_GET_ACTION_AVAIL = 2
+_SECCOMP_GET_NOTIF_SIZES = 3
+_KCMP_FILE = 0
+_FILTER_FLAGS = 1 | 8 | 16 | 32  # TSYNC | NEW_LISTENER | TSYNC_ESRCH | WAIT_KILLABLE
+_IOCTL_RECV = 0xC0502100
+_IOCTL_SEND = 0xC0182101
+_IOCTL_ID_VALID = 0x40082102
+_IOCTL_ADDFD = 0x40182103
+_ADDFD_FLAG_SEND = 2
+_USER_NOTIF_FLAG_CONTINUE = 1
+_NOTIF = struct.Struct("<QIIiIQ6Q")
+_RESPONSE = struct.Struct("<QqiI")
+_ADDFD = struct.Struct("<QIIII")
+_F_ADD_SEALS = 1033
+_F_GET_SEALS = 1034
+_SEALS = 1 | 2 | 4 | 8  # SEAL | SHRINK | GROW | WRITE
+_MFD_CLOEXEC = 1
+_MFD_ALLOW_SEALING = 2
+_MFD_EXEC = 0x10
+_STAGE_LISTENER = 4
+# Standard input is a pipe carrying exactly the caller's payload, then closed.
+_STDIN_MODE = "pipe-payload-then-eof"
+_STAGE_EXEC_FD = 3
+_LISTENER_LINK = "anon_inode:seccomp notify"
+_COPY_CHUNK = 1024 * 1024
+_REAP_SECONDS = 5.0
+
+
+class _IOVec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("length", ctypes.c_size_t)]
+
+
+_LIBC = None
+
+
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL(None, use_errno=True)
+        _LIBC.syscall.restype = ctypes.c_long
+    return _LIBC
+
+
+def _syscall(number: int, *arguments: object) -> int:
+    converted = [
+        ctypes.c_long(value) if isinstance(value, int) else value for value in arguments
+    ]
+    result = _libc().syscall(ctypes.c_long(number), *converted)
+    if result == -1:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return int(result)
+
+
+def _pidfd_getfd(pidfd: int, target: int) -> int:
+    return _syscall(_SYS_PIDFD_GETFD, pidfd, target, 0)
+
+
+def _same_file(pid: int, own: int, theirs: int) -> bool:
+    try:
+        return _syscall(_SYS_KCMP, os.getpid(), pid, _KCMP_FILE, own, theirs) == 0
+    except OSError:
+        return False
+
+
+def _read_memory(pid: int, address: int, size: int) -> bytes:
+    buffer = ctypes.create_string_buffer(size)
+    local = _IOVec(ctypes.addressof(buffer), size)
+    remote = _IOVec(address, size)
+    count = _syscall(
+        _SYS_PROCESS_VM_READV, pid, ctypes.byref(local), 1, ctypes.byref(remote), 1, 0
+    )
+    if count != size:
+        raise OSError(errno.EFAULT, "short child memory read")
+    return buffer.raw
+
+
+def _write_memory(pid: int, address: int, data: bytes) -> None:
+    buffer = ctypes.create_string_buffer(data, len(data))
+    local = _IOVec(ctypes.addressof(buffer), len(data))
+    remote = _IOVec(address, len(data))
+    count = _syscall(
+        _SYS_PROCESS_VM_WRITEV, pid, ctypes.byref(local), 1, ctypes.byref(remote), 1, 0
+    )
+    if count != len(data):
+        raise OSError(errno.EFAULT, "short child memory write")
+
+
+def _read_string(pid: int, address: int) -> bytes:
+    """A NUL-terminated child string, read in page-bounded chunks, bounded."""
+
+    collected = b""
+    while len(collected) < policy.MAX_PATH_BYTES:
+        cursor = address + len(collected)
+        chunk = min(4096 - (cursor % 4096), policy.MAX_PATH_BYTES - len(collected))
+        part = _read_memory(pid, cursor, chunk)
+        end = part.find(b"\0")
+        if end >= 0:
+            return collected + part[:end]
+        collected += part
+    raise MediationUnknown("path-too-long")
+
+
+def _proc_read(path: str, limit: int = policy.MAX_PROC_READ_BYTES) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        chunks = []
+        size = 0
+        while True:
+            chunk = os.read(descriptor, min(65536, limit + 1 - size))
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > limit:
+                raise MediationUnknown("proc-read-bound")
+    finally:
+        os.close(descriptor)
+
+
+def _status_fields(pid: int | str) -> dict[str, str]:
+    text = _proc_read(f"/proc/{pid}/status", 65536).decode("ascii", "replace")
+    fields = {}
+    for line in text.splitlines():
+        name, _sep, value = line.partition(":")
+        fields[name.strip()] = value.strip()
+    return fields
+
+
+def _int32(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - (1 << 32) if value & 0x80000000 else value
+
+
+class MediationDeadline:
+    """The caller's ONE original deadline on its ONE clock; it only tightens.
+
+    Every phase of a mediated child (launch, every service step, every frame
+    write, every read, the maps probes the caller makes between them, finish
+    and release) checks this same object, so no phase can restart a budget
+    from a stale float snapshot or measure it on a different clock. ``clock``
+    defaults to ``time.monotonic`` looked up at each call.
+    """
+
+    __slots__ = ("_clock", "_value")
+
+    def __init__(self, value: float, clock=None) -> None:
+        if type(value) not in (int, float):
+            raise TypeError("mediation deadline must be a number")
+        self._value = float(value)
+        self._clock = clock
+
+    def now(self) -> float:
+        return self._clock() if self._clock is not None else time.monotonic()
+
+    @property
+    def value(self) -> float:
+        return self._value
+
+    def tighten(self, value: float) -> None:
+        """Move the deadline earlier; a later value is ignored."""
+
+        if type(value) not in (int, float):
+            raise TypeError("mediation deadline must be a number")
+        self._value = min(self._value, float(value))
+
+    def remaining(self) -> float:
+        return self._value - self.now()
+
+    def expired(self) -> bool:
+        return self.now() >= self._value
+
+    def require(self, phase: str) -> None:
+        if self.expired():
+            raise MediationUnknown(f"deadline:{phase}")
+
+
+def _remaining(deadline) -> float:
+    if isinstance(deadline, MediationDeadline):
+        return deadline.remaining()
+    return deadline - time.monotonic()
+
+
+def _require_deadline(deadline, phase: str) -> None:
+    if _remaining(deadline) <= 0:
+        raise MediationUnknown(f"deadline:{phase}")
+
+
+# ---------------------------------------------------------------------------
+# Support detection
+# ---------------------------------------------------------------------------
+
+_CANARY = r"""
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+sc = libc.syscall
+sc.restype = ctypes.c_long
+L = ctypes.c_long
+prog = bytes.fromhex(sys.argv[1])
+buf = ctypes.create_string_buffer(prog, len(prog))
+class P(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+fp = P(len(prog) // 8, ctypes.addressof(buf))
+os.closerange(3, 65536)
+if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
+    os._exit(10)
+listener = sc(L(277), L(1), L(int(sys.argv[2])), ctypes.byref(fp))
+injected = sc(L(173)) if listener == 3 else -1
+import stat
+ok = injected >= 0 and stat.S_ISREG(os.fstat(injected).st_mode)
+sys.stdout.write("%d %d %d\n" % (listener, injected, ok))
+sys.stdout.flush()
+sys.stdin.readline()
+os._exit(0 if ok else 11)
+"""
+
+
+def _canary_program() -> bytes:
+    asm = _Assembler()
+    asm.load(_NR_OFFSET)
+    asm.jump(BPF_JMP_JEQ_K, 173, None, "allow")
+    asm.ret(SECCOMP_RET_USER_NOTIF)
+    asm.label("allow")
+    asm.ret(SECCOMP_RET_ALLOW)
+    return filter_bytes(asm.assemble())
+
+
+def _sealed_memfd(name: str, data: bytes, deadline: float) -> int:
+    """A sealed copy of ``data`` under the caller's ONE absolute deadline."""
+
+    _require_deadline(deadline, "seal")
+    descriptor = _memfd(name)
+    try:
+        _write_all(descriptor, data, deadline)
+        fcntl.fcntl(descriptor, _F_ADD_SEALS, _SEALS)
+        _verify_sealed(
+            descriptor, len(data), hashlib.sha256(data).hexdigest(), deadline, name
+        )
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _memfd(name: str) -> int:
+    flags = _MFD_CLOEXEC | _MFD_ALLOW_SEALING
+    if os.path.exists("/proc/sys/vm/memfd_noexec"):
+        flags |= _MFD_EXEC
+    return os.memfd_create(name[:200] or "litai", flags)
+
+
+def mediation_support(*, stage_python: str, deadline: float) -> MediationSupport:
+    """All required kernel features, or the first missing one. Never a fallback."""
+
+    facts: list[tuple[str, str]] = []
+    try:
+        if sys.platform != policy.SUPPORTED_PLATFORM:
+            return MediationSupport(False, "platform")
+        if platform.machine() != policy.SUPPORTED_MACHINE:
+            return MediationSupport(False, "machine")
+        if (
+            fcntl is None
+            or not hasattr(select, "poll")
+            or not hasattr(os, "pidfd_open")
+        ):
+            return MediationSupport(False, "posix-primitives-unavailable")
+        for name, expected in (
+            ("O_DIRECTORY", policy.O_DIRECTORY),
+            ("O_NOFOLLOW", policy.O_NOFOLLOW),
+            ("O_NONBLOCK", policy.O_NONBLOCK),
+            ("O_CLOEXEC", policy.O_CLOEXEC),
+        ):
+            if getattr(os, name, None) != expected:
+                return MediationSupport(False, f"constant:{name}")
+        status = _status_fields("self")
+        if status.get("Seccomp") != "0" or status.get("Seccomp_filters") != "0":
+            return MediationSupport(False, "owner-already-filtered")
+        scope = _proc_read("/proc/sys/kernel/yama/ptrace_scope", 64).strip()
+        facts.append(("ptrace_scope", scope.decode("ascii", "replace")))
+        if scope != b"1":
+            return MediationSupport(False, "ptrace-scope", tuple(facts))
+        try:
+            noexec = _proc_read("/proc/sys/vm/memfd_noexec", 64).strip()
+        except FileNotFoundError:
+            noexec = b"absent"
+        facts.append(("memfd_noexec", noexec.decode("ascii", "replace")))
+        if noexec == b"2":
+            return MediationSupport(False, "memfd-noexec", tuple(facts))
+        action = ctypes.c_uint32(SECCOMP_RET_USER_NOTIF)
+        _syscall(_SYS_SECCOMP, _SECCOMP_GET_ACTION_AVAIL, 0, ctypes.byref(action))
+        sizes = (ctypes.c_uint16 * 3)()
+        _syscall(_SYS_SECCOMP, _SECCOMP_GET_NOTIF_SIZES, 0, ctypes.byref(sizes))
+        facts.append(("notif_sizes", ",".join(str(value) for value in sizes)))
+        if tuple(sizes) != (80, 24, 64):
+            return MediationSupport(False, "notification-sizes", tuple(facts))
+        _require_deadline(deadline, "support")
+        reason = _run_canary(stage_python, deadline)
+        if reason is not None:
+            return MediationSupport(False, reason, tuple(facts))
+        _require_deadline(deadline, "support")
+    except MediationUnknown as exc:
+        return MediationSupport(False, exc.reason, tuple(facts))
+    except (OSError, ValueError) as exc:
+        return MediationSupport(
+            False, f"support-error:{type(exc).__name__}", tuple(facts)
+        )
+    return MediationSupport(True, "supported", tuple(facts))
+
+
+def _run_canary(stage_python: str, deadline: float) -> str | None:
+    """USER_NOTIF, the flag set, pidfd_getfd, ADDFD+SEND and kcmp, end to end."""
+
+    from literate_ai.adapters._processes import (
+        create_process_tree_ownership,
+        terminate_process_tree,
+    )
+
+    # One custody scope from the sealed allocation to the final release: any
+    # handle may still be unset when a step fails, and every one is retired.
+    sealed = pidfd = listener = -1
+    ownership = process = None
+    body_failed = False
+    try:
+        sealed = _sealed_memfd("litai-canary", b"canary", deadline)
+        _require_deadline(deadline, "canary")
+        ownership = create_process_tree_ownership()
+        _require_deadline(deadline, "canary")
+        process = subprocess.Popen(
+            [
+                stage_python,
+                "-I",
+                "-S",
+                "-c",
+                _CANARY,
+                _canary_program().hex(),
+                str(_FILTER_FLAGS),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={},
+            close_fds=True,
+            **ownership.popen_options,
+        )
+        ownership.bind(process.pid)
+        pidfd = os.pidfd_open(process.pid)
+        listener = _acquire_listener(process, pidfd, 3, deadline)
+        if listener < 0:
+            return "canary-listener"
+        notice = _receive(listener, deadline)
+        if notice is None:
+            return "canary-receive"
+        identifier, _pid, _flags, number, _arch, _ip, *_args = notice
+        if number != 173:
+            return "canary-syscall"
+        injected = fcntl.ioctl(
+            listener,
+            _IOCTL_ADDFD,
+            bytearray(_ADDFD.pack(identifier, _ADDFD_FLAG_SEND, sealed, 0, 0)),
+            True,
+        )
+        line = _read_line(process, deadline)
+        parts = line.split()
+        if parts != [b"3", str(injected).encode(), b"1"]:
+            return "canary-addfd-send"
+        if not _same_file(process.pid, sealed, injected):
+            return "canary-kcmp"
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        remaining = max(_remaining(deadline), 0.001)
+        if process.wait(remaining) != 0:
+            return "canary-exit"
+        return None
+    except MediationUnknown as exc:
+        return exc.reason
+    except (OSError, subprocess.TimeoutExpired):
+        return "canary-failed"
+    except BaseException:
+        body_failed = True
+        raise
+    finally:
+        _retire_launch(
+            process,
+            ownership,
+            (pidfd, listener, sealed),
+            terminate_process_tree,
+            preserve=body_failed,
+        )
+
+
+def _retire_launch(
+    process, ownership, descriptors, terminate, *, preserve: bool
+) -> None:
+    """Retire one launch: every step runs even when an earlier one fails.
+
+    Termination, reaping, stream closes, ``ownership.release`` and descriptor
+    closes are each attempted. The first cleanup failure is re-raised after
+    all of them, unless ``preserve`` says a primary error is already in flight,
+    which then stays the error the caller sees.
+    """
+
+    first: BaseException | None = None
+
+    def attempt(step) -> None:
+        nonlocal first
+        try:
+            step()
+        except BaseException as exc:
+            if first is None:
+                first = exc
+
+    if process is not None:
+        attempt(lambda: terminate(process, ownership=ownership))
+        attempt(lambda: _reap(process))
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                attempt(stream.close)
+    if ownership is not None:
+        attempt(ownership.release)
+    for descriptor in descriptors:
+        if descriptor >= 0:
+            attempt(lambda descriptor=descriptor: _close_quietly(descriptor))
+    if first is not None and not preserve:
+        raise first
+
+
+def _close_quietly(descriptor: int) -> None:
+    with contextlib.suppress(OSError):
+        os.close(descriptor)
+
+
+def _read_line(process, deadline: float) -> bytes:
+    descriptor = process.stdout.fileno()
+    data = b""
+    while b"\n" not in data:
+        remaining = _remaining(deadline)
+        if remaining <= 0:
+            raise MediationUnknown("deadline:canary")
+        ready, _w, _x = select.select([descriptor], [], [], remaining)
+        if not ready:
+            continue
+        chunk = os.read(descriptor, 256)
+        if not chunk or len(data) > 256:
+            break
+        data += chunk
+    return data.split(b"\n", 1)[0]
+
+
+def _reap(process) -> None:
+    for _attempt in range(2):
+        try:
+            process.wait(timeout=_REAP_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                process.kill()
+
+
+def _acquire_listener(process, pidfd: int, number: int, deadline: float) -> int:
+    """The child's listener descriptor, by pidfd_getfd, bounded by ``deadline``."""
+
+    while _remaining(deadline) > 0:
+        try:
+            candidate = _pidfd_getfd(pidfd, number)
+        except OSError:
+            candidate = -1
+        if candidate >= 0:
+            try:
+                link = os.readlink(f"/proc/self/fd/{candidate}")
+            except OSError:
+                link = ""
+            if link == _LISTENER_LINK:
+                return candidate
+            os.close(candidate)
+        if process.poll() is not None:
+            return -1
+        time.sleep(0.0005)
+    return -1
+
+
+def _receive(listener: int, deadline: float) -> tuple | None:
+    poller = select.poll()
+    poller.register(listener, select.POLLIN)
+    while True:
+        remaining = _remaining(deadline)
+        if remaining <= 0:
+            return None
+        events = poller.poll(max(int(remaining * 1000), 1))
+        for _fd, event in events:
+            if event & select.POLLIN:
+                buffer = bytearray(_NOTIF.size)
+                try:
+                    fcntl.ioctl(listener, _IOCTL_RECV, buffer, True)
+                except OSError as exc:
+                    if exc.errno in {errno.ENOENT, errno.EINTR}:
+                        continue
+                    raise
+                return _NOTIF.unpack(bytes(buffer))
+            if event & (select.POLLHUP | select.POLLERR):
+                return None
+
+
+# ---------------------------------------------------------------------------
+# Namespace
+# ---------------------------------------------------------------------------
+
+NAMESPACE_KINDS = (
+    "file",
+    "image",
+    "directory",
+    "link",
+    "absent",
+    "synthetic-absent",
+    "synthetic-link",
+    # Owner-held objects keyed by a fixed VIRTUAL key (policy.VIRTUAL_ROOT);
+    # bound only through bind_namespace(owned_cwd=..., startup_archive=...).
+    "owned-directory",
+    "held-archive",
+)
+_VIRTUAL_KINDS = frozenset({"owned-directory", "held-archive"})
+_DT_UNKNOWN, _DT_DIR, _DT_REG, _DT_LNK = 0, 4, 8, 10
+
+
+@dataclass(frozen=True, slots=True)
+class NamespaceSpec:
+    """One reviewed namespace key. ``target`` only for ``synthetic-link``."""
+
+    path: str
+    kind: str
+    target: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in NAMESPACE_KINDS:
+            raise ValueError(f"unknown namespace kind: {self.kind}")
+        if self.kind in _VIRTUAL_KINDS or (
+            self.path == policy.VIRTUAL_ROOT
+            or self.path.startswith(policy.VIRTUAL_ROOT + "/")
+        ):
+            raise ValueError("virtual keys are bound only by their owners")
+        if (
+            not self.path.startswith("/")
+            or _normalize(self.path) != self.path
+            or ".." in self.path.split("/")
+        ):
+            raise ValueError("namespace keys are normalized absolute paths")
+        if (self.kind == "synthetic-link") != (self.target is not None):
+            raise ValueError("only a synthetic link has a target")
+
+
+@dataclass(slots=True)
+class _Entry:
+    path: str
+    kind: str
+    index: int = 0
+    memfd: int = -1
+    dirfd: int = -1
+    memfd_key: tuple[int, int] | None = None
+    digest: str | None = None
+    size: int = 0
+    mode: int = 0
+    mtime_ns: int = 0
+    target: str | None = None
+    names: tuple[tuple[str, int], ...] = ()
+    members: tuple[tuple[str, str], ...] = ()
+    # Physical custody of an owned directory: (device, inode) and the path it
+    # was bound from. Never part of the identity.
+    physical: tuple[int, int] | None = None
+    source: str | None = None
+
+    @property
+    def is_file(self) -> bool:
+        return self.kind in {"file", "image", "held-archive"}
+
+    @property
+    def is_directory(self) -> bool:
+        return self.kind in {"directory", "owned-directory"}
+
+    @property
+    def is_link(self) -> bool:
+        return self.kind in {"link", "synthetic-link"}
+
+    @property
+    def is_absent(self) -> bool:
+        return self.kind in {"absent", "synthetic-absent"}
+
+    def document(self) -> list[object]:
+        return [
+            self.path,
+            self.kind,
+            self.digest,
+            self.size,
+            self.mode,
+            self.mtime_ns,
+            self.target,
+            [list(item) for item in self.names],
+            [list(item) for item in self.members],
+        ]
+
+
+def _normalize(path: str) -> str:
+    parts = [part for part in path.split("/") if part not in {"", "."}]
+    return "/" + "/".join(parts)
+
+
+class BoundNamespace:
+    """Held, sealed namespace objects. Close it (or use ``with``) to release."""
+
+    def __init__(self, entries: dict[str, _Entry], cwd: str) -> None:
+        self.entries = entries
+        self.cwd = cwd
+        self.total_bytes = sum(
+            entry.size for entry in entries.values() if entry.is_file
+        )
+        self.utsname = tuple(os.uname())
+        # Diagnostic only: the physical directory an owned cwd stands for.
+        self.owned_source: str | None = None
+        self._closed = False
+        self._renumber()
+        self.identity = canonical_identity(
+            {
+                "schema": policy.NAMESPACE_EMULATION_VERSION,
+                "cwd": cwd,
+                "entries": [entries[key].document() for key in sorted(entries)],
+            }
+        ).uri
+
+    def _renumber(self) -> None:
+        for index, key in enumerate(sorted(self.entries), start=1):
+            self.entries[key].index = index
+        self.by_memfd = {
+            entry.memfd_key: entry
+            for entry in self.entries.values()
+            if entry.memfd_key is not None
+        }
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def require_open(self) -> None:
+        if self._closed:
+            raise MediationUnknown("namespace-closed")
+
+    def admit(self, path: str) -> None:
+        """Preflight for one new key, BEFORE any bind, open, read or allocation."""
+
+        self.require_open()
+        if path == policy.VIRTUAL_ROOT or path.startswith(policy.VIRTUAL_ROOT + "/"):
+            raise MediationUnknown(f"namespace-virtual:{path}")
+        _require_room(self.entries, path)
+
+    def add(self, entry: _Entry) -> None:
+        """The only way to grow a bound namespace (discovery; never reviewed).
+
+        Ownership, duplicate, entry-count and byte budgets are rechecked; a
+        refused entry is retired here, so its held objects never leak.
+        """
+
+        try:
+            self.admit(entry.path)
+            size = entry.size if entry.is_file else 0
+            if self.total_bytes + size > policy.MAX_TOTAL_BYTES:
+                raise MediationUnknown("bind-total-bound")
+        except MediationUnknown:
+            _retire(entry)
+            raise
+        self.entries[entry.path] = entry
+        self.total_bytes += size
+        self._renumber()
+
+    def require_intact(self, deadline) -> None:
+        """Re-verify every held object before its observation is released.
+
+        Each sealed copy (file, image, archive) must still carry every seal and
+        read back exactly its digested bytes; an owned working directory must
+        still be the same physical directory (device, inode) and still be
+        empty. Physical custody is checked here; identities never change.
+        """
+
+        self.require_open()
+        for key in sorted(self.entries):
+            entry = self.entries[key]
+            _require_deadline(deadline, "release")
+            if entry.is_file:
+                if entry.memfd < 0 or entry.digest is None:
+                    raise MediationUnknown(f"release-unheld:{key}")
+                _verify_sealed(
+                    entry.memfd,
+                    entry.size,
+                    entry.digest.removeprefix("sha256:"),
+                    deadline,
+                    key,
+                )
+            elif entry.kind == "owned-directory":
+                _require_owned_directory(entry)
+        _require_deadline(deadline, "release")
+
+    def close(self) -> None:
+        """Close every held object once and retire its descriptor number.
+
+        Handles are dropped before closing, so a later close or use can never
+        touch a descriptor number the process has since reused.
+        """
+
+        if self._closed:
+            return
+        self._closed = True
+        self.by_memfd = {}
+        for entry in self.entries.values():
+            _retire(entry)
+
+    def __enter__(self) -> BoundNamespace:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def _require_room(entries: Mapping[str, _Entry], path: str) -> None:
+    """The one entry bound, shared by initial binding and discovery."""
+
+    if path in entries:
+        raise MediationUnknown(f"namespace-duplicate:{path}")
+    if len(entries) >= policy.MAX_NAMESPACE_ENTRIES:
+        raise MediationUnknown("namespace-entry-bound")
+
+
+def _retire(entry: _Entry) -> None:
+    descriptors = (entry.memfd, entry.dirfd)
+    entry.memfd = entry.dirfd = -1
+    entry.memfd_key = None
+    for descriptor in descriptors:
+        if descriptor >= 0:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def _write_all(descriptor: int, data: bytes, deadline: float) -> None:
+    """Write every byte, accepting short writes; a zero-byte write is refused."""
+
+    view = memoryview(data)
+    while view:
+        _require_deadline(deadline, "bind")
+        written = os.write(descriptor, view)
+        if written <= 0:
+            raise MediationUnknown("bind-write-stalled")
+        view = view[written:]
+    _require_deadline(deadline, "bind")
+
+
+def _verify_sealed(
+    memfd: int, size: int, digest: str, deadline: float, path: str
+) -> os.stat_result:
+    """The sealed copy must hold exactly the digested bytes before it is served."""
+
+    sealed = os.fstat(memfd)
+    seals = fcntl.fcntl(memfd, _F_GET_SEALS)
+    if sealed.st_size != size or seals & _SEALS != _SEALS:
+        raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+    served = hashlib.sha256()
+    offset = 0
+    while offset < size:
+        _require_deadline(deadline, "bind")
+        chunk = os.pread(memfd, min(_COPY_CHUNK, size - offset), offset)
+        if not chunk:
+            raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+        served.update(chunk)
+        offset += len(chunk)
+    if os.pread(memfd, 1, size) or served.hexdigest() != digest:
+        raise MediationUnknown(f"bind-sealed-mismatch:{path}")
+    _require_deadline(deadline, "bind")
+    return sealed
+
+
+def _bind_file(entry: _Entry, deadline: float, total: int) -> None:
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    try:
+        source = os.open(entry.path, flags)
+    except OSError as exc:
+        raise MediationUnknown(f"bind-open:{entry.path}") from exc
+    try:
+        before = os.fstat(source)
+        if not stat.S_ISREG(before.st_mode):
+            raise MediationUnknown(f"bind-not-regular:{entry.path}")
+        if before.st_size > policy.MAX_FILE_BYTES:
+            raise MediationUnknown(f"bind-file-bound:{entry.path}")
+        if total + before.st_size > policy.MAX_TOTAL_BYTES:
+            raise MediationUnknown("bind-total-bound")
+        memfd = _memfd(os.path.basename(entry.path))
+        try:
+            digest = hashlib.sha256()
+            offset = 0
+            while offset < before.st_size:
+                _require_deadline(deadline, "bind")
+                chunk = os.pread(
+                    source, min(_COPY_CHUNK, before.st_size - offset), offset
+                )
+                if not chunk:
+                    break
+                digest.update(chunk)
+                _write_all(memfd, chunk, deadline)
+                offset += len(chunk)
+            after = os.fstat(source)
+            key = (before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
+            if key != (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns):
+                raise MediationUnknown(f"bind-changed:{entry.path}")
+            if offset != before.st_size:
+                raise MediationUnknown(f"bind-short:{entry.path}")
+            fcntl.fcntl(memfd, _F_ADD_SEALS, _SEALS)
+            sealed = _verify_sealed(
+                memfd, before.st_size, digest.hexdigest(), deadline, entry.path
+            )
+        except BaseException:
+            os.close(memfd)
+            raise
+    finally:
+        os.close(source)
+    entry.memfd = memfd
+    entry.memfd_key = (sealed.st_dev, sealed.st_ino)
+    entry.digest = f"sha256:{digest.hexdigest()}"
+    entry.size = before.st_size
+    entry.mode = before.st_mode
+    entry.mtime_ns = before.st_mtime_ns
+
+
+def _dirent_type(item: os.DirEntry) -> int:
+    if item.is_symlink():
+        return _DT_LNK
+    if item.is_dir(follow_symlinks=False):
+        return _DT_DIR
+    if item.is_file(follow_symlinks=False):
+        return _DT_REG
+    return _DT_UNKNOWN
+
+
+def _bind_directory(entry: _Entry, deadline: float) -> None:
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY
+    try:
+        held = os.open(entry.path, flags)
+    except OSError as exc:
+        raise MediationUnknown(f"bind-open:{entry.path}") from exc
+    try:
+        facts = os.fstat(held)
+        names = []
+        with os.scandir(held) as listing:
+            for item in listing:
+                if len(names) >= policy.MAX_DIRECTORY_ENTRIES:
+                    raise MediationUnknown(f"bind-directory-bound:{entry.path}")
+                names.append((item.name, _dirent_type(item)))
+                if len(names) % 256 == 0:
+                    _require_deadline(deadline, "bind")
+    except BaseException:
+        os.close(held)
+        raise
+    entry.dirfd = held
+    entry.names = tuple(sorted(names))
+    entry.mode = facts.st_mode
+    entry.mtime_ns = facts.st_mtime_ns
+
+
+def _bind_entry(spec: NamespaceSpec, deadline: float, total: int) -> _Entry:
+    _require_deadline(deadline, "bind")
+    entry = _Entry(spec.path, spec.kind, target=spec.target)
+    if (
+        spec.kind.startswith("synthetic-")
+        and (
+            spec.path,
+            spec.kind,
+            spec.target,
+        )
+        not in policy.SYNTHETIC_ANSWERS
+    ):
+        raise MediationUnknown(f"synthetic-unreviewed:{spec.path}")
+    if spec.kind == "synthetic-absent":
+        return entry
+    if spec.kind == "synthetic-link":
+        entry.mode = stat.S_IFLNK | 0o777
+        entry.size = len(spec.target.encode("utf-8", "surrogateescape"))
+        return entry
+    if spec.kind == "absent":
+        try:
+            os.lstat(spec.path)
+        except (FileNotFoundError, NotADirectoryError):
+            return entry
+        except OSError as exc:
+            raise MediationUnknown(f"bind-absence-unprovable:{spec.path}") from exc
+        raise MediationUnknown(f"bind-absent-but-present:{spec.path}")
+    if spec.kind == "link":
+        facts = os.lstat(spec.path)
+        if not stat.S_ISLNK(facts.st_mode):
+            raise MediationUnknown(f"bind-not-link:{spec.path}")
+        target = os.readlink(spec.path)
+        if (
+            len(target.encode("utf-8", "surrogateescape"))
+            > policy.MAX_LINK_TARGET_BYTES
+        ):
+            raise MediationUnknown(f"bind-link-bound:{spec.path}")
+        entry.target = target
+        entry.mode = facts.st_mode
+        entry.size = len(target.encode("utf-8", "surrogateescape"))
+        entry.mtime_ns = facts.st_mtime_ns
+        return entry
+    if spec.kind == "directory":
+        _bind_directory(entry, deadline)
+        return entry
+    _bind_file(entry, deadline, total)
+    return entry
+
+
+def _bind_owned_directory(source: str, deadline) -> _Entry:
+    """The owned working directory: physically held, served at a VIRTUAL key.
+
+    The physical directory must be a real, empty directory owned by this user
+    and private to it (no group or other permission bits). Its descriptor and
+    (device, inode) are custody only: the namespace identity and every served
+    fact use ``policy.OWNED_CWD_KEY``, ``OWNED_DIRECTORY_MODE``, mtime 0 and an
+    empty listing, so two fresh owned directories are the same semantic input.
+    """
+
+    _require_deadline(deadline, "bind")
+    if not isinstance(source, str) or not source.startswith("/"):
+        raise MediationUnknown("bind-owned-cwd")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_DIRECTORY
+    try:
+        held = os.open(source, flags)
+    except OSError as exc:
+        raise MediationUnknown("bind-owned-cwd") from exc
+    entry = _Entry(policy.OWNED_CWD_KEY, "owned-directory")
+    entry.dirfd = held
+    try:
+        facts = os.fstat(held)
+        if (
+            not stat.S_ISDIR(facts.st_mode)
+            or facts.st_uid != os.geteuid()
+            or facts.st_mode & 0o077
+        ):
+            raise MediationUnknown("bind-owned-cwd-not-private")
+        entry.physical = (facts.st_dev, facts.st_ino)
+        entry.source = source
+        _require_owned_directory(entry)
+    except BaseException:
+        _retire(entry)
+        raise
+    entry.mode = policy.OWNED_DIRECTORY_MODE
+    entry.mtime_ns = 0
+    entry.names = ()
+    _require_deadline(deadline, "bind")
+    return entry
+
+
+def _require_owned_directory(entry: _Entry) -> None:
+    """Custody: the held directory is still at its path, and still empty."""
+
+    if entry.dirfd < 0 or entry.physical is None or entry.source is None:
+        raise MediationUnknown("owned-cwd-unheld")
+    try:
+        named = os.lstat(entry.source)
+        facts = os.fstat(entry.dirfd)
+        with os.scandir(entry.dirfd) as listing:
+            written = next(iter(listing), None) is not None
+    except OSError as exc:
+        raise MediationUnknown("owned-cwd-unreadable") from exc
+    if (
+        (facts.st_dev, facts.st_ino) != entry.physical
+        or (named.st_dev, named.st_ino) != entry.physical
+        or not stat.S_ISDIR(named.st_mode)
+    ):
+        raise MediationUnknown("owned-cwd-replaced")
+    if written:
+        raise MediationUnknown("owned-cwd-written")
+
+
+def _bind_held_archive(archive: object, deadline) -> _Entry:
+    """The S1b sealed startup archive, served at ``policy.STARTUP_ARCHIVE_KEY``.
+
+    Only a ``SealedStartupArchive`` is accepted, checked by its owner
+    (``_require_startup_archive``: sealed, exact size and digest). The entry
+    holds its OWN duplicate of the sealed memfd; each open is a new open
+    description of it (ADDFD), so the child inherits no archive descriptor and
+    the archive owner's descriptor number never enters any identity.
+    """
+
+    _require_deadline(deadline, "bind")
+    try:
+        from literate_ai.adapters.builders.python import (
+            SealedStartupArchive,
+            _require_startup_archive,
+        )
+    except ImportError as exc:
+        raise MediationUnknown("startup-archive-owner-unavailable") from exc
+    if type(archive) is not SealedStartupArchive:
+        raise MediationUnknown("startup-archive-type")
+    try:
+        _require_startup_archive(archive)
+        duplicate = fcntl.fcntl(archive.descriptor, fcntl.F_DUPFD_CLOEXEC, 0)
+    except Exception as exc:  # noqa: BLE001 - every owner refusal is Unknown
+        raise MediationUnknown("startup-archive-refused") from exc
+    entry = _Entry(policy.STARTUP_ARCHIVE_KEY, "held-archive")
+    entry.memfd = duplicate
+    try:
+        sealed = _verify_sealed(
+            duplicate,
+            archive.size,
+            archive.digest.removeprefix("sha256:"),
+            deadline,
+            entry.path,
+        )
+    except BaseException:
+        _retire(entry)
+        raise
+    entry.memfd_key = (sealed.st_dev, sealed.st_ino)
+    entry.digest = archive.digest
+    entry.size = archive.size
+    entry.mode = policy.HELD_ARCHIVE_MODE
+    entry.mtime_ns = 0
+    entry.members = tuple(archive.members)
+    return entry
+
+
+def bind_namespace(
+    specs: Sequence[NamespaceSpec],
+    *,
+    cwd: str,
+    deadline,
+    owned_cwd: str | None = None,
+    startup_archive: object | None = None,
+) -> BoundNamespace:
+    """Hold every reviewed key. Any failure closes what was held and is Unknown.
+
+    With ``owned_cwd`` (a physical, private, empty directory) ``cwd`` must be
+    ``policy.OWNED_CWD_KEY``; with ``startup_archive`` (a
+    ``SealedStartupArchive``) the archive is bound at
+    ``policy.STARTUP_ARCHIVE_KEY``. Both count against the entry bound.
+    """
+
+    virtual = (owned_cwd is not None) + (startup_archive is not None)
+    if len(specs) + virtual > policy.MAX_NAMESPACE_ENTRIES:
+        raise MediationUnknown("namespace-entry-bound")
+    if (owned_cwd is not None) != (cwd == policy.OWNED_CWD_KEY):
+        raise MediationUnknown("namespace-cwd")
+    entries: dict[str, _Entry] = {}
+    total = 0
+    try:
+        for spec in specs:
+            _require_room(entries, spec.path)
+            entry = _bind_entry(spec, deadline, total)
+            entries[spec.path] = entry
+            if entry.is_file:
+                total += entry.size
+        if owned_cwd is not None:
+            entries[policy.OWNED_CWD_KEY] = _bind_owned_directory(owned_cwd, deadline)
+        if startup_archive is not None:
+            archive = _bind_held_archive(startup_archive, deadline)
+            entries[policy.STARTUP_ARCHIVE_KEY] = archive
+            total += archive.size
+            if total > policy.MAX_TOTAL_BYTES:
+                raise MediationUnknown("bind-total-bound")
+        if entries.get(cwd) is None or not entries[cwd].is_directory:
+            raise MediationUnknown("namespace-cwd")
+        _require_deadline(deadline, "bind")
+    except BaseException:
+        for entry in entries.values():
+            _retire(entry)
+        raise
+    namespace = BoundNamespace(entries, cwd)
+    namespace.owned_source = owned_cwd
+    return namespace
+
+
+def _encode_device() -> int:
+    major, minor = policy.NORMALIZED_DEVICE_MAJOR, policy.NORMALIZED_DEVICE_MINOR
+    return (minor & 0xFF) | ((major & 0xFFF) << 8) | ((minor & ~0xFF) << 12)
+
+
+_STAT = struct.Struct("<QQIIIIQQqiiqqQqQqQII")
+_STATX_HEAD = struct.Struct("<IIQIIIHHQQQQ")
+_STATX_TIME = struct.Struct("<qIi")
+_STATX_TAIL = struct.Struct("<IIIIQII")
+_STATX_MASK = 0x7FF | 0x800  # STATX_BASIC_STATS | STATX_BTIME
+
+
+def _entry_facts(entry: _Entry) -> tuple[int, ...]:
+    """(dev, ino, mode, nlink, uid, gid, size, blksize, blocks, sec, nsec)."""
+
+    size = entry.size
+    nlink = 1
+    if entry.is_directory:
+        size = policy.NORMALIZED_BLOCK_SIZE
+        nlink = 2
+    seconds, nanoseconds = divmod(entry.mtime_ns, 1_000_000_000)
+    return (
+        _encode_device(),
+        entry.index,
+        entry.mode,
+        nlink,
+        0,
+        0,
+        size,
+        policy.NORMALIZED_BLOCK_SIZE,
+        (size + 511) // 512,
+        seconds,
+        nanoseconds,
+    )
+
+
+def _pipe_facts(index: int) -> tuple[int, ...]:
+    """Reviewed normalized facts of supervisor stdio pipe ``index`` (0, 1, 2)."""
+
+    return (
+        _encode_device(),
+        policy.PIPE_INODE_BASE + index,
+        policy.PIPE_MODE,
+        1,
+        0,
+        0,
+        0,
+        policy.NORMALIZED_BLOCK_SIZE,
+        0,
+        0,
+        0,
+    )
+
+
+# struct sysinfo on Linux aarch64 (112 bytes): uptime, loads[3], totalram,
+# freeram, sharedram, bufferram, totalswap, freeswap, procs, pad, totalhigh,
+# freehigh, mem_unit.
+_SYSINFO = struct.Struct("<q3Q6QHH4xQQI4x")
+
+
+def _sysinfo_answer() -> bytes:
+    values = dict(policy.NORMALIZED_SYSINFO)
+    return _SYSINFO.pack(
+        values["uptime"],
+        *values["loads"],
+        values["totalram"],
+        values["freeram"],
+        values["sharedram"],
+        values["bufferram"],
+        values["totalswap"],
+        values["freeswap"],
+        values["procs"],
+        0,
+        values["totalhigh"],
+        values["freehigh"],
+        values["mem_unit"],
+    )
+
+
+_SYSINFO_ANSWER = _sysinfo_answer()
+
+
+def _pack_stat(facts: tuple[int, ...]) -> bytes:
+    dev, ino, mode, nlink, uid, gid, size, blksize, blocks, sec, nsec = facts
+    return _STAT.pack(
+        dev,
+        ino,
+        mode,
+        nlink,
+        uid,
+        gid,
+        0,
+        0,
+        size,
+        blksize,
+        0,
+        blocks,
+        sec,
+        nsec,
+        sec,
+        nsec,
+        sec,
+        nsec,
+        0,
+        0,
+    )
+
+
+def _pack_statx(facts: tuple[int, ...]) -> bytes:
+    dev, ino, mode, nlink, uid, gid, size, blksize, blocks, sec, nsec = facts
+    major = (dev >> 8) & 0xFFF | ((dev >> 32) & ~0xFFF)
+    minor = (dev & 0xFF) | ((dev >> 12) & ~0xFF)
+    head = _STATX_HEAD.pack(
+        _STATX_MASK,
+        blksize,
+        0,
+        nlink,
+        uid,
+        gid,
+        mode & 0xFFFF,
+        0,
+        ino,
+        size,
+        blocks,
+        0,
+    )
+    times = _STATX_TIME.pack(sec, nsec, 0) * 4
+    tail = _STATX_TAIL.pack(0, 0, major & 0xFFFFFFFF, minor & 0xFFFFFFFF, 0, 0, 0)
+    return head + times + tail + bytes(96)
+
+
+def _dirent_records(entry: _Entry) -> tuple[bytes, ...]:
+    names = ((".", _DT_DIR), ("..", _DT_DIR), *entry.names)
+    records = []
+    for index, (name, kind) in enumerate(names, start=1):
+        encoded = name.encode("utf-8", "surrogateescape") + b"\0"
+        length = (19 + len(encoded) + 7) & ~7
+        record = struct.pack("<QqHB", index, index, length, kind) + encoded
+        records.append(record.ljust(length, b"\0"))
+    return tuple(records)
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap stage
+# ---------------------------------------------------------------------------
+
+_STAGE = r"""
+import ctypes, json, os, signal, sys
+s = json.loads(sys.argv[1])
+libc = ctypes.CDLL(None, use_errno=True)
+sc = libc.syscall
+sc.restype = ctypes.c_long
+L = ctypes.c_long
+for n in range(1, signal.NSIG):
+    try:
+        signal.signal(n, signal.SIG_DFL)
+    except (OSError, ValueError, RuntimeError):
+        pass
+signal.pthread_sigmask(signal.SIG_SETMASK, ())
+os.umask(0o022)
+for resource, soft, hard in s["limits"]:
+    limit = (ctypes.c_uint64 * 2)(soft, hard)
+    if sc(L(261), L(0), L(resource), ctypes.byref(limit), None) != 0:
+        os._exit(117)
+os.fchdir(s["cwd"])
+if s["exec"] != 3:
+    os.dup2(s["exec"], 3, inheritable=False)
+else:
+    os.set_inheritable(3, False)
+prog = bytes.fromhex(s["filter"])
+buf = ctypes.create_string_buffer(prog, len(prog))
+class P(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+fp = P(len(prog) // 8, ctypes.addressof(buf))
+def strings(items):
+    a = (ctypes.c_char_p * (len(items) + 1))()
+    for i, x in enumerate(items):
+        a[i] = x.encode("utf-8", "surrogateescape")
+    return a
+argv = strings(s["argv"])
+envp = strings(s["env"])
+empty = ctypes.c_char_p(b"")
+a277, a1, aflags = L(277), L(1), L(s["flags"])
+a281, a3, aempty = L(281), L(3), L(0x1000)
+fpref = ctypes.byref(fp)
+if sc(L(436), L(4), L(0xFFFFFFFF), L(0)) != 0:
+    os._exit(119)
+if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
+    os._exit(118)
+# Nothing between installing the filter and exec: a failed install never execs.
+(sc(a281, a3, empty, argv, envp, aempty)
+ if sc(a277, a1, aflags, fpref) == 4 else os._exit(120))
+os._exit(121)
+"""
+STAGE_DIGEST = "sha256:" + hashlib.sha256(_STAGE.encode("utf-8")).hexdigest()
+
+
+def mediation_policy_identity() -> str:
+    """The reviewed tables, the compiled filter and the stage, as one identity."""
+
+    return canonical_identity(
+        {
+            "policy": policy.native_mediation_policy_identity(),
+            "filter": "sha256:"
+            + hashlib.sha256(filter_bytes(mediation_filter_program())).hexdigest(),
+            "stage": STAGE_DIGEST,
+        }
+    ).uri
+
+
+# ---------------------------------------------------------------------------
+# Supervisor
+# ---------------------------------------------------------------------------
+
+_ERRNO = {name: getattr(errno, name) for name in ("EPERM", "ENOSYS", "EACCES")}
+_REFUSED = {
+    number: (name, code, reason) for number, name, code, reason in policy.REFUSED
+}
+_SEEK_SET, _SEEK_CUR = 0, 1
+_KERNEL_STATE_ROOTS = ("/proc", "/sys", "/dev")
+
+
+class _Refusal(Exception):
+    def __init__(self, code: int, reason: str, detail: str = "") -> None:
+        self.code = code
+        self.reason = reason
+        self.detail = detail
+        super().__init__(reason)
+
+
+class _Emulated(Exception):
+    """An answer from bound facts: value, or ``-errno``."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+        super().__init__(value)
+
+
+@dataclass(slots=True)
+class _Description:
+    source: int
+    entry: _Entry
+    records: tuple[bytes, ...]
+    cursor: int = 0
+
+
+@dataclass
+class _Supervisor:
+    namespace: BoundNamespace
+    process: subprocess.Popen
+    pidfd: int
+    listener: int
+    exec_memfd: int
+    deadline: object
+    discover: bool
+    pipes: dict[int, int]
+    loader_key: str = ""
+    refusals: list[str] = field(default_factory=list)
+    journal: list[tuple[str, str, str]] = field(default_factory=list)
+    counts: dict[tuple[str, str], int] = field(default_factory=dict)
+    kernel_inputs: list[tuple[str, str]] = field(default_factory=list)
+    discovered: list[tuple[str, str]] = field(default_factory=list)
+    directories: list[_Description] = field(default_factory=list)
+    # Every image key ever mapped executable (the kernel-mapped loader, then
+    # each CHECKED mmap continued): the historical set, kept apart from any
+    # snapshot of the current mappings.
+    executable_images: list[str] = field(default_factory=list)
+    # Bound kernel inputs read at the inherited-state check.
+    kernel_facts: dict[str, object] | None = None
+    notifications: int = 0
+    exec_done: bool = False
+    state_checked: bool = False
+    fatal: bool = False
+
+    # -- bookkeeping -------------------------------------------------------
+
+    def refuse(self, reason: str, detail: str = "", *, fatal: bool = False) -> None:
+        self.refusals.append(f"{reason}:{detail}" if detail else reason)
+        if fatal:
+            self.fatal = True
+
+    def record(self, name: str, answer: str, detail: str) -> None:
+        self.counts[(name, answer)] = self.counts.get((name, answer), 0) + 1
+        if len(self.journal) >= policy.MAX_JOURNAL_RECORDS:
+            if not self.fatal:
+                self.refuse("journal-bound", fatal=True)
+            return
+        self.journal.append((name, answer, detail[:512]))
+
+    # -- responses ---------------------------------------------------------
+
+    def respond(self, identifier: int, value: int, *, cont: bool = False) -> None:
+        error = value if value < 0 else 0
+        payload = _RESPONSE.pack(
+            identifier,
+            0 if error else value,
+            error,
+            _USER_NOTIF_FLAG_CONTINUE if cont else 0,
+        )
+        try:
+            fcntl.ioctl(self.listener, _IOCTL_SEND, bytearray(payload), True)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                self.refuse("send-failed", str(exc.errno), fatal=True)
+
+    def valid(self, identifier: int) -> bool:
+        try:
+            fcntl.ioctl(
+                self.listener,
+                _IOCTL_ID_VALID,
+                bytearray(struct.pack("<Q", identifier)),
+                True,
+            )
+            return True
+        except OSError:
+            return False
+
+    def inject(self, identifier: int, source: int, cloexec: bool) -> int:
+        payload = _ADDFD.pack(
+            identifier,
+            _ADDFD_FLAG_SEND,
+            source,
+            0,
+            policy.O_CLOEXEC if cloexec else 0,
+        )
+        return fcntl.ioctl(self.listener, _IOCTL_ADDFD, bytearray(payload), True)
+
+    # -- namespace resolution ---------------------------------------------
+
+    def tracked(self, pid: int, descriptor: int) -> _Description | None:
+        for description in self.directories:
+            if _same_file(pid, description.source, descriptor):
+                return description
+        return None
+
+    def resolve(self, pid: int, dirfd: int, raw: bytes) -> tuple[str, bool]:
+        try:
+            path = raw.decode("utf-8", "surrogateescape")
+        except UnicodeDecodeError as exc:  # pragma: no cover - surrogateescape
+            raise _Refusal(errno.EACCES, "path-encoding") from exc
+        trailing = path.endswith("/") and path != "/"
+        if path.startswith("/"):
+            base = ""
+        elif _int32(dirfd) == policy.AT_FDCWD:
+            base = self.namespace.cwd
+        else:
+            description = self.tracked(pid, _int32(dirfd))
+            if description is None:
+                raise _Refusal(errno.EBADF, "dirfd-untracked", path)
+            base = description.entry.path
+        parts: list[str] = []
+        components = [part for part in (base + "/" + path).split("/") if part]
+        if len(components) > policy.MAX_PATH_COMPONENTS:
+            raise _Refusal(errno.ENAMETOOLONG, "path-components", path)
+        for part in components:
+            if part == ".":
+                continue
+            if part == "..":
+                prefix = "/" + "/".join(parts)
+                if parts:
+                    holder = self.lookup(prefix)
+                    if not holder.is_directory:
+                        raise _Refusal(errno.EACCES, "dotdot-unbound", path)
+                    parts.pop()
+                continue
+            parts.append(part)
+        if parts[:2] == ["proc", str(self.process.pid)]:
+            parts[1] = "self"
+        return "/" + "/".join(parts), trailing
+
+    def lookup(self, key: str) -> _Entry:
+        entry = self.namespace.entries.get(key)
+        if entry is not None:
+            return entry
+        if not self.discover:
+            raise _Refusal(errno.EACCES, "unlisted-path", key)
+        if key in _KERNEL_STATE_ROOTS or key.startswith(
+            tuple(root + "/" for root in _KERNEL_STATE_ROOTS)
+        ):
+            # Live kernel state (and the supervisor's own /proc/self) is never
+            # bound from the host; only a reviewed synthetic entry may answer it.
+            raise _Refusal(errno.EACCES, "kernel-state-path", key)
+        try:
+            self.namespace.admit(key)
+        except MediationUnknown as exc:
+            raise _Refusal(errno.EACCES, exc.reason, key) from exc
+        try:
+            facts = os.lstat(key)
+            if stat.S_ISLNK(facts.st_mode):
+                kind = "link"
+            elif stat.S_ISDIR(facts.st_mode):
+                kind = "directory"
+            elif stat.S_ISREG(facts.st_mode):
+                kind = "file"
+            else:
+                raise _Refusal(errno.EACCES, "unbindable-path", key)
+        except (FileNotFoundError, NotADirectoryError):
+            kind = "absent"
+        except OSError as exc:
+            raise _Refusal(errno.EACCES, "unbindable-path", key) from exc
+        try:
+            entry = _bind_entry(
+                NamespaceSpec(key, kind), self.deadline, self.namespace.total_bytes
+            )
+        except MediationUnknown as exc:
+            raise _Refusal(errno.EACCES, "unbindable-path", key) from exc
+        try:
+            self.namespace.add(entry)
+        except MediationUnknown as exc:
+            raise _Refusal(errno.EACCES, exc.reason, key) from exc
+        self.discovered.append((kind, key))
+        self.refuse("discovered", key)
+        return entry
+
+    def follow(self, entry: _Entry) -> _Entry:
+        for _depth in range(policy.MAX_LINK_DEPTH):
+            if not entry.is_link:
+                return entry
+            target = entry.target or ""
+            if not target.startswith("/"):
+                target = entry.path.rsplit("/", 1)[0] + "/" + target
+            key, _trailing = self.resolve(0, policy.AT_FDCWD, target.encode())
+            entry = self.lookup(key)
+        if entry.is_link:
+            raise _Emulated(-errno.ELOOP)
+        return entry
+
+    def named(self, pid: int, dirfd: int, raw: bytes, nofollow: bool) -> _Entry:
+        key, trailing = self.resolve(pid, dirfd, raw)
+        entry = self.lookup(key)
+        if not nofollow or trailing:
+            entry = self.follow(entry)
+        if entry.is_absent:
+            raise _Emulated(-errno.ENOENT)
+        if trailing and not entry.is_directory and not entry.is_link:
+            raise _Emulated(-errno.ENOTDIR)
+        return entry
+
+    # -- descriptor facts --------------------------------------------------
+
+    def descriptor_facts(self, pid: int, descriptor: int) -> tuple[int, ...]:
+        try:
+            duplicate = _pidfd_getfd(self.pidfd, descriptor)
+        except OSError as exc:
+            raise _Emulated(-errno.EBADF) from exc
+        try:
+            facts = os.fstat(duplicate)
+        finally:
+            os.close(duplicate)
+        if stat.S_ISDIR(facts.st_mode):
+            description = self.tracked(pid, descriptor)
+            if description is None:
+                raise _Refusal(errno.EACCES, "directory-untracked")
+            return _entry_facts(description.entry)
+        entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
+        if entry is not None:
+            return _entry_facts(entry)
+        if stat.S_ISFIFO(facts.st_mode):
+            for index, inode in sorted(self.pipes.items()):
+                if facts.st_ino == inode:
+                    return _pipe_facts(index)
+        raise _Refusal(errno.EACCES, "descriptor-unbound")
+
+    # -- handlers ----------------------------------------------------------
+
+    def h_openat(self, pid: int, identifier: int, args: list[int]) -> str:
+        raw = _read_string(pid, args[1])
+        flags = args[2]
+        if flags & policy.O_ACCMODE != policy.O_RDONLY:
+            raise _Refusal(errno.EROFS, "write-open", raw.decode(errors="replace"))
+        if flags >> 32 or flags & ~policy.OPEN_ALLOWED_FLAGS & 0xFFFFFFFF:
+            raise _Refusal(errno.EACCES, "open-flags", f"{flags:#x}")
+        nofollow = bool(flags & policy.O_NOFOLLOW)
+        key, trailing = self.resolve(pid, args[0], raw)
+        entry = self.lookup(key)
+        if entry.is_link and nofollow:
+            raise _Emulated(-errno.ELOOP)
+        entry = self.follow(entry)
+        if entry.is_absent:
+            raise _Emulated(-errno.ENOENT)
+        directory = bool(flags & policy.O_DIRECTORY) or trailing
+        if not self.valid(identifier):
+            return "gone"
+        extra = flags & policy.O_NONBLOCK
+        if entry.is_directory:
+            if len(self.directories) >= policy.MAX_DIRECTORY_DESCRIPTIONS:
+                raise _Refusal(errno.EMFILE, "directory-description-bound")
+            source = os.open(
+                ".",
+                os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | extra,
+                dir_fd=entry.dirfd,
+            )
+            try:
+                self.inject(identifier, source, bool(flags & policy.O_CLOEXEC))
+            except OSError as exc:
+                os.close(source)
+                if exc.errno == errno.ENOENT:
+                    return "gone"
+                raise
+            self.directories.append(_Description(source, entry, _dirent_records(entry)))
+            return f"addfd directory {entry.path}"
+        if directory:
+            raise _Emulated(-errno.ENOTDIR)
+        source = os.open(
+            f"/proc/self/fd/{entry.memfd}", os.O_RDONLY | os.O_CLOEXEC | extra
+        )
+        try:
+            self.inject(identifier, source, bool(flags & policy.O_CLOEXEC))
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                return "gone"
+            raise
+        finally:
+            os.close(source)
+        return f"addfd {entry.kind} {entry.path}"
+
+    def h_stat(self, pid: int, identifier: int, args: list[int], number: int) -> str:
+        if number == 80:
+            facts = self.descriptor_facts(pid, _int32(args[0]))
+            self.write_answer(pid, identifier, args[1], _pack_stat(facts))
+            return "fstat"
+        is_statx = number == 291
+        flags = args[2] if is_statx else args[3]
+        allowed = policy.STATX_ALLOWED_FLAGS if is_statx else policy.STAT_ALLOWED_FLAGS
+        if flags >> 32 or flags & ~allowed:
+            raise _Refusal(errno.EINVAL, "stat-flags", f"{flags:#x}")
+        raw = _read_string(pid, args[1])
+        if raw == b"" and flags & policy.AT_EMPTY_PATH:
+            facts = self.descriptor_facts(pid, _int32(args[0]))
+            detail = "descriptor"
+        else:
+            entry = self.named(
+                pid, args[0], raw, bool(flags & policy.AT_SYMLINK_NOFOLLOW)
+            )
+            facts = _entry_facts(entry)
+            detail = entry.path
+        buffer = args[4] if is_statx else args[2]
+        packed = _pack_statx(facts) if is_statx else _pack_stat(facts)
+        self.write_answer(pid, identifier, buffer, packed)
+        return detail
+
+    def write_answer(
+        self, pid: int, identifier: int, address: int, data: bytes
+    ) -> None:
+        if not self.valid(identifier):
+            raise _Emulated(-errno.ESRCH)
+        try:
+            _write_memory(pid, address, data)
+        except OSError as exc:
+            raise _Emulated(-errno.EFAULT) from exc
+        raise _Emulated(0)
+
+    def h_access(self, pid: int, identifier: int, args: list[int], number: int) -> str:
+        raw = _read_string(pid, args[1])
+        mode = args[2] & 0xFFFFFFFF
+        flags = args[3] if number == 439 else 0
+        if flags >> 32 or flags & ~policy.ACCESS_ALLOWED_FLAGS or mode & ~0o7:
+            raise _Refusal(errno.EINVAL, "access-flags", f"{flags:#x}")
+        entry = self.named(pid, args[0], raw, bool(flags & policy.AT_SYMLINK_NOFOLLOW))
+        if mode & os.W_OK:
+            raise _Emulated(-errno.EROFS)
+        if mode & os.X_OK and not entry.mode & 0o111:
+            raise _Emulated(-errno.EACCES)
+        raise _Emulated(0)
+
+    def h_readlink(self, pid: int, identifier: int, args: list[int]) -> str:
+        raw = _read_string(pid, args[1])
+        size = _int32(args[3])
+        if size <= 0:
+            raise _Emulated(-errno.EINVAL)
+        key, _trailing = self.resolve(pid, args[0], raw)
+        entry = self.lookup(key)
+        if entry.is_absent:
+            raise _Emulated(-errno.ENOENT)
+        if not entry.is_link:
+            raise _Emulated(-errno.EINVAL)
+        target = (entry.target or "").encode("utf-8", "surrogateescape")[:size]
+        if not self.valid(identifier):
+            raise _Emulated(-errno.ESRCH)
+        try:
+            _write_memory(pid, args[2], target)
+        except OSError as exc:
+            raise _Emulated(-errno.EFAULT) from exc
+        raise _Emulated(len(target))
+
+    def h_getdents(self, pid: int, identifier: int, args: list[int]) -> str:
+        description = self.tracked(pid, _int32(args[0]))
+        if description is None:
+            raise _Refusal(errno.EBADF, "getdents-untracked")
+        limit = min(args[2] & 0xFFFFFFFF, policy.MAX_DIRENT_RESPONSE_BYTES)
+        out = bytearray()
+        cursor = description.cursor
+        while cursor < len(description.records):
+            record = description.records[cursor]
+            if len(out) + len(record) > limit:
+                break
+            out += record
+            cursor += 1
+        if not out and cursor < len(description.records):
+            raise _Emulated(-errno.EINVAL)
+        if out:
+            if not self.valid(identifier):
+                raise _Emulated(-errno.ESRCH)
+            try:
+                _write_memory(pid, args[1], bytes(out))
+            except OSError as exc:
+                raise _Emulated(-errno.EFAULT) from exc
+        description.cursor = cursor
+        raise _Emulated(len(out))
+
+    def h_lseek(self, pid: int, identifier: int, args: list[int]) -> str:
+        description = self.tracked(pid, _int32(args[0]))
+        if description is None:
+            return "continue"
+        offset = args[1] - (1 << 64) if args[1] >> 63 else args[1]
+        whence = args[2] & 0xFFFFFFFF
+        if whence == _SEEK_SET and 0 <= offset <= len(description.records):
+            description.cursor = offset
+            raise _Emulated(offset)
+        if whence == _SEEK_CUR and offset == 0:
+            raise _Emulated(description.cursor)
+        raise _Refusal(errno.EINVAL, "directory-seek")
+
+    def h_uname(self, pid: int, identifier: int, args: list[int]) -> str:
+        sysname, _node, release, version, machine = self.namespace.utsname
+        packed = b"".join(
+            value.encode("utf-8", "replace")[:64].ljust(65, b"\0")
+            for value in (
+                sysname,
+                policy.NORMALIZED_NODENAME,
+                release,
+                version,
+                machine,
+                policy.NORMALIZED_DOMAINNAME,
+            )
+        )
+        self.write_answer(pid, identifier, args[0], packed)
+        return "uname"
+
+    def h_getcwd(self, pid: int, identifier: int, args: list[int]) -> str:
+        value = self.namespace.cwd.encode("utf-8", "surrogateescape") + b"\0"
+        size = args[1]
+        if size >> 63 or size < len(value):
+            raise _Emulated(-errno.ERANGE)
+        if not self.valid(identifier):
+            raise _Emulated(-errno.ESRCH)
+        try:
+            _write_memory(pid, args[0], value)
+        except OSError as exc:
+            raise _Emulated(-errno.EFAULT) from exc
+        raise _Emulated(len(value))
+
+    def h_sysinfo(self, pid: int, identifier: int, args: list[int]) -> str:
+        self.write_answer(pid, identifier, args[0], _SYSINFO_ANSWER)
+        return "sysinfo"
+
+    def h_prlimit(self, pid: int, identifier: int, args: list[int]) -> str:
+        target, resource, new_limit, old_limit = (
+            _int32(args[0]),
+            args[1],
+            args[2],
+            args[3],
+        )
+        if target not in {0, self.process.pid}:
+            raise _Refusal(errno.EPERM, "resource-other-process", str(target))
+        if new_limit:
+            raise _Refusal(errno.EPERM, "resource-limit-change", str(resource))
+        reviewed = {item[0]: item for item in policy.RESOURCE_LIMITS}
+        if resource not in reviewed:
+            raise _Refusal(errno.EPERM, "resource-query-unreviewed", str(resource))
+        _number, _name, _label, soft, hard = reviewed[resource]
+        if not old_limit:
+            raise _Emulated(0)
+        self.write_answer(pid, identifier, old_limit, struct.pack("<QQ", soft, hard))
+        return "prlimit64"
+
+    def h_mmap(self, pid: int, identifier: int, args: list[int]) -> str:
+        prot, flags, descriptor = args[2], args[3], _int32(args[4])
+        if prot >> 32 or flags >> 32:
+            raise _Refusal(errno.EACCES, "mapping-high-bits")
+        if not prot & policy.PROT_EXEC:
+            raise _Refusal(errno.EACCES, "mapping-unexpected")
+        if flags & policy.MAP_ANONYMOUS:
+            raise _Refusal(errno.EPERM, "anonymous-executable-mapping")
+        if prot & policy.PROT_WRITE:
+            raise _Refusal(errno.EPERM, "writable-executable-mapping")
+        if prot & ~policy.EXECUTABLE_MAP_ALLOWED_PROT:
+            raise _Refusal(errno.EPERM, "executable-mapping-prot", f"{prot:#x}")
+        if flags & policy.MAP_TYPE != policy.MAP_PRIVATE:
+            raise _Refusal(errno.EPERM, "executable-mapping-not-private")
+        if flags & ~policy.EXECUTABLE_MAP_ALLOWED_FLAGS:
+            raise _Refusal(errno.EPERM, "executable-mapping-flags", f"{flags:#x}")
+        try:
+            duplicate = _pidfd_getfd(self.pidfd, descriptor)
+        except OSError as exc:
+            raise _Refusal(errno.EBADF, "executable-mapping-descriptor") from exc
+        try:
+            facts = os.fstat(duplicate)
+        finally:
+            os.close(duplicate)
+        entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
+        if entry is None:
+            raise _Refusal(errno.EACCES, "executable-mapping-unbound")
+        if entry.kind != "image":
+            if not (self.discover and entry.kind == "file"):
+                raise _Refusal(errno.EACCES, "executable-mapping-not-image", entry.path)
+            entry.kind = "image"
+            self.discovered.append(("image", entry.path))
+            self.refuse("discovered-image", entry.path)
+        if entry.path not in self.executable_images:
+            self.executable_images.append(entry.path)
+        return f"continue image {entry.path}"
+
+    def h_exec(self, pid: int, identifier: int, args: list[int], number: int) -> str:
+        if self.exec_done or number != 281 or pid != self.process.pid:
+            raise _Refusal(errno.EPERM, "exec-refused")
+        if _int32(args[0]) != _STAGE_EXEC_FD or args[4] != policy.AT_EMPTY_PATH:
+            raise _Refusal(errno.EPERM, "bootstrap-exec-shape")
+        if _read_string(pid, args[1]) != b"":
+            raise _Refusal(errno.EPERM, "bootstrap-exec-path")
+        if not _same_file(pid, self.exec_memfd, _STAGE_EXEC_FD):
+            raise _Refusal(errno.EPERM, "bootstrap-exec-image")
+        if _status_fields(pid).get("Threads") != "1":
+            raise _Refusal(errno.EPERM, "bootstrap-not-single-task")
+        self.exec_done = True
+        if self.loader_key and self.loader_key not in self.executable_images:
+            self.executable_images.append(self.loader_key)
+        return "continue bootstrap"
+
+    # -- dispatch ----------------------------------------------------------
+
+    def handle(self, notice: tuple) -> None:
+        identifier, pid, _flags, number, arch, _ip, *args = notice
+        self.notifications += 1
+        name = policy.syscall_name(number) or f"nr{number}"
+        if self.notifications > policy.MAX_NOTIFICATIONS:
+            self.refuse("notification-bound", fatal=True)
+            self.respond(identifier, -errno.ENOSYS)
+            return
+        if arch != policy.AUDIT_ARCH_AARCH64:
+            self.refuse("foreign-abi", fatal=True)
+            self.respond(identifier, -errno.ENOSYS)
+            return
+        if pid != self.process.pid:
+            self.refuse("unexpected-task", str(pid), fatal=True)
+            self.respond(identifier, -errno.EPERM)
+            return
+        if not self.exec_done and number != 281:
+            self.refuse("pre-exec-syscall", name, fatal=True)
+            self.respond(identifier, -errno.ENOSYS)
+            return
+        if self.exec_done and not self.state_checked:
+            self.state_checked = True
+            try:
+                self.check_inherited_state(pid)
+            except MediationUnknown as exc:
+                self.refuse(exc.reason, fatal=True)
+                self.respond(identifier, -errno.EPERM)
+                return
+        try:
+            detail = self.dispatch(pid, identifier, number, args)
+        except _Emulated as answer:
+            self.record(name, "emulated", str(answer.value))
+            if self.valid(identifier):
+                self.respond(identifier, answer.value)
+            return
+        except _Refusal as refusal:
+            self.refuse(refusal.reason, refusal.detail)
+            self.record(name, "refused", f"{refusal.reason} {refusal.detail}")
+            self.respond(identifier, -refusal.code)
+            return
+        except MediationUnknown as exc:
+            self.refuse(exc.reason)
+            self.record(name, "refused", exc.reason)
+            self.respond(identifier, -errno.EACCES)
+            return
+        except OSError as exc:
+            self.refuse("supervisor-error", f"{name}:{exc.errno}", fatal=True)
+            self.respond(identifier, -errno.EIO)
+            return
+        if detail == "gone":
+            return
+        if detail.startswith("addfd"):
+            self.record(name, "addfd", detail)
+            return
+        if detail.startswith("continue"):
+            self.record(name, "continued", detail)
+            if self.valid(identifier):
+                self.respond(identifier, 0, cont=True)
+            return
+        raise AssertionError(f"handler returned {detail!r}")  # pragma: no cover
+
+    def dispatch(self, pid: int, identifier: int, number: int, args: list[int]) -> str:
+        if number == 56:
+            return self.h_openat(pid, identifier, args)
+        if number in {79, 80, 291}:
+            return self.h_stat(pid, identifier, args, number)
+        if number in {48, 439}:
+            return self.h_access(pid, identifier, args, number)
+        if number == 78:
+            return self.h_readlink(pid, identifier, args)
+        if number == 61:
+            return self.h_getdents(pid, identifier, args)
+        if number == 62:
+            return self.h_lseek(pid, identifier, args)
+        if number == 160:
+            return self.h_uname(pid, identifier, args)
+        if number == 17:
+            return self.h_getcwd(pid, identifier, args)
+        if number == 179:
+            return self.h_sysinfo(pid, identifier, args)
+        if number == 261:
+            return self.h_prlimit(pid, identifier, args)
+        if number == 222:
+            return self.h_mmap(pid, identifier, args)
+        if number in {221, 281}:
+            return self.h_exec(pid, identifier, args, number)
+        if number in {226, 288} and args[2] & policy.PROT_EXEC:
+            raise _Refusal(errno.EACCES, "executable-protection")
+        if number in _REFUSED:
+            _name, code, reason = _REFUSED[number]
+            raise _Refusal(_ERRNO[code], reason)
+        raise _Refusal(errno.ENOSYS, policy.DEFAULT_REFUSAL[1], f"nr{number}")
+
+    # -- inherited state ---------------------------------------------------
+
+    def check_inherited_state(self, pid: int) -> None:
+        """At the first post-exec notification: what the child inherited."""
+
+        status = _status_fields(pid)
+        for name, expected in (
+            ("NoNewPrivs", "1"),
+            ("Seccomp", "2"),
+            ("Seccomp_filters", "1"),
+            ("Threads", "1"),
+        ):
+            if status.get(name) != expected:
+                raise MediationUnknown(f"inherited-{name}")
+        for name in ("SigBlk", "SigIgn"):
+            if int(status.get(name, "1"), 16) != 0:
+                raise MediationUnknown(f"inherited-{name}")
+        if status.get("Umask") != "0022":
+            raise MediationUnknown("inherited-umask")
+        personality = _proc_read(f"/proc/{pid}/personality", 64).strip()
+        if int(personality or b"1", 16) != 0:
+            raise MediationUnknown("inherited-personality")
+        descriptors = os.listdir(f"/proc/{pid}/fd")
+        if len(descriptors) > policy.MAX_TARGET_DESCRIPTORS:
+            raise MediationUnknown("inherited-descriptor-bound")
+        if sorted(descriptors) != ["0", "1", "2"]:
+            raise MediationUnknown("inherited-descriptors")
+        for number, inode in self.pipes.items():
+            if os.stat(f"/proc/{pid}/fd/{number}").st_ino != inode:
+                raise MediationUnknown("inherited-stdio")
+        cwd = os.stat(f"/proc/{pid}/cwd")
+        held = os.fstat(self.namespace.entries[self.namespace.cwd].dirfd)
+        if (cwd.st_dev, cwd.st_ino) != (held.st_dev, held.st_ino):
+            raise MediationUnknown("inherited-cwd")
+        loader = os.fstat(self.exec_memfd)
+        for line in (
+            _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace").splitlines()
+        ):
+            parts = line.split(None, 5)
+            if len(parts) < 5 or "x" not in parts[1]:
+                continue
+            label = parts[5].strip() if len(parts) == 6 else ""
+            if label == "[vdso]":
+                continue
+            if _map_key(parts) != (loader.st_dev, loader.st_ino):
+                raise MediationUnknown("inherited-executable-mapping")
+        limits = _limits_table(_proc_read(f"/proc/{pid}/limits", 65536))
+        applied = {name: (soft, hard) for name, soft, hard, _units in limits}
+        for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
+            if applied.get(label) != (str(soft), str(hard)):
+                raise MediationUnknown(f"inherited-limit:{resource}")
+        auxv = _auxv_facts(pid, _proc_read(f"/proc/{pid}/auxv", 65536))
+        sysname, _node, release, version, machine = self.namespace.utsname
+        self.kernel_facts = {
+            "uname": [sysname, release, version, machine],
+            "auxv": auxv,
+            "limits": [list(row) for row in limits],
+        }
+
+
+def _limits_table(raw: bytes) -> tuple[tuple[str, str, str, str], ...]:
+    """``/proc/<pid>/limits`` as (name, soft, hard, units) rows; else Unknown."""
+
+    try:
+        lines = raw.decode("ascii").splitlines()
+    except UnicodeDecodeError as exc:
+        raise MediationUnknown("inherited-limits-unreadable") from exc
+    if not lines or not lines[0].startswith("Limit"):
+        raise MediationUnknown("inherited-limits-unreadable")
+    rows = []
+    for line in lines[1:]:
+        name = line[:26].strip()
+        values = line[26:].split()
+        if not name or len(values) not in {2, 3}:
+            raise MediationUnknown("inherited-limits-unreadable")
+        rows.append((name, values[0], values[1], values[2] if len(values) == 3 else ""))
+    return tuple(rows)
+
+
+def _auxv_facts(pid: int, raw: bytes) -> list[list[object]]:
+    """The reviewed, bound auxv entries; AT_PLATFORM strings are dereferenced.
+
+    Process-specific values (addresses, AT_RANDOM) are skipped, never bound.
+    Any unreviewed type, a malformed vector or AT_SECURE != 0 is Unknown.
+    """
+
+    bound = dict(policy.AUXV_BOUND)
+    strings = dict(policy.AUXV_BOUND_STRINGS)
+    skipped = dict(policy.AUXV_PROCESS_SPECIFIC)
+    if len(raw) % 16:
+        raise MediationUnknown("inherited-auxv-malformed")
+    facts: list[list[object]] = []
+    seen = set()
+    terminated = False
+    for offset in range(0, len(raw), 16):
+        kind, value = struct.unpack_from("<QQ", raw, offset)
+        if terminated:
+            if kind or value:
+                raise MediationUnknown("inherited-auxv-malformed")
+            continue
+        if kind == 0:
+            terminated = True
+            continue
+        if kind in seen:
+            raise MediationUnknown(f"inherited-auxv-duplicate:{kind}")
+        seen.add(kind)
+        if kind in bound:
+            if kind == 23 and value != 0:
+                raise MediationUnknown("inherited-auxv-secure")
+            facts.append([bound[kind], value])
+        elif kind in strings:
+            facts.append([strings[kind], _auxv_string(pid, value)])
+        elif kind not in skipped:
+            raise MediationUnknown(f"inherited-auxv-unreviewed:{kind}")
+    if not terminated:
+        raise MediationUnknown("inherited-auxv-malformed")
+    return sorted(facts, key=lambda item: str(item[0]))
+
+
+def _auxv_string(pid: int, address: int) -> str:
+    """A bounded NUL-terminated string read from the child (never the pointer)."""
+
+    limit = policy.MAX_AUXV_STRING_BYTES
+    try:
+        raw = _read_memory(pid, address, limit + 1)
+    except OSError:
+        # A string near the end of a mapping: read up to the page boundary.
+        page = 4096 - (address % 4096)
+        try:
+            raw = _read_memory(pid, address, min(limit + 1, page))
+        except OSError as exc:
+            raise MediationUnknown("inherited-auxv-string") from exc
+    end = raw.find(b"\0")
+    if end < 0 or end > limit:
+        raise MediationUnknown("inherited-auxv-string")
+    try:
+        return raw[:end].decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise MediationUnknown("inherited-auxv-string") from exc
+
+
+def kernel_inputs_identity(facts: Mapping[str, object]) -> str:
+    """The bound kernel inputs of one child: uname, reviewed auxv, limits table.
+
+    A pure function of the facts, so a consumer can compute it from its own
+    reading; changing any bound input changes it. Unbound kernel inputs
+    (``policy.UNBOUND_KERNEL_INPUTS``) are not in it and stay a residual.
+    """
+
+    if set(facts) != {"uname", "auxv", "limits"}:
+        raise ValueError("kernel-input facts are uname, auxv and limits")
+    return canonical_identity(
+        {
+            "schema": "literate-ai/native-mediation-kernel-inputs@1",
+            "uname": list(facts["uname"]),
+            "auxv": [list(item) for item in facts["auxv"]],
+            "limits": [list(item) for item in facts["limits"]],
+        }
+    ).uri
+
+
+def elf_interpreter(data: bytes) -> str | None:
+    """PT_INTERP of a little-endian ELF64 image held as bytes."""
+
+    def read(offset: int, size: int) -> bytes:
+        return data[offset : offset + size]
+
+    return _elf_interpreter(read)
+
+
+def elf_interpreter_of_descriptor(descriptor: int) -> str | None:
+    """PT_INTERP read through a held descriptor (bounded reads)."""
+
+    return _elf_interpreter(lambda offset, size: os.pread(descriptor, size, offset))
+
+
+def _elf_interpreter(read) -> str | None:
+    header = read(0, 64)
+    if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        return None
+    (phoff,) = struct.unpack_from("<Q", header, 0x20)
+    entry_size, count = struct.unpack_from("<HH", header, 0x36)
+    if entry_size < 56 or count > 256:
+        return None
+    table = read(phoff, entry_size * count)
+    if len(table) != entry_size * count:
+        return None
+    for index in range(count):
+        kind, _flags, offset, _vaddr, _paddr, size = struct.unpack_from(
+            "<IIQQQQ", table, index * entry_size
+        )
+        if kind == 3:
+            if not 0 < size <= policy.MAX_PATH_BYTES:
+                return None
+            raw = read(offset, size)
+            if len(raw) != size:
+                return None
+            path = raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+            return path if path.startswith("/") else None
+    return None
+
+
+def _unknown_run(reason: str, namespace: BoundNamespace | None) -> MediatedRun:
+    return MediatedRun(
+        refusals=(reason,),
+        returncode=None,
+        stdout=b"",
+        stderr=b"",
+        notifications=0,
+        counts=(),
+        journal=(),
+        namespace_identity=None if namespace is None else namespace.identity,
+        policy_identity=mediation_policy_identity(),
+        launch_identity=None,
+        kernel_inputs=(),
+    )
+
+
+def _map_key(parts: Sequence[str]) -> tuple[int, int]:
+    """(device, inode) of one ``/proc/<pid>/maps`` row; malformed is Unknown."""
+
+    try:
+        major, minor = parts[3].split(":")
+        return os.makedev(int(major, 16), int(minor, 16)), int(parts[4])
+    except (IndexError, ValueError) as exc:
+        raise MediationUnknown("maps-malformed") from exc
+
+
+# ---------------------------------------------------------------------------
+# Incremental mediated child, original live authority (S4d-2)
+# ---------------------------------------------------------------------------
+#
+# Lifetime (one process, one thread; nothing below is serializable):
+#
+#   MediationAuthority(namespace)        outer owner; owns the bound namespace
+#   |  MediatedChild.launch(...)         the child, its pipes, pidfd, listener
+#   |  |  read_line / write_frame ...    logical frames, ONE tightening deadline
+#   |  |  finish(projection=P)           child reaped, launch handles retired,
+#   |  |                                 sealed objects re-verified
+#   |  '-> (MediatedRun, MediationWitness bound to child, transcript, P)
+#   |  ... caller's later local checks, still inside the authority ...
+#   '- authority.close()                 outermost finally: every witness is
+#                                        retired, the namespace is closed
+#
+# A witness is live only while its authority is open, only in the issuing
+# process and thread, and only if it is the exact object the authority
+# registered. A copy, a forgery, a witness from another authority, one used
+# after close or in a forked process is never live, and a closed authority
+# never issues again: nothing is resurrected. Liveness closes no residual.
+
+_PRIVATE = object()
+_STDIN_PAYLOAD, _STDIN_EXCHANGE = policy.STDIN_MODES
+
+
+def _not_serializable(self, *_args):
+    raise TypeError(f"{type(self).__name__} is a live owner and cannot be copied")
+
+
+class MediationWitness:
+    """Issued only by ``MediatedChild.finish`` under a ``MediationAuthority``.
+
+    It records the identities of one exact clean child (policy, namespace,
+    launch, kernel inputs, stdin transcript) and the caller's canonical subject
+    projection. It is evidence only for ``authority.verify`` in the issuing
+    process and thread while the authority is open. It closes no residual.
+    """
+
+    __slots__ = (
+        "_authority",
+        "_nonce",
+        "_pid",
+        "_thread",
+        "_child",
+        "_projection",
+        "_identities",
+        "_retired",
+    )
+
+    def __init__(self, token, authority, child, projection, identities) -> None:
+        if token is not _PRIVATE:
+            raise TypeError("a mediation witness is issued only by its child")
+        self._authority = authority
+        self._nonce = secrets.token_bytes(32)
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
+        self._child = child
+        self._projection = projection
+        self._identities = dict(identities)
+        self._retired = False
+
+    __reduce__ = __reduce_ex__ = __copy__ = __deepcopy__ = _not_serializable
+
+    @property
+    def identities(self) -> dict[str, str | None]:
+        return dict(self._identities)
+
+    @property
+    def projection(self) -> str:
+        return self._projection
+
+    def is_live(self) -> bool:
+        authority = self._authority
+        return (
+            type(authority) is MediationAuthority
+            and not self._retired
+            and authority._live()
+            and authority._issued.get(self._nonce) is self
+            and self._pid == authority._pid == os.getpid()
+            and self._thread == authority._thread == threading.get_ident()
+        )
+
+    def __repr__(self) -> str:
+        state = "live" if self.is_live() else "retired"
+        return f"MediationWitness({state})"
+
+
+class MediationAuthority:
+    """The explicit outer owner of one bound namespace and its witnesses.
+
+    Open it in the outermost frame that needs the decision and close it in that
+    frame's ``finally``. Children launched under it may exit and be retired;
+    the sealed namespace and the witness registry stay owned here until
+    ``close``. A child's own cleanup never closes the namespace.
+    """
+
+    __slots__ = ("_namespace", "_pid", "_thread", "_issued", "_closed")
+
+    def __init__(self, namespace: BoundNamespace) -> None:
+        if type(namespace) is not BoundNamespace:
+            raise TypeError("a mediation authority owns a bound namespace")
+        namespace.require_open()
+        self._namespace = namespace
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
+        self._issued: dict[bytes, MediationWitness] = {}
+        self._closed = False
+
+    __reduce__ = __reduce_ex__ = __copy__ = __deepcopy__ = _not_serializable
+
+    def _live(self) -> bool:
+        return (
+            not self._closed
+            and not self._namespace.closed
+            and self._pid == os.getpid()
+            and self._thread == threading.get_ident()
+        )
+
+    def require_owner(self) -> None:
+        if not self._live():
+            raise MediationUnknown("authority-not-live")
+
+    @property
+    def namespace(self) -> BoundNamespace:
+        self.require_owner()
+        return self._namespace
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _issue(self, child, projection: str, identities) -> MediationWitness:
+        self.require_owner()
+        witness = MediationWitness(_PRIVATE, self, child, projection, identities)
+        if witness._nonce in self._issued:  # pragma: no cover - 256 random bits
+            raise MediationUnknown("witness-nonce-collision")
+        self._issued[witness._nonce] = witness
+        return witness
+
+    def verify(self, witness: object, projection: str) -> bool:
+        """True only for a live witness THIS authority issued for ``projection``."""
+
+        return (
+            type(witness) is MediationWitness
+            and witness._authority is self
+            and witness.is_live()
+            and type(projection) is str
+            and witness._projection == projection
+        )
+
+    def retire(self, witness: object) -> None:
+        if type(witness) is MediationWitness and witness._authority is self:
+            witness._retired = True
+            if self._issued.get(witness._nonce) is witness:
+                del self._issued[witness._nonce]
+
+    def close(self) -> None:
+        """Retire every witness, then close the namespace. Idempotent."""
+
+        if self._closed:
+            return
+        self._closed = True
+        issued, self._issued = self._issued, {}
+        for witness in issued.values():
+            witness._retired = True
+        if self._pid == os.getpid():
+            self._namespace.close()
+
+    def __enter__(self) -> MediationAuthority:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+class MediatedChild:
+    """One mediated child, driven step by step by its owner (S4d-2).
+
+    Only ``launch`` creates one (or returns an Unknown ``MediatedRun`` when no
+    child was started). Every method runs in the launching process and thread,
+    checks the ONE ``MediationDeadline`` before and after, and answers the
+    child's notifications while it waits. ``read_line`` and ``write_frame``
+    move LOGICAL lines and frames; transport chunking is never bound. Caps are
+    checked before any allocation, copy or hash. Any refusal is sticky: the
+    child can no longer yield a witness. ``finish`` reaps the child, retires
+    its launch handles (never the namespace) and re-verifies every held object.
+    """
+
+    def __init__(self, token) -> None:
+        if token is not _PRIVATE:
+            raise TypeError("a mediated child is created only by launch")
+
+    __reduce__ = __reduce_ex__ = __copy__ = __deepcopy__ = _not_serializable
+
+    # -- launch ----------------------------------------------------------------
+
+    @classmethod
+    def launch(
+        cls,
+        namespace: BoundNamespace,
+        *,
+        executable: str,
+        arguments: Sequence[str],
+        environment: Mapping[str, str],
+        deadline,
+        stage_python: str,
+        stdin: object = b"",
+        exchange: bool = False,
+        discover: bool = False,
+        authority: MediationAuthority | None = None,
+    ) -> MediatedChild | MediatedRun:
+        from literate_ai.adapters._processes import (
+            create_process_tree_ownership,
+            terminate_process_tree,
+        )
+
+        if not isinstance(deadline, MediationDeadline):
+            deadline = MediationDeadline(deadline)
+        if namespace.closed:
+            # Before any feature probe or descriptor use: retired handles are gone.
+            return _unknown_run("namespace-closed", None)
+        if authority is not None and (
+            type(authority) is not MediationAuthority
+            or not authority._live()
+            or authority._namespace is not namespace
+        ):
+            return _unknown_run("authority-not-live", namespace)
+        if deadline.expired():
+            return _unknown_run("deadline:entry", namespace)
+        support = mediation_support(stage_python=stage_python, deadline=deadline)
+        if not support.supported:
+            return _unknown_run(f"unsupported:{support.reason}", namespace)
+        if deadline.expired():
+            return _unknown_run("deadline:support", namespace)
+        program = namespace.entries.get(executable)
+        if program is None or program.kind != "image":
+            return _unknown_run("executable-not-image", namespace)
+        interpreter_key = elf_interpreter_of_descriptor(program.memfd)
+        if interpreter_key is None:
+            return _unknown_run("executable-without-interpreter", namespace)
+        loader = namespace.entries.get(interpreter_key)
+        for _depth in range(policy.MAX_LINK_DEPTH):
+            if loader is None or not loader.is_link:
+                break
+            target = loader.target or ""
+            if not target.startswith("/"):
+                target = loader.path.rsplit("/", 1)[0] + "/" + target
+            loader = namespace.entries.get(_normalize(target))
+        if loader is None or loader.kind != "image":
+            return _unknown_run("interpreter-not-image", namespace)
+        if deadline.expired():
+            return _unknown_run("deadline:resolve", namespace)
+        if exchange:
+            if stdin is not None:
+                return _unknown_run("stdin-mode", namespace)
+            mode = _STDIN_EXCHANGE
+            stdin_document: dict[str, object] = {"mode": mode}
+            payload = b""
+        else:
+            # Strict bytes only, as annotated: no conversion or copy of a
+            # mutable buffer, and the byte cap applies before any hashing.
+            if type(stdin) is not bytes:
+                return _unknown_run("stdin-type", namespace)
+            if len(stdin) > policy.MAX_STDIN_BYTES:
+                return _unknown_run("stdin-bound", namespace)
+            if deadline.expired():
+                return _unknown_run("deadline:stdin", namespace)
+            mode = _STDIN_PAYLOAD
+            payload = stdin
+            stdin_document = {
+                "mode": mode,
+                "size": len(stdin),
+                "digest": "sha256:" + hashlib.sha256(stdin).hexdigest(),
+            }
+        argv = [interpreter_key, "--argv0", executable, executable, *arguments]
+        env = [f"{key}={value}" for key, value in sorted(environment.items())]
+        if sum(
+            len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env
+        ) > (policy.MAX_ARGUMENT_BYTES):
+            return _unknown_run("argument-bound", namespace)
+        launch_identity = canonical_identity(
+            {
+                "mode": policy.LAUNCH_MODE,
+                "interpreter": interpreter_key,
+                "interpreter_digest": loader.digest,
+                "executable": executable,
+                "executable_digest": program.digest,
+                "arguments": list(arguments),
+                "environment": env,
+                "cwd": namespace.cwd,
+                # The payload is an input: its delivery mode, size and digest
+                # are bound; an exchange binds its frames in the transcript.
+                "stdin": stdin_document,
+            }
+        ).uri
+        spec = json.dumps(
+            {
+                "exec": loader.memfd,
+                "cwd": namespace.entries[namespace.cwd].dirfd,
+                "argv": argv,
+                "env": env,
+                "limits": [
+                    [number, soft, hard]
+                    for number, _name, _label, soft, hard in policy.RESOURCE_LIMITS
+                ],
+                "filter": filter_bytes(mediation_filter_program()).hex(),
+                "flags": _FILTER_FLAGS,
+            }
+        )
+        if deadline.expired():
+            # Validation, hashing and spec construction consumed the budget.
+            return _unknown_run("deadline:prepare", namespace)
+        child = cls(_PRIVATE)
+        child._namespace = namespace
+        child._authority = authority
+        child._deadline = deadline
+        child._mode = mode
+        child._discover = discover
+        child._launch_identity = launch_identity
+        child._executable = executable
+        child._loader = loader
+        child._owner = (os.getpid(), threading.get_ident())
+        child._terminate = terminate_process_tree
+        child._ownership = child._process = child._supervisor = None
+        child._pidfd = child._listener = -1
+        child._stdout = bytearray()
+        child._stderr = bytearray()
+        child._consumed = 0
+        child._frames: list[tuple[str, int, str]] = []
+        child._stdin_total = 0
+        child._pending: memoryview | None = None
+        child._eof = False
+        child._streams: dict[int, tuple[bytearray, int, str]] = {}
+        child._listening = False
+        child._finished = False
+        child._early: list[str] = []
+        try:
+            deadline.require("launch")
+            child._ownership = create_process_tree_ownership()
+            deadline.require("launch")
+            child._process = subprocess.Popen(
+                [stage_python, "-I", "-S", "-c", _STAGE, spec],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(loader.memfd, namespace.entries[namespace.cwd].dirfd),
+                env={},
+                close_fds=True,
+                **child._ownership.popen_options,
+            )
+            child._ownership.bind(child._process.pid)
+            child._pidfd = os.pidfd_open(child._process.pid)
+            child._listener = _acquire_listener(
+                child._process, child._pidfd, _STAGE_LISTENER, deadline
+            )
+            if child._listener < 0:
+                child._early.append("bootstrap-listener")
+                return child._abandon()
+            child._start_service(payload)
+        except (OSError, MediationUnknown) as exc:
+            reason = (
+                f"launch-error:{exc.errno}" if isinstance(exc, OSError) else exc.reason
+            )
+            child._early.append(reason)
+            return child._abandon()
+        except BaseException:
+            child._retire(preserve=True)
+            raise
+        return child
+
+    def _start_service(self, payload: bytes) -> None:
+        process = self._process
+        self._supervisor = _Supervisor(
+            namespace=self._namespace,
+            process=process,
+            pidfd=self._pidfd,
+            listener=self._listener,
+            exec_memfd=self._loader.memfd,
+            deadline=self._deadline,
+            discover=self._discover,
+            pipes={
+                0: os.fstat(process.stdin.fileno()).st_ino,
+                1: os.fstat(process.stdout.fileno()).st_ino,
+                2: os.fstat(process.stderr.fileno()).st_ino,
+            },
+            loader_key=self._loader.path,
+        )
+        self._poller = select.poll()
+        self._streams = {
+            process.stdout.fileno(): (
+                self._stdout,
+                policy.MAX_STDOUT_BYTES,
+                "stdout-bound",
+            ),
+            process.stderr.fileno(): (
+                self._stderr,
+                policy.MAX_STDERR_BYTES,
+                "stderr-bound",
+            ),
+        }
+        for descriptor in self._streams:
+            os.set_blocking(descriptor, False)
+            self._poller.register(descriptor, select.POLLIN)
+        self._poller.register(self._listener, select.POLLIN)
+        self._listening = True
+        self._writer = process.stdin.fileno()
+        os.set_blocking(self._writer, False)
+        if self._mode == _STDIN_PAYLOAD:
+            if payload:
+                self._queue(payload)
+            else:
+                self._close_writer()
+
+    def _abandon(self) -> MediatedRun:
+        """Launch failed after resources were taken: retire them, Unknown."""
+
+        self._finished = True
+        self._retire(preserve=False)
+        return MediatedRun(
+            refusals=tuple(dict.fromkeys(self._early)),
+            returncode=None,
+            stdout=b"",
+            stderr=b"",
+            notifications=0,
+            counts=(),
+            journal=(),
+            namespace_identity=self._namespace.identity,
+            policy_identity=mediation_policy_identity(),
+            launch_identity=self._launch_identity,
+            kernel_inputs=(),
+        )
+
+    # -- ownership and state ---------------------------------------------------
+
+    def _require_owner(self) -> None:
+        if self._owner != (os.getpid(), threading.get_ident()):
+            raise MediationUnknown("child-foreign-owner")
+
+    def _require_active(self, phase: str) -> None:
+        self._require_owner()
+        if self._finished:
+            raise MediationUnknown("child-finished")
+        if self._supervisor.fatal:
+            raise MediationUnknown("child-refused")
+        self._deadline.require(phase)
+
+    def _fail(self, reason: str) -> MediationUnknown:
+        self._supervisor.refuse(reason, fatal=True)
+        return MediationUnknown(reason)
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    @property
+    def namespace(self) -> BoundNamespace:
+        return self._namespace
+
+    @property
+    def deadline(self) -> MediationDeadline:
+        return self._deadline
+
+    @property
+    def launch_identity(self) -> str:
+        return self._launch_identity
+
+    @property
+    def loader_key(self) -> str:
+        return self._loader.path
+
+    @property
+    def executable_key(self) -> str:
+        return self._executable
+
+    @property
+    def executable_images(self) -> tuple[str, ...]:
+        """Every image key ever mapped executable, in first-mapping order."""
+
+        return tuple(self._supervisor.executable_images)
+
+    @property
+    def kernel_inputs_identity(self) -> str | None:
+        facts = self._supervisor.kernel_facts
+        return None if facts is None else kernel_inputs_identity(facts)
+
+    @property
+    def refusals(self) -> tuple[str, ...]:
+        return tuple(self._supervisor.refusals)
+
+    def transcript_identity(self) -> str:
+        return canonical_identity(
+            {
+                "mode": self._mode,
+                "frames": [list(frame) for frame in self._frames],
+                "eof": self._eof,
+            }
+        ).uri
+
+    # -- the service loop ------------------------------------------------------
+
+    def _queue(self, data: bytes) -> None:
+        self._pending = memoryview(data)
+        self._poller.register(self._writer, select.POLLOUT)
+
+    def _close_writer(self) -> None:
+        if self._pending is not None:
+            self._poller.unregister(self._writer)
+            self._pending = None
+        self._process.stdin.close()
+        self._eof = True
+
+    def _satisfied(self, want: str, limit: int) -> bool:
+        if want == "line":
+            if self._stdout.find(b"\n", self._consumed) >= 0:
+                return True
+            if len(self._stdout) - self._consumed > limit:
+                raise self._fail("line-bound")
+            if self._process.stdout.fileno() not in self._streams:
+                raise self._fail("stdout-closed-early")
+            return False
+        if want == "written":
+            return self._pending is None
+        # "exit": the child's listener and both streams have closed.
+        return not self._listening and not self._streams
+
+    def _service(self, want: str, limit: int = 0) -> None:
+        """Answer notifications and move stdio until the OWNED predicate holds.
+
+        ``want`` names one internal protocol predicate (a complete line, the
+        pending frame written, or the child gone); no caller callback runs.
+        """
+
+        supervisor = self._supervisor
+        while not self._satisfied(want, limit):
+            if supervisor.fatal:
+                raise MediationUnknown("child-refused")
+            remaining = self._deadline.remaining()
+            if remaining <= 0:
+                supervisor.refuse("deadline:serve", fatal=True)
+                raise MediationUnknown("deadline:serve")
+            if not (self._listening or self._streams or self._pending is not None):
+                raise self._fail(f"{want}-unreachable")
+            for descriptor, event in self._poller.poll(max(int(remaining * 1000), 1)):
+                if supervisor.fatal:
+                    break
+                if descriptor == self._listener:
+                    self._on_listener(event)
+                elif descriptor == self._writer and self._pending is not None:
+                    self._on_writable(event)
+                elif descriptor in self._streams:
+                    self._on_readable(descriptor)
+        self._deadline.require("serve")
+
+    def _on_listener(self, event: int) -> None:
+        if event & select.POLLIN:
+            buffer = bytearray(_NOTIF.size)
+            try:
+                fcntl.ioctl(self._listener, _IOCTL_RECV, buffer, True)
+            except OSError as exc:
+                if exc.errno in {errno.ENOENT, errno.EINTR}:
+                    return
+                self._supervisor.refuse("receive-failed", str(exc.errno), fatal=True)
+                return
+            self._supervisor.handle(_NOTIF.unpack(bytes(buffer)))
+        elif event & (select.POLLHUP | select.POLLERR):
+            self._poller.unregister(self._listener)
+            self._listening = False
+
+    def _on_writable(self, event: int) -> None:
+        if event & (select.POLLERR | select.POLLHUP) and not event & select.POLLOUT:
+            raise self._fail("stdin-broken")
+        try:
+            written = os.write(self._writer, self._pending[:65536])
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            raise self._fail("stdin-broken") from exc
+        if written <= 0:
+            raise self._fail("stdin-stalled")
+        self._pending = self._pending[written:]
+        if not self._pending:
+            self._poller.unregister(self._writer)
+            self._pending = None
+            if self._mode == _STDIN_PAYLOAD:
+                self._process.stdin.close()
+                self._eof = True
+
+    def _on_readable(self, descriptor: int) -> None:
+        sink, cap, reason = self._streams[descriptor]
+        room = cap - len(sink)
+        try:
+            # Never more than one byte past the cumulative cap is allocated.
+            chunk = os.read(descriptor, min(65536, room + 1))
+        except BlockingIOError:
+            return
+        if not chunk:
+            self._poller.unregister(descriptor)
+            del self._streams[descriptor]
+            return
+        if len(chunk) > room:
+            raise self._fail(reason)
+        sink += chunk
+
+    # -- the logical protocol --------------------------------------------------
+
+    def read_line(self, limit: int) -> bytes:
+        """The next complete stdout line (without ``\\n``), at most ``limit`` bytes."""
+
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("line limit must be a positive integer")
+        self._require_active("read")
+        self._service("line", limit)
+        end = self._stdout.find(b"\n", self._consumed)
+        if end - self._consumed > limit:
+            raise self._fail("line-bound")
+        line = bytes(self._stdout[self._consumed : end])
+        self._consumed = end + 1
+        self._deadline.require("read")
+        return line
+
+    def write_frame(self, kind: str, data: bytes) -> None:
+        """Deliver one whole LOGICAL frame; it is bound only once fully written."""
+
+        self._require_active("write")
+        if self._mode != _STDIN_EXCHANGE:
+            raise self._fail("stdin-mode")
+        if kind not in policy.EXCHANGE_FRAME_KINDS:
+            raise self._fail("stdin-frame-kind")
+        # Strict bytes BEFORE any length, copy or hash of the caller's object.
+        if type(data) is not bytes:
+            raise self._fail("stdin-type")
+        if self._eof:
+            raise self._fail("stdin-closed")
+        if len(self._frames) >= policy.MAX_EXCHANGE_FRAMES:
+            raise self._fail("stdin-frames")
+        if not data:
+            raise self._fail("stdin-empty-frame")
+        if self._stdin_total + len(data) > policy.MAX_STDIN_BYTES:
+            raise self._fail("stdin-bound")
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        self._deadline.require("write")
+        self._queue(data)
+        self._service("written")
+        self._frames.append((kind, len(data), digest))
+        self._stdin_total += len(data)
+        self._deadline.require("write")
+
+    def close_stdin(self) -> None:
+        """Deliver end-of-file; bound in the transcript."""
+
+        self._require_active("write")
+        if self._eof or self._pending is not None:
+            raise self._fail("stdin-closed")
+        self._close_writer()
+
+    def require_running_loader(self) -> None:
+        """``/proc/<pid>/exe`` must be exactly the supervisor's sealed loader."""
+
+        self._require_active("proc-exe")
+        try:
+            running = os.stat(f"/proc/{self._process.pid}/exe")
+            loader = os.fstat(self._loader.memfd)
+        except OSError as exc:
+            raise self._fail("proc-exe-unreadable") from exc
+        if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
+            raise self._fail("proc-exe-not-loader")
+
+    def current_mappings(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(executable image keys, data file keys) mapped in the child NOW.
+
+        Several VMA ranges of one image are one key. Every executable mapping
+        must be a sealed namespace image or ``[vdso]``; every file-backed data
+        mapping must be a namespace file. Anything else is Unknown.
+        """
+
+        self._require_active("maps")
+        try:
+            raw = _proc_read(f"/proc/{self._process.pid}/maps")
+        except OSError as exc:
+            raise self._fail("maps-unreadable") from exc
+        executable: set[str] = set()
+        data: set[str] = set()
+        for line in raw.decode("ascii", "replace").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) < 5:
+                raise self._fail("maps-malformed")
+            label = parts[5].strip() if len(parts) == 6 else ""
+            key = _map_key(parts)
+            if key[1] == 0:
+                if "x" in parts[1] and label != "[vdso]":
+                    raise self._fail("maps-anonymous-executable")
+                continue
+            entry = self._namespace.by_memfd.get(key)
+            if entry is None:
+                raise self._fail("maps-unbound")
+            if "x" in parts[1]:
+                if entry.kind != "image":
+                    raise self._fail(f"maps-executable-not-image:{entry.path}")
+                executable.add(entry.path)
+            else:
+                data.add(entry.path)
+        data -= executable
+        self._deadline.require("maps")
+        return tuple(sorted(executable)), tuple(sorted(data))
+
+    # -- finish ----------------------------------------------------------------
+
+    def finish(
+        self, *, projection: str | None = None
+    ) -> tuple[MediatedRun, MediationWitness | None]:
+        """Reap the child and report; a witness only for a clean exchange.
+
+        The witness additionally needs an authority, the caller's canonical
+        subject ``projection``, exit 0, no refusal, the bootstrap exec and the
+        inherited state checked, a complete exchange (at least one frame, the
+        last a ``release`` frame, then end-of-file), no unread output and every
+        held object re-verified.
+        """
+
+        self._require_owner()
+        if self._finished:
+            raise MediationUnknown("child-finished")
+        self._finished = True
+        supervisor = self._supervisor
+        refusals: list[str] = []
+        returncode = None
+        body_failed = False
+        try:
+            try:
+                if not supervisor.fatal:
+                    self._service("exit")
+                remaining = self._deadline.remaining()
+                if remaining > 0 and self._process.poll() is None:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self._process.wait(remaining)
+            except MediationUnknown as exc:
+                if exc.reason not in {"child-refused", "deadline:serve"}:
+                    refusals.append(exc.reason)
+            except OSError as exc:
+                refusals.append(f"serve-error:{exc.errno}")
+            returncode = self._process.poll()
+        except BaseException:
+            body_failed = True
+            raise
+        finally:
+            self._retire(preserve=body_failed)
+        refusals = list(supervisor.refusals) + refusals
+        if not supervisor.exec_done:
+            refusals.append("bootstrap-exec-missing")
+        elif not supervisor.state_checked:
+            refusals.append("inherited-state-unchecked")
+        if returncode is None:
+            refusals.append("deadline:child")
+        elif returncode != 0:
+            refusals.append(f"exit:{returncode}")
+        if self._deadline.expired() and "deadline:child" not in refusals:
+            refusals.append("deadline:exit")
+        if self._mode == _STDIN_EXCHANGE:
+            if not self._frames or self._frames[-1][0] != "release" or not self._eof:
+                refusals.append("exchange-incomplete")
+            if len(self._stdout) != self._consumed:
+                refusals.append("unexpected-output")
+            if self._stderr:
+                refusals.append("unexpected-stderr")
+        try:
+            self._namespace.require_intact(self._deadline)
+        except MediationUnknown as exc:
+            refusals.append(exc.reason)
+        facts = supervisor.kernel_facts
+        kernel_identity = None if facts is None else kernel_inputs_identity(facts)
+        run = MediatedRun(
+            refusals=tuple(dict.fromkeys(refusals)),
+            returncode=returncode,
+            stdout=bytes(self._stdout),
+            stderr=bytes(self._stderr),
+            notifications=supervisor.notifications,
+            counts=tuple(
+                sorted(
+                    (name, answer, n) for (name, answer), n in supervisor.counts.items()
+                )
+            ),
+            journal=tuple(supervisor.journal),
+            namespace_identity=None if self._discover else self._namespace.identity,
+            policy_identity=mediation_policy_identity(),
+            launch_identity=self._launch_identity,
+            kernel_inputs=tuple(
+                (str(name), str(value)) for name, value in (facts or {}).get("auxv", ())
+            ),
+            discovered=tuple(supervisor.discovered),
+            kernel_inputs_identity=kernel_identity,
+            transcript_identity=self.transcript_identity(),
+            executable_images=tuple(supervisor.executable_images),
+        )
+        witness = None
+        if (
+            self._authority is not None
+            and type(projection) is str
+            and self._mode == _STDIN_EXCHANGE
+            and not self._discover
+            and not run.refusals
+            and run.returncode == 0
+        ):
+            witness = self._authority._issue(
+                self,
+                projection,
+                {
+                    "policy": run.policy_identity,
+                    "namespace": run.namespace_identity,
+                    "launch": run.launch_identity,
+                    "kernel_inputs": run.kernel_inputs_identity,
+                    "transcript": run.transcript_identity,
+                },
+            )
+        return run, witness
+
+    def _retire(self, *, preserve: bool) -> None:
+        """Retire THIS child's launch handles; the namespace is never touched."""
+
+        supervisor = self._supervisor
+        sources = tuple(
+            description.source
+            for description in (supervisor.directories if supervisor else ())
+        )
+        if supervisor is not None:
+            supervisor.directories = []
+        process, ownership = self._process, self._ownership
+        descriptors = (self._pidfd, self._listener, *sources)
+        self._ownership = None
+        self._pidfd = self._listener = -1
+        self._listening = False
+        self._streams = {}
+        _retire_launch(
+            process,
+            ownership,
+            descriptors,
+            self._terminate,
+            preserve=preserve,
+        )
+
+    def close(self) -> None:
+        """Abandon an unfinished child (no witness). Foreign callers touch nothing."""
+
+        if self._owner != (os.getpid(), threading.get_ident()) or self._finished:
+            return
+        self._finished = True
+        self._retire(preserve=False)
+
+    def __enter__(self) -> MediatedChild:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def run_mediated(
+    namespace: BoundNamespace,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    stdin: bytes = b"",
+    deadline,
+    stage_python: str,
+    discover: bool = False,
+) -> MediatedRun:
+    """Run ``executable`` under the sealed loader named by its PT_INTERP.
+
+    ``deadline`` is the caller's ONE deadline (a monotonic value or a
+    ``MediationDeadline``); every phase checks it before and after. ``stdin``
+    is delivered whole, then end-of-file. ``discover`` binds unlisted keys from
+    the host and is always refused (Unknown); it exists to draft reviewed
+    namespaces. A thin wrapper over ``MediatedChild``; it never issues a witness.
+    """
+
+    child = MediatedChild.launch(
+        namespace,
+        executable=executable,
+        arguments=arguments,
+        environment=environment,
+        deadline=deadline,
+        stage_python=stage_python,
+        stdin=stdin,
+        discover=discover,
+    )
+    if isinstance(child, MediatedRun):
+        return child
+    run, _witness = child.finish()
+    return run

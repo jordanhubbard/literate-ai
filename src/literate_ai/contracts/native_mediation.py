@@ -1,0 +1,607 @@
+"""Reviewed mediation policy for same-execution native-input mediation (ADR 0079).
+
+This file is REVIEWED data, not an analyzer. It names, for Linux aarch64 only, the
+exact seccomp disposition of every system call a mediated child may make, the
+mapping (W^X and executable provenance) rules, the open-flag rules, the stat and
+directory-listing normalization, the resource bounds and the kernel features the
+owner requires. ``adapters/native_mediation.py`` compiles the filter from these
+tables and answers notifications by them; changing any entry needs a new review.
+
+Groups:
+
+- ``KERNEL_ALLOW``: the filter returns ALLOW in the kernel. Register-only calls,
+  or calls on descriptors and memory the child already holds; none names a file.
+- ``KERNEL_ALLOW_IF``: ALLOW only when every argument condition holds; otherwise
+  the call goes to the supervisor, which refuses it (sticky Unknown).
+- ``EMULATED``: answered by the supervisor from bound facts or by injecting a
+  supervisor-held descriptor (ADDFD with SEND). Never continued.
+- ``CHECKED``: register-only calls the supervisor may continue after a check.
+- Every other number, including numbers outside the known range, reaches the
+  supervisor's default branch: ``ENOSYS`` plus a sticky Unknown. A foreign
+  syscall ABI is killed by the filter.
+
+Nothing here closes a residual. The mediated run is an observation: it grants no
+coverage, marker, record, trust, signing, skip or reuse authority (ADR 0079).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .identity import canonical_identity
+
+NATIVE_MEDIATION_POLICY_SCHEMA = "literate-ai/native-mediation-policy@1"
+# Version of the namespace model: path resolution, entry kinds and the
+# normalization of served stat facts and directory listings.
+NAMESPACE_EMULATION_VERSION = "literate-ai/native-mediation-namespace@2"
+
+SUPPORTED_PLATFORM = "linux"
+SUPPORTED_MACHINE = "aarch64"
+AUDIT_ARCH_AARCH64 = 0xC00000B7
+
+# The only launch shape: the kernel maps the dynamic loader from its sealed copy;
+# the loader opens the runtime executable through the mediated namespace. The
+# kernel never resolves PT_INTERP by path.
+LAUNCH_MODE = "loader-explicit"
+
+
+@dataclass(frozen=True, slots=True)
+class ArgumentCondition:
+    """One condition on a 64-bit syscall argument, as the filter checks it.
+
+    ``kind``:
+    - ``high-zero``: the upper 32 bits are zero;
+    - ``low-clear``: ``low & mask == 0``;
+    - ``low-in``: the low 32 bits are one of ``values`` (and implies high-zero);
+    - ``nonzero``: the 64-bit value is not zero;
+    - ``zero``: the 64-bit value is zero.
+    """
+
+    argument: int
+    kind: str
+    mask: int = 0
+    values: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.argument not in range(6):
+            raise ValueError("syscall argument index must be 0..5")
+        if self.kind not in {"high-zero", "low-clear", "low-in", "nonzero", "zero"}:
+            raise ValueError(f"unknown argument condition: {self.kind}")
+        if self.kind == "low-clear" and not 0 < self.mask <= 0xFFFFFFFF:
+            raise ValueError("low-clear needs a 32-bit mask")
+        if self.kind == "low-in" and not self.values:
+            raise ValueError("low-in needs values")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "argument": self.argument,
+            "kind": self.kind,
+            "mask": self.mask,
+            "values": list(self.values),
+        }
+
+
+PROT_READ = 0x1
+PROT_WRITE = 0x2
+PROT_EXEC = 0x4
+PROT_BTI = 0x10
+MAP_SHARED = 0x01
+MAP_PRIVATE = 0x02
+MAP_TYPE = 0x0F
+MAP_FIXED = 0x10
+MAP_ANONYMOUS = 0x20
+MAP_DENYWRITE = 0x0800
+MAP_FIXED_NOREPLACE = 0x100000
+MREMAP_MAYMOVE = 1
+MREMAP_FIXED = 2
+
+# Kernel-allowed calls (aarch64 asm-generic numbers).
+KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
+    (23, "dup"),
+    (24, "dup3"),
+    (57, "close"),
+    (63, "read"),
+    (64, "write"),
+    (65, "readv"),
+    (66, "writev"),
+    (67, "pread64"),
+    (69, "preadv"),
+    (93, "exit"),
+    (94, "exit_group"),
+    (96, "set_tid_address"),
+    (98, "futex"),
+    (99, "set_robust_list"),
+    (113, "clock_gettime"),
+    (114, "clock_getres"),
+    (132, "sigaltstack"),
+    (134, "rt_sigaction"),
+    (135, "rt_sigprocmask"),
+    (139, "rt_sigreturn"),
+    (169, "gettimeofday"),
+    (172, "getpid"),
+    (173, "getppid"),
+    (174, "getuid"),
+    (175, "geteuid"),
+    (176, "getgid"),
+    (177, "getegid"),
+    (178, "gettid"),
+    (214, "brk"),
+    (215, "munmap"),
+    (233, "madvise"),
+    (278, "getrandom"),
+    (293, "rseq"),
+    (436, "close_range"),
+)
+
+_NOT_EXECUTABLE = (
+    ArgumentCondition(2, "high-zero"),
+    ArgumentCondition(2, "low-clear", mask=PROT_EXEC),
+)
+F_DUPFD, F_GETFD, F_SETFD, F_GETFL = 0, 1, 2, 3
+F_DUPFD_CLOEXEC, F_GET_SEALS = 1030, 1034
+TCGETS, TIOCGWINSZ, FIONCLEX, FIOCLEX = 0x5401, 0x5413, 0x5450, 0x5451
+
+# ALLOW only when every condition holds; otherwise the supervisor refuses.
+KERNEL_ALLOW_IF: tuple[tuple[int, str, tuple[ArgumentCondition, ...]], ...] = (
+    (
+        25,
+        "fcntl",
+        (
+            ArgumentCondition(
+                1,
+                "low-in",
+                values=(
+                    F_DUPFD,
+                    F_GETFD,
+                    F_SETFD,
+                    F_GETFL,
+                    F_DUPFD_CLOEXEC,
+                    F_GET_SEALS,
+                ),
+            ),
+        ),
+    ),
+    (
+        29,
+        "ioctl",
+        (
+            ArgumentCondition(
+                1, "low-in", values=(TCGETS, TIOCGWINSZ, FIONCLEX, FIOCLEX)
+            ),
+        ),
+    ),
+    # Executable mappings are created only through the supervisor (CHECKED).
+    (222, "mmap", _NOT_EXECUTABLE),
+    # Adding or keeping PROT_EXEC by re-protection is always refused: executable
+    # bytes may only come from a fresh mapping of a sealed image (MAPPING_RULES).
+    (226, "mprotect", _NOT_EXECUTABLE),
+    (288, "pkey_mprotect", _NOT_EXECUTABLE),
+    # Relocation keeps each page's protection and contents. Aliasing
+    # (old_size == 0) and MREMAP_DONTUNMAP or unknown flags are refused.
+    (
+        216,
+        "mremap",
+        (
+            ArgumentCondition(1, "nonzero"),
+            ArgumentCondition(3, "high-zero"),
+            ArgumentCondition(
+                3, "low-clear", mask=0xFFFFFFFF & ~(MREMAP_MAYMOVE | MREMAP_FIXED)
+            ),
+        ),
+    ),
+)
+
+# Answered by the supervisor from bound facts or descriptor injection.
+EMULATED: tuple[tuple[int, str], ...] = (
+    # The child sees the owned working directory's VIRTUAL key, never the
+    # physical path the supervisor holds.
+    (17, "getcwd"),
+    (48, "faccessat"),
+    (56, "openat"),
+    (61, "getdents64"),
+    (78, "readlinkat"),
+    (79, "newfstatat"),
+    (80, "fstat"),
+    (160, "uname"),
+    # A reviewed normalized struct sysinfo (NORMALIZED_SYSINFO): a policy fact.
+    (179, "sysinfo"),
+    # Queries only, of the reviewed RESOURCE_LIMITS the stage set; every other
+    # resource, any change and any other process are refused.
+    (261, "prlimit64"),
+    (291, "statx"),
+    (439, "faccessat2"),
+)
+
+# Register-only calls the supervisor may continue after its check.
+CHECKED: tuple[tuple[int, str], ...] = (
+    # Emulated on a supervisor-tracked directory description; continued for any
+    # other descriptor (no memory argument, single-task child).
+    (62, "lseek"),
+    # Continued exactly once: the bootstrap stage's exec of the sealed loader.
+    (281, "execveat"),
+    # Continued only under MAPPING_RULES when PROT_EXEC is requested.
+    (222, "mmap"),
+)
+
+# Named refusals (errno, reason). Every other number takes the default branch.
+REFUSED: tuple[tuple[int, str, str, str], ...] = (
+    (220, "clone", "EPERM", "clone-refused"),
+    (435, "clone3", "ENOSYS", "clone-refused"),
+    (221, "execve", "EPERM", "exec-refused"),
+    (437, "openat2", "ENOSYS", "openat2-refused"),
+    (264, "name_to_handle_at", "EPERM", "handle-open-refused"),
+    (265, "open_by_handle_at", "EPERM", "handle-open-refused"),
+    (425, "io_uring_setup", "ENOSYS", "io-uring-refused"),
+    (426, "io_uring_enter", "ENOSYS", "io-uring-refused"),
+    (427, "io_uring_register", "ENOSYS", "io-uring-refused"),
+    (279, "memfd_create", "EPERM", "memfd-create-refused"),
+    (447, "memfd_secret", "EPERM", "memfd-create-refused"),
+    (277, "seccomp", "EPERM", "control-refused"),
+    (117, "ptrace", "EPERM", "control-refused"),
+    (270, "process_vm_readv", "EPERM", "control-refused"),
+    (271, "process_vm_writev", "EPERM", "control-refused"),
+    (434, "pidfd_open", "EPERM", "control-refused"),
+    (438, "pidfd_getfd", "EPERM", "control-refused"),
+    (272, "kcmp", "EPERM", "control-refused"),
+    (280, "bpf", "EPERM", "control-refused"),
+    (282, "userfaultfd", "EPERM", "control-refused"),
+    (92, "personality", "EPERM", "control-refused"),
+    (167, "prctl", "EPERM", "control-refused"),
+    (49, "chdir", "EPERM", "control-refused"),
+    (50, "fchdir", "EPERM", "control-refused"),
+    (51, "chroot", "EPERM", "control-refused"),
+    (196, "shmat", "EPERM", "mapping-refused"),
+    (234, "remap_file_pages", "EPERM", "mapping-refused"),
+    (453, "map_shadow_stack", "EPERM", "mapping-refused"),
+)
+DEFAULT_REFUSAL = ("ENOSYS", "unexpected-syscall")
+
+# Executable-page provenance. Invariant: every page mapped PROT_EXEC in the
+# child holds the bytes of a sealed image at the mapped offset and was never
+# writable while mapped.
+# - The kernel maps the sealed loader at exec; after the bootstrap only CHECKED
+#   mmap may create an executable mapping, and only when every rule holds.
+# - mprotect/pkey_mprotect with PROT_EXEC are always refused, so no page that is,
+#   or ever was, writable or anonymous becomes executable, and W+X never exists.
+# - mremap keeps protection and contents; aliasing forms are refused.
+# - shmat, remap_file_pages, map_shadow_stack, personality (READ_IMPLIES_EXEC),
+#   process_vm_writev, ptrace, userfaultfd and io_uring are refused; any opened
+#   /proc file is unlisted, so /proc/self/mem cannot be written.
+# - The first post-exec check requires personality 0 and that every executable
+#   mapping is the sealed loader or [vdso].
+EXECUTABLE_MAP_REQUIRED_FLAGS = MAP_PRIVATE
+EXECUTABLE_MAP_ALLOWED_FLAGS = (
+    MAP_PRIVATE | MAP_FIXED | MAP_DENYWRITE | MAP_FIXED_NOREPLACE
+)
+EXECUTABLE_MAP_ALLOWED_PROT = PROT_READ | PROT_EXEC | PROT_BTI
+MAPPING_RULES = (
+    "MAP_ANONYMOUS with PROT_EXEC is refused whatever the descriptor",
+    "PROT_WRITE with PROT_EXEC is refused",
+    "an executable mapping must be MAP_PRIVATE without MAP_SHARED or unknown flags",
+    "an executable mapping's descriptor must name a sealed image of the namespace",
+    "upper 32 bits of prot and flags must be zero",
+    "mprotect and pkey_mprotect with PROT_EXEC are refused",
+    "mremap with old_size 0, MREMAP_DONTUNMAP or unknown flags is refused",
+)
+
+# openat: read-only opens with only these flags; anything else is refused.
+O_ACCMODE = 0o3
+O_RDONLY = 0
+O_NONBLOCK = 0o4000
+O_NOCTTY = 0o400
+O_DIRECTORY = 0o40000
+O_NOFOLLOW = 0o100000
+O_LARGEFILE = 0o400000
+O_CLOEXEC = 0o2000000
+OPEN_ALLOWED_FLAGS = (
+    O_NONBLOCK | O_NOCTTY | O_DIRECTORY | O_NOFOLLOW | O_LARGEFILE | O_CLOEXEC
+)
+AT_FDCWD = -100
+AT_SYMLINK_NOFOLLOW = 0x100
+AT_EACCESS = 0x200
+AT_NO_AUTOMOUNT = 0x800
+AT_EMPTY_PATH = 0x1000
+AT_STATX_SYNC_TYPE = 0x6000
+STAT_ALLOWED_FLAGS = AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH
+STATX_ALLOWED_FLAGS = STAT_ALLOWED_FLAGS | AT_STATX_SYNC_TYPE
+ACCESS_ALLOWED_FLAGS = AT_EACCESS | AT_SYMLINK_NOFOLLOW
+
+# Served facts. A namespace entry is presented with a constant device, an inode
+# derived from its sorted position, uid/gid 0, the host mode, size and mtime, and
+# atime = ctime = btime = mtime, so served facts are a function of the reviewed
+# content and never of incidental host inode numbers.
+NORMALIZED_DEVICE_MAJOR = 0
+NORMALIZED_DEVICE_MINOR = 0x4C
+NORMALIZED_BLOCK_SIZE = 4096
+# Directory listings: "." and ".." then entries sorted by name; d_ino is the
+# 1-based record index, d_off the index of the next record; d_type from lstat
+# (DT_UNKNOWN for other types). lseek on a listing accepts SEEK_SET to a record
+# index and SEEK_CUR 0 only.
+
+# Reviewed synthetic answers for kernel-state paths no owner can pin. The child's
+# own "/proc/<pid>/" prefix is presented as "/proc/self/". Live kernel state is
+# never bound from the host; any other /proc, /sys or /dev key is refused.
+SYNTHETIC_ANSWERS: tuple[tuple[str, str, str | None], ...] = (
+    # Read by native startup code (stack and mapping introspection); answered
+    # ENOENT so the outcome does not depend on live address-space layout.
+    ("/proc/self/maps", "synthetic-absent", None),
+    # Read by the C library allocator (heap trimming policy); answered ENOENT so
+    # no live kernel tunable is consulted.
+    ("/proc/sys/vm/overcommit_memory", "synthetic-absent", None),
+)
+
+# Owner-held objects that have no stable host path. Each is keyed by a fixed
+# VIRTUAL key, so the child, the namespace identity and the launch identity
+# never see an incidental physical path or descriptor number. The supervisor
+# keeps the physical object (directory descriptor, sealed memfd) and verifies
+# its custody separately; the served facts are the normalized ones below.
+VIRTUAL_ROOT = "/.litai-mediated"
+# The owned, empty working directory: served as an empty directory with this
+# mode, mtime 0 and uid/gid 0. getcwd answers this key.
+OWNED_CWD_KEY = VIRTUAL_ROOT + "/cwd"
+OWNED_DIRECTORY_MODE = 0o040700
+# The S1b sealed startup archive (only a SealedStartupArchive may be bound
+# here): served as a new open description of the sealed memfd.
+STARTUP_ARCHIVE_KEY = VIRTUAL_ROOT + "/startup-archive.zip"
+HELD_ARCHIVE_MODE = 0o100444
+
+# Normalized facts for the three supervisor-owned stdio pipes (fstat of 0, 1, 2
+# or a duplicate of one): constant device, inode PIPE_INODE_BASE + stdio index,
+# S_IFIFO|0600, uid/gid 0, size 0, mtime 0. The real pipes are verified by inode
+# at the inherited-state check, separately. Any other FIFO or character device
+# is refused.
+PIPE_MODE = 0o010600
+PIPE_INODE_BASE = 0x10000
+
+# uname: sysname, release, version and machine are bound kernel inputs (see
+# kernel_inputs_identity in the adapter); the host name is not served.
+NORMALIZED_NODENAME = "litai-mediated"
+NORMALIZED_DOMAINNAME = "(none)"
+
+# sysinfo: one reviewed normalized answer, a policy fact (never the host's).
+NORMALIZED_SYSINFO = (
+    ("uptime", 0),
+    ("loads", (0, 0, 0)),
+    ("totalram", 8 * 1024 * 1024 * 1024),
+    ("freeram", 4 * 1024 * 1024 * 1024),
+    ("sharedram", 0),
+    ("bufferram", 0),
+    ("totalswap", 0),
+    ("freeswap", 0),
+    ("procs", 1),
+    ("totalhigh", 0),
+    ("freehigh", 0),
+    ("mem_unit", 1),
+)
+
+# Resource limits: the stage SETS each (soft, hard) before installing the
+# filter; the inherited-state check requires exactly these values; prlimit64
+# queries (new_limit NULL, own process) of these resources are answered from
+# this table. A query of any other resource, a change and a query of another
+# process are refused. The whole /proc/<pid>/limits table is also bound into
+# the kernel-inputs identity.
+RESOURCE_LIMITS: tuple[tuple[int, str, str, int, int], ...] = (
+    (3, "RLIMIT_STACK", "Max stack size", 8 * 1024 * 1024, 8 * 1024 * 1024),
+    (4, "RLIMIT_CORE", "Max core file size", 0, 0),
+    (7, "RLIMIT_NOFILE", "Max open files", 1024, 1024),
+)
+
+# Auxiliary vector, read once from /proc/<pid>/auxv after the bootstrap exec.
+# BOUND values and dereferenced BOUND_STRINGS enter the kernel-inputs identity;
+# PROCESS_SPECIFIC values are addresses or per-exec data, never bound into a
+# stable identity (AT_RANDOM bytes stay an unbound kernel input). Any other
+# type is Unknown. AT_SECURE must be 0.
+AUXV_BOUND: tuple[tuple[int, str], ...] = (
+    (4, "AT_PHENT"),
+    (5, "AT_PHNUM"),
+    (6, "AT_PAGESZ"),
+    (8, "AT_FLAGS"),
+    (11, "AT_UID"),
+    (12, "AT_EUID"),
+    (13, "AT_GID"),
+    (14, "AT_EGID"),
+    (16, "AT_HWCAP"),
+    (17, "AT_CLKTCK"),
+    (23, "AT_SECURE"),
+    (26, "AT_HWCAP2"),
+    (27, "AT_RSEQ_FEATURE_SIZE"),
+    (28, "AT_RSEQ_ALIGN"),
+    (29, "AT_HWCAP3"),
+    (30, "AT_HWCAP4"),
+    (51, "AT_MINSIGSTKSZ"),
+)
+AUXV_BOUND_STRINGS: tuple[tuple[int, str], ...] = (
+    (15, "AT_PLATFORM"),
+    (24, "AT_BASE_PLATFORM"),
+)
+AUXV_PROCESS_SPECIFIC: tuple[tuple[int, str], ...] = (
+    (0, "AT_NULL"),
+    (3, "AT_PHDR"),
+    (7, "AT_BASE"),
+    (9, "AT_ENTRY"),
+    (25, "AT_RANDOM"),
+    (31, "AT_EXECFN"),
+    (33, "AT_SYSINFO_EHDR"),
+)
+MAX_AUXV_STRING_BYTES = 64
+
+# Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
+# proof that these are irrelevant; each keeps kernel-provided-inputs open.
+UNBOUND_KERNEL_INPUTS = (
+    "getrandom bytes (kernel-allowed)",
+    "AT_RANDOM bytes",
+    "clocks: clock_gettime, gettimeofday, clock_getres and the vDSO",
+    "process identifiers: getpid, getppid, gettid, set_tid_address",
+    "address-space layout: brk, mmap and stack placement",
+    "CPU microarchitecture beyond hwcaps, timing and scheduling",
+    "kernel-enforced limits and failures (memory pressure, signals)",
+)
+
+# Standard input. ``pipe-payload-then-eof`` binds one payload given up front.
+# ``exchange`` binds the ordered LOGICAL frames written (kind, size, sha256;
+# never the bytes) and whether end-of-file was delivered; transport chunk
+# boundaries are scheduling and never bound. MAX_STDIN_BYTES applies across all
+# frames and is checked before any copy or hash.
+STDIN_MODES = ("pipe-payload-then-eof", "exchange")
+EXCHANGE_FRAME_KINDS = ("payload", "release")
+MAX_EXCHANGE_FRAMES = 16
+
+# Resource bounds. Exceeding any bound is a sticky Unknown.
+MAX_NAMESPACE_ENTRIES = 4096
+MAX_FILE_BYTES = 256 * 1024 * 1024
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+MAX_DIRECTORY_ENTRIES = 8192
+MAX_LINK_TARGET_BYTES = 4096
+MAX_LINK_DEPTH = 8
+MAX_PATH_BYTES = 4096
+MAX_PATH_COMPONENTS = 256
+MAX_NOTIFICATIONS = 200_000
+MAX_JOURNAL_RECORDS = 20_000
+MAX_DIRENT_RESPONSE_BYTES = 64 * 1024
+MAX_DIRECTORY_DESCRIPTIONS = 256
+MAX_STDIN_BYTES = 64 * 1024 * 1024
+MAX_STDOUT_BYTES = 4 * 1024 * 1024
+MAX_STDERR_BYTES = 64 * 1024
+MAX_PROC_READ_BYTES = 1024 * 1024
+MAX_TARGET_DESCRIPTORS = 64
+MAX_ARGUMENT_BYTES = 256 * 1024
+
+# Kernel features the owner requires; any missing one is Unknown, never an
+# unmediated run.
+REQUIRED_KERNEL_FEATURES = (
+    "seccomp filter mode and no filter already on the owner",
+    "SECCOMP_RET_USER_NOTIF",
+    "notification sizes 80/24/64",
+    "SECCOMP_FILTER_FLAG_NEW_LISTENER|TSYNC|TSYNC_ESRCH|WAIT_KILLABLE_RECV",
+    "SECCOMP_IOCTL_NOTIF_ADDFD with SECCOMP_ADDFD_FLAG_SEND",
+    "pidfd_open and pidfd_getfd",
+    "kcmp KCMP_FILE",
+    "process_vm_readv and process_vm_writev",
+    "close_range",
+    "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
+    "kernel.yama.ptrace_scope == 1",
+    "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
+)
+
+# What a mediated run does not establish. Each item keeps results Unknown.
+NOT_CLAIMED = (
+    "no residual is closed: S1/S4b residual lists and gates are unchanged",
+    "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
+    "strings and the limits table are bound into the kernel-inputs identity "
+    "and sysinfo, resource limits and stdio pipe facts are normalized policy "
+    "facts, but UNBOUND_KERNEL_INPUTS (getrandom, AT_RANDOM, clocks and the "
+    "vDSO, process identifiers, layout, hardware) are passed through",
+    "a live mediation witness proves only that this process issued it for one "
+    "exact child, transcript and subject projection; it closes no residual",
+    "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
+    "ptrace the child are trusted",
+    "the namespace is a model: '..' only across bound directories, host "
+    "intermediate symlinks resolved at bind, normalized stat and listings",
+    "Linux aarch64 only; every other platform or architecture is Unknown",
+    "a mediated-run record grants no coverage, marker, record, trust, signing, "
+    "skip or reuse authority, and is not proof of subject completeness",
+)
+OPEN_RESIDUALS = ("kernel-provided-inputs",)
+
+
+def syscall_name(number: int) -> str | None:
+    for table in (KERNEL_ALLOW, EMULATED, CHECKED):
+        for nr, name in table:
+            if nr == number:
+                return name
+    for nr, name, _conditions in KERNEL_ALLOW_IF:
+        if nr == number:
+            return name
+    for nr, name, _errno, _reason in REFUSED:
+        if nr == number:
+            return name
+    return None
+
+
+def native_mediation_policy_document() -> dict[str, object]:
+    return {
+        "schema": NATIVE_MEDIATION_POLICY_SCHEMA,
+        "namespace": NAMESPACE_EMULATION_VERSION,
+        "platform": SUPPORTED_PLATFORM,
+        "machine": SUPPORTED_MACHINE,
+        "audit_arch": AUDIT_ARCH_AARCH64,
+        "launch": LAUNCH_MODE,
+        "kernel_allow": [[nr, name] for nr, name in KERNEL_ALLOW],
+        "kernel_allow_if": [
+            [nr, name, [item.to_dict() for item in conditions]]
+            for nr, name, conditions in KERNEL_ALLOW_IF
+        ],
+        "emulated": [[nr, name] for nr, name in EMULATED],
+        "checked": [[nr, name] for nr, name in CHECKED],
+        "refused": [list(item) for item in REFUSED],
+        "default_refusal": list(DEFAULT_REFUSAL),
+        "executable_map": {
+            "required_flags": EXECUTABLE_MAP_REQUIRED_FLAGS,
+            "allowed_flags": EXECUTABLE_MAP_ALLOWED_FLAGS,
+            "allowed_prot": EXECUTABLE_MAP_ALLOWED_PROT,
+            "rules": list(MAPPING_RULES),
+        },
+        "open_allowed_flags": OPEN_ALLOWED_FLAGS,
+        "stat_allowed_flags": STAT_ALLOWED_FLAGS,
+        "statx_allowed_flags": STATX_ALLOWED_FLAGS,
+        "access_allowed_flags": ACCESS_ALLOWED_FLAGS,
+        "normalized_device": [NORMALIZED_DEVICE_MAJOR, NORMALIZED_DEVICE_MINOR],
+        "normalized_block_size": NORMALIZED_BLOCK_SIZE,
+        "synthetic_answers": [list(item) for item in SYNTHETIC_ANSWERS],
+        "virtual_keys": {
+            "root": VIRTUAL_ROOT,
+            "owned_cwd": OWNED_CWD_KEY,
+            "owned_directory_mode": OWNED_DIRECTORY_MODE,
+            "startup_archive": STARTUP_ARCHIVE_KEY,
+            "held_archive_mode": HELD_ARCHIVE_MODE,
+        },
+        "pipe": {"mode": PIPE_MODE, "inode_base": PIPE_INODE_BASE},
+        "uname": {
+            "nodename": NORMALIZED_NODENAME,
+            "domainname": NORMALIZED_DOMAINNAME,
+        },
+        "sysinfo": [
+            [name, list(value) if isinstance(value, tuple) else value]
+            for name, value in NORMALIZED_SYSINFO
+        ],
+        "resource_limits": [list(item) for item in RESOURCE_LIMITS],
+        "auxv": {
+            "bound": [list(item) for item in AUXV_BOUND],
+            "bound_strings": [list(item) for item in AUXV_BOUND_STRINGS],
+            "process_specific": [list(item) for item in AUXV_PROCESS_SPECIFIC],
+            "string_bytes": MAX_AUXV_STRING_BYTES,
+        },
+        "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "stdin": {
+            "modes": list(STDIN_MODES),
+            "frame_kinds": list(EXCHANGE_FRAME_KINDS),
+            "frames": MAX_EXCHANGE_FRAMES,
+        },
+        "bounds": {
+            "namespace_entries": MAX_NAMESPACE_ENTRIES,
+            "file_bytes": MAX_FILE_BYTES,
+            "total_bytes": MAX_TOTAL_BYTES,
+            "directory_entries": MAX_DIRECTORY_ENTRIES,
+            "link_target_bytes": MAX_LINK_TARGET_BYTES,
+            "link_depth": MAX_LINK_DEPTH,
+            "path_bytes": MAX_PATH_BYTES,
+            "path_components": MAX_PATH_COMPONENTS,
+            "notifications": MAX_NOTIFICATIONS,
+            "journal_records": MAX_JOURNAL_RECORDS,
+            "dirent_response_bytes": MAX_DIRENT_RESPONSE_BYTES,
+            "directory_descriptions": MAX_DIRECTORY_DESCRIPTIONS,
+            "stdin_bytes": MAX_STDIN_BYTES,
+            "stdout_bytes": MAX_STDOUT_BYTES,
+            "stderr_bytes": MAX_STDERR_BYTES,
+            "proc_read_bytes": MAX_PROC_READ_BYTES,
+            "target_descriptors": MAX_TARGET_DESCRIPTORS,
+            "argument_bytes": MAX_ARGUMENT_BYTES,
+        },
+        "required_kernel_features": list(REQUIRED_KERNEL_FEATURES),
+        "not_claimed": list(NOT_CLAIMED),
+        "open_residuals": list(OPEN_RESIDUALS),
+    }
+
+
+def native_mediation_policy_identity() -> str:
+    return canonical_identity(native_mediation_policy_document()).uri
