@@ -316,6 +316,27 @@ class ActiveRoundTripTests(DevelopmentEvidenceTestCase):
         self.assertEqual(index.read_bytes(), second.entry.to_bytes())
         self.assertIs(self.decide().action, DispatchAction.SKIP)
 
+    def test_isolated_journal_variance_never_changes_the_pin_or_documents(self):
+        # COMPONENT ISOLATION, S4a DOUBLES: the journal bytes below are FAKE,
+        # written by the test double, and are NOT claimed to come from the real
+        # bound child. The real journal holds only the ready and result lines
+        # and the schema and is byte-identical across real executions (see
+        # test_development_evidence_bridge). This proves only S4c's independence
+        # from J: differing J changes the journal object alone, never the pin
+        # or R/B/M/S, and the consumer still SKIPs on the first pin.
+        self.doubles.journal = b'{"pid":101,"descriptor":7,"maps":"0x7f00"}'
+        first = self.produce()
+        self.doubles.journal = b'{"pid":202,"descriptor":9,"maps":"0x7e00"}'
+        second = self.produce()
+        objects = dict(first.entry.objects)
+        other = dict(second.entry.objects)
+        self.assertNotEqual(objects.pop("journal"), other.pop("journal"))
+        self.assertEqual(objects, other)
+        self.assertEqual(first.documents.pin, second.documents.pin)
+        decision = self.decide()
+        self.assertIs(decision.action, DispatchAction.SKIP)
+        self.assertEqual(decision.scheduled.pin, first.documents.pin)
+
     def test_second_runtime_check_must_match_and_never_rekeys(self):
         # Isolated: the host runtime cannot be changed between two real probes.
         self.produce()
