@@ -1173,8 +1173,11 @@ class ProductionGateTests(_SignedFixture):
             decision = decide_development_evidence(
                 observe=self.observer(), **self.production(residual_gate=recording)
             )
+        # The closure policy is folded into the mediated C: changing it
+        # invalidates the evidence before any gate is consulted.
         self.assertIs(decision.action, DispatchAction.RUN)
-        self.assertTrue(reuse <= seen[-1][1])
+        self.assertEqual(seen, [])
+        self.assertTrue(str(decision.reason).startswith("development_evidence."))
         # A closure that does not re-derive: the consumer issues none and
         # refuses before lookup, with the closure's own reason.
         with mock.patch.object(owner, "_closure_reason", return_value=("policy", None)):

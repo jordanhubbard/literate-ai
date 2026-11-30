@@ -315,10 +315,12 @@ authority, before the archive and the owned directory are released.
   - within its own namespace at the same sealed digest and size: the loader,
     images and history;
   - within the reviewed inventory: the import-system modules.
-  Which bounded images and modules the child used, and that it computed R, is
-  the child's behaviour, which only the signed S carries. So
-  `consumer-subject-not-observed` stays open; its removal is a separate
-  residual review.
+  Which bounded images and modules the child used, and that it computed R,
+  is the child's behaviour, which only the signed S carries. A kernel
+  residual removal is accepted only through the validated
+  `kernel_inputs_closure` attestation. `consumer-subject-not-observed` closes
+  only through the reviewed profile-scoped consumer-input closure (ADR 0078,
+  D71), which is folded into the mediated C.
 - **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
   documents carry `consumer-subject-not-observed`, so the production gate
   always misses. The producer writes the hint (ADR 0078) only after an empty

@@ -113,6 +113,33 @@ unit, both inactive:
   A mismatch adds `mediated-subject-closure-invalid`. Unmediated subjects are
   unchanged. `kernel-provided-inputs`, `consumer-subject-not-observed` and the
   key-purpose gate still refuse, so production still runs fresh.
+- **Kernel-inputs closure acceptance (D70).** The consumer drops
+  `kernel-provided-inputs` ONLY for a valid `kernel_inputs_closure`
+  attestation in the signed S. The attestation needs:
+  - exact keys;
+  - the reviewed schema and residual;
+  - a policy equal to the consumer's own P and to the current policy
+    identity;
+  - P's kernel-inputs and projection identities;
+  - a sha256 enforced profile;
+  - no unbound kernel input.
+  A missing or invalid attestation keeps the residual. Absent S1 names refuse.
+- **Profile-scoped consumer-input closure (D71, for review).**
+  `contracts/mediated_consumer_closure.py` names, per reviewed profile:
+  - the bound inputs;
+  - the producer-attested facts;
+  - the trusted assumptions, each with its rationale;
+  - the actual unbound execution inputs (none for this profile);
+  - what is not claimed.
+  Every closure and runtime record is folded into the mediated C (and so
+  into the pin and the trust scope); the unmediated C is unchanged. The
+  production gate holds a reuse barrier (`consumer-subject-not-observed`)
+  for every document. It drops the barrier only for a listed profile whose
+  per-subject native closure re-derives and whose kernel residual was closed
+  through the attestation. Any unbound execution input names
+  `consumer-input-unbound:<name>` and keeps RUN. The consumer never executes
+  the producer's child: which bounded images and modules executed, and R,
+  are the producer's signed attestation, authenticated by the S4c graph.
 - **Production selection-hint writer.** When the held configuration names a
   mediated profile, the producer derives the zero-child selection key K from
   its own signed documents (the reviewed profile, T, C rebuilt from S's
