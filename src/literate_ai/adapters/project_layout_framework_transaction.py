@@ -44,7 +44,12 @@ from literate_ai.contracts import canonical_identity, canonical_json_bytes
 
 _JOURNAL_V1 = "literate-ai/project-layout-framework-authority-journal@1"
 _JOURNAL_V2 = "literate-ai/project-layout-framework-authority-journal@2"
-_SCHEMA = _JOURNAL_V2
+# v3: the owner records, when it creates them, the complete security witness
+# of each moved preimage (``entries[*].security``) and of its own journal
+# directories (``journal_security``), so retained members are custody-bound
+# by mode AND owner/group/ACL, never by node and bytes alone.
+_JOURNAL_V3 = "literate-ai/project-layout-framework-authority-journal@3"
+_SCHEMA = _JOURNAL_V3
 _DIRECTORIES = ("before", "after", "directories", "coordination", "retired-source")
 _CATALOG_RESOLVER = projects.contained_catalog_coordinates
 _CATALOG_RESOLVER_CODE = _CATALOG_RESOLVER.__code__
@@ -83,7 +88,7 @@ def _verify_catalog_publication(root, plan):
 def _journal_directories(schema):
     if schema == _JOURNAL_V1:
         return ("before", "after", "directories", "coordination")
-    if schema == _JOURNAL_V2:
+    if schema in (_JOURNAL_V2, _JOURNAL_V3):
         return ("before", "after", "directories", "coordination", "retired-source")
     _fail("unsupported framework journal version")
 
@@ -351,6 +356,70 @@ def _current(root, journal, intent, lease, namespace):
     _guard(root, intent["plan"], lease, namespace)
 
 
+def native_security_identity(path):
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity as identity,
+    )
+
+    return identity(path)
+
+
+def _security_shape(value):
+    from literate_ai.adapters.project_layout_predecessor import _security_shape
+
+    return _security_shape(value)
+
+
+def _expected_copy_security(source_security, mode):
+    """A fresh copy's required policy: the source's COMPLETE security
+    identity (owner, group, ACL / owner, group, control, DACL) at the planned
+    mode. Never derived from what the writer happened to produce."""
+    if source_security.get("kind") == "posix":
+        return {**source_security, "mode": mode}
+    return dict(source_security)
+
+
+def _preserve_copy_security(source, staged, mode):
+    """Give the staged fresh copy the source's complete security identity.
+
+    POSIX: owner/group (chown) and every POSIX ACL extended attribute are
+    applied from the source, then the WHOLE native identity must equal the
+    expected policy. Anything that cannot be reproduced (no privilege to
+    chown, unsupported xattrs, an ACL that conflicts with the planned mode,
+    or any platform where the policy cannot be applied here, e.g. a
+    differing Windows DACL) refuses BEFORE publication: the copy is only in
+    the owner's unpublished staging directory.
+    """
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    wanted = _expected_copy_security(native_security_identity(source), mode)
+    if wanted.get("kind") == "posix":
+        current = native_security_identity(staged)
+        try:
+            if (current["uid"], current["gid"]) != (wanted["uid"], wanted["gid"]):
+                os.chown(staged, wanted["uid"], wanted["gid"], follow_symlinks=False)
+            for name, value in sorted(wanted["acl"].items()):
+                present = native_security_identity(staged)["acl"].get(name)
+                if value is None and present is not None:
+                    os.removexattr(staged, name, follow_symlinks=False)
+                elif value is not None and value != present:
+                    os.setxattr(
+                        staged, name, bytes.fromhex(value), follow_symlinks=False
+                    )
+        except (OSError, AttributeError) as exc:
+            _fail(
+                "framework copy cannot preserve its source's access control "
+                f"({type(exc).__name__}); refused before publication"
+            )
+    if native_security_identity(staged) != wanted:
+        _fail(
+            "framework copy would change its source's access control; "
+            "refused before publication"
+        )
+
+
 def _stage(selection, expected, components, lease, namespace):
     root, plan = selection.context.root, selection.public_plan
     entries = _entries(plan)
@@ -380,10 +449,18 @@ def _stage(selection, expected, components, lease, namespace):
             if node != list(selection.observations[source]["stamp"][:3]):
                 _fail("original framework native input changed")
             row["node"] = node
+        row["security"] = (
+            None if row["from"] is None else native_security_identity(root / source)
+        )
         replacement = selection.rewritten_contents[row["destination"]]
         if filesystem._identity(replacement) != row["to"]:
             _fail("original selected replacement changed")
         filesystem._write(incoming / "after" / row["slot"], replacement, row["mode"])
+        if row["from"] is not None:
+            # A fresh COPY keeps the original's complete access-control policy.
+            _preserve_copy_security(
+                root / source, incoming / "after" / row["slot"], row["mode"]
+            )
         row["after_node"] = filesystem._file(incoming / "after" / row["slot"])[0]
     for row in created.values():
         staged = incoming / "directories" / row["slot"]
@@ -407,6 +484,12 @@ def _stage(selection, expected, components, lease, namespace):
         "journal_node": list(directory_node(incoming)),
         "journal_directories": {
             name: list(directory_node(incoming / name)) for name in _DIRECTORIES
+        },
+        "journal_security": {
+            ".": native_security_identity(incoming),
+            **{
+                name: native_security_identity(incoming / name) for name in _DIRECTORIES
+            },
         },
     }
     _guard(root, plan, lease, namespace)
@@ -435,8 +518,17 @@ def _stage(selection, expected, components, lease, namespace):
     return destination, intent
 
 
-def apply_framework_authority(selection, expected):
-    """Use only actual observed ownership under the original caller's live lease."""
+def apply_framework_authority(
+    selection, expected, *, lock_custody=None, metadata_journal=None
+):
+    """Use only actual observed ownership under the original caller's live lease.
+
+    ``lock_custody``/``metadata_journal``: the SAME admission options the
+    caller's fresh native read used after the metadata step (F3 journal lock
+    custody; no-Git root journal admission). The inner fresh re-read uses
+    exactly them, so its plan identity is the reviewed one; nothing else is
+    admitted.
+    """
 
     # S6 constraint 2: a predecessor-bound (prospective) selection never
     # applies; only a fresh native selection made after its predecessor.
@@ -467,6 +559,12 @@ def apply_framework_authority(selection, expected):
                 {"approved_references": tuple(plan["reference_edits"])}
                 if plan["reference_edits"]
                 else {}
+            ),
+            **({} if lock_custody is None else {"lock_custody": lock_custody}),
+            **(
+                {}
+                if metadata_journal is None
+                else {"metadata_journal": metadata_journal}
             ),
         )
         try:
@@ -579,8 +677,9 @@ def _decode(root, expected):
                 "source_coordination",
                 "journal_node",
                 "journal_directories",
+                *(("journal_security",) if intent.get("schema") == _JOURNAL_V3 else ()),
             }
-            or intent["schema"] not in (_JOURNAL_V1, _JOURNAL_V2)
+            or intent["schema"] not in (_JOURNAL_V1, _JOURNAL_V2, _JOURNAL_V3)
             or canonical_identity(intent).uri != identity
         ):
             _fail("unsupported or changed original framework intent")
@@ -596,15 +695,26 @@ def _decode(root, expected):
             row = intent["entries"][source]
             if (
                 type(row) is not dict
-                or set(row) != {*public, "node", "after_node", "slot"}
+                or set(row)
+                != {
+                    *public,
+                    "node",
+                    "after_node",
+                    "slot",
+                    *(("security",) if intent["schema"] == _JOURNAL_V3 else ()),
+                }
                 or any(row[name] != value for name, value in public.items())
                 or row["slot"] != f"{index:05d}"
             ):
                 _fail("framework intent differs from exact original public actions")
             if row["from"] is None:
-                if row["node"] is not None:
+                if row["node"] is not None or row.get("security") is not None:
                     _fail("creation cannot acquire an original native source")
             else:
+                if intent["schema"] == _JOURNAL_V3 and not _security_shape(
+                    row["security"]
+                ):
+                    _fail("framework preimage security witness is malformed")
                 native._node(row["node"])
                 if stat.S_IMODE(row["node"][2]) != row["mode"]:
                     _fail("framework source native mode differs")
@@ -654,6 +764,13 @@ def _decode(root, expected):
             }:
                 _fail("framework original coordination has unknown fields")
             _validate_coordination(row)
+        if intent["schema"] == _JOURNAL_V3 and (
+            type(intent["journal_security"]) is not dict
+            or set(intent["journal_security"])
+            != {".", *_journal_directories(intent["schema"])}
+            or not all(map(_security_shape, intent["journal_security"].values()))
+        ):
+            _fail("framework journal security witness is malformed")
         if set(intent["journal_directories"]) != set(
             _journal_directories(intent["schema"])
         ):

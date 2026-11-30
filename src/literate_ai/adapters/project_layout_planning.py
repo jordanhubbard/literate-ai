@@ -678,7 +678,18 @@ def _curated_canonical_scopes(snapshot, context, contents):
 
 
 def predecessor_created(predecessor):
-    return predecessor.created
+    """Every coordinate the issued chain CREATES (the latest link wins)."""
+    chain = []
+    link = predecessor
+    while link is not None:
+        chain.append(link)
+        link = link.previous
+    created = {}
+    for link in reversed(chain):
+        for path in link.removed:
+            created.pop(path, None)
+        created.update(link.created)
+    return created
 
 
 def _prospective_framework_git_state(root: Path, git_state):

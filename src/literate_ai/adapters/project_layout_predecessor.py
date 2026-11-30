@@ -432,6 +432,31 @@ def normalize_declared(rows: dict, bound: dict, declared: dict) -> dict:
                     "foreign_state", f"owner lock coordinate was substituted: {path}"
                 )
             continue
+        if decision["kind"] == "owner-journal":
+            # A LATER owner's own retained journal member, declared by its
+            # durable intent: the recorded native node (directories, moved
+            # preimages) and/or the exact owner bytes (its intent document and
+            # markers). Exempt from the closure only when it is exactly that;
+            # an undeclared journal member stays and differs.
+            node = decision.get("node")
+            if (
+                row.get("kind") != decision.get("node_kind")
+                # Complete custody: the security witness the owner recorded
+                # when it created the member (mode, owner, group, ACL), and
+                # the node's mode; never node and bytes alone.
+                or not _security_shape(decision.get("security"))
+                or decision.get("live_security") != decision.get("security")
+                or (node is not None and list(row["stamp"][:3]) != list(node[:3]))
+                or (
+                    decision.get("identity") is not None
+                    and row.get("identity") != decision["identity"]
+                )
+                or (node is None and decision.get("identity") is None)
+            ):
+                raise ProjectLayoutPlanError(
+                    "foreign_state", f"owner journal member was substituted: {path}"
+                )
+            continue
         if decision["kind"] == "parent":
             # A parent directory of declared effects keeps its native identity
             # and mode; its entry-list times change (``_producer_namespace``).
@@ -625,12 +650,16 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
     return value, plan
 
 
-def metadata_declarations(root: Path, intent: dict) -> dict:
+def metadata_declarations(
+    root: Path, intent: dict, *, superseded: frozenset = frozenset()
+) -> dict:
     """Journal-declared created nodes of an APPLIED metadata placement.
 
     Native nodes come from the owner's journal (placed copies, created
     directories, edited documents); the security identity is read from the
     live node now, so normalization compares it with the planned policy.
+    ``superseded``: coordinates a LATER issued chain link removed (its own
+    journal declares their successors); they are not declared here.
     """
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity,
@@ -640,6 +669,8 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
     declared = {}
     for path, row in intent["files"].items():
         target = "litai/" + path
+        if target in superseded:
+            continue
         declared[target] = {
             "kind": "created",
             "node": row["placed_node"],
@@ -648,12 +679,16 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
     for target, node in intent["future_nodes"].items():
         if target == "litai":
             node = intent["future_node"]
+        if target in superseded:
+            continue
         declared[target] = {
             "kind": "created",
             "node": node,
             "security": native_security_identity(root / target),
         }
     for path, row in intent["edits"].items():
+        if path in superseded:
+            continue
         declared[path] = {
             "kind": "created",
             "node": row["edited_node"],
