@@ -1,0 +1,65 @@
+# ADR 0078: Inactive development evidence for the bound roadmap unit
+
+- Status: Proposed, built inactive under the independent TEST-CACHE-001 design
+  review (slice S4c); grants no signing activation, reuse, SKIP or acceptance
+- Date: 2026-11-29
+- Decision owners: directing user and literate-ai maintainers
+- Roadmap: TEST-CACHE-001 in `docs/roadmap/active-work.md`
+- Governance: [ADR 0006](0006-significant-feature-request-governance.md)
+
+## Context
+
+[ADR 0077](0077-standalone-semantic-unit-execution.md) runs the roadmap
+semantic unit fresh only. Reusing a passed run needs four owners that did not
+exist: an opt-in local configuration and key, signed same-operator evidence for
+the exact run, a publication point that never exposes an incomplete chain, and a
+consumer that checks trust at every use. The bound unit execution itself (S4a)
+and the closure of the native-input residuals (S4d) are separate slices.
+
+## Decision
+
+`adapters/development_evidence.py` owns a producer and a consumer for this one
+unit, both inactive:
+
+- **Residual gate.** Publication and SKIP require an empty residual gate. The
+  production gate always contains `transient-loader-activity-between-snapshots`
+  and `unmapped-native-file-reads`, which stay open until a reviewed native-input
+  argument or same-execution mediation closes them. Production therefore runs
+  fresh, reads no configuration and writes nothing. No production code passes
+  another gate; tests inject one explicitly.
+- **Configuration.** `development-evidence.json` under the user configuration
+  root is opt-in and purpose-scoped. Absent, disabled or not naming the project
+  means fresh. Nothing is created or activated. Inputs pass the shared
+  private-input guard and are held as exact bytes. The one signer is scoped to
+  this consumer contract and runtime target and must differ from every declared
+  worker-telemetry key and every release receipt signer.
+- **Producer.** It signs one `DerivationRun` (subject R, inputs B, M and S,
+  journal J) and a locator for each object, with `retained_until` as the
+  producer's signed promise. It verifies the complete retained graph over a
+  staging store, leaves the observation pass and rechecks before writing. It
+  commits the CAS objects, stages and fsyncs the index entry and reads
+  everything back. Only then does it sample the clock, recheck held trust and
+  retention, check the deadline and perform one `os.replace`. Nothing effectful
+  follows. Orphans are allowed; superseded chains are never deleted.
+- **Consumer.** One session per decision collects the runtime observation and
+  derives the pin before dispatch. `lookup` does every effectful read, the
+  second runtime check and graph verification. `require_current` repeats the
+  owned local checks and the pure recheck at a fresh time, then returns.
+  Expected failures become `PinDispatchError`; programming errors propagate.
+  Each decision uses fresh, empty markers and clears progress on a miss, so a
+  miss always runs the whole unit. Generic resume semantics are unchanged.
+- **Pure recheck.** `recheck_retained_evidence_graph` requires the exact checked
+  plan, references, claims and policy, and reruns the shared run, edge and
+  retention rules over held bytes with no I/O or callbacks. A state that rolls
+  back from the last checked one is refused (start 100, verification 150,
+  final 140 fails).
+
+## Consequences
+
+- Nothing here activates signing, reuse or SKIP, closes a native residual,
+  completes a TEST-CACHE-001 row or satisfies release, package or
+  `CurrentEvidenceMap` acceptance.
+- The host wall clock is trusted across processes, as in release evidence
+  verification. Retrieval is observed availability, not a retention guarantee.
+- Integration with S4a replaces the test doubles with its observed execution,
+  bound runner and document builders.
