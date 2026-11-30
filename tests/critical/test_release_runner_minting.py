@@ -16,6 +16,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from literate_ai.adapters.release_runner_admission import admit_assigned_job
 from literate_ai.adapters.release_runner_minting import (
@@ -65,7 +66,7 @@ class MintingTests(unittest.TestCase):
         self.directory = Path(directory.name)
         os.chmod(self.directory, 0o700)
         self.record = self.directory / "minted.json"
-        for key in ("jit_status", "jit_runner_name", "delete_status"):
+        for key in ("jit_status", "jit_runner_name", "delete_status", "jit_config"):
             self.api.state.pop(key, None)
         self.api.state.update(
             public=True,
@@ -321,6 +322,57 @@ class MintingTests(unittest.TestCase):
             with self.mint():
                 raise RuntimeError("body failed")
         self.assertFalse(self.record.exists())
+        self.api.state["delete_status"] = None
+        self.api.state["runners"] = {}
+
+    def test_a_registered_runner_with_an_empty_config_is_retired(self):
+        # Codex counter (1): the id must stay reachable for cleanup.
+        self.api.state["jit_config"] = ""
+
+        def body():
+            with self.mint():
+                self.fail("the body must not run")
+
+        self.refused("runner.mint_invalid", body)
+        self.assertEqual(self.delivered, [])
+        self.assert_retired()
+
+    def test_a_partial_record_write_is_removed_and_the_runner_retired(self):
+        # Codex counter (2): the exclusive creator owns its partial record.
+        def partial(value, stream, **_options):
+            stream.write('{"schema": ')
+            raise OSError("disk full")
+
+        with mock.patch(
+            "literate_ai.adapters.release_runner_minting.json.dump", partial
+        ):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                with self.mint():
+                    self.fail("the body must not run")
+        self.assertEqual(self.delivered, [])
+        self.assert_retired()
+
+    def test_an_orphaned_runner_is_named_never_silent(self):
+        # Codex counter (3): the original failure stays first and carries a
+        # sanitized note naming the runner id that could not be deleted.
+        self.api.state["delete_status"] = 500
+        failure = RuntimeError("body failed")
+        with self.assertRaises(RuntimeError) as caught:
+            with self.mint():
+                raise failure
+        self.assertIs(caught.exception, failure)
+        notes = " ".join(getattr(caught.exception, "__notes__", []))
+        self.assertIn("runner 4242 may still be registered", notes)
+        self.assertNotIn("leak", notes)
+        self.assertNotIn(CONFIG, notes)
+        self.assertFalse(self.record.exists())
+
+        def succeeded():
+            with self.mint():
+                pass
+
+        error = self.refused("runner.retire_failed", succeeded)
+        self.assertIn("runner 4243 may still be registered", str(error))
         self.api.state["delete_status"] = None
         self.api.state["runners"] = {}
 

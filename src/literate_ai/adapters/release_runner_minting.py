@@ -162,10 +162,11 @@ class GitHubRunnerApi(GitHubRunProvenance):
         if status != 201:
             # Never echo the body: it may carry a config or token material.
             _error("runner.mint_refused", f"JIT endpoint answered {status}")
+        # The runner identity is parsed first and returned even when the config
+        # is unusable, so the caller can always retire a registered runner.
         try:
             value = json.loads(content)
             runner = value["runner"]
-            config = JitConfig(value["encoded_jit_config"])
             runner_id, runner_name = str(runner["id"]), runner["name"]
         except (ValueError, KeyError, TypeError) as exc:
             raise ReceiptEvidencePipelineError(
@@ -173,7 +174,7 @@ class GitHubRunnerApi(GitHubRunProvenance):
             ) from exc
         if not runner_id.isdecimal():
             _error("runner.mint_invalid", "JIT endpoint answer is malformed")
-        return runner_id, runner_name, config
+        return runner_id, runner_name, value.get("encoded_jit_config")
 
     def runner_registered(self, runner_id: str) -> bool:
         status, _ = self._send("GET", f"/actions/runners/{runner_id}")
@@ -207,10 +208,16 @@ def write_minted_record(path: Path, minted: MintedRunner) -> None:
         descriptor = os.open(path, flags, 0o600)
     except FileExistsError:
         _error("runner.record_exists", "a minted record already exists there")
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(minted.to_dict(), stream, sort_keys=True)
-        stream.flush()
-        os.fsync(stream.fileno())
+    # This call created the file exclusively, so it alone owns (and on any
+    # failure removes) the partial record; a pre-existing file is never touched.
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(minted.to_dict(), stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _require_run(api: GitHubRunnerApi, request: MintRequest) -> None:
@@ -282,9 +289,11 @@ def minted_runner(
     record_written = False
     record_path = Path(record_path)
     try:
-        runner_id, minted_name, config = api.generate_jitconfig(
+        runner_id, minted_name, encoded = api.generate_jitconfig(
             name=name, labels=["self-hosted", request.label], group=runner_group_id
         )
+        config = JitConfig(encoded)
+        del encoded
         if minted_name != name:
             # The id is known, so teardown still retires what was registered.
             _error("runner.mint_invalid", "JIT endpoint minted another runner")
@@ -306,32 +315,43 @@ def minted_runner(
         deliver(config)
         del config
         yield minted
-    except BaseException:
-        _retire(api, runner_id, record_path if record_written else None, quiet=True)
+    except BaseException as original:
+        failure = _retire(api, runner_id, record_path if record_written else None)
+        if failure is not None:
+            original.add_note(failure)
         raise
     else:
-        _retire(api, runner_id, record_path, quiet=False)
+        failure = _retire(api, runner_id, record_path)
+        if failure is not None:
+            _error("runner.retire_failed", failure)
 
 
 def _retire(
-    api: GitHubRunnerApi, runner_id: str | None, record: Path | None, *, quiet: bool
-) -> None:
-    failure: BaseException | None = None
+    api: GitHubRunnerApi, runner_id: str | None, record: Path | None
+) -> str | None:
+    """Retire the runner and record; return a sanitized failure, or None.
+
+    The failure names the known runner id (never a response body or credential),
+    so an orphan is never silent and never loses its identity.
+    """
+
+    failures = []
     if runner_id is not None:
         try:
             if api.runner_registered(runner_id):
                 api.delete_runner(runner_id)
-        except Exception as exc:  # noqa: BLE001 - reported after record removal
-            failure = exc
+        except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+            code = getattr(exc, "code", type(exc).__name__)
+            failures.append(
+                f"runner {runner_id} may still be registered ({code}); "
+                "delete it through the repository runner API"
+            )
     if record is not None:
         try:
             record.unlink(missing_ok=True)
         except OSError as exc:
-            failure = failure or exc
-    if failure is not None and not quiet:
-        raise ReceiptEvidencePipelineError(
-            "runner.retire_failed", "the runner or its record was not retired"
-        ) from failure
+            failures.append(f"minted record {record} not removed ({exc.errno})")
+    return "release runner cleanup failed: " + "; ".join(failures) if failures else None
 
 
 def runner_api(
