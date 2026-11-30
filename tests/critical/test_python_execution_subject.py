@@ -324,6 +324,11 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.runtime = PrivatePythonRuntime(self.root / "runtime")
+        # One explicit environment for selection and every revalidation. The
+        # ambient environment may carry a loader path (setup-python exports
+        # LD_LIBRARY_PATH) that would redirect a RUNPATH copy to the real
+        # libpython, so no toolchain call here may inherit it.
+        self.environment = {**_ENVIRONMENT, "PYTHON": str(self.runtime.executable)}
         self.cache = self.root / "pycache"
         self.cache.mkdir()
         self.cwd = self.root / "cwd"
@@ -340,9 +345,7 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         ]
 
     def _toolchain(self):
-        return discover_python_toolchain(
-            {"PYTHON": str(self.runtime.executable)}, minimum_version=(3, 0)
-        )
+        return discover_python_toolchain(self.environment, minimum_version=(3, 0))
 
     def _subject(self, toolchain, environment=None):
         return toolchain.execution_subject(
@@ -441,14 +444,80 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
 
     def test_require_unchanged_detects_libpython_rename_replacement(self) -> None:
         toolchain = self._toolchain()
-        toolchain.require_unchanged()
+        toolchain.require_unchanged(self.environment)
         content = bytearray(self.runtime.library.read_bytes())
         content[-1] ^= 0xFF
         rename_replace(self.runtime.library, bytes(content))
 
         with self.assertRaises(BuildError) as error:
-            toolchain.require_unchanged()
+            toolchain.require_unchanged(self.environment)
         self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+
+    def test_ambient_loader_path_does_not_move_private_custody(self) -> None:
+        """Regression for the setup-python shape: RUNPATH copy, ambient loader path.
+
+        CI exported LD_LIBRARY_PATH at the real runtime's lib directory. With the
+        explicit environment, selection and revalidation both keep the private
+        libpython, and a replacement of it is still detected.
+        """
+
+        self.runtime.use_runpath()
+        loader = str(self.runtime.original_library.parent)
+        with patch.dict(os.environ, {"LD_LIBRARY_PATH": loader}):
+            toolchain = self._toolchain()
+            self.assertEqual(
+                [path for path, _digest in toolchain.shared_runtime_libraries],
+                [str(self.runtime.library)],
+            )
+            toolchain.require_unchanged(self.environment)
+            toolchain._require_files_unchanged()
+            # The former ambient recheck reproduces the CI diagnostic here.
+            with self.assertRaises(BuildError) as ambient:
+                toolchain.require_unchanged()
+            self.assertEqual(
+                str(ambient.exception),
+                "Python runtime identity changed after toolchain selection",
+            )
+            content = bytearray(self.runtime.library.read_bytes())
+            content[-1] ^= 0xFF
+            rename_replace(self.runtime.library, bytes(content))
+            with self.assertRaises(BuildError) as error:
+                toolchain.require_unchanged(self.environment)
+        self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+
+    def test_loader_path_redirecting_libpython_is_refused(self) -> None:
+        """Hostile control: a recheck that maps another libpython is refused.
+
+        The redirected library has the same bytes; only its custody path moved.
+        """
+
+        self.runtime.use_runpath()
+        toolchain = self._toolchain()
+        self.assertEqual(
+            [path for path, _digest in toolchain.shared_runtime_libraries],
+            [str(self.runtime.library)],
+        )
+        hostile = {
+            **self.environment,
+            "LD_LIBRARY_PATH": str(self.runtime.original_library.parent),
+        }
+        redirected = discover_python_toolchain(hostile, minimum_version=(3, 0))
+        self.assertEqual(
+            [path for path, _digest in redirected.shared_runtime_libraries],
+            [str(self.runtime.original_library)],
+        )
+        self.assertEqual(
+            [digest for _path, digest in redirected.shared_runtime_libraries],
+            [digest for _path, digest in toolchain.shared_runtime_libraries],
+        )
+        with self.assertRaises(BuildError) as error:
+            toolchain.require_unchanged(hostile)
+        self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+        self.assertEqual(
+            str(error.exception),
+            "Python runtime identity changed after toolchain selection",
+        )
+        toolchain.require_unchanged(self.environment)
 
     def test_require_unchanged_detects_libpython_flip_with_restored_mtime(self) -> None:
         toolchain = self._toolchain()
@@ -457,7 +526,7 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         self.assertEqual(self.runtime.library.stat().st_mtime_ns, before)
 
         with self.assertRaises(BuildError) as error:
-            toolchain.require_unchanged()
+            toolchain.require_unchanged(self.environment)
         self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
 
     def test_file_continuity_check_also_covers_libpython(self) -> None:
@@ -755,11 +824,11 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         with patch.object(python_builder_module, "_PYTHON_PROBE_SCRIPT", script):
             toolchain = self._toolchain()
             self.assertEqual(toolchain.shared_runtime_libraries, ())
-            toolchain.require_unchanged()
+            toolchain.require_unchanged(self.environment)
             toolchain._require_files_unchanged()
         # Fail closed if a later probe sees a library the selection did not record.
         with self.assertRaises(BuildError) as error:
-            toolchain.require_unchanged()
+            toolchain.require_unchanged(self.environment)
         self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
 
 
