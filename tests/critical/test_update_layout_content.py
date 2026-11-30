@@ -159,6 +159,57 @@ class PredecessorObservationTests(_Content):
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ObservationFactTests(_Content):
+    """Every live existence, alias and absence answer is bound and re-proved
+    at the reader's closing boundary (Codex bounded review). The probes sit in
+    an application directory outside the metadata owner's own inputs, so the
+    refusal is this reader's, not the predecessor's currentness."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "app").mkdir()
+
+    def reader(self):
+        value, _plan = self.issue()
+        return PredecessorUpdateObservation(value)
+
+    def refuses_at_close(self, observation):
+        with self.assertRaises(ProjectUpdateError) as raised:
+            observation.close()
+        self.assertEqual(raised.exception.code, "project.update_local_changed")
+
+    def test_unchanged_facts_close(self):
+        observation = self.reader()
+        self.assertFalse(observation._exists("app/appears.txt"))
+        observation.close()
+
+    def test_path_appearing_after_the_answer_refuses(self):
+        observation = self.reader()
+        self.assertFalse(observation._exists("app/appears.txt"))
+        (self.root / "app" / "appears.txt").write_text("late\n")
+        self.refuses_at_close(observation)
+
+    def test_path_vanishing_after_the_answer_refuses(self):
+        (self.root / "app" / "vanishes.txt").write_text("here\n")
+        observation = self.reader()
+        self.assertTrue(observation._exists("app/vanishes.txt"))
+        (self.root / "app" / "vanishes.txt").unlink()
+        self.refuses_at_close(observation)
+
+    def test_absent_catalog_directory_appearing_refuses(self):
+        observation = self.reader()
+        self.assertEqual(observation.paths_beneath(self.root / "app" / "absent"), ())
+        (self.root / "app" / "absent").mkdir()
+        self.refuses_at_close(observation)
+
+    def test_alias_collision_change_refuses(self):
+        observation = self.reader()
+        self.assertFalse(observation._occupied("app/probe/alias.json"))
+        (self.root / "app" / "PROBE").mkdir()
+        self.refuses_at_close(observation)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class ContentStepTests(_Content):
     def step(self, **options):
         return content_step(origin_provider=lambda: self.origin, **options)

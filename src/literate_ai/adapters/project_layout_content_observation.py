@@ -89,6 +89,9 @@ class PredecessorUpdateObservation:
         self._live: dict[str, tuple] = {}
         self._charged: set[str] = set()
         self._listings: dict[str, tuple | None] = {}
+        # Canonical existence/alias facts this reader answered from live disk;
+        # every one is re-proved at close.
+        self._facts: dict[tuple[str, str], bool] = {}
         self._json: set[tuple[str, int]] = set()
 
     # -- protocol helpers -------------------------------------------------
@@ -294,6 +297,8 @@ class PredecessorUpdateObservation:
             try:
                 node = path.lstat()
             except FileNotFoundError:
+                if self._listings.get(current, None) is not None:
+                    _changed(f"catalog directory vanished during planning: {current}")
                 self._listings[current] = None
                 continue
             if stat_is_link_or_reparse(node) or not stat.S_ISDIR(node.st_mode):
@@ -318,8 +323,7 @@ class PredecessorUpdateObservation:
                     elif stat.S_ISREG(item.st_mode):
                         found.append(child)
             listing_fact = (_stamp(node), tuple(sorted(entries)))
-            bound = self._listings.get(current)
-            if bound is not None and bound != listing_fact:
+            if current in self._listings and self._listings[current] != listing_fact:
                 _changed(f"catalog directory changed during planning: {current}")
             self._listings[current] = listing_fact
         return tuple(found)
@@ -363,7 +367,23 @@ class PredecessorUpdateObservation:
         if fact is not None:
             return fact[0] != "removed"
         self._charge(relative)
-        return os.path.lexists(self.root / relative)
+        return self._fact("exists", relative)
+
+    def _fact(self, kind: str, relative: str) -> bool:
+        """Answer (and bind) one live existence or alias fact."""
+        if kind == "exists":
+            value = os.path.lexists(self.root / relative)
+        else:
+            from literate_ai.adapters.retained_layout import (
+                original_source_occupies_coordinate,
+            )
+
+            value = original_source_occupies_coordinate(self.root, relative)
+        key = (kind, relative)
+        if key in self._facts and self._facts[key] != value:
+            _changed(f"content input {kind} fact changed during planning: {relative}")
+        self._facts[key] = value
+        return value
 
     def _framework_read(self, relative: str) -> bytes | None:
         return self.read(f"{self._prefix}/{relative}", optional=True)
@@ -587,12 +607,8 @@ class PredecessorUpdateObservation:
                     f"namespace: {relative}"
                 )
             link = link.previous
-        from literate_ai.adapters.retained_layout import (
-            original_source_occupies_coordinate,
-        )
-
         self._charge(relative)
-        return original_source_occupies_coordinate(self.root, relative)
+        return self._fact("alias", relative)
 
     # -- closing boundary ----------------------------------------------------
 
@@ -600,9 +616,10 @@ class PredecessorUpdateObservation:
         """Re-prove the chain (issuing owners' inputs) and every bound read."""
         self._predecessor.require_current()
         self._require_custody()
-        for relative, bound in sorted(self._listings.items()):
-            if bound is not None:
-                self._live_listing(relative)
+        for relative in sorted(self._listings):
+            self._live_listing(relative)
+        for kind, relative in sorted(self._facts):
+            self._fact(kind, relative)
         for relative, bound in sorted(self._live.items()):
             if self._live_read(relative) is None and bound[0] is not None:
                 _changed(f"content input disappeared during planning: {relative}")
