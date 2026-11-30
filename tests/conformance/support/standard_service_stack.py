@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -856,6 +857,95 @@ class _SpecificationBoundGenerator:
         return output
 
 
+class _IndexCustodyResolver:
+    """Pass resolution through to source custody, noting each resolved path."""
+
+    def __init__(self, source_trees) -> None:
+        self._source_trees = source_trees
+        self._active = threading.local()
+
+    def resolve(self, identity: ContentIdentity) -> Path:
+        path = self._source_trees.resolve(identity)
+        resolved = getattr(self._active, "resolved", None)
+        if resolved is not None:
+            resolved.append((identity.uri, str(path)))
+        return path
+
+    def evidence(self, identity: ContentIdentity):
+        return self._source_trees.evidence(identity)
+
+
+class _RecordingGenerationIndexer(DisabledGenerationIndexer):
+    """Observe SOURCE_INDEX calls and the custody paths the real indexer resolved."""
+
+    def __init__(self, source_trees) -> None:
+        self._resolver = _IndexCustodyResolver(source_trees)
+        super().__init__(self._resolver, artifact_root=None)
+        self.invocations: list[tuple[str, str, tuple[tuple[str, str], ...]]] = []
+        self._lock = threading.Lock()
+
+    def index(
+        self, component_revision: ContentIdentity, source: ContentIdentity
+    ) -> ContentIdentity:
+        resolved: list[tuple[str, str]] = []
+        self._resolver._active.resolved = resolved
+        try:
+            identity = super().index(component_revision, source)
+        finally:
+            self._resolver._active.resolved = None
+        with self._lock:
+            self.invocations.append(
+                (component_revision.uri, source.uri, tuple(resolved))
+            )
+        return identity
+
+
+def assert_sources_reindexed_in_final_custody(
+    first: dict[str, object], final: dict[str, object]
+) -> None:
+    """Require every reused source to be indexed again from its final custody.
+
+    The disabled index identity is deliberately path-independent, so identity
+    inequality cannot show re-indexing; observe the index calls and paths instead.
+    """
+
+    names = {"money-calculation", "invoice-service", "service-stack"}
+    if set(final["source_generation_dispositions"].values()) != {"reused"}:
+        raise AssertionError("final run did not reuse every cached source")
+    paths: dict[str, set[Path]] = {}
+    for label, report in (("first", first), ("final", final)):
+        invocations = report["source_index_invocations"]
+        if set(invocations) != names:
+            raise AssertionError(f"{label} run did not index every Component")
+        root = Path(report["source_workspace_root"])
+        paths[label] = set()
+        for name in sorted(names):
+            calls = invocations[name]
+            expected = report["source_tree_identities"][name]
+            if len(calls) != 1 or calls[0][0] != expected:
+                raise AssertionError(
+                    f"{label} run did not index {name} exactly once "
+                    "with its exact source identity"
+                )
+            resolved = calls[0][1]
+            if not resolved or any(uri != expected for uri, _path in resolved):
+                raise AssertionError(
+                    f"{label} run did not resolve {name} source custody"
+                )
+            for _uri, value in resolved:
+                path = Path(value)
+                if not path.is_relative_to(root):
+                    raise AssertionError(
+                        f"{label} run indexed {name} outside its own workspace"
+                    )
+                paths[label].add(path)
+    first_root = Path(first["source_workspace_root"])
+    if paths["final"] & paths["first"] or any(
+        path.is_relative_to(first_root) for path in paths["final"]
+    ):
+        raise AssertionError("final run re-indexed a first-workspace path")
+
+
 def execute_standard_service_stack(
     *,
     authority,
@@ -887,6 +977,7 @@ def execute_standard_service_stack(
     generator = _SpecificationBoundGenerator(
         authority.lock.root_revision, build_system=build_system
     )
+    index_recorder: _RecordingGenerationIndexer | None = None
     from literate_ai.application.standard_project_services import (
         StandardProjectApplicationService,
     )
@@ -965,15 +1056,13 @@ def execute_standard_service_stack(
         )
         store = FileSystemSourceCache(target.target_id, source_cache_root)
         resolver = SourceCacheResolver(configuration, {target.target_id: store})
+        index_recorder = _RecordingGenerationIndexer(source_registry)
         runtime = compose_filesystem_standard_source_cache(
             runtime,
             generator=generator,
             resolver=resolver,
             caller_cas=FileSystemCAS(scratch / "standard-cas"),
-            indexer=DisabledGenerationIndexer(
-                source_registry,
-                artifact_root=None,
-            ),
+            indexer=index_recorder,
             materializer=SourceCacheMaterializer(),
         )
     revisions = tuple(
@@ -1064,6 +1153,28 @@ def execute_standard_service_stack(
         "source_index_identities": {
             name: item.index_identity.uri for name, item in sorted(results.items())
         },
+        "source_tree_identities": {
+            name: item.build_evidence.source_tree_identity.uri
+            for name, item in sorted(results.items())
+        },
+        "source_index_invocations": {
+            by_revision[revision]: tuple(
+                (source, resolved)
+                for item_revision, source, resolved in (
+                    () if index_recorder is None else index_recorder.invocations
+                )
+                if item_revision == revision
+            )
+            for revision in sorted(
+                {
+                    item[0]
+                    for item in (
+                        () if index_recorder is None else index_recorder.invocations
+                    )
+                }
+            )
+        },
+        "source_workspace_root": str((scratch / "standard-workspaces").resolve()),
         "root_result": json.loads(root_stdout),
         "build_cache": ports.build_cache_report(),
         "tested_components": tuple(
@@ -1412,6 +1523,7 @@ def execute_live_standard_service_stack(
 
 
 __all__ = [
+    "assert_sources_reindexed_in_final_custody",
     "execute_live_standard_service_stack",
     "execute_standard_service_stack",
 ]

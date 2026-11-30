@@ -15,6 +15,7 @@ from unittest import mock
 
 from literate_ai.adapters.cache import CachedCodingCliSourceGenerator
 from literate_ai.adapters.flavor_markdown import parse_flavor_markdown
+from literate_ai.adapters.intelligence import DisabledGenerationIndexer
 from literate_ai.adapters.models import (
     CODING_CLIS,
     CodingCliSourceGenerator,
@@ -64,6 +65,7 @@ from tests.conformance.support.standard_service_stack import (
 from tests.conformance.support.standard_service_stack import (
     _generated_suite_cases,
     _generated_test_source,
+    assert_sources_reindexed_in_final_custody,
     execute_standard_service_stack,
 )
 
@@ -444,6 +446,73 @@ class NeutralSampleLadderTests(unittest.TestCase):
             ["invoice-service", "money-calculation", "service-stack"],
         )
 
+    def test_service_stack_cache_hits_are_reindexed_in_final_custody(self):
+        sample = SAMPLES / "service-stack"
+        _metadata, definition, loaded, closures = _load_sample(sample)
+        contract, _document = _execution_contract(sample, definition, loaded)
+        variant = _ExecutionVariant(
+            "python",
+            (
+                ("build-system", "bazel"),
+                ("language", "python"),
+                ("os", "host"),
+            ),
+            ("python",),
+        )
+        authority, catalog = _sample_runtime_recipe(
+            sample,
+            definition,
+            loaded.specification_set,
+            contract,
+            variant,
+            closures.generation,
+        )[3:5]
+
+        def generate_then_reuse(temporary: Path):
+            arguments = {
+                "authority": authority,
+                "catalog": catalog,
+                "object_root": temporary / "objects",
+                "build_system": "native",
+                "source_cache_root": temporary / "accepted-source-cache",
+            }
+            first = execute_standard_service_stack(
+                scratch=temporary / "first", **arguments
+            )
+            final = execute_standard_service_stack(
+                scratch=temporary / "second", **arguments
+            )
+            return first, final
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, final = generate_then_reuse(Path(directory).resolve())
+        self.assertEqual(
+            first["source_index_identities"], final["source_index_identities"]
+        )
+        assert_sources_reindexed_in_final_custody(first, final)
+
+        # Mutation control: an inert index that never resolves current custody
+        # keeps the same stable identity but must fail the re-index check.
+        def inert_index(indexer, component_revision, source):
+            return canonical_identity(
+                {
+                    "schema": "literate-ai/disabled-source-index@1",
+                    "component_revision": component_revision.uri,
+                    "source": source.uri,
+                }
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(DisabledGenerationIndexer, "index", inert_index),
+        ):
+            first, final = generate_then_reuse(Path(directory).resolve())
+        self.assertEqual(
+            first["source_index_identities"], final["source_index_identities"]
+        )
+        with self.assertRaisesRegex(AssertionError, "resolve .* source custody"):
+            assert_sources_reindexed_in_final_custody(first, final)
+
     @unittest.skipUnless(
         native_toolchain_tests_enabled()
         and (shutil.which("bazel") or shutil.which("bazelisk")),
@@ -610,14 +679,14 @@ class NeutralSampleLadderTests(unittest.TestCase):
             set(result["source_index_identities"]),
             set(cached["source_index_identities"]),
         )
-        self.assertTrue(
-            all(
-                result["source_index_identities"][name]
-                != cached["source_index_identities"][name]
-                for name in result["source_index_identities"]
-            ),
-            "cache hits must be re-indexed under current final-path custody",
+        # The disabled index identity binds only the Component revision and
+        # exact source tree, so a cache hit keeps the same identity. The former
+        # inequality proxy therefore never held, even at the initial public
+        # release (fcc40bc61); observe the re-index in final custody instead.
+        self.assertEqual(
+            result["source_index_identities"], cached["source_index_identities"]
         )
+        assert_sources_reindexed_in_final_custody(result, cached)
         self.assertEqual(
             result["dependency_artifact_counts"],
             {
