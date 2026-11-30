@@ -381,6 +381,31 @@ def _python_toolchain_identity_v1(
     return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
 
 
+def python_toolchain_identity_is_retired_v1(
+    toolchain: object, recorded: object
+) -> bool:
+    """Whether ``recorded`` is the retired v1 digest of exactly this toolchain.
+
+    Diagnostic only: it lets a consumer whose record has no schema field name
+    the requalify cause after it has ALREADY refused the mismatch. It never
+    admits anything; a True result is still a refusal.
+    """
+
+    if type(toolchain) is not PythonToolchain or not isinstance(recorded, str):
+        return False
+    return recorded == _python_toolchain_identity_v1(
+        command=toolchain.command,
+        launcher_executable=toolchain.launcher_executable,
+        launcher_digest=toolchain.launcher_digest,
+        runtime_executable=toolchain.runtime_executable,
+        runtime_digest=toolchain.runtime_digest,
+        implementation=toolchain.implementation,
+        version=toolchain.version,
+        version_info=toolchain.version_info,
+        cache_tag=toolchain.cache_tag,
+    )
+
+
 def _python_toolchain_identity_document(
     *,
     command: tuple[str, ...],
@@ -2967,6 +2992,15 @@ class GuardedPythonBuilder:
         if request.toolchain_digest != self.toolchain.identity:
             # A request authorized against a v1 toolchain identity lands here
             # too: v1 never equals v2, so it must be re-authorized.
+            if python_toolchain_identity_is_retired_v1(
+                self.toolchain, request.toolchain_digest
+            ):
+                raise BuildError(
+                    "builder.toolchain_identity_requalify",
+                    "Build request carries the retired "
+                    f"{PYTHON_TOOLCHAIN_IDENTITY_V1} identity of this Python "
+                    f"toolchain; re-authorize under {PYTHON_TOOLCHAIN_IDENTITY_SCHEMA}",
+                )
             raise BuildError(
                 "builder.toolchain_mismatch",
                 "Build request selected another Python toolchain or a toolchain "
@@ -3177,5 +3211,6 @@ __all__ = [
     "canonical_tree_digest",
     "discover_python_toolchain",
     "executable_file_digest",
+    "python_toolchain_identity_is_retired_v1",
     "require_unsandboxed_host_build_authorization",
 ]

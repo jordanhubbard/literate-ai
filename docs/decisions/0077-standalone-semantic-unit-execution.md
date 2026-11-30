@@ -159,3 +159,15 @@ and each held library's path, device, inode, size and digest.
   caches and qualification records under `OBJ_DIR` must be relocked
   (`litai lock`, `litai plan`) and rebuilt. Qualification evidence recorded
   under v1 must be requalified on each platform.
+- **Schema-less consumers.** A reviewed retained interpreter plan, a receiver
+  contract and a Python build request record the identity without a schema.
+  When the recorded value is the retired v1 digest of exactly the live
+  toolchain they still refuse, but name the cause:
+  `retained.python.interpreter-identity-requalify`,
+  `builder.toolchain_identity_requalify`, or a receiver refusal that says
+  "re-plan and requalify". Any other value stays a plain mismatch.
+- **Platform qualification expectations.** Linux reports `proc-self-maps`: a
+  shared build (sparky Homebrew 3.15, setup-python) binds its libpython, and a
+  static build (managed 3.11) binds none. macOS and Windows report
+  `unobserved` and never claim library coverage. The dependency-evidence
+  controls need the pinned pip wheel (`LITAI_TEST_PIP_WHEEL`), or they skip.

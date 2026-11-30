@@ -21,6 +21,7 @@ from literate_ai.adapters.builders.python import (
     PythonToolchain,
     _resolved_python_command,
     _running_shared_runtime_libraries,
+    python_toolchain_identity_is_retired_v1,
 )
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.projects import PinnedInputClosure
@@ -44,8 +45,16 @@ def require_retained_python_interpreter(observation, expected_identity):
         raise TypeError("retained.python.original-interpreter-required")
     observation.require_unchanged()
     if observation.identity != expected_identity.uri:
-        raise ValueError("retained.python.interpreter-identity-mismatch")
+        _refuse_identity(observation._tool, expected_identity.uri)
     observation.require_unchanged()
+
+
+def _refuse_identity(tool, expected):
+    # Reviewed plans record the identity without a schema: name the requalify
+    # cause when it is this interpreter's retired v1 digest. Both refuse.
+    if python_toolchain_identity_is_retired_v1(tool, expected):
+        raise ValueError("retained.python.interpreter-identity-requalify")
+    raise ValueError("retained.python.interpreter-identity-mismatch")
 
 
 def _runtime_metadata():
@@ -193,7 +202,7 @@ def observed_retained_python_interpreter(
     )
     expected = expected_identity.uri
     if tool.identity != expected:
-        raise ValueError("retained.python.interpreter-identity-mismatch")
+        _refuse_identity(tool, expected)
     original = canonical_identity(asdict(tool))
     active = True
     checking = False

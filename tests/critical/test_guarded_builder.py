@@ -235,9 +235,29 @@ class GuardedPythonBuilderTests(unittest.TestCase):
                         artifact_store=root / "artifacts",
                         now=NOW + timedelta(minutes=1),
                     )
-            self.assertEqual(error.exception.code, "builder.toolchain_mismatch")
+            # The retired v1 digest of this same toolchain names the cause.
+            self.assertEqual(
+                error.exception.code, "builder.toolchain_identity_requalify"
+            )
+            self.assertIn("python-toolchain-identity@1", str(error.exception))
             self.assertIn("python-toolchain-identity@2", str(error.exception))
             self.assertEqual(self.python_compile_calls(process_call), [])
+            self.assertFalse((root / "artifacts").exists())
+            # Any other identity is still a plain mismatch, also before compile.
+            foreign, foreign_authorization = self.request_and_authorization(
+                source, toolchain_digest="sha256:" + "d" * 64
+            )
+            with self.assertRaises(BuildError) as error:
+                GuardedPythonBuilder(
+                    AuthorizationRevocationSet(), toolchain=toolchain
+                ).build(
+                    foreign,
+                    foreign_authorization,
+                    source_root=source,
+                    artifact_store=root / "artifacts",
+                    now=NOW + timedelta(minutes=1),
+                )
+            self.assertEqual(error.exception.code, "builder.toolchain_mismatch")
             self.assertFalse((root / "artifacts").exists())
 
 

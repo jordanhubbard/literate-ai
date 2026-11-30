@@ -16,7 +16,10 @@ from pathlib import Path
 
 from literate_ai.adapters.action_dispatch_wire import ActionWireError
 from literate_ai.adapters.builders.make import discover_make_toolchain
-from literate_ai.adapters.builders.python import discover_python_toolchain
+from literate_ai.adapters.builders.python import (
+    discover_python_toolchain,
+    python_toolchain_identity_is_retired_v1,
+)
 from literate_ai.adapters.dependencies import PortableHostDependencyObserver
 from literate_ai.adapters.lifecycle.standard_local import (
     LocalComponentToolBinding,
@@ -219,6 +222,18 @@ def require_portable_starter_build(build, tools):
         or contract.language_runtime_identity != python
         or any(item.toolchain_identity != python for item in contract.tool_bindings)
     ):
+        if any(
+            python_toolchain_identity_is_retired_v1(tools.python, identity.uri)
+            for identity in (
+                contract.language_compiler_identity,
+                contract.language_runtime_identity,
+                *(item.toolchain_identity for item in contract.tool_bindings),
+            )
+        ):
+            _refuse(
+                "contract carries this worker's retired Python toolchain identity "
+                "v1; re-plan and requalify under identity v2"
+            )
         _refuse("contract toolchains differ from this worker's private tools")
     expected = _expected_commands(tools)
     commands = {command.phase: command.argv for command in contract.commands}
