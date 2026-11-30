@@ -120,7 +120,11 @@ class _Fixture(unittest.TestCase):
             run_id=str(run.run_id),
             run_state=state,
             environment=environment,
-            executable="/opt/python/bin/python3",
+            executable=(
+                WINDOWS_EXECUTABLE
+                if os_family == "windows"
+                else "/opt/python/bin/python3"
+            ),
             argv=default_actual if actual is None else actual,
         )
         self.assertTrue(written)
@@ -138,6 +142,7 @@ class _Fixture(unittest.TestCase):
 
 
 TOKEN = "a" * 32
+WINDOWS_EXECUTABLE = "C:\\Python312\\python.exe"
 OTHER = "b" * 32
 
 
@@ -614,8 +619,14 @@ class ControllerTests(_Fixture):
         log_seal="match",
         scp=False,
         forged_tail=False,
+        native="same",
+        binding="match",
     ):
         """``logs``: stream -> bytes the stub worker holds (default: small logs).
+
+        ``native``: the exit marker's native code ("same" = ``returncode``,
+        None = no marker). ``binding`` (Windows): ``match``, ``missing``,
+        ``foreign``, ``malformed`` or ``mismatch`` interpreter binding line.
 
         ``log_seal``: ``match`` (the real digests), ``mismatch`` (wrong digest),
         ``absent`` (no log file) or ``none`` (no log seal at all).
@@ -676,11 +687,21 @@ class ControllerTests(_Fixture):
                 if forged_tail
                 else b""
             )
+            bound = {
+                "match": f"litai-gate-executable {token} {WINDOWS_EXECUTABLE}\n",
+                "mismatch": f"litai-gate-executable {token} C:\\Other\\python.exe\n",
+                "foreign": f"litai-gate-executable {'f' * 32} {WINDOWS_EXECUTABLE}\n",
+                "malformed": f"litai-gate-executable {token} python.exe\n",
+                "missing": "",
+            }[binding]
+            code = returncode if native == "same" else native
             channel_stderr = (
-                tail(held["stderr"])
+                (bound.encode() if os_family == "windows" else b"")
+                + tail(held["stderr"])
                 + forged
                 + f"\n{log_line()}{handoff_line}".encode()
                 + checkout.terminal_receipt
+                + (b"" if code is None else checkout.exit_marker("gate", code))
             )
             channel = SshProcessResult(returncode, tail(held["stdout"]), channel_stderr)
             from literate_ai.adapters.ssh_transport import MAX_SSH_OUTPUT_BYTES

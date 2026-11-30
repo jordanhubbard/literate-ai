@@ -279,6 +279,26 @@ files that would collide with the requested revision. The fleet result keeps
 the first worker error and points to the evidence run for all checkout paths
 and reservation states. A missing terminal receipt leaves custody uncertain.
 
+Every worker step (prepare, apply, gate, discard) ends with one sealed exit
+marker as its last stderr line: `litai-worker-exit@1 <token> <stage> <n>`, where
+`n` is the native exit status as a canonical signed 32-bit integer. A worker's
+default SSH shell can collapse a failure to 1 (Windows PowerShell `-c` does), so
+the controller takes the status from the marker and uses the SSH exit status
+only as a cross-check:
+- marker 0 requires SSH status 0;
+- a nonzero marker accepts SSH status 1, the same code, or its 8-bit truncation;
+- any other combination, SSH status 255, or a missing, malformed, duplicate or
+  foreign marker is `release.worker_exit_unknown`, never a pass.
+
+A gate failure reports the exact native code. Custody codes (73, 75, 77) are read
+from the marker. A busy or not-owned refusal never writes the released receipt.
+On Windows the gate wrapper first binds the interpreter to one absolute
+application path. It refuses a missing, non-regular, reparse-point or
+WindowsApps-alias target as custody 73 (`release.worker_checkout_unsafe`), with
+the reservation released. A passing Windows gate without a valid binding is
+`release.worker_gate_executable_unknown`. A requested E4 handoff whose recorded
+interpreter differs from the binding is refused.
+
 To recover an uncertain reservation, first quiesce dispatch for that worker.
 Check the exact checkout path, owner, prepared revision and reservation token
 in that run's evidence. Confirm that transfer, checkout and native execution

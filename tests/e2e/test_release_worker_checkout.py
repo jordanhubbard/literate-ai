@@ -143,7 +143,12 @@ class ReleaseWorkerCustodyTests(unittest.TestCase):
             ("/bin/sh", "-c", command), cwd=self.root, timeout_seconds=15
         )
         self.assertEqual(terminal.returncode, status, terminal.stderr)
-        self.assertTrue(terminal.stderr.endswith(checkout.terminal_receipt))
+        # D77: the receipt, then the sealed native exit marker, end the channel.
+        self.assertTrue(
+            terminal.stderr.endswith(
+                checkout.terminal_receipt + checkout.exit_marker("gate", status)
+            )
+        )
 
     def test_full_repository_key_never_reuses_legacy_or_foreign_checkout(self):
         workspace = Path(self.worker.workspace)
@@ -376,7 +381,9 @@ class ReleaseWorkerCustodyTests(unittest.TestCase):
             terminal.touch()
             _, stderr = process.communicate(timeout=15)
         self.assertEqual(process.returncode, 0, stderr)
-        self.assertTrue(stderr.endswith(lease.terminal_receipt))
+        self.assertTrue(
+            stderr.endswith(lease.terminal_receipt + lease.exit_marker("gate", 0))
+        )
         resumed = self.sync(project, head, policy)
         self.gate(resumed, head)
         self.assertEqual(len(self.uploads), 1)
@@ -541,7 +548,11 @@ class WindowsReleaseWorkerCustodyTests(unittest.TestCase):
                 ),
                 11,
             )
-            self.assertTrue(gate.stderr.endswith(request.terminal_receipt))
+            self.assertTrue(
+                gate.stderr.endswith(
+                    request.terminal_receipt + request.exit_marker("gate", 11)
+                )
+            )
             self.assertEqual(git(checkout, "rev-parse", "HEAD"), revision)
             self.assertFalse((checkout / ".git/litai-release-reservation").exists())
             # A completed failing gate releases custody for a new successful run.
@@ -553,7 +564,11 @@ class WindowsReleaseWorkerCustodyTests(unittest.TestCase):
             success = command(
                 reused.gate(revision, (sys.executable, "-c", "pass"), {}), 0
             )
-            self.assertTrue(success.stderr.endswith(reused.terminal_receipt))
+            self.assertTrue(
+                success.stderr.endswith(
+                    reused.terminal_receipt + reused.exit_marker("gate", 0)
+                )
+            )
             self.assertEqual(git(checkout, "rev-parse", "HEAD"), revision)
             self.assertFalse((checkout / ".git/litai-release-reservation").exists())
 

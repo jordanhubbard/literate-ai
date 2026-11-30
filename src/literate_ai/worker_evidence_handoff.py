@@ -436,6 +436,123 @@ def parse_log_seal(
     return seal
 
 
+# D77: the native exit status of one worker step, sealed in its terminal marker.
+EXIT_MARKER_PREFIX = "litai-worker-exit@1"
+_INT32_TEXT = re.compile(r"(?:0|-?[1-9][0-9]{0,9})\Z")
+_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+
+
+def split_worker_exit(
+    stderr: bytes, token: str, stage: str
+) -> tuple[int | None, bytes, str]:
+    """Split the terminal exit marker off ``stderr``.
+
+    Returns ``(native, rest, reason)``. ``native`` is the canonical signed 32-bit
+    code from the marker, or None when the marker is missing, malformed, for
+    another token or stage, or duplicated at the terminal position; ``reason``
+    then names why and ``rest`` is ``stderr`` unchanged. The marker is read only
+    at its exact position (the last line), so a marker-shaped line printed
+    earlier by the gate itself is never taken for it.
+    """
+
+    if not stderr.endswith(b"\n"):
+        return None, stderr, "missing"
+    body = stderr[:-1]
+    cut = body.rfind(b"\n")
+    line = body[cut + 1 :]
+    try:
+        words = line.decode("ascii").split(" ")
+    except UnicodeDecodeError:
+        return None, stderr, "malformed"
+    if not words or words[0] != EXIT_MARKER_PREFIX:
+        return None, stderr, "missing"
+    if len(words) != 4 or words[1] != token or words[2] != stage:
+        return None, stderr, "foreign"
+    if not _INT32_TEXT.fullmatch(words[3]):
+        return None, stderr, "malformed"
+    native = int(words[3])
+    if not _INT32_MIN <= native <= _INT32_MAX:
+        return None, stderr, "malformed"
+    rest = stderr[: cut + 1] if cut >= 0 else b""
+    if cut < 0 or not rest.endswith(b"\n"):
+        # The wrapper always writes the marker on a fresh line.
+        return None, stderr, "malformed"
+    rest = rest[:-1]
+    previous = [item for item in rest.split(b"\n") if item.strip()][-1:]
+    if previous and previous[0].strip().startswith(
+        (EXIT_MARKER_PREFIX + " ").encode("ascii")
+    ):
+        return None, stderr, "duplicate"
+    return native, rest, "ok"
+
+
+def resolve_worker_exit(native: int | None, returncode: int) -> int | None:
+    """The logical exit status from the marker and the SSH rc (truth table).
+
+    - marker 0 requires SSH rc 0;
+    - a nonzero marker k accepts rc 1 (a default shell such as PowerShell -c
+      collapses every failure to 1), rc k when 1 <= k <= 254, or rc k mod 256
+      when that is 2..254 (an 8-bit truncating transport);
+    - SSH 255 (transport failure), a contradiction or no marker -> None
+      (UNKNOWN). UNKNOWN is never a pass.
+    """
+
+    if native is None or returncode == 255:
+        return None
+    if native == 0:
+        return 0 if returncode == 0 else None
+    allowed = {1}
+    if 1 <= native <= 254:
+        allowed.add(native)
+    if 2 <= native % 256 <= 254:
+        allowed.add(native % 256)
+    return native if returncode in allowed else None
+
+
+GATE_EXECUTABLE_PREFIX = "litai-gate-executable"
+GATE_EXECUTABLE_REFUSED_PREFIX = "litai-gate-executable-refused"
+
+
+_WINDOWS_ABSOLUTE = re.compile(r"[A-Za-z]:\\[^\x00-\x1f\"*?<>|]{1,1024}\Z")
+
+
+def parse_gate_executable(stderr: bytes, token: str) -> str | None:
+    """W2: the absolute interpreter the Windows wrapper bound, from its FIRST line.
+
+    None when the line is missing, names another token, or is not one absolute
+    drive path (the caller treats that as a missing REQUIRED binding).
+    """
+
+    first = stderr.split(b"\n", 1)[0].decode("utf-8", "replace").rstrip("\r")
+    words = first.split(" ", 2)
+    if (
+        len(words) == 3
+        and words[0] == GATE_EXECUTABLE_PREFIX
+        and words[1] == token
+        and _WINDOWS_ABSOLUTE.fullmatch(words[2])
+    ):
+        return words[2]
+    return None
+
+
+def parse_gate_executable_refusal(stderr: bytes, token: str) -> str | None:
+    """W2: the refusal reason, read only directly before the released receipt."""
+
+    lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return None
+    words = lines[-1].split(" ")
+    if (
+        len(words) == 3
+        and words[0] == GATE_EXECUTABLE_REFUSED_PREFIX
+        and words[1] == token
+        and re.fullmatch(r"[a-z-]{1,32}", words[2])
+    ):
+        return words[2]
+    return None
+
+
 @dataclass(frozen=True)
 class WorkerEvidence:
     """The typed outcome of one handoff, with its content-addressed locator."""
@@ -809,6 +926,7 @@ __all__ = [
     "NONCE_VARIABLE",
     "OVERLAY_VARIABLES",
     "RECEIPT_EVIDENCE_VARIABLE",
+    "EXIT_MARKER_PREFIX",
     "SEAL_PREFIX",
     "WorkerEvidence",
     "WorkerEvidenceError",
@@ -816,11 +934,15 @@ __all__ = [
     "handoff_path",
     "handoff_relative",
     "instrumentation_overlay",
+    "parse_gate_executable",
+    "parse_gate_executable_refusal",
     "parse_log_seal",
     "parse_seal",
     "produce_for_run",
     "produce_from_environment",
+    "resolve_worker_exit",
     "reverify_attached_evidence",
+    "split_worker_exit",
     "verify_worker_evidence",
     "write_worker_evidence",
 ]
