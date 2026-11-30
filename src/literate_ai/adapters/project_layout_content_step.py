@@ -153,46 +153,9 @@ def _parents(root: Path, observation) -> bool:
     """Whether the PLANNED project has repository parents: the lineage store's
     own contract reads (``repository_lineage._read_contract``), answered by
     the planned namespace."""
-    import json
+    from literate_ai.adapters.repository_updates import planned_lineage_authority
 
-    from literate_ai.adapters.project_updates import _framework_coordinate
-    from literate_ai.adapters.repository_lineage import (
-        _MAX_AUTHORITY_BYTES,
-        REPOSITORY_LINEAGE_FILE,
-        REPOSITORY_PARENT_FILE,
-        RepositoryLineageStoreError,
-    )
-    from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
-
-    def read(relative, contract_type):
-        content = observation.read(
-            _framework_coordinate(root, relative, observation), optional=True
-        )
-        if content is None:
-            raise RepositoryLineageStoreError(
-                "repository_lineage.evidence_missing",
-                f"repository-lineage evidence is missing: {relative}",
-            )
-        if len(content) > _MAX_AUTHORITY_BYTES:
-            raise RepositoryLineageStoreError(
-                "repository_lineage.evidence_oversized",
-                f"repository-lineage evidence exceeds the byte limit: {relative}",
-            )
-        try:
-            return contract_type.from_dict(json.loads(content))
-        except (TypeError, ValueError, UnicodeError) as exc:
-            raise RepositoryLineageStoreError(
-                "repository_lineage.evidence_invalid",
-                f"repository-lineage evidence is invalid: {relative}",
-            ) from exc
-
-    selection = read(REPOSITORY_PARENT_FILE, RepositoryParentSelection)
-    lineage = read(REPOSITORY_LINEAGE_FILE, RepositoryLineage)
-    if lineage.selection != selection:
-        raise RepositoryLineageStoreError(
-            "repository_lineage.selection_mismatch",
-            "repository parent authority does not match its resolved lineage",
-        )
+    selection, _lineage = planned_lineage_authority(root, observation)
     return bool(selection.parents)
 
 

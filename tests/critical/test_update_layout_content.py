@@ -584,63 +584,272 @@ class FrameworkChainTests(_Content):
         self.assertEqual(prospective.to_dict(), native.to_dict())
 
 
-def _content_registered() -> bool:
-    """Core registration (work/project-layout-001-core): the composer must
-    plan successors against issued predecessors AND list framework + content."""
+@unittest.skipUnless(os.name == "posix", "converted owner fixture")
+class ConvertedPredecessorTests(unittest.TestCase):
+    """Retained conversion shim in predecessor mode (CURRENT-source converted
+    e2e fixture with Component endpoints in P_fw, Git; NOT published 1.3.1,
+    NOT native-platform): the prospective content plan and the retained shim
+    authority over P_fw equal the owner's native answers after the REAL
+    metadata + framework owners apply."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.critical.test_update_layout_framework_pfw import (
+            FrameworkComponentCoordinationClosureTests as Converted,
+        )
+
+        Converted.setUpClass()
+        cls.addClassCleanup(Converted.doClassCleanups)
+
+    def setUp(self):
+        from tests.critical.test_update_layout_framework_pfw import (
+            FrameworkComponentCoordinationClosureTests as Converted,
+        )
+
+        helper = Converted("test_component_coordination_is_predicted_and_closes")
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        self.helper, self.root = helper, helper.root
+        self.origin = _origin(self.root)
+
+    def adapter(self, observation=None):
+        options = {"origin_provider": lambda: self.origin}
+        if observation is not None:
+            options["_observation"] = observation
+        return FilesystemProjectUpdateAdapter(**options)
+
+    def shim(self, observation=None):
+        from literate_ai.adapters.project_updates import (
+            _retained_legacy_shim_authority_paths,
+        )
+
+        return {
+            flag: _retained_legacy_shim_authority_paths(
+                self.root, observation, preserve_evidence=flag
+            )
+            for flag in (False, True)
+        }
+
+    def test_converted_prospective_plan_equals_native_after_both_owners(self):
+        helper = self.helper
+        meta, plan, value = helper.chain(git=True)
+        self.assertTrue((self.root / ".literate/harness-inventory.json").is_file())
+        with helper.origin():
+            observation = PredecessorUpdateObservation(value)
+            prospective = self.adapter(observation).plan(self.root)
+            shim = self.shim(observation)
+            observation.close()
+        self.assertTrue(shim[False], "converted fixture retains shim authority")
+        helper.apply_chain(plan, git=True)
+        native = self.adapter().plan(self.root)
+        self.assertEqual(prospective.to_dict(), native.to_dict())
+        self.assertEqual(shim, self.shim())
+
+    def test_redirected_planned_implementation_refuses_typed(self):
+        helper = self.helper
+        meta, plan, value = helper.chain(git=True)
+        implementation = self.root / "components/legacy-project-wrapper/implementation"
+        if not implementation.is_dir():
+            self.skipTest("fixture implementation coordinate is declared elsewhere")
+        with helper.origin():
+            observation = PredecessorUpdateObservation(value)
+            # Redirect AFTER the predecessor capture: the content reader's own
+            # planned-directory fact must refuse it (typed), and close fails.
+            moved = implementation.with_name("moved-away")
+            implementation.rename(moved)
+            implementation.symlink_to(moved, target_is_directory=True)
+            with self.assertRaises(ProjectUpdateError) as raised:
+                self.shim(observation)
+            self.assertEqual(
+                raised.exception.code, "project.update_retained_layout_invalid"
+            )
+            with self.assertRaises((ProjectUpdateError, ProjectLayoutPlanError)):
+                observation.close()
+
+
+def _public_pending() -> str | None:
+    """Why the PUBLIC default composition cannot apply yet, or None.
+
+    Content is registered in ``default_steps()`` (asserted below). The public
+    journey is still PENDING while the composer itself lists owners that are
+    not registered (core: renewal/finalization), because their unplanned
+    members are typed ``owner_planning_pending`` blockers of every legacy
+    plan. This is a static composer fact, never a runtime outcome."""
     from literate_ai.adapters import project_layout_update as composer
 
     names = [step.name for step in composer.default_steps()]
-    return (
-        hasattr(composer, "planned_steps")
-        and "framework" in names
-        and "content" in names
-    )
+    if "content" not in names or not hasattr(composer, "planned_steps"):
+        return "PENDING: content successor is not registered in default_steps()"
+    if composer.PENDING_OWNERS:
+        return (
+            "PENDING core registration of "
+            + ", ".join(composer.PENDING_OWNERS)
+            + ": the default public composition blocks every legacy plan with "
+            "owner_planning_pending until those owners are registered"
+        )
+    return None
 
 
-_PENDING = (
-    "PENDING core registration: default_steps() must register the framework and "
-    "content successors (StepPlan.predecessor / planned_steps / apply_bound); "
-    "this journey is not claimed until then"
-)
+_DECISIONS = {"rewrite_reference": (_REFERENCE,)}
 
 
-@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
-@unittest.skipUnless(_content_registered(), _PENDING)
-class LegacyRootUpdateJourneyTests(LegacyFixture):
-    """PUBLIC ``litai update`` on a CURRENT-source legacy root (no parents):
-    one envelope binds containment and the three-way content merge; a
-    validation failure after the content writes compensates every step."""
+def assert_effects_published(case, root, effects):
+    """Every bound content effect's post-image is the live file's bytes."""
+    import hashlib
+
+    case.assertTrue(effects)
+    for row in effects:
+        path = Path(root) / row["path"]
+        if row["after"] is None:
+            case.assertFalse(os.path.lexists(path), row["path"])
+            continue
+        case.assertEqual(
+            "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+            row["after"],
+            row["path"],
+        )
+
+
+def _no_findings(*_args, **_kwargs):
+    return ()
+
+
+class _Journey(LegacyFixture):
+    """A CURRENT-source legacy root with a local edit beside an upstream change."""
 
     EDITED = "docs/user/getting-started.md"
 
     def setUp(self):
         super().setUp()
-        from unittest.mock import patch
-
+        # The framework owner pins the initializer's callbacks (patching
+        # ``discover_installed_initialization_origin`` is refused as a changed
+        # resource owner), so the origin is modelled only through the
+        # resources reader, as in the core framework-step tests.
         self.origin = _origin(self.root)
-        for target in (
-            "literate_ai.adapters.project_initialization."
-            "discover_installed_initialization_origin",
-        ):
-            patcher = patch(target, return_value=self.origin)
-            patcher.start()
-            self.addCleanup(patcher.stop)
         modeled = modeled_origin()
         modeled.__enter__()
         self.addCleanup(modeled.__exit__, None, None, None)
-        # A local edit beside an upstream change: the owner merges it.
+        # A LOCAL EDIT beside the upstream change: the three-way owner must
+        # preserve it at the contained coordinate.
         path = self.root / self.EDITED
         path.write_bytes(path.read_bytes() + b"\nLocal operator note.\n")
+
+    def assert_merged_and_moved(self):
+        merged = (self.root / "litai" / self.EDITED).read_bytes()
+        self.assertIn(b"Local operator note.", merged)
+        self.assertFalse((self.root / self.EDITED).exists())
+
+    def assert_compensated_exactly(self, before, value):
+        retained = tuple(
+            os.path.relpath(r, self.root) if os.path.isabs(r) else r
+            for r in value.get("retained") or ()
+        )
+
+        def outside(rows):
+            return {
+                key: row
+                for key, row in rows.items()
+                if not any(
+                    key == r or key.startswith(r.rstrip("/") + "/") for r in retained
+                )
+            }
+
+        self.assertEqual(outside(census(self.root)), outside(before))
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class LegacyRootComposerJourneyTests(_Journey):
+    """The composer's envelope with the REGISTERED real owners (metadata,
+    catalog, framework, content) through its ``steps``/``audit`` seams: one
+    bound plan contains the project and merges content; a validation failure
+    after the content writes compensates content, framework and metadata.
+    Composer seam, not the public front door."""
+
+    def steps(self, **content):
+        from literate_ai.adapters.project_layout_catalog_step import catalog_step
+        from literate_ai.adapters.project_layout_framework_step import (
+            framework_step,
+        )
+
+        from literate_ai.adapters import project_layout_update as composer
+
+        return (
+            composer.MetadataStep(),
+            catalog_step(),
+            framework_step(),
+            content_step(origin_provider=lambda: self.origin, **content),
+        )
+
+    def plan(self, steps):
+        from literate_ai.adapters import project_layout_update as composer
+
+        with content_inputs(content_decisions()):
+            plan = composer.plan_update_layout(
+                self.root, _DECISIONS, steps=steps, content=content_decisions()
+            )
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertEqual(plan["steps"][-1]["owner"], "content")
+        self.assertTrue(plan["steps"][-1]["effects"])
+        return plan
+
+    def apply(self, plan, steps):
+        from literate_ai.adapters import project_layout_update as composer
+
+        with content_inputs(content_decisions()):
+            return composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                _DECISIONS,
+                steps=steps,
+                audit=_no_findings,
+                content=content_decisions(),
+            )
+
+    def test_default_steps_register_content_last(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        self.assertEqual(composer.default_steps()[-1].name, "content")
+        self.assertTrue(composer.default_steps()[-1].successor)
+
+    def test_one_envelope_contains_and_merges(self):
+        steps = self.steps(validator=lambda root: None)
+        plan = self.plan(steps)
+        result = self.apply(plan, steps)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertIn("content", result["archived"])
+        assert_effects_published(self, self.root, plan["steps"][-1]["effects"])
+        self.assert_merged_and_moved()
+
+    def test_validation_failure_compensates_every_step_exactly(self):
+        def fail(root):
+            raise ProjectUpdateError("project.validation_failed", "injected")
+
+        steps = self.steps(validator=fail)
+        plan = self.plan(steps)
+        before = census(self.root)
+        result = self.apply(plan, steps)
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertEqual(
+            [row["owner"] for row in result["compensation"]][:1], ["content"]
+        )
+        self.assert_compensated_exactly(before, result)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+@unittest.skipIf(_public_pending() is not None, str(_public_pending()))
+class LegacyRootUpdateJourneyTests(_Journey):
+    """PUBLIC ``litai update`` on a CURRENT-source legacy root (no parents)."""
 
     def plan(self):
         from tests.critical.test_update_layout_cli import invoke
 
-        code, value = invoke("update", str(self.root))
+        code, value = invoke(
+            "update", str(self.root), "--rewrite-reference", _REFERENCE
+        )
         self.assertEqual(code, 0, value)
         plan = value["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
-        owners = [row["owner"] for row in plan["steps"]]
-        self.assertEqual(owners[-1], "content")
+        self.assertEqual(plan["steps"][-1]["owner"], "content")
         return value["update_plan_identity"]
 
     def test_public_update_contains_and_merges_in_one_envelope(self):
@@ -648,14 +857,12 @@ class LegacyRootUpdateJourneyTests(LegacyFixture):
 
         identity = self.plan()
         code, value = invoke(
-            "update", str(self.root), "--apply", "--acknowledge",
-            "--expect-plan", identity,
+            "update", str(self.root), "--rewrite-reference", _REFERENCE,
+            "--apply", "--acknowledge", "--expect-plan", identity,
         )
         self.assertEqual(code, 0, value)
         self.assertEqual(value["status"], "applied")
-        merged = (self.root / "litai" / self.EDITED).read_bytes()
-        self.assertIn(b"Local operator note.", merged)
-        self.assertFalse((self.root / self.EDITED).exists())
+        self.assert_merged_and_moved()
 
     def test_validation_failure_compensates_every_step_exactly(self):
         from unittest.mock import patch
@@ -672,32 +879,20 @@ class LegacyRootUpdateJourneyTests(LegacyFixture):
             "literate_ai.adapters.project_layout_content_step._validator", fail
         ):
             code, value = invoke(
-                "update", str(self.root), "--apply", "--acknowledge",
-                "--expect-plan", identity,
+                "update", str(self.root), "--rewrite-reference", _REFERENCE,
+                "--apply", "--acknowledge", "--expect-plan", identity,
             )
         self.assertNotEqual(code, 0)
         self.assertEqual(value["status"], "compensated", value)
-        retained = tuple(
-            os.path.relpath(r, self.root) if os.path.isabs(r) else r
-            for r in value.get("retained") or ()
-        )
-        after = {
-            key: row
-            for key, row in census(self.root).items()
-            if not any(key == r or key.startswith(r.rstrip("/") + "/") for r in retained)
-        }
-        expected = {
-            key: row
-            for key, row in before.items()
-            if not any(key == r or key.startswith(r.rstrip("/") + "/") for r in retained)
-        }
-        self.assertEqual(after, expected)
+        self.assert_compensated_exactly(before, value)
 
 
 @unittest.skip(
-    "PENDING: inherited-catalog (parent) content is not owner-planned against a "
-    "layout predecessor (typed project.layout.content_owner_pending); the "
-    "legacy-root composite merge + rollback journey is OPEN"
+    "PENDING (explicit acceptance, not removed): inherited-catalog (parent) "
+    "content is not owner-planned against a layout predecessor yet (typed "
+    "project.layout.content_owner_pending). Required: a REAL parent "
+    "merge-plus-rollback journey through the public update with the current "
+    "authority and the real validator"
 )
 class LegacyCompositeUpdateJourneyTests(unittest.TestCase):
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):

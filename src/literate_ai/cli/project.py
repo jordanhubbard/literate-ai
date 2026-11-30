@@ -744,6 +744,14 @@ _LAYOUT_FLAGS = (
 )
 
 
+# Content flags the combined layout plan does NOT bind (refused, typed).
+_LAYOUT_UNBOUND_CONTENT_FLAGS = (
+    ("follow", "--follow"),
+    ("allow_minor", "--allow-minor"),
+    ("review_conflicts", "--review-conflicts"),
+)
+
+
 def _update_layout_stage(args) -> dict[str, Any] | None:
     """Run the layout stage first (PROJECT-LAYOUT-001 §5.1, §6).
 
@@ -850,6 +858,24 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             }
         from literate_ai.adapters.project_layout_content_step import content_inputs
 
+        # Every content flag is either bound into the ONE plan identity
+        # (``content_decisions``) or refused here, typed, before planning:
+        # never silently ignored. TEMPORARY: --review-conflicts (advisory,
+        # non-deterministic proposals that must never gain write authority;
+        # only the reviewed mechanical resolution bytes are bound) is not yet
+        # attached to the combined plan's conflict evidence. ``follow`` and
+        # ``allow_minor`` are legacy attributes, not registered public flags.
+        unbound = [
+            flag
+            for name, flag in _LAYOUT_UNBOUND_CONTENT_FLAGS
+            if getattr(args, name, None)
+        ]
+        if unbound:
+            raise CliFailure(
+                "project.layout.update_option_unsupported",
+                "a project that still needs containment does not accept "
+                + ": the combined containment update does not bind it yet",
+            )
         choices = content()
         resolutions = getattr(args, "resolutions", None)
         try:
@@ -934,6 +960,8 @@ def update_project_from_args(args) -> dict[str, Any]:
 
 
 def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
+    from literate_ai.adapters.repository_updates import composite_protected_paths
+
     try:
         project = discover_project(Path(args.path))
         if project is None:
@@ -1023,50 +1051,13 @@ def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
             )
         else:
             lineage_update = repository_updates.plan(Path(args.path))
-        conflict_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.CONFLICT
-        )
-        invalid_take_upstream = tuple(sorted(take_upstream - conflict_paths))
-        if invalid_take_upstream:
-            raise RepositoryUpdateError(
-                "repository_update.take_upstream_not_conflict",
-                "take-upstream paths must be planned inherited-catalog conflicts: "
-                + ", ".join(invalid_take_upstream),
-            )
-        removable_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.UPSTREAM_ONLY
-            and item.upstream_identity is None
-        )
-        invalid_keep_local = tuple(sorted(keep_local - removable_paths))
-        if invalid_keep_local:
-            raise RepositoryUpdateError(
-                "repository_update.keep_local_not_removal",
-                "keep-local paths must be planned inherited-catalog removals: "
-                + ", ".join(invalid_keep_local),
-            )
-        protected_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if (
-                (
-                    item.classification
-                    in {
-                        ProjectUpdateClassification.LOCAL_ONLY,
-                        ProjectUpdateClassification.CONFLICT,
-                        ProjectUpdateClassification.PRESERVED_DYNAMIC,
-                    }
-                    and item.path not in take_upstream
-                )
-                or (
-                    item.classification is ProjectUpdateClassification.UPSTREAM_ADDED
-                    and not getattr(args, "adopt_added", False)
-                )
-                or item.path in keep_local
-            )
+        # The ONE take-upstream / keep-local validation and protected-path
+        # derivation, shared with the layout content owner (predecessor mode).
+        protected_paths = composite_protected_paths(
+            lineage_update.contract.files,
+            take_upstream=take_upstream,
+            keep_local=keep_local,
+            adopt_added=getattr(args, "adopt_added", False),
         )
         report_progress("Classifying framework templates")
         # Resolve reviewed text choices before projecting the one complete

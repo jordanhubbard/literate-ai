@@ -630,8 +630,18 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # the framework owner against the latest issued predecessor; both apply
     # natively after the metadata step (renewal successor once registered).
     # S8: the output/config owner after them; its plan is closure-equal across
-    # the manifest move (S8-OWNER-CONTRACT.md).
-    return (MetadataStep(), catalog_step(), framework_step(), output_config_step())
+    # the manifest move (S8-OWNER-CONTRACT.md). Content (design §5.2 step 7)
+    # plans LAST against the latest issued predecessor and applies through
+    # its own journal (G7).
+    from literate_ai.adapters.project_layout_content_step import content_step
+
+    return (
+        MetadataStep(),
+        catalog_step(),
+        framework_step(),
+        output_config_step(),
+        content_step(),
+    )
 
 
 # --------------------------------------------------------------------------

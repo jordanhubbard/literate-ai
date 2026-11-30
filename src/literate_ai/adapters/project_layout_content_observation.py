@@ -284,7 +284,36 @@ class PredecessorUpdateObservation:
             }
         return tuple(self.root / name for name in sorted(names))
 
-    def _live_listing(self, relative: str) -> tuple[str, ...]:
+    def direct_files(self, directory) -> tuple[Path, ...]:
+        """Direct regular-file children of ``directory`` in the planned
+        namespace (``Path.glob`` of a direct pattern), without walking the
+        subtree: one bounded listing, bound for close."""
+        relative = self._relative(Path(directory))
+        self._require_custody()
+        if self._inside(relative):
+            names = {
+                name
+                for name, row in self._rows.items()
+                if row.get("kind") == "file" and name.rsplit("/", 1)[0] == relative
+            }
+        else:
+            names = set(self._live_listing(relative, recursive=False))
+            link = self._predecessor
+            produced, gone = set(), set()
+            while link is not None:
+                for name, row in link.created.items():
+                    if row["kind"] == "file" and name not in gone:
+                        produced.add(name)
+                gone.update(name for name in link.removed if name not in produced)
+                if link.renamed:
+                    _unsupported("renamed predecessor coordinates are not planned")
+                link = link.previous
+            names = (names - gone) | {
+                name for name in produced if name.rsplit("/", 1)[0] == relative
+            }
+        return tuple(self.root / name for name in sorted(names))
+
+    def _live_listing(self, relative: str, *, recursive=True) -> tuple[str, ...]:
         """A bounded native walk; every directory listing is bound for close."""
         from literate_ai.adapters.initialized_records import _project_path
 
@@ -319,7 +348,8 @@ class PredecessorUpdateObservation:
                             f"catalog member is a link: {child}",
                         )
                     if stat.S_ISDIR(item.st_mode):
-                        pending.append(child)
+                        if recursive:
+                            pending.append(child)
                     elif stat.S_ISREG(item.st_mode):
                         found.append(child)
             listing_fact = (_stamp(node), tuple(sorted(entries)))
@@ -369,10 +399,95 @@ class PredecessorUpdateObservation:
         self._charge(relative)
         return self._fact("exists", relative)
 
-    def _fact(self, kind: str, relative: str) -> bool:
-        """Answer (and bind) one live existence or alias fact."""
+    def node_kind(self, relative) -> str | None:
+        """The node kind at ``relative`` in the PLANNED namespace.
+
+        ``"file"`` (direct regular, single link), ``"directory"``, ``"link"``
+        (link or reparse point), ``"other"`` or None (absent). Inside the
+        planned framework subtree it is answered by the one capture; outside
+        it by the chain (created/removed, including a removed ancestor), else
+        by ONE live ``lstat`` charged before the I/O and bound as a canonical
+        fact re-proved at ``close``."""
+        relative = self._relative(relative)
+        self._require_custody()
+        if self._inside(relative):
+            row = self._rows.get(relative)
+            if row is not None:
+                kind = row.get("kind")
+                return "file" if kind == "file" else (
+                    "directory" if kind in {"directory", "dir"} else "other"
+                )
+            if relative == self._prefix or any(
+                name.startswith(relative + "/") for name in self._rows
+            ):
+                return "directory"
+            return None
+        fact = self._chain(relative)
+        if fact is not None:
+            return {"created": "file", "directory": "directory"}.get(fact[0])
+        parts = relative.split("/")
+        for index in range(1, len(parts)):
+            above = self._chain("/".join(parts[:index]))
+            if above is not None and above[0] == "removed":
+                return None
+        if self._produced_beneath(relative):
+            return "directory"
+        self._charge(relative)
+        return self._fact("kind", relative)
+
+    def _produced_beneath(self, relative: str) -> bool:
+        link = self._predecessor
+        while link is not None:
+            if any(name.startswith(relative + "/") for name in link.created):
+                return True
+            link = link.previous
+        return False
+
+    def _produced_only(self, relative: str) -> bool:
+        """A directory that exists only because the chain creates beneath it."""
+        if not self._produced_beneath(relative):
+            return False
+        self._charge(relative)
+        return self._fact("exists", relative) is False and self._produced_beneath(
+            relative
+        )
+
+    def is_planned_file(self, relative) -> bool:
+        return self.node_kind(relative) == "file"
+
+    def is_planned_directory(self, relative) -> bool:
+        """A direct directory whose every ancestor is a direct directory."""
+        relative = self._relative(relative)
+        parts = relative.split("/")
+        return all(
+            self.node_kind("/".join(parts[:index])) == "directory"
+            for index in range(1, len(parts) + 1)
+        )
+
+    def retained_view(self):
+        """The retained-layout readers' observation protocol over the PLANNED
+        namespace (framework-relative ``read``, root-relative
+        ``read_coordinate``, the predecessor's own snapshot/context pair)."""
+        return _RetainedPlannedView(self)
+
+    def _fact(self, kind: str, relative: str):
+        """Answer (and bind) one live existence, kind or alias fact."""
         if kind == "exists":
             value = os.path.lexists(self.root / relative)
+        elif kind == "kind":
+            try:
+                node = os.lstat(self.root / relative)
+            except FileNotFoundError:
+                value = None
+            else:
+                if stat_is_link_or_reparse(node):
+                    value = "link"
+                elif stat.S_ISDIR(node.st_mode):
+                    value = "directory"
+                elif stat.S_ISREG(node.st_mode) and node.st_nlink == 1:
+                    value = "file"
+                else:
+                    value = "other"
         else:
             from literate_ai.adapters.retained_layout import (
                 original_source_occupies_coordinate,
@@ -591,24 +706,85 @@ class PredecessorUpdateObservation:
             _unsupported(f"placed catalog selector leaves the planned root: {uri}")
         return self.root / destination
 
-    def _occupied(self, relative: str) -> bool:
-        """``original_source_occupies_coordinate`` in the planned namespace."""
-        if self._exists(relative):
-            return True
-        top = relative.split("/", 1)[0]
-        link = self._predecessor
+    def _planned_names(self, directory: str) -> set[str]:
+        """Direct child names of ``directory`` ("" = root) in the PLANNED
+        namespace: the capture inside the framework subtree; outside it ONE
+        bounded live listing (bound for close) adjusted by the chain's
+        created and removed coordinates."""
+        prefix = directory + "/" if directory else ""
+
+        def child(name):
+            if not name.startswith(prefix):
+                return None
+            rest = name[len(prefix):]
+            return rest.split("/", 1)[0] if rest else None
+
+        if directory and self._inside(directory):
+            return {c for c in map(child, self._rows) if c is not None}
+        names = set()
+        if directory == "":
+            names.update(
+                entry for entry in self._root_listing() if entry != self._prefix
+            )
+            names.add(self._prefix)
+        else:
+            kind = self.node_kind(directory)
+            if kind != "directory":
+                return set()
+            if self._chain(directory) is None and not self._produced_only(directory):
+                self._live_listing(directory, recursive=False)
+                fact = self._listings.get(directory)
+                if fact is not None:
+                    names.update(fact[1])
+        link, produced, gone = self._predecessor, set(), set()
         while link is not None:
-            if any(
-                name == top or name.startswith(top + "/")
-                for name in (*link.removed, *link.created)
-            ):
-                _unsupported(
-                    f"portable-alias collision is undecidable in the planned "
-                    f"namespace: {relative}"
-                )
+            for name in link.created:
+                if name not in gone:
+                    produced.add(name)
+            gone.update(name for name in link.removed if name not in produced)
             link = link.previous
-        self._charge(relative)
-        return self._fact("alias", relative)
+        names -= {c for c in map(child, gone) if c is not None and prefix + c in gone}
+        names |= {c for c in map(child, produced) if c is not None}
+        return names
+
+    def _root_listing(self) -> tuple[str, ...]:
+        fact = self._listings.get(".")
+        if fact is None:
+            self._charge(".")
+            node = os.lstat(self.root)
+            entries = tuple(sorted(os.listdir(self.root)))
+            self._listings["."] = (_stamp(node), entries)
+            fact = self._listings["."]
+        return fact[1]
+
+    def _occupied(self, relative: str) -> bool:
+        """``original_source_occupies_coordinate`` in the PLANNED namespace:
+        the same per-component portable-alias decision over planned names."""
+        import unicodedata
+
+        from literate_ai.contracts.paths import canonical_relative_posix_path
+
+        parts = canonical_relative_posix_path(
+            relative, label="framework authority reservation"
+        ).parts
+        current = ""
+        for index, part in enumerate(parts):
+            alias = unicodedata.normalize("NFC", part.casefold())
+            matches = [
+                name
+                for name in self._planned_names(current)
+                if unicodedata.normalize("NFC", name.casefold()) == alias
+            ]
+            if not matches:
+                return False
+            if len(matches) != 1 or matches[0] != part:
+                return True
+            current = part if not current else f"{current}/{part}"
+            if index == len(parts) - 1:
+                return True
+            if self.node_kind(current) != "directory":
+                return True
+        return False
 
     # -- closing boundary ----------------------------------------------------
 
@@ -617,12 +793,55 @@ class PredecessorUpdateObservation:
         self._predecessor.require_current()
         self._require_custody()
         for relative in sorted(self._listings):
-            self._live_listing(relative)
+            if relative == ".":
+                bound = self._listings["."]
+                if (
+                    _stamp(os.lstat(self.root)),
+                    tuple(sorted(os.listdir(self.root))),
+                ) != bound:
+                    _changed("project root listing changed during planning")
+                continue
+            # Every walked directory holds its own listing fact.
+            self._live_listing(relative, recursive=False)
         for kind, relative in sorted(self._facts):
             self._fact(kind, relative)
         for relative, bound in sorted(self._live.items()):
             if self._live_read(relative) is None and bound[0] is not None:
                 _changed(f"content input disappeared during planning: {relative}")
+
+
+class _RetainedPlannedView:
+    """``retained_layout``/``retained_scaffold_coordinates`` reader protocol
+    answered by one ``PredecessorUpdateObservation``; it grants nothing and
+    shares that reader's bound, facts and closing re-proof."""
+
+    __slots__ = ("_observation",)
+
+    def __init__(self, observation):
+        self._observation = observation
+
+    @property
+    def root(self):
+        return self._observation.root
+
+    def project_context(self):
+        observation = self._observation
+        return observation._snapshot, observation._context
+
+    def read(self, relative, *, optional=False):
+        observation = self._observation
+        return observation.read(
+            f"{observation._prefix}/{relative}", optional=optional
+        )
+
+    def read_coordinate(self, relative, *, optional=False):
+        return self._observation.read(relative, optional=optional)
+
+    def json_value(self, content, label):
+        return self._observation.json_value(content, label)
+
+    def paths_beneath(self, directory):
+        return self._observation.paths_beneath(directory)
 
 
 __all__ = ["PredecessorUpdateObservation"]
