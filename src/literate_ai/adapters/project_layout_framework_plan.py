@@ -8,7 +8,11 @@ import unicodedata
 
 from literate_ai._filesystem import is_stat_identity_value
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
-from literate_ai.contracts import ContentIdentity, canonical_identity
+from literate_ai.contracts import (
+    ContentIdentity,
+    ContractValidationError,
+    canonical_identity,
+)
 from literate_ai.contracts.paths import canonical_relative_posix_path
 
 SCHEMA = "literate-ai/project-layout-framework-authority@1"
@@ -39,13 +43,21 @@ def decode_framework_authority_plan(value):
         if any(ord(char) < 32 for char in value):
             _fail("public text has control characters")
 
+    # The decode boundary's ONE error contract: a malformed coordinate or
+    # content identity is a typed plan refusal, never a leaked contract error.
     def path(value):
         text(value)
-        canonical_relative_posix_path(value, label="public framework coordinate")
+        try:
+            canonical_relative_posix_path(value, label="public framework coordinate")
+        except ValueError as error:
+            _fail(str(error))
 
     def identity(value):
         text(value)
-        ContentIdentity.parse_uri(value)
+        try:
+            ContentIdentity.parse_uri(value)
+        except ContractValidationError as error:
+            _fail(str(error))
 
     fields(
         value,

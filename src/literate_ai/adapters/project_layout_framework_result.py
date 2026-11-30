@@ -122,9 +122,12 @@ def decode_framework_authority_result(value):
             for row in plan[group].values()
         } | set(plan["owned_creations"])
         for path in retained:
-            canonical_relative_posix_path(
-                path, label="retained framework coordination scaffold"
-            )
+            try:
+                canonical_relative_posix_path(
+                    path, label="retained framework coordination scaffold"
+                )
+            except ValueError as error:
+                _fail(str(error))
             if not path.startswith("litai/") or not any(
                 destination.startswith(path + "/") for destination in destinations
             ):

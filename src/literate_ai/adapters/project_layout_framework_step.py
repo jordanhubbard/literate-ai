@@ -73,6 +73,9 @@ def framework_step():
             )
 
         def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
+            from literate_ai.adapters.project_layout_catalog_step import (
+                latest_predecessor,
+            )
             from literate_ai.adapters.project_layout_framework_ingress import (
                 close_observed_framework_selection,
                 observe_existing_framework_authority,
@@ -84,12 +87,13 @@ def framework_step():
                 observe_project_layout,
             )
 
-            metadata = next((p for p in planned if p.owner == "metadata"), None)
-            previous = None if metadata is None else metadata.predecessor
+            # The LATEST issued link of the chain (a no-op catalog step issues
+            # none, so this is P_meta until the catalog owner issues P_cat).
+            previous = latest_predecessor(planned)
             if previous is None:
                 identity, blockers = _blocked(
                     "project.layout.predecessor_unavailable",
-                    "no issued metadata predecessor to plan against",
+                    "no issued predecessor to plan against",
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
             try:

@@ -621,14 +621,17 @@ def planned_steps(root: Path, decisions: dict, selected: Sequence[OwnerStep]):
 
 
 def default_steps() -> tuple[OwnerStep, ...]:
+    from literate_ai.adapters.project_layout_catalog_step import catalog_step
     from literate_ai.adapters.project_layout_framework_step import framework_step
     from literate_ai.adapters.project_layout_output_owner import output_config_step
 
-    # S6: the framework owner plans against P_meta and applies natively after
-    # the metadata step (catalog/renewal successors once registered). S8: the
-    # output/config owner after them; its plan is closure-equal across the
-    # manifest move (S8-OWNER-CONTRACT.md).
-    return (MetadataStep(), framework_step(), output_config_step())
+    # S6 (approved order, design §5.2): the catalog owner plans against P_meta
+    # (no-op when it continues nothing; typed blocker until it issues P_cat),
+    # the framework owner against the latest issued predecessor; both apply
+    # natively after the metadata step (renewal successor once registered).
+    # S8: the output/config owner after them; its plan is closure-equal across
+    # the manifest move (S8-OWNER-CONTRACT.md).
+    return (MetadataStep(), catalog_step(), framework_step(), output_config_step())
 
 
 # --------------------------------------------------------------------------

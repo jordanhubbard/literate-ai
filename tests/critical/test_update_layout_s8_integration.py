@@ -42,7 +42,7 @@ class ComposerOutputRegistrationTests(unittest.TestCase):
         plan = composer.plan_update_layout(self.root, {})
         self.assertEqual(
             [row["owner"] for row in plan["steps"]],
-            ["metadata", "framework", "output/config"],
+            ["metadata", "catalog", "framework", "output/config"],
         )
         self.assertNotIn("output/config", composer.PENDING_OWNERS)
         pending = {
