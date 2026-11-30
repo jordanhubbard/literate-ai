@@ -44,11 +44,13 @@ Status claims and their sources (each is a status as of 2026-11-29, not a releas
   nothing": roadmap read port, `PinnedInputClosure.pin_absent`) and the driver/reviewer
   review record for 2026-11-29 (checkpoint 8 lists the consumer design revision and its
   prerequisite slices as open, pending independent review before integration).
-- *Exact-head CI not green: Windows 3.12 shard failure under triage.* GitHub Actions run
-  `46324867138` at integration head `a73ca5d9b` (the first head carrying the oracle fix):
-  job "Windows / Python 3.12 / tests (2 of 3)" concluded `failure`, the other jobs were
-  cancelled; the reviewer's CI triage record for that run. No CI result exists for
-  `0ff9de1e0` in this edition's sources.
+- *Exact-head CI pending for the frozen head; last integration run failed a Windows 3.12
+  shard, under triage.* No qualifying CI result exists for `0ff9de1e0` in this edition's
+  sources, so its exact-head CI is pending/unqualified. GitHub Actions run `46324867138` at
+  integration head `a73ca5d9b` (the first head carrying the oracle fix) is completed and
+  cancelled: job "Windows / Python 3.12 / tests (2 of 3)" concluded `failure`, the other
+  jobs were cancelled; the reviewer's CI triage record for that run. The pair names that
+  run and head and does not say `0ff9de1e0` itself failed.
 - *Ubuntu 3.11 oracle fix integrated.* Commit `8babd215f` ("Compile exact-byte bytecode
   oracles in a fresh isolated interpreter"), merged by `a73ca5d9b` and contained in
   `0ff9de1e0`; review record checkpoint 8 addendum.
@@ -64,9 +66,11 @@ Status claims and their sources (each is a status as of 2026-11-29, not a releas
   pending.* `verification/release-collateral-1.4-review.json` (film surface `open: true`;
   approved-voice recording blocked by HTTP 401; human approval required) and
   `docs/user/instructional-videos.md`.
-- *Publication and readback pending.* `verification/release-collateral-1.4-review.json`
-  `open_items` (publish the pair, then README latest-release readback, website rebuild,
-  verify-published and v1.4.0 link readback).
+- *Release publication and post-release readback pending; this progress edition is
+  separate from release completion.* `verification/release-collateral-1.4-review.json`
+  `open_items` (README latest-release readback, website rebuild, verify-published and
+  v1.4.0 link readback after the release). The pair does not describe its own Google
+  update as pending: publishing this status update is not release publication.
 - *No performance timing.* `verification/performance-observations-1.4.json`
   (`claim_boundary`); the pair adds no timing. Slide 21's recorded spans are diagnostic
   telemetry from 2026-11-10, unchanged, and are not a release speed claim.

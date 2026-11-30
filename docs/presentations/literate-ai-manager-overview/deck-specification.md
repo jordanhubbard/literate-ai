@@ -60,7 +60,8 @@ completed release. The cover carries a dated status label that points to a clear
 labelled status slide ("Status as of DATE: release in progress"). That slide lists what
 is done and every open release obligation, each traced in `source-notes.md`: the
 TEST-CACHE-001 rows, exact-head CI, platform qualification, the release film, and
-publication and readback. It carries no performance timing and no private host name or
+release publication and post-release readback. It states that the progress edition is
+separate from release completion and never describes its own publication as pending. It carries no performance timing and no private host name or
 routing. For the 2026-11-29 current-status edition this is slide 24, which replaces the
 image-led end-state slide; the portfolio destination stays on slides 6 and 26. The deck
 keeps 26 slides.

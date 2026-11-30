@@ -949,10 +949,10 @@ def build() -> Path:
     rows24 = [
         ("DONE", C["green2"], "Unsafe reuse removed", "release-check, python-check and installed-e2e execute on every run; release-check needs a clean source"),
         ("OPEN", C["red"], "TEST-CACHE-001", "All nine rows open. Qualified development reuse not yet delivered; foundations in review"),
-        ("OPEN", C["red"], "Exact-head CI", "Not green: Windows 3.12 shard failure under triage; Ubuntu 3.11 oracle fix integrated"),
+        ("OPEN", C["red"], "Exact-head CI", "Pending for this head. Last integration run failed a Windows 3.12 shard (under triage); Ubuntu 3.11 oracle fix integrated"),
         ("OPEN", C["red"], "Platform qualification", "Full macOS on hosted qualification, Windows native, installed and model-backed runs; worker readiness gaps"),
         ("BLOCKED", C["orange"], "Release film", "Narration credential blocked; human listening and viewing approval pending"),
-        ("PENDING", C["orange"], "Publication", "Publication and readback obligations pending"),
+        ("PENDING", C["orange"], "Release publication", "Release publication and post-release readback pending. This progress edition is separate from release completion"),
     ]
     for i, (state, color, label, detail) in enumerate(rows24):
         y = 270 + i * 60
@@ -961,16 +961,16 @@ def build() -> Path:
         text(s, state, 88, y + 18, 92, 18, 12, C["ink"], True, align="center")
         text(s, label, 204, y + 15, 216, 22, 15, C["white"], True, fit=True)
         text(s, detail, 432, y + 17, 762, 32, 13, C["fog"], fit=True)
-    caption_bar(s, "No claim of release, qualification or publication until every open row closes.", 648, C["code"], C["orange2"], True)
+    caption_bar(s, "No claim of release, qualification or release publication until every open row closes.", 648, C["code"], C["orange2"], True)
     footer(s, 24, True)
     notes(s, [
         "Current status, labelled as of 2026-11-29. The 1.4.0 release is in progress and is not complete. This slide replaces the earlier image-led end-state slide for this current-status edition; the portfolio destination remains on slides 6 and 26 and in the narrative.",
         "Done: TEST-CACHE slice 1a removed outer repair resume from release-check and python-check, and the installed-e2e no-reuse slice makes scripts/installed_e2e_gate.py execute on every invocation without reading the legacy sentinel; make release-check requires a clean source for it. Coverage remains unqualified: these are executions under unknown input coverage, not qualification (docs/roadmap/pinned-test-dispatch.md, docs/user/troubleshooting.md).",
         "TEST-CACHE-001: all nine acceptance rows in docs/roadmap/pinned-test-dispatch.md remain open. Removing unsafe reuse is done; qualified development reuse, which needs a real bounded consumer whose reads are enforced or verified, is not yet delivered. Foundation work is in review; the two foundations already integrated (the roadmap read port and PinnedInputClosure absence custody) bind nothing.",
-        "Exact-head CI is not green. At the integration head that carries the Ubuntu 3.11 bytecode-oracle fix, the Windows Python 3.12 test shard 2 of 3 failed and the remaining jobs were cancelled; that failure is under triage. The Ubuntu 3.11 oracle fix (exact-byte bytecode oracles compiled in a fresh isolated interpreter) is integrated.",
+        "Exact-head CI: no qualifying CI result exists for this edition's frozen source head (0ff9de1e0); exact-head CI is pending. The most recent integration run, GitHub Actions run 46324867138 on head a73ca5d9b (the first head carrying the Ubuntu 3.11 bytecode-oracle fix), is completed and cancelled: its Windows Python 3.12 test shard 2 of 3 failed and the remaining jobs were cancelled. That failure is under triage; it is a result for a73ca5d9b, not for 0ff9de1e0. The Ubuntu 3.11 oracle fix (exact-byte bytecode oracles compiled in a fresh isolated interpreter, 8babd215f) is integrated.",
         "Platform qualification is open: full macOS qualification on hosted runners (PR smoke is not release qualification), native Windows, and installed and model-backed runs. Worker readiness has gaps: several workers are unreachable or missing prerequisites, and no aligned POSIX worker exists yet for the SSH cache fixture. Windows has no installed-e2e run.",
         "Release film: approved-voice narration is blocked because the configured narration credential is rejected; human listening, viewing, factual and accessibility approval is still required before publication (docs/courses/release-1.4, verification/release-collateral-1.4-review.json).",
-        "Publication: the stable Google Slides and Doc pair, the release itself, and the post-publication readbacks (README latest-release update, website rebuild, verify-published and v1.4.0 link readback) are pending (verification/release-collateral-1.4-review.json open items).",
+        "Release publication: publishing the 1.4.0 release and the post-release readbacks (README latest-release update, website rebuild, verify-published and v1.4.0 link readback) are pending (verification/release-collateral-1.4-review.json open items). This progress edition is separate from release completion: publishing this status update does not publish or complete the release.",
         "No performance timing is claimed for this release: earlier figures were withdrawn and measured improvements will come only from fresh qualified measurements (verification/performance-observations-1.4.json).",
     ])
 

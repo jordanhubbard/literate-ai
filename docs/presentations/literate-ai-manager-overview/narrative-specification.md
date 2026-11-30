@@ -109,7 +109,9 @@ labeled as forward-looking, matching the deck's investment-horizon framing in
 While a release is in progress, the narrative SHALL say so plainly in a clearly labelled,
 dated status section placed first (1.1). It lists what is done and every open release
 obligation traced in `source-notes.md` (TEST-CACHE-001 rows, exact-head CI, platform
-qualification, the release film, publication and readback). It SHALL NOT call the release
+qualification, the release film, release publication and post-release readback), states
+that the progress edition is separate from release completion, and never describes its own
+publication as pending. It SHALL NOT call the release
 complete, quote performance timings, or name private hosts or routing.
 
 ## Release Policy

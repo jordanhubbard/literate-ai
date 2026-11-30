@@ -188,10 +188,13 @@ def build() -> Path:
     )
     body(
         doc,
-        "Exact-head CI is not green. At the integration head that carries the Ubuntu 3.11 "
-        "bytecode-oracle fix, a Windows Python 3.12 test shard failed and the remaining jobs "
-        "were cancelled; that failure is under triage. The Ubuntu 3.11 oracle fix is "
-        "integrated.",
+        "Exact-head CI is pending: no qualifying CI result exists for this edition's frozen "
+        "source head (0ff9de1e0). The most recent integration run, GitHub Actions run "
+        "46324867138 on head a73ca5d9b (the first head carrying the Ubuntu 3.11 "
+        "bytecode-oracle fix), is completed and cancelled: its Windows Python 3.12 test "
+        "shard 2 of 3 failed and the remaining jobs were cancelled. That failure is under "
+        "triage; it is a result for a73ca5d9b, not for 0ff9de1e0. The Ubuntu 3.11 oracle fix "
+        "is integrated.",
     )
     body(
         doc,
@@ -209,10 +212,11 @@ def build() -> Path:
     )
     body(
         doc,
-        "Publication: updating the stable Google Slides and Doc pair, publishing the release, "
-        "and the post-publication readbacks (README latest-release update, website rebuild, "
-        "verify-published and readback of the v1.4.0 links) are all pending "
-        "(verification/release-collateral-1.4-review.json).",
+        "Release publication: publishing the 1.4.0 release and the post-release readbacks "
+        "(README latest-release update, website rebuild, verify-published and readback of "
+        "the v1.4.0 links) are pending (verification/release-collateral-1.4-review.json). "
+        "This progress edition is separate from release completion: publishing this status "
+        "update does not publish or complete the release.",
     )
 
     heading(doc, 2, "What problem this solves")
