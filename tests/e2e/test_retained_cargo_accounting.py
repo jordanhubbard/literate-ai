@@ -17,6 +17,9 @@ from tests.support.fixtures_test_retained_harness_receipts import (
     _selectors,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class RetainedCargoAccountingTests(unittest.TestCase):
     def test_selected_and_excluded_counts_remain_distinct(self):

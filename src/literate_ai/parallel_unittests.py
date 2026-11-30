@@ -22,6 +22,7 @@ from literate_ai.adapters._processes import (
     terminate_process_tree,
 )
 from literate_ai.parallel_unittest_cargo_custody import (
+    SAMPLER_JOIN_SECONDS,
     NativeCargoCustody,
     NativeCargoCustodyError,
     NativeCargoCustodyPolicy,
@@ -218,50 +219,47 @@ class ParallelSuite:
         # Scratch fixtures must not inherit this checkout's project authority
         # through ancestor discovery. Keep them outside the repository.
         scratch = Path(tempfile.mkdtemp(prefix="litai-pt-"))
-        environment = dict(os.environ)
-        for key in ("LITAI_EVIDENCE_RUN", "LITAI_EVIDENCE_PARENT"):
-            environment.pop(key, None)
-        custody = None
-        if group.native_cargo:
-            try:
+        custody: NativeCargoCustody | None = None
+        ownership: ProcessTreeOwnership | None = None
+        log = None
+        process = None
+        try:
+            environment = dict(os.environ)
+            for key in ("LITAI_EVIDENCE_RUN", "LITAI_EVIDENCE_PARENT"):
+                environment.pop(key, None)
+            if group.native_cargo:
                 custody = prepare_native_cargo_custody(
                     scratch, environment=environment, policy=self.cargo_custody
                 )
                 custody.write_record(directory)
-            except BaseException:
-                if custody is not None:
-                    custody.release()
-                # Nothing ran: the empty backing scratch is not diagnostic.
-                shutil.rmtree(scratch)
-                raise
-            environment.update(custody.environment())
-        visible = scratch if custody is None else custody.visible_scratch
-        for key, name in (
-            ("TMPDIR", "tmp"),
-            ("TEMP", "tmp"),
-            ("TMP", "tmp"),
-            ("OBJ_DIR", "objects"),
-            ("BUILD_DIR", "build"),
-            ("LITAI_CONFIG_DIR", "config"),
-            ("LITAI_STATE_DIR", "state"),
-        ):
-            (scratch / name).mkdir(exist_ok=True)
-            environment[key] = str(visible / name)
-        environment["LITAI_TEST_WORKER"] = str(group.indices[0])
-        environment["LITAI_SESSION_ID"] = "pt" + str(group.indices[0])
-        environment["PYTHON_TEST_WORKERS"] = "1"
-        request = {
-            "schema": PROTOCOL,
-            "root": str(self.root),
-            "scratch": str(visible),
-            "cases": [{"index": i, "id": self.tests[i].id()} for i in group.indices],
-        }
-        request_path = directory / "request.json"
-        request_path.write_text(json.dumps(request), encoding="utf-8")
-        ownership = create_process_tree_ownership()
-        log = (directory / "output.log").open("wb")
-        process = None
-        try:
+                environment.update(custody.environment())
+            visible = scratch if custody is None else custody.visible_scratch
+            for key, name in (
+                ("TMPDIR", "tmp"),
+                ("TEMP", "tmp"),
+                ("TMP", "tmp"),
+                ("OBJ_DIR", "objects"),
+                ("BUILD_DIR", "build"),
+                ("LITAI_CONFIG_DIR", "config"),
+                ("LITAI_STATE_DIR", "state"),
+            ):
+                (scratch / name).mkdir(exist_ok=True)
+                environment[key] = str(visible / name)
+            environment["LITAI_TEST_WORKER"] = str(group.indices[0])
+            environment["LITAI_SESSION_ID"] = "pt" + str(group.indices[0])
+            environment["PYTHON_TEST_WORKERS"] = "1"
+            request = {
+                "schema": PROTOCOL,
+                "root": str(self.root),
+                "scratch": str(visible),
+                "cases": [
+                    {"index": i, "id": self.tests[i].id()} for i in group.indices
+                ],
+            }
+            request_path = directory / "request.json"
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            ownership = create_process_tree_ownership()
+            log = (directory / "output.log").open("wb")
             self._timing(group, "spawn_begin")
             argv = [
                 sys.executable,
@@ -284,15 +282,12 @@ class ParallelSuite:
             self._timing(
                 group, "spawn_returned", offset_ns=returned_ns - self.timing.origin
             )
-        except BaseException:
-            if process is not None:
-                terminate_process_tree(process, ownership=ownership)
-                process.wait(timeout=5)
-            log.close()
-            ownership.release()
             if custody is not None:
-                custody.release()
-            shutil.rmtree(scratch)
+                custody.start_sampler()
+        except BaseException:
+            # Unwind every acquisition unconditionally. Each release is attempted
+            # even when an earlier one fails; the primary exception propagates.
+            self._unwind_start(process, ownership, log, custody, scratch)
             raise
         return RunningModule(
             group,
@@ -304,6 +299,33 @@ class ParallelSuite:
             scratch,
             custody=custody,
         )
+
+    @staticmethod
+    def _unwind_start(
+        process: subprocess.Popen[bytes] | None,
+        ownership: ProcessTreeOwnership | None,
+        log: Any,
+        custody: NativeCargoCustody | None,
+        scratch: Path,
+    ) -> None:
+        steps: list[Callable[[], object]] = []
+        if process is not None:
+            steps.append(lambda: terminate_process_tree(process, ownership=ownership))
+            steps.append(lambda: process.wait(timeout=5))
+        if log is not None:
+            steps.append(log.close)
+        if ownership is not None:
+            steps.append(ownership.release)
+        if custody is not None:
+            steps.append(lambda: custody.stop_sampler(timeout=SAMPLER_JOIN_SECONDS))
+            steps.append(custody.release)
+        # Nothing reportable ran: the backing scratch is not diagnostic.
+        steps.append(lambda: shutil.rmtree(scratch))
+        for step in steps:
+            try:
+                step()
+            except BaseException:  # noqa: BLE001 - secondary; primary propagates
+                pass
 
     def _display(self, event: Mapping[str, object], symbol: str) -> None:
         if self.verbosity > 1:
@@ -540,10 +562,15 @@ class ParallelSuite:
         if custody is None:
             return
         problem = None
-        try:
-            custody.measure()
-        except OSError as exc:
-            problem = f"footprint unavailable ({type(exc).__name__})"
+        # No census runs here: filesystem reads can block regardless of any
+        # clock check. Only the wall-bounded sampler join happens in the
+        # scheduler; the record keeps the sampler's last owned result, which is
+        # a sampled lower bound.
+        if not custody.stop_sampler(timeout=SAMPLER_JOIN_SECONDS):
+            problem = (
+                "footprint sampler abandoned after its bounded join; the record "
+                "holds the last sampled lower bound"
+            )
         try:
             custody.release()
         except NativeCargoCustodyError as exc:
@@ -642,8 +669,6 @@ class ParallelSuite:
                             raise ValueError("worker output exceeds its bound")
                         if time.monotonic() - worker.started > self.timeout:
                             raise TimeoutError("worker exceeded its finite deadline")
-                        if worker.custody is not None:
-                            worker.custody.sample(time.monotonic())
                         if worker.process.poll() is not None:
                             self._observe_exit(worker)
                             if self._drain(worker, result):

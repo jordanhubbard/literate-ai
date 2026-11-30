@@ -36,6 +36,9 @@ from literate_ai.contracts import (
 from tests.support.fixtures_test_component_node_generation_preparation import _fixture
 from tests.support.standard_source_evidence_fixture import register_strict_source
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 def _identity(label: str):
     return canonical_identity({"standard-cargo-test": label})

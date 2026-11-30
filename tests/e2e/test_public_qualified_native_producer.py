@@ -42,6 +42,9 @@ from tests.support.fixtures_public_qualified_native_provider import (
 )
 from tests.support.fixtures_rust_library_harness import prepare_native_verifier_class
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 @unittest.skipUnless(
     os.name == "posix" and shutil.which("make") and shutil.which("git"),

@@ -53,7 +53,7 @@ def _alias_parent_is_clean() -> bool:
 NAMESPACE = _namespace_available() and _alias_parent_is_clean()
 
 
-class NativeCargoCustodyRunnerTests(unittest.TestCase):
+class _CustodyRunnerFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="native cargo custody ")
         self.addCleanup(temporary.cleanup)
@@ -138,6 +138,8 @@ class NativeCargoCustodyRunnerTests(unittest.TestCase):
             )
         ]
 
+
+class NativeCargoCustodyRunnerTests(_CustodyRunnerFixture):
     def test_hostile_ancestor_without_bwrap_fails_loudly_and_never_runs(self):
         self.module(
             "a",
@@ -242,7 +244,7 @@ class NativeCargoCustodyRunnerTests(unittest.TestCase):
             crate
             + textwrap.dedent(
                 f"""
-                import unittest
+                import time, unittest
                 from literate_ai.parallel_unittest_cargo_custody import (
                     cargo_configuration_ancestors)
                 from tests.support.rust_fixture_root import (
@@ -267,6 +269,9 @@ class NativeCargoCustodyRunnerTests(unittest.TestCase):
                             "stderr": result.stderr[-8192:],
                         }}))
                         self.assertEqual(result.returncode, 0, result.stderr)
+                        # In the worker, not the runner: let the owned sampler
+                        # finish one pass while the build output exists.
+                        time.sleep(3)
                 """
             ),
         )
@@ -296,13 +301,14 @@ class NativeCargoCustodyRunnerTests(unittest.TestCase):
             self.assertEqual(record["mode"], "namespace")
             self.assertIn(str(self.hostile), record["ambient_configuration"])
             self.assertTrue(record["alias_released"])
-            self.assertGreater(record["footprint"]["files"], 0)
-            self.assertGreater(record["footprint"]["apparent_bytes"], 0)
-            self.assertEqual(record["footprint"]["device"], self.tmpdir.stat().st_dev)
+            self.assertEqual(record["footprint_basis"], "sampled-lower-bound")
             self.assertGreaterEqual(record["footprint_samples"], 2)
+            peak = record["peak_footprint"]
+            self.assertGreater(peak["files"], 0)
+            self.assertGreater(peak["apparent_bytes"], 0)
+            self.assertEqual(peak["device"], self.tmpdir.stat().st_dev)
             self.assertGreaterEqual(
-                record["peak_footprint"]["allocated_bytes"],
-                record["footprint"]["allocated_bytes"],
+                peak["allocated_bytes"], record["footprint"]["allocated_bytes"]
             )
             self.assertTrue(record["backing"].startswith(str(self.tmpdir) + "/"))
         # Successful scratch is removed from the backing volume as before.
@@ -424,3 +430,193 @@ class NativeCargoCustodyRunnerTests(unittest.TestCase):
         self.assertEqual(mapped.read_text(), "retained through the alias")
         # Failure retention stays on the backing volume, under its TMPDIR.
         self.assertTrue(mapped.is_relative_to(self.tmpdir))
+
+    @unittest.skipUnless(NAMESPACE, "unprivileged bwrap namespace unavailable")
+    def test_installed_journey_scope_runs_privately_and_retains_its_tree(self):
+        from literate_ai.parallel_unittest_cargo_custody import (
+            native_cargo_custody_scope,
+        )
+
+        probe = (
+            "import json, os, sys, tempfile\n"
+            "from pathlib import Path\n"
+            "from literate_ai.parallel_unittest_cargo_custody import "
+            "cargo_configuration_ancestors\n"
+            "work = Path(sys.argv[1]); work.mkdir()\n"
+            "(work / 'evidence').write_text('kept')\n"
+            "print(json.dumps({'cwd': os.getcwd(), 'work': str(work),"
+            " 'tmp': tempfile.gettempdir(),"
+            " 'ancestors': [str(p) for p in cargo_configuration_ancestors(work)],"
+            " 'dev': os.stat(work).st_dev}))\n"
+        )
+        with native_cargo_custody_scope(
+            self.tmpdir, environment=self.environment
+        ) as custody:
+            environment = {
+                **self.environment,
+                **custody.environment(),
+                "TMPDIR": str(custody.visible_scratch / "tmp"),
+            }
+            completed = subprocess.run(
+                custody.command(
+                    (
+                        sys.executable,
+                        "-c",
+                        probe,
+                        str(custody.visible_scratch / "journey"),
+                    ),
+                    cwd=self.tmpdir,
+                ),
+                cwd=self.tmpdir,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        facts = json.loads(completed.stdout)
+        self.assertEqual(custody.mode, "namespace")
+        self.assertIn(str(self.hostile), [str(p) for p in custody.ambient])
+        self.assertTrue(facts["work"].startswith(str(custody.alias) + "/"))
+        self.assertTrue(facts["tmp"].startswith(str(custody.alias) + "/"))
+        self.assertEqual(facts["ancestors"], [])
+        self.assertEqual(facts["dev"], self.tmpdir.stat().st_dev)
+        self.assertTrue(custody.released)
+        self.assertFalse(custody.alias.exists())
+        self.assertEqual((custody.backing / "journey/evidence").read_text(), "kept")
+        record = json.loads(
+            custody.backing.with_name(
+                custody.backing.name + ".native-cargo-custody.json"
+            ).read_text()
+        )
+        self.assertEqual(record["alias"], str(custody.alias))
+        self.assertEqual(record["backing"], str(custody.backing))
+        self.assertEqual(record["device"], self.tmpdir.stat().st_dev)
+        self.assertTrue(record["alias_released"])
+        self.assertEqual(record["footprint_basis"], "sampled-lower-bound")
+        # The diagnostic written at its alias path is readable at the backing.
+        mapped = record["backing"] + facts["work"][len(record["alias"]) :]
+        self.assertEqual(Path(mapped, "evidence").read_text(), "kept")
+
+    @unittest.skipUnless(NAMESPACE, "unprivileged bwrap namespace unavailable")
+    def test_installed_journey_failure_still_records_mapping_and_releases(self):
+        from literate_ai.parallel_unittest_cargo_custody import (
+            native_cargo_custody_scope,
+        )
+
+        seen = []
+        with self.assertRaisesRegex(RuntimeError, "journey refused"):
+            with native_cargo_custody_scope(
+                self.tmpdir, environment=self.environment
+            ) as custody:
+                seen.append(custody)
+                completed = subprocess.run(
+                    custody.command(
+                        (
+                            sys.executable,
+                            "-c",
+                            "import sys; from pathlib import Path; "
+                            "p = Path(sys.argv[1]); p.mkdir(); "
+                            "(p / 'failure.log').write_text('diagnostic'); "
+                            "sys.exit(3)",
+                            str(custody.visible_scratch / "journey"),
+                        ),
+                        cwd=self.tmpdir,
+                    ),
+                    cwd=self.tmpdir,
+                    capture_output=True,
+                    timeout=60,
+                )
+                if completed.returncode:
+                    raise RuntimeError("journey refused")
+        (custody,) = seen
+        self.assertFalse(custody.alias.exists())
+        record = json.loads(
+            custody.backing.with_name(
+                custody.backing.name + ".native-cargo-custody.json"
+            ).read_text()
+        )
+        self.assertTrue(record["alias_released"])
+        self.assertEqual(record["mode"], "namespace")
+        alias_path = str(custody.alias / "journey/failure.log")
+        mapped = Path(record["backing"] + alias_path[len(record["alias"]) :])
+        self.assertEqual(mapped.read_text(), "diagnostic")
+
+    @unittest.skipUnless(NAMESPACE, "unprivileged bwrap namespace unavailable")
+    def test_wheel_smoke_journey_custody_uses_the_same_owner(self):
+        import runpy
+        from unittest.mock import patch
+
+        api = runpy.run_path(
+            str(REPOSITORY / "scripts/wheel_smoke.py"), run_name="wheel_smoke_probe"
+        )
+        with patch.dict(os.environ, {"TMPDIR": str(self.tmpdir)}):
+            with api["_native_cargo_custody"](self.tmpdir) as (custody, environment):
+                self.assertEqual(custody.mode, "namespace")
+                self.assertEqual(environment["TMPDIR"], str(custody.alias / "tmp"))
+                self.assertEqual(
+                    environment["LITAI_TEST_NATIVE_CARGO_CUSTODY"], str(custody.alias)
+                )
+                command = custody.command(("python", "journey"), cwd=self.tmpdir)
+                self.assertIn("--die-with-parent", command)
+        self.assertFalse(custody.alias.exists())
+        self.assertTrue(custody.backing.is_relative_to(self.tmpdir))
+
+
+SLOW_CENSUS = (
+    "import time\n"
+    "import literate_ai.parallel_unittest_cargo_custody as custody\n"
+    "original = custody._scandir\n"
+    "def slow(path):\n"
+    "    time.sleep(3)\n"
+    "    return original(path)\n"
+    "custody._scandir = slow\n"
+)
+
+
+@unittest.skipUnless(NAMESPACE, "unprivileged bwrap namespace unavailable")
+class NativeCargoSlowCensusDeadlineTests(_CustodyRunnerFixture):
+    """A slow footprint census never delays or bypasses worker deadlines."""
+
+    def records_mode(self):
+        (record,) = self.records()
+        self.assertEqual(record["mode"], "namespace")
+        self.assertTrue(record["alias_released"])
+        return record
+
+    def test_slow_census_does_not_delay_deadline_enforcement(self):
+        self.module(
+            "hang",
+            """
+            import time, unittest
+            class Tests(unittest.TestCase):
+                def test_hang(self):
+                    time.sleep(120)
+            """,
+        )
+        started = time.monotonic()
+        result = self.run_suite(workers=1, timeout=3, prelude=SLOW_CENSUS)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("finite deadline", result.stderr)
+        # A synchronous census of the six scratch directories costs 18 s before
+        # the deadline is even checked; the owned sampler costs nothing there and
+        # closing runs no census at all, only the 1 s bounded sampler join.
+        self.assertLess(elapsed, 14, result.stderr)
+        record = self.records_mode()
+        self.assertEqual(record["footprint_basis"], "sampled-lower-bound")
+
+    def test_worker_exiting_after_its_deadline_during_a_census_is_not_accepted(self):
+        self.module(
+            "late",
+            """
+            import time, unittest
+            class Tests(unittest.TestCase):
+                def test_late_success(self):
+                    time.sleep(6)
+            """,
+        )
+        result = self.run_suite(workers=1, timeout=3, prelude=SLOW_CENSUS)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("finite deadline", result.stderr)
+        self.records_mode()

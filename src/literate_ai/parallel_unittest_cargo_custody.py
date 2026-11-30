@@ -25,7 +25,11 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,7 +44,11 @@ ALIAS_PREFIX = "litai-nc-"
 MAX_FOOTPRINT_ENTRIES = 2_000_000
 PROBE_TIMEOUT_SECONDS = 30
 SAMPLE_INTERVAL_SECONDS = 2.0
+# The only scheduler-side footprint work is this wall-bounded sampler join.
+SAMPLER_JOIN_SECONDS = 1.0
 _CONFIGURATION_NAMES = ("config", "config.toml")
+# Indirection so tests can slow the census without touching shutil.rmtree.
+_scandir = os.scandir
 
 
 class NativeCargoCustodyError(ValueError):
@@ -113,7 +121,10 @@ class NativeCargoCustody:
     footprint: dict[str, object] = field(default_factory=dict)
     peak: dict[str, object] = field(default_factory=dict)
     samples: int = 0
-    last_sample: float = 0.0
+    sampler_abandoned: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+    _thread: threading.Thread | None = field(default=None, repr=False)
 
     @property
     def visible_scratch(self) -> Path:
@@ -144,6 +155,10 @@ class NativeCargoCustody:
         return value
 
     def describe(self) -> dict[str, object]:
+        with self._lock:
+            return self._describe()
+
+    def _describe(self) -> dict[str, object]:
         return {
             "schema": RECORD_SCHEMA,
             "mode": self.mode,
@@ -152,34 +167,90 @@ class NativeCargoCustody:
             "device": self.device,
             "ambient_configuration": [str(path) for path in self.ambient],
             "alias_released": self.released,
+            # Footprints come only from the owned sampler: "footprint" is its last
+            # finished pass and "peak_footprint" the largest; both are sampled
+            # lower bounds, and a pass bounded by entries or time says so.
+            "footprint_basis": "sampled-lower-bound",
             "footprint": dict(self.footprint),
             "peak_footprint": dict(self.peak),
             "footprint_samples": self.samples,
+            "sampler_abandoned": self.sampler_abandoned,
         }
 
     def write_record(self, directory: Path) -> None:
-        (directory / RECORD_NAME).write_text(
+        self.write_record_file(directory / RECORD_NAME)
+
+    def write_record_file(self, path: Path) -> None:
+        path.write_text(
             json.dumps(self.describe(), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
 
-    def sample(self, now: float, *, interval: float = SAMPLE_INTERVAL_SECONDS) -> None:
-        """Periodically fold a census into the module's observed peak."""
-        if self.samples and now - self.last_sample < interval:
+    def start_sampler(self, *, interval: float = SAMPLE_INTERVAL_SECONDS) -> None:
+        """Own peak sampling on a separate thread, never in the scheduler loop."""
+        if self._thread is not None:
             return
-        self.last_sample = now
-        self.measure()
+        self._thread = threading.Thread(
+            target=self._sample_loop,
+            args=(interval,),
+            name="litai-native-cargo-census",
+            daemon=True,
+        )
+        self._thread.start()
 
-    def measure(self) -> dict[str, object]:
-        """Bounded, non-following census of the backing scratch."""
+    def _sample_loop(self, interval: float) -> None:
+        while not self._stop.is_set():
+            try:
+                self.measure(stop=self._stop)
+            except Exception:  # noqa: BLE001 - a census never fails a worker
+                pass
+            self._stop.wait(interval)
+
+    def stop_sampler(self, *, timeout: float) -> bool:
+        """Stop and join the sampler within ``timeout``; report abandonment."""
+        self._stop.set()
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        if thread.is_alive():
+            with self._lock:
+                self.sampler_abandoned = True
+            return False
+        return True
+
+    def measure(
+        self,
+        *,
+        budget: float | None = None,
+        stop: threading.Event | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> dict[str, object] | None:
+        """Bounded, non-following census of the backing scratch.
+
+        ``budget`` bounds wall time (checked between entries and directories);
+        a pass interrupted by ``stop`` is discarded and returns None.
+        """
         files = directories = others = allocated = apparent = 0
-        truncated = False
+        truncated: str | None = None
         pending = [self.backing]
         entries = 0
-        while pending:
+        deadline = None if budget is None else clock() + budget
+
+        def interrupted() -> str | None:
+            if stop is not None and stop.is_set():
+                return "stopped"
+            if deadline is not None and clock() >= deadline:
+                return "time"
+            return None
+
+        while pending and truncated is None:
+            truncated = interrupted()
+            if truncated is not None:
+                break
             current = pending.pop()
             try:
-                iterator = os.scandir(current)
+                iterator = _scandir(current)
             except OSError:
                 others += 1
                 continue
@@ -187,8 +258,9 @@ class NativeCargoCustody:
                 for entry in iterator:
                     entries += 1
                     if entries > MAX_FOOTPRINT_ENTRIES:
-                        truncated = True
-                        pending.clear()
+                        truncated = "entries"
+                        break
+                    if entries % 256 == 0 and (truncated := interrupted()):
                         break
                     try:
                         status = entry.stat(follow_symlinks=False)
@@ -204,19 +276,25 @@ class NativeCargoCustody:
                         apparent += status.st_size
                     else:
                         others += 1
-        self.footprint = {
+        if truncated == "stopped":
+            return None
+        footprint: dict[str, object] = {
             "apparent_bytes": apparent,
             "allocated_bytes": allocated,
             "files": files,
             "directories": directories,
             "other_entries": others,
-            "truncated": truncated,
+            "truncated": truncated is not None,
+            "truncated_by": truncated,
             "device": self.device,
         }
-        self.samples += 1
-        if not self.peak or allocated > self.peak["allocated_bytes"]:
-            self.peak = dict(self.footprint)
-        return self.footprint
+        with self._lock:
+            self.footprint = footprint
+            self.samples += 1
+            # Any pass, complete or bounded, is a lower bound on the true peak.
+            if not self.peak or allocated > self.peak["allocated_bytes"]:
+                self.peak = dict(footprint)
+        return footprint
 
     def release(self) -> None:
         """Remove the empty alias mountpoint; the namespace bind died with it."""
@@ -238,6 +316,63 @@ class NativeCargoCustody:
                 + ")"
             ) from exc
         self.released = True
+
+
+@contextmanager
+def native_cargo_custody_scope(
+    parent: Path,
+    *,
+    environment: Mapping[str, str],
+    policy: NativeCargoCustodyPolicy | None = None,
+) -> Iterator[NativeCargoCustody]:
+    """Custody for one real-native Cargo subprocess outside the test runner.
+
+    Used by installed journeys. The backing directory is a fresh child of
+    ``parent`` and is retained (it is the journey's evidence tree); only the
+    alias mountpoint is released. Paths handed to the subprocess must be built
+    from ``visible_scratch``. The custody record (alias to backing mapping,
+    device, cleanup state and sampled footprint) is written beside the backing
+    as ``<backing>.native-cargo-custody.json`` before the journey starts and
+    again after teardown, on success and on the primary-failure path alike.
+    """
+    backing = Path(tempfile.mkdtemp(prefix="litai-pt-", dir=parent))
+    try:
+        custody = prepare_native_cargo_custody(
+            backing, environment=environment, policy=policy
+        )
+    except BaseException:
+        # Nothing ran: the empty backing is not evidence.
+        try:
+            os.rmdir(backing)
+        except OSError:
+            pass
+        raise
+    record = backing.parent / (backing.name + "." + RECORD_NAME)
+    try:
+        (backing / "tmp").mkdir()
+        custody.write_record_file(record)
+        custody.start_sampler()
+        yield custody
+    except BaseException:
+        _finish_scope(custody, record, strict=False)
+        raise
+    _finish_scope(custody, record, strict=True)
+
+
+def _finish_scope(custody: NativeCargoCustody, record: Path, *, strict: bool) -> None:
+    """Attempt every teardown step; only raise when no primary failure exists."""
+    errors: list[BaseException] = []
+    for step in (
+        lambda: custody.stop_sampler(timeout=SAMPLER_JOIN_SECONDS),
+        custody.release,
+        lambda: custody.write_record_file(record),
+    ):
+        try:
+            step()
+        except BaseException as exc:  # noqa: BLE001 - every step is attempted
+            errors.append(exc)
+    if strict and errors:
+        raise errors[0]
 
 
 def _bwrap_command(
