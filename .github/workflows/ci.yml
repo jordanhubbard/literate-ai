@@ -1413,9 +1413,11 @@ jobs:
     if: needs.profile.outputs.full_qualification == 'true' && vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
     name: release-gate / ${{ matrix.platform }}
     # The raw E4 gate needs inputs no hosted runner has: the live coding CLI and
-    # its authentication for the samples gate. It runs only on a just-in-time,
-    # single-use runner the coordinator mints for exactly this run and platform
-    # (repository JIT endpoint); no other run's job can match its label.
+    # its authentication for the samples gate. It runs on a just-in-time,
+    # single-use runner the coordinator mints for this run and platform. The
+    # label is public and routes only; admission is the host-configured
+    # job-started hook (literate_ai.adapters.release_runner_admission), which
+    # refuses any job but the minted one. The steps below are defence in depth.
     runs-on: [self-hosted, "litai-e4-${{ github.run_id }}-${{ matrix.platform }}"]
     timeout-minutes: 360
     env:
@@ -1430,8 +1432,8 @@ jobs:
           - platform: windows
     steps:
       - name: Require the run this runner was minted for
-        # The minting coordinator records the exact run, head and ref in the
-        # runner's environment; any other job refuses before checkout.
+        # Defence in depth only: these values are job-visible environment, not
+        # attestation. The trusted owner is the runner's admission hook.
         shell: bash
         run: |
           set -euo pipefail
