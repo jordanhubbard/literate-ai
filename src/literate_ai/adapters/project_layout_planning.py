@@ -1413,18 +1413,32 @@ def observe_project_layout(
 def plan_contained_catalog_continuation(
     start: Path,
     references: tuple[str, ...] = (),
+    *,
+    predecessor=None,
+    lock_custody: Path | None = None,
 ):
     """Plan the SAME captured contained authority; return no live writer grant.
 
     Public data contains identities/modes/paths only. Exact observed and rewritten
     bytes stay private for the original migration writer's fresh revalidation.
+
+    ``predecessor`` (S6): an ISSUED ``PlannedPredecessor``. The observation is
+    its prospective view (own snapshot/context); the selection is PROSPECTIVE
+    (marked, so the writer refuses it) and its closing check re-proves the
+    predecessor chain current instead of a live framework directory.
+    ``lock_custody``: the applied metadata journal whose decoder-validated
+    owner locks the native observation admits (never with ``predecessor``).
     """
     from literate_ai.adapters.project_layout_catalog_continuation import (
         select_contained_catalog_continuation,
     )
     from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
 
-    observation = observe_project_layout(start)
+    observation = observe_project_layout(
+        start, predecessor=predecessor, lock_custody=lock_custody
+    )
+    if require_observation_predecessor(observation) is not predecessor:
+        _fail("predecessor_invalid", "observation is not the predecessor's own")
     snapshot, context = observation.snapshot, observation.context
     prefix = context.framework_root.relative_to(snapshot.root).as_posix() + "/"
     imports = CatalogImportsFile.from_dict(
@@ -1462,9 +1476,23 @@ def plan_contained_catalog_continuation(
     )
     for transition in transitions:
         require_current_component_transition(transition)
-    if (_git_state(snapshot.root), _git_state(context.framework_root)) != (
+    if predecessor is None:
+        git_pair = (_git_state(snapshot.root), _git_state(context.framework_root))
+    else:
+        # The framework directory is the predecessor's CREATED coordinate:
+        # its Git state is the observation owner's prediction, and the whole
+        # chain re-proves its inputs current at this closing boundary.
+        predecessor.require_current()
+        state = _git_state(snapshot.root)
+        git_pair = (state, _prospective_framework_git_state(snapshot.root, state))
+    if git_pair != (
         observation.inventory["git_state"],
         observation.inventory["framework_git_state"],
     ):
         _fail("capture_changed", "original Git state changed during catalog selection")
+    if predecessor is not None:
+        from literate_ai.adapters.project_layout_predecessor import mark_prospective
+
+        # S6 constraint 2: a predecessor-bound selection never applies.
+        mark_prospective(selection, predecessor)
     return selection.public_plan, selection

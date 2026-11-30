@@ -129,6 +129,17 @@ def _entries(plan):
         {k: v for k, v in plan.items() if k != "plan_identity"}
     ).uri != plan.get("plan_identity"):
         _fail("recovery_conflict", "catalog continuation plan identity changed")
+    if type(plan.get("framework_node")) is dict:
+        # A predecessor-bound (prospective) plan never applies or recovers.
+        from literate_ai.adapters.project_layout_planning import (
+            ProjectLayoutPlanError,
+        )
+
+        raise ProjectLayoutPlanError(
+            "prospective_apply",
+            "a predecessor-bound catalog continuation plan never applies; "
+            "re-plan natively after the predecessor is published",
+        )
     _node(native_node(plan.get("root_node")), directory=True)
     _node(native_node(plan.get("framework_node")), directory=True)
     result, destinations = {}, set()

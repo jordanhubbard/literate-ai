@@ -119,9 +119,11 @@ class ComposerTests(unittest.TestCase):
         second = composer.plan_update_layout(self.root / "docs", _DECISIONS)
         self.assertEqual(first, second)
         self.assertEqual(first["state"], composer.LEGACY)
-        # S8 integration: the output/config owner is registered after metadata.
+        # S8 integration: the output/config owner is registered after metadata
+        # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
-            [row["owner"] for row in first["steps"]], ["metadata", "output/config"]
+            [row["owner"] for row in first["steps"]],
+            ["metadata", "catalog", "framework", "output/config"],
         )
         # Owners without predecessor-bound planning stay typed blockers; the
         # plan is never applicable on a partial closure.
@@ -246,6 +248,63 @@ class ComposerTests(unittest.TestCase):
         self.assertNotIn("compensate", self.injected.calls)
         self.assertTrue((self.root / "litai/literate.project.json").is_file())
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+
+    def crash_at(self, stage):
+        plan = self.plan()
+
+        class Crash(BaseException):
+            pass
+
+        def crash(owner):
+            if owner == stage:
+                raise Crash
+
+        with self.assertRaises(Crash):
+            self.apply(plan, after_step=crash, audit=passing_audit)
+        # Codex finalization counter: every post-commit stage resumes from the
+        # one canonically validated committed envelope; never compensates.
+        result = composer.recover_update_layout(
+            self.root, plan["update_plan_identity"], steps=self.steps
+        )
+        self.assertEqual(result["status"], "applied", result)
+        self.assertNotIn("compensate", self.injected.calls)
+        self.assertTrue((self.root / "litai/literate.project.json").is_file())
+        self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+        self.assertFalse(os.path.lexists(self.root / ".litai-locks"))
+        self.assertNotIn(".litai-locks", result.get("post_commit_residue", []))
+        self.assertEqual(
+            result["full_containment"], not result.get("post_commit_residue")
+        )
+
+    def test_crash_after_root_archive_resumes_finalization(self):
+        self.crash_at("root-archived")
+
+    def test_crash_after_lock_release_resumes_finalization(self):
+        self.crash_at("locks-released")
+
+    def test_crash_after_lock_retirement_resumes_finalization(self):
+        self.crash_at("locks-retired")
+
+    def test_foreign_lock_member_stays_and_blocks_full_containment(self):
+        # Codex lock-directory counter: a foreign entry that arrives in the
+        # held lock parent after release is never archived with it; the
+        # directory stays at its original coordinate and the canonical audit
+        # reports it (no silent full containment).
+        plan = self.plan()
+
+        def arrive(owner):
+            if owner == "locks-released":
+                (self.root / ".litai-locks" / "foreign").write_bytes(b"x")
+
+        result = self.apply(plan, after_step=arrive, audit=passing_audit)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertTrue((self.root / ".litai-locks" / "foreign").is_file())
+        self.assertIn(
+            {"path": ".litai-locks", "state": "live"},
+            [{k: row[k] for k in ("path", "state")} for row in result["retired_locks"]],
+        )
+        self.assertFalse(result["full_containment"])
+        self.assertIn(".litai-locks", result["post_commit_residue"])
 
     def test_crash_inside_the_envelope_is_recovered_by_compensation(self):
         plan = self.plan()

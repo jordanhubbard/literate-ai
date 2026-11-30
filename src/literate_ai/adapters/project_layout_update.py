@@ -25,7 +25,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -374,6 +374,12 @@ class StepPlan:
     applicable: bool = True
     blockers: tuple[dict, ...] = ()
     private: Any = field(default=None, compare=False)
+    # The owner's ISSUED predecessor fact (S6): read-only, source-current,
+    # consumed only by a registered successor's ``plan_after``.
+    predecessor: Any = field(default=None, compare=False)
+    # Releases the genuine selection custody behind ``predecessor``; owned by
+    # the composer's planning context (``planned_steps``), never by the step.
+    close: Any = field(default=None, compare=False)
 
     @property
     def closure(self) -> str:
@@ -406,8 +412,17 @@ class OwnerStep:
     """
 
     name = "owner"
+    # A SUCCESSOR plans against the issued predecessor of earlier steps
+    # (``plan_after``) and applies through ``apply_bound`` after them.
+    successor = False
 
     def plan(self, root: Path, decisions: dict) -> StepPlan:  # pragma: no cover
+        raise NotImplementedError
+
+    def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
+        return self.plan(root, decisions)
+
+    def apply_bound(self, root: Path, bound: dict, decisions: dict, plan) -> dict:
         raise NotImplementedError
 
     def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
@@ -474,6 +489,17 @@ class MetadataStep(OwnerStep):
             }
             for row in plan["blocked_references"]
         )
+        issued = None
+        if plan["applicable"]:
+            from literate_ai.adapters.project_layout_predecessor import (
+                metadata_predecessor,
+            )
+
+            issued, issued_plan = metadata_predecessor(
+                root, tuple(decisions.get("rewrite_reference", ()))
+            )
+            if issued_plan["plan_identity"] != plan["plan_identity"]:
+                _fail("plan_stale", "metadata inputs changed while planning")
         return StepPlan(
             self.name,
             plan["plan_identity"],
@@ -481,6 +507,7 @@ class MetadataStep(OwnerStep):
             plan["applicable"],
             blockers,
             plan,
+            issued,
         )
 
     def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
@@ -528,7 +555,7 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-PENDING_OWNERS = ("catalog", "framework", "renewal", "finalization")
+PENDING_OWNERS = ("catalog", "renewal", "finalization")
 
 
 def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
@@ -573,13 +600,38 @@ def _pending_owner_blockers(
     return tuple(rows)
 
 
+@contextmanager
+def planned_steps(root: Path, decisions: dict, selected: Sequence[OwnerStep]):
+    """Plan ``selected`` in order; every issued predecessor stays LIVE (its
+    owner's genuine selection custody held) for the whole planning chain, and
+    is released in reverse order when the context ends or aborts."""
+    planned: list[StepPlan] = []
+    try:
+        for step in selected:
+            planned.append(
+                step.plan_after(root, decisions, tuple(planned))
+                if step.successor
+                else step.plan(root, decisions)
+            )
+        yield tuple(planned)
+    finally:
+        for item in reversed(planned):
+            if item.close is not None:
+                item.close()
+
+
 def default_steps() -> tuple[OwnerStep, ...]:
+    from literate_ai.adapters.project_layout_catalog_step import catalog_step
+    from literate_ai.adapters.project_layout_framework_step import framework_step
     from literate_ai.adapters.project_layout_output_owner import output_config_step
 
-    # S8: the output/config owner after the metadata step (and, once
-    # registered, the S6 owners); its plan is closure-equal across the
-    # manifest move (S8-OWNER-CONTRACT.md).
-    return (MetadataStep(), output_config_step())
+    # S6 (approved order, design §5.2): the catalog owner plans against P_meta
+    # (no-op when it continues nothing; typed blocker until it issues P_cat),
+    # the framework owner against the latest issued predecessor; both apply
+    # natively after the metadata step (renewal successor once registered).
+    # S8: the output/config owner after them; its plan is closure-equal across
+    # the manifest move (S8-OWNER-CONTRACT.md).
+    return (MetadataStep(), catalog_step(), framework_step(), output_config_step())
 
 
 # --------------------------------------------------------------------------
@@ -619,7 +671,8 @@ def plan_update_layout(
     }
     if state.state in {LEGACY, PARTIAL}:
         selected = tuple(default_steps() if steps is None else steps)
-        planned = [step.plan(root, decisions) for step in selected]
+        with planned_steps(root, decisions, selected) as planned:
+            planned = list(planned)
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
         if steps is None and state.state == LEGACY:
@@ -786,11 +839,20 @@ def apply_update_layout(
         bound = {row["owner"]: row for row in plan["steps"]}
         coordination = layout_coordination(root)
         _claim_container(coordination)
+        declared = tuple(sorted(decisions.get("declare_application", ())))
         envelope = publish_envelope(
             coordination,
             {
                 "project": str(root),
                 "update_plan_identity": expected,
+                # The operator's declared application decisions, bound by the
+                # record identity, so committed recovery runs the SAME
+                # canonical post-release audit.
+                "declared_application": list(declared),
+                # The ORIGINAL held L2-legacy lock parents' native nodes, taken
+                # while held: only these retire after release (durable, so a
+                # resumed finalization never claims a foreign replacement).
+                "lock_directories": _lock_directory_witness(root),
                 "steps": [
                     {"owner": row["owner"], "plan_identity": row["plan_identity"]}
                     for row in plan["steps"]
@@ -805,6 +867,15 @@ def apply_update_layout(
         contained_lock = locks.enter_context(ExitStack())
         try:
             for step in selected:
+                if step.successor:
+                    # Native re-plan under L1 against the published
+                    # predecessors; compared with the bound closure inside.
+                    outcome = step.apply_bound(root, bound[step.name], decisions, plan)
+                    results.append({"owner": step.name, "status": "applied"})
+                    del outcome
+                    if after_step is not None:
+                        after_step(step.name)
+                    continue
                 live = step.plan(root, decisions)
                 if live.to_dict() != bound[step.name]:
                     raise _Refusal(
@@ -824,7 +895,6 @@ def apply_update_layout(
                 del outcome
                 if after_step is not None:
                     after_step(step.name)
-            declared = tuple(decisions.get("declare_application", ()))
             findings = audit(
                 root,
                 held=_held_root_coordination(root),
@@ -862,35 +932,134 @@ def apply_update_layout(
         mark_envelope(coordination, root, "committed")
         if after_step is not None:
             after_step("committed")
-        archived = _complete_archival(
-            root, selected, plan, envelope, coordination, after_step=after_step
+        return _finalize_committed(
+            root,
+            selected,
+            plan,
+            envelope,
+            coordination,
+            locks,
+            results,
+            after_step=after_step,
         )
-    # After release: the composer's own L1 lease file and L2-legacy lifecycle
-    # lock are retired through their lock owner (never unlinked).
+
+
+def _finalize_committed(
+    root, selected, plan, envelope, coordination, locks, results, *, after_step=None
+) -> dict[str, Any]:
+    """The ONE post-commit finalization, shared by apply and committed
+    recovery (resumable at every boundary; NEVER compensates).
+
+    Archive every owner journal, the envelope and the root coordinate under
+    the held locks; release them; retire the composer's idle lock files and
+    the emptied root ``.litai-locks`` directories by native node; then run
+    the canonical ``containment_audit`` with the envelope-bound declared
+    decisions and NO held exclusion. Residue is reported honestly
+    (``post_commit_residue``), never compensated across the commit."""
+    archived = _complete_archival(
+        root, selected, plan, envelope, coordination, after_step=after_step
+    )
+    if after_step is not None:
+        after_step("root-archived")
+    lock_nodes = {
+        name: tuple(node) for name, node in envelope.get("lock_directories", {}).items()
+    }
+    locks.close()
+    if after_step is not None:
+        after_step("locks-released")
     retired = _retire_composer_locks(root, plan)
-    # Final containment comes from an ACTUAL post-release audit (no held
-    # coordinate is excluded any more), never from the applied status alone.
-    # Residue after the commit is honest recover/archive work: it never
-    # compensates across the commit boundary.
-    residue = _post_release_residue(root)
+    if lock_nodes and _exists(root / ".litai-locks"):
+        retired.append(_retire_lock_directories(root, plan, lock_nodes))
+    if after_step is not None:
+        after_step("locks-retired")
+    declared = tuple(envelope.get("declared_application", ()))
+    findings = containment_audit(root, declared=declared)
     result = _result(plan, envelope, results, status="applied", archived=archived)
-    result["full_containment"] = not residue
-    if residue:
-        result["post_commit_residue"] = residue
+    result["full_containment"] = not findings
+    if findings:
+        result["post_commit_residue"] = list(findings)
     if retired:
         result["retired_locks"] = retired
     return result
 
 
-def _post_release_residue(root: Path) -> list[str]:
-    """The composer's own root coordination still present after release.
+def _lock_directory_witness(root: Path) -> dict:
+    """Native nodes of the held root ``.litai-locks`` and its subdirectories."""
+    from literate_ai.adapters.exclusive_directory import directory_node
 
-    The containment audit during apply excluded these as HELD; after release
-    nothing is excluded, so any remaining one (a live or foreign lock, or an
-    emptied lock directory not yet retired by node) is reported."""
-    return [
-        name for name in _held_root_coordination(root) if os.path.lexists(root / name)
-    ]
+    base = root / ".litai-locks"
+    if not _exists(base):
+        return {}
+    result = {".": list(directory_node(base))}
+    for name in sorted(os.listdir(base)):
+        child = base / name
+        if child.is_dir() and not child.is_symlink():
+            result[name] = list(directory_node(child))
+    return result
+
+
+def _lock_membership(directory: Path, nodes: dict) -> bool:
+    """Exactly the recorded nodes, every recorded child EMPTY."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+
+    if tuple(directory_node(directory)) != nodes["."]:
+        return False
+    for name in os.listdir(directory):
+        child = directory / name
+        if (
+            name == "."
+            or name not in nodes
+            or tuple(directory_node(child)) != nodes[name]
+            or os.listdir(child)
+        ):
+            return False
+    return True
+
+
+def _retire_lock_directories(root: Path, plan: dict, nodes: dict) -> dict:
+    """Retire the emptied root ``.litai-locks`` into history BY the ORIGINAL
+    held node (S8 ``_retire_directory`` pattern): membership is exact at the
+    rename boundary and again after the move; a foreign entry that appeared
+    in between moves the directory BACK by its node, so foreign state stays
+    at its original coordinate and the canonical audit still reports it."""
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        publish_directory_between_owned_parents_exclusive,
+    )
+    from literate_ai.adapters.project_layout_migration import _history_directory
+
+    source = root / ".litai-locks"
+    row = {"path": ".litai-locks"}
+    try:
+        if not _lock_membership(source, nodes):
+            return {**row, "state": "live"}
+        destination = _history_directory(root) / (
+            "update-lock-directories-"
+            + canonical_identity({"update_plan": plan["update_plan_identity"]}).digest
+        )
+        publish_directory_between_owned_parents_exclusive(
+            source,
+            destination,
+            expected_source=nodes["."],
+            expected_source_parent=directory_node(root),
+            expected_destination_parent=directory_node(destination.parent),
+        )
+        if not _lock_membership(destination, nodes):
+            publish_directory_between_owned_parents_exclusive(
+                destination,
+                source,
+                expected_source=nodes["."],
+                expected_source_parent=directory_node(destination.parent),
+                expected_destination_parent=directory_node(root),
+            )
+            return {**row, "state": "live"}
+    except (OSError, ValueError, ProjectLayoutPlanError):
+        return {**row, "state": "refused"}
+    return {
+        **row,
+        "state": "retired",
+        "to": destination.relative_to(root).as_posix(),
+    }
 
 
 def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
@@ -900,8 +1069,8 @@ def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
     lock without waiting, inspect through that descriptor, exclusive
     no-replace move, re-prove the node). A lock some other process now holds
     stays in place and is reported ``live``; a substitute is ``foreign`` and
-    preserved. Emptied ``.litai-locks`` directories are NOT retired here
-    (open: directory retirement by node, as S8 does for its own).
+    preserved. The emptied ``.litai-locks`` directories retire separately,
+    by node (``_retire_lock_directories``).
     """
     from literate_ai._cache_lock import IdleLockRetirementError, retire_idle_lock
     from literate_ai.adapters.project_layout_migration import _history_directory
@@ -1046,13 +1215,10 @@ def recover_update_layout(
         if envelope is None:
             # A crash after the committed envelope's own archival: locate and
             # validate it from the user-facing update plan identity alone.
-            found = [
-                value
-                for value in find_archived_committed(
-                    root, update_plan_identity=expected
-                )
-                if _pending_root_archival(root, coordination) is not None
-            ]
+            # Finalization resumes at EVERY post-commit stage (root archive,
+            # lock release/retirement, audit) from the one canonically
+            # validated committed envelope for this update plan.
+            found = list(find_archived_committed(root, update_plan_identity=expected))
             if len(found) != 1:
                 _fail("recovery_unavailable", "no update envelope is retained")
             envelope = found[0]
@@ -1077,8 +1243,9 @@ def recover_update_layout(
                     operation="update.recover",
                 )
             )
-            archived = _complete_archival(root, ordered, plan, envelope, coordination)
-            return _result(plan, envelope, [], status="applied", archived=archived)
+            return _finalize_committed(
+                root, ordered, plan, envelope, coordination, locks, []
+            )
         if envelope["state"] == "compensated":
             # Crash between the compensated marker and retirement.
             retire_compensated_envelope(coordination, root)

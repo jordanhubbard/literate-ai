@@ -13,6 +13,7 @@ import re
 import stat
 import unicodedata
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
@@ -183,6 +184,53 @@ def _named(cursor, name):
     )
 
 
+_OPERATION: ContextVar = ContextVar("framework_read_operation", default=None)
+
+
+@contextmanager
+def framework_read_budget():
+    """ONE read set R for a whole framework observation operation (design §9).
+
+    Every node the operation opens or stat's (source-scope captures, closing
+    re-observation, reference-target probes, including probes of absent
+    names) is charged once to a shared budget of ``_MAX_ENTRIES``. A nested
+    entry reuses the active budget.
+    """
+    state = _OPERATION.get()
+    if state is not None:
+        yield state
+        return
+    state = {"charged": set(), "exhausted": []}
+    token = _OPERATION.set(state)
+    try:
+        yield state
+    finally:
+        _OPERATION.reset(token)
+
+
+def _budget():
+    state = _OPERATION.get()
+    return state if state is not None else {"charged": set(), "exhausted": []}
+
+
+def _charge_framework_read(state, root, path):
+    """Charge one framework-side read (closing, reference targets)."""
+    key = (str(root), path)
+    if key in state["charged"]:
+        return
+    if len(state["charged"]) >= _MAX_ENTRIES:
+        if state["exhausted"]:
+            raise ProjectLayoutPlanError(
+                "reference_consumers_unresolved",
+                "reference consumers unresolved: application consumers used the "
+                f"operation's read bound of {_MAX_ENTRIES} opened or stat'ed "
+                f"nodes (stopped at {state['exhausted'][0]}); the framework "
+                f"read of {path} is not performed",
+            )
+        _fail("bounded source read set exceeded")
+    state["charged"].add(key)
+
+
 def _read(cursor, name, path, before):
     # Parent directory handles/fds remain held. Windows additionally denies leaf
     # replacement with the original no-reparse handle before the CRT open.
@@ -310,6 +358,11 @@ def capture_framework_source_scope(
         owner_scopes=(subtrees, tuple(sorted({*exact, *frontier}))),
         consumer_literals=literals,
     )
+    if any(row["kind"] == "read-bound" for row in final[2]):
+        # The read bound was reached by reference consumers before some
+        # framework members were observed: the typed unresolved/read-bound
+        # rows block the plan; no completeness is inferred from this pass.
+        return final
     if (
         any(
             final[1].get(path) != content
@@ -583,6 +636,55 @@ def _capture_bound_source_scope(
     def hold(path, kind, reason, *, source=True):
         held.append({"path": path, "kind": kind, "reason": reason, "source": source})
 
+    # Design §9: the read set R is every node this capture opened OR stat'ed,
+    # bounded by ``_MAX_ENTRIES``. Every such node is charged once. A
+    # framework-scope node beyond the bound refuses (as before). Below the
+    # owner's scopes (reference consumers), reaching the bound STOPS the
+    # consumer observation: one typed ``unresolved-consumer`` blocker names
+    # where it stopped and nothing later there is opened or stat'ed. The
+    # consumer closure is then explicitly incomplete, never assumed.
+    state = _budget()
+    charged: set = state["charged"]
+    exhausted: list = state["exhausted"]
+    # Per capture: whether THIS walk stopped its consumer observation. A
+    # currentness re-capture re-reads only already-charged nodes (charged
+    # once per operation) and stops at the same first uncharged consumer.
+    stopped: list = []
+
+    def charge(path, *, consumer):
+        path = (str(root), path)
+        if path in charged:
+            return True
+        if len(charged) >= _MAX_ENTRIES:
+            if not consumer:
+                if not exhausted:
+                    _fail("bounded source read set exceeded")
+                # The bound was already reached by reference consumers: this
+                # framework member stays unobserved and the plan is blocked
+                # by that typed unresolved row (never silently complete).
+                hold(
+                    path[1],
+                    "read-bound",
+                    "not observed: the read set bound was already reached",
+                )
+                return False
+            if not stopped:
+                stopped.append(path[1])
+                if not exhausted:
+                    exhausted.append(path[1])
+                hold(
+                    path[1],
+                    "unresolved-consumer",
+                    "reference consumers unresolved: the read set reached the "
+                    f"owner's bound of {_MAX_ENTRIES} opened or stat'ed nodes at "
+                    f"{path[1]}; later application members were not opened or "
+                    "stat'ed, so incoming references to moved framework paths "
+                    "cannot be excluded",
+                )
+            return False
+        charged.add(path)
+        return True
+
     def visit(cursor, relative, depth, markdown=False):
         # ``markdown``: an unscoped directory below the owner's scopes. Its
         # directories and Markdown documents (link consumers) are observed
@@ -628,7 +730,17 @@ def _capture_bound_source_scope(
             aliases.setdefault(
                 unicodedata.normalize("NFC", name.casefold()), []
             ).append(name)
-        for name in sorted(names):
+
+        def consumer_side(name):
+            path = name if not relative else relative + "/" + name
+            return owner_scopes is not None and (
+                markdown or not _scoped(path, *owner_scopes)
+            )
+
+        # Scoped (framework) members are observed and charged BEFORE the
+        # reference-consumer members of the same directory, so a consumer
+        # read bound never starves the framework observation here.
+        for name in sorted(names, key=lambda item: (consumer_side(item), item)):
             path = name if not relative else relative + "/" + name
             retained_litai = (
                 name == "litai"
@@ -716,6 +828,8 @@ def _capture_bound_source_scope(
                 # files cannot hold one and are never opened. Nothing is
                 # hashed or retained unless it matches (then it is captured
                 # like any source and the selector's consumer check runs).
+                if stopped or not charge(path, consumer=True):
+                    continue
                 named = _named(cursor, name)
                 if stat_is_link_or_reparse(named):
                     hold(path, "alias", "source link/reparse target never opened")
@@ -766,6 +880,10 @@ def _capture_bound_source_scope(
                     "size": len(content),
                 }
                 continue
+            if stopped and unscoped:
+                continue  # consumer observation stopped at the read bound
+            if not charge(path, consumer=bool(unscoped)):
+                continue
             named = _named(cursor, name)
             row = {
                 "kind": "directory" if stat.S_ISDIR(named.st_mode) else "file",
@@ -810,6 +928,7 @@ def _capture_bound_source_scope(
         if _stamp(after) != _stamp(before):
             _fail("source directory changed during census")
 
+    charge(".", consumer=False)
     with _root_cursor(root, expected[:3]) as cursor:
         if len(expected) == 5:
             opened = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
@@ -916,8 +1035,11 @@ def _close_bound_source_nodes(root, expected, nodes, *, metadata_directories=Fal
             return observed[:3] == original[:3]
         return observed == original
 
+    state = _budget()
+
     def visit(cursor, relative):
         for name, path, row in sorted(children.get(relative, ())):
+            _charge_framework_read(state, root, path)
             native = _named(cursor, name)
             if not same(native, row):
                 _fail("original selected native input changed at closing")
@@ -986,11 +1108,14 @@ def capture_framework_reference_targets(root, expected, coordinates):
     nodes = {}
     scanned = 0
 
+    state = _budget()
+
     def visit(cursor, relative, branches):
         nonlocal scanned
         before = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
         if relative:
             try:
+                _charge_framework_read(state, root, relative + "/.git")
                 _named(cursor, ".git")
             except FileNotFoundError:
                 pass
@@ -1015,6 +1140,7 @@ def capture_framework_reference_targets(root, expected, coordinates):
             if matches != [name]:
                 _fail("reference target has a portable alias")
             path = relative + "/" + name if relative else name
+            _charge_framework_read(state, root, path)
             named = _named(cursor, name)
             if stat_is_link_or_reparse(named) or named.st_dev != expected[0]:
                 _fail("reference target ancestry is redirected or on a foreign device")

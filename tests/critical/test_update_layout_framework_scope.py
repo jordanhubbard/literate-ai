@@ -1,7 +1,10 @@
 """G3 for the framework owner: owner-scoped source walk on a large application.
 
-STATUS: UNRESOLVED (grouped consumer-closure + read-bound repair pending).
-``test_large_application_read_set_is_bounded`` is an expected failure.
+STATUS: G3 NOT FIXED for applications whose reference-consumer candidates
+exceed design §9's read bound: they get the explicit typed unresolved state
+(``unresolved-consumer``), within the bound. Applications within the bound
+keep complete consumer semantics. ``test_large_application_read_set_is_bounded``
+stays an expected failure (its applicable-with-zero-stats demand is unmet).
 
 PROJECT-LAYOUT-001. Evidence class: CURRENT-source ``LEGACY_ROOT_FIXTURE``
 real owner round-trips (NOT the published 1.3.1 large-application fixture,
@@ -39,8 +42,12 @@ from literate_ai.adapters.project_layout_framework_ingress import (
     close_observed_framework_selection,
     observe_existing_framework_authority,
     read_existing_framework_authority,
+    require_current_observed_framework_selection,
 )
-from literate_ai.adapters.project_layout_planning import observe_project_layout
+from literate_ai.adapters.project_layout_planning import (
+    ProjectLayoutPlanError,
+    observe_project_layout,
+)
 from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
 from tests.critical.test_update_layout_framework_predecessor import (
     _REFERENCE,
@@ -68,18 +75,20 @@ def _assets(root):
     return rows
 
 
-@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
-class LargeApplicationFrameworkScopeTests(unittest.TestCase):
+class _FrameworkScopeFixture(unittest.TestCase):
+    DIRECTORIES = 83
+    FILES = 100
+
     @classmethod
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
         cls.template = Path(temporary.name).resolve() / "template"
         initialize_root(cls.template, _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE)
-        for index in range(83):
+        for index in range(cls.DIRECTORIES):
             directory = cls.template / "application-assets" / f"d{index:02d}"
             directory.mkdir(parents=True)
-            for item in range(100):
+            for item in range(cls.FILES):
                 (directory / f"a{item:03d}.bin").write_bytes(b"")
 
     def setUp(self):
@@ -107,6 +116,56 @@ class LargeApplicationFrameworkScopeTests(unittest.TestCase):
             patch.object(observation, "_scan", scan),
         )
 
+    def read_audit(self):
+        """Design §9 R: record every DISTINCT node the WHOLE framework
+        observation operation stat'ed (``_named``), across scope capture,
+        closing and reference-target capture alike; it must stay within
+        ``_MAX_ENTRIES``."""
+        if not hasattr(self, "captures"):
+            self.captures = []
+        operation = set()
+        self.captures.append(operation)
+        original_named = observation._named
+
+        def named(cursor, name):
+            operation.add((os.fstat(cursor).st_ino, name))
+            return original_named(cursor, name)
+
+        return patch.object(observation, "_named", named)
+
+    def standalone_current(self, selection):
+        """Revalidate AFTER the initial observation context ended: the
+        currentness entry must be ONE shared read operation (every scope,
+        closing and reference-target read in it charges the same budget)."""
+        self.assertIsNone(observation._OPERATION.get())
+        budgets = []
+        original_budget = observation._budget
+
+        def budget():
+            state = original_budget()
+            budgets.append(id(state))
+            return state
+
+        with (
+            modeled_origin(),
+            self.audit[0],
+            self.audit[1],
+            self.read_audit(),
+            patch.object(observation, "_budget", budget),
+        ):
+            require_current_observed_framework_selection(selection)
+        self.assertTrue(budgets)
+        self.assertEqual(len(set(budgets)), 1, "independent read budgets")
+        self.assertLessEqual(len(self.captures[-1]), observation._MAX_ENTRIES)
+        self.assertEqual(self.touched, [])
+
+    def consumers(self, public):
+        return [
+            row["path"]
+            for row in public["required_owners"]
+            if row["owner"] == "original-reference-consumer"
+        ]
+
     def write(self, relative, content):
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,8 +178,9 @@ class LargeApplicationFrameworkScopeTests(unittest.TestCase):
             commit(self.root)
         value, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
         self.assertTrue(plan["applicable"])
+        self.plan = plan
         before = _assets(self.root)
-        with modeled_origin(), self.audit[0], self.audit[1]:
+        with modeled_origin(), self.audit[0], self.audit[1], self.read_audit():
             public, selection = observe_existing_framework_authority(
                 observe_project_layout(self.root, predecessor=value),
                 **({"approved_references": approved} if approved else {}),
@@ -143,7 +203,7 @@ class LargeApplicationFrameworkScopeTests(unittest.TestCase):
             place_forward_skills=False,
         )
         before = _assets(self.root)
-        with modeled_origin(), self.audit[0], self.audit[1]:
+        with modeled_origin(), self.audit[0], self.audit[1], self.read_audit():
             public, selection = read_existing_framework_authority(
                 self.root, **({"approved_references": approved} if approved else {})
             )
@@ -152,27 +212,83 @@ class LargeApplicationFrameworkScopeTests(unittest.TestCase):
         self.assertEqual(_assets(self.root), before)
         return public, selection
 
-    def consumers(self, public):
-        return [
-            row["path"]
-            for row in public["required_owners"]
-            if row["owner"] == "original-reference-consumer"
-        ]
 
-    def test_large_application_plans_without_reading_assets(self):
-        plan, public, selection = self.planned()
-        self.assertTrue(public["applicable"], public["required_owners"])
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class LargeApplicationFrameworkScopeTests(_FrameworkScopeFixture):
+    """8,300 application assets (Codex large-application and read-bound
+    counters). Complete reference-consumer semantics must examine every
+    application member, which exceeds the read bound here: the plan is the
+    explicit typed UNRESOLVED state, within the bound, never applicable."""
+
+    def assert_bounded(self):
+        self.assertTrue(self.captures)
+        for operation in self.captures:
+            self.assertLessEqual(len(operation), observation._MAX_ENTRIES)
+
+    def test_large_application_is_typed_unresolved_within_the_read_bound(self):
+        """The whole operation's read set (scope capture, closing and
+        reference-target reads) shares ONE bound. Prospective: the plan is
+        BLOCKED by one typed unresolved application row (no live closing).
+        Fresh native: the closing read of the framework root would exceed the
+        bound the consumers used, so it is REFUSED with the typed
+        ``reference_consumers_unresolved`` code. Never applicable."""
+        _plan, public, selection = self.planned()
+        self.assertFalse(public["applicable"])
+        rows = [
+            row
+            for row in public["required_owners"]
+            if row["path"].startswith("application-assets/")
+        ]
+        self.assertEqual(len(rows), 1, public["required_owners"])
         self.assertNotIn("application-assets/", dict(selection.coordinate_map))
-        live, _selection = self.native(plan)
-        self.assertTrue(live["applicable"], live["required_owners"])
+        self.assert_bounded()
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.native(self.plan)
+        self.assertEqual(
+            raised.exception.code, "project.layout.reference_consumers_unresolved"
+        )
+        self.assertIn(str(observation._MAX_ENTRIES), raised.exception.message)
+        self.assertIn("application-assets/", raised.exception.message)
+        self.assert_bounded()
+
+    def test_standalone_currentness_reproduces_the_typed_stop(self):
+        """A revalidation AFTER the initial context: one shared budget, the
+        same typed stop, and no more than the bound."""
+        _plan, public, selection = self.planned()
+        self.assertFalse(public["applicable"])
+        self.standalone_current(selection)
+
+    def test_unresolved_evidence_names_the_bound_and_where_it_stopped(self):
+        from literate_ai.adapters import project_layout_framework_observation as obs
+
+        held = []
+        original = obs._capture_bound_source_scope
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            held.append(result[2])
+            return result
+
+        with patch.object(obs, "_capture_bound_source_scope", capture):
+            self.planned()
+        rows = [
+            row
+            for capture_rows in held
+            for row in capture_rows
+            if row["kind"] == "unresolved-consumer"
+        ]
+        self.assertTrue(rows)
+        self.assertIn(str(observation._MAX_ENTRIES), rows[0]["reason"])
+        self.assertTrue(rows[0]["path"].startswith("application-assets/"))
 
     @unittest.expectedFailure
     def test_large_application_read_set_is_bounded(self):
-        """UNRESOLVED (Codex streaming read-bound counter): design §9's read
-        set R counts every opened OR stat'ed node within ``_MAX_ENTRIES``.
-        The current literal-consumer stream stats each of the 8,300 assets
-        (uncharged). This counter restores the original ``_named`` audit and
-        is expected to fail until the grouped G3 repair lands."""
+        """UNMET (kept, never deleted): Codex's original counter asks for an
+        APPLICABLE plan with ZERO asset stats. With complete reference-consumer
+        semantics (any application file may hold a moved framework path) that
+        is not satisfiable within design §9's R bound for 8,300 candidates:
+        the plan is the typed unresolved state instead (tests above), so this
+        stays an expected failure and G3 is NOT claimed fixed."""
         stats = []
         original = observation._named
 
@@ -185,6 +301,34 @@ class LargeApplicationFrameworkScopeTests(unittest.TestCase):
             _plan, public, _selection = self.planned()
         self.assertTrue(public["applicable"])
         self.assertEqual(stats, [])
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class BoundedApplicationConsumerTests(_FrameworkScopeFixture):
+    """An application WITHIN the read bound: complete consumer semantics
+    (Markdown links, Python/SQL/extensionless literals, typed unresolved for
+    unscannable bytes) and an applicable plan when nothing references a
+    moved framework path. Every capture's read set stays bounded."""
+
+    DIRECTORIES = 8
+    FILES = 25
+
+    def tearDown(self):
+        for capture in getattr(self, "captures", []):
+            self.assertLessEqual(len(capture), observation._MAX_ENTRIES)
+
+    def test_application_within_the_bound_plans_applicable(self):
+        plan, public, selection = self.planned()
+        self.assertTrue(public["applicable"], public["required_owners"])
+        self.assertNotIn("application-assets/", dict(selection.coordinate_map))
+        live, _selection = self.native(plan)
+        self.assertTrue(live["applicable"], live["required_owners"])
+
+    def test_standalone_currentness_is_one_bounded_read_operation(self):
+        plan, _public, selection = self.planned()
+        self.standalone_current(selection)
+        _live, live_selection = self.native(plan)
+        self.standalone_current(live_selection)
 
     def test_unknown_member_of_a_framework_item_still_blocks(self):
         self.write(_ITEM_UNKNOWN, b"unknown\n")
