@@ -21,11 +21,9 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import io
 import json
 import re
 import ssl
-import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,6 +39,7 @@ from literate_ai.application.receipt_evidence_pipeline import (
     ReceiptEvidencePipelineError,
     VerifiedRunListing,
     _issue_verified_listing,
+    bounded_zip_members,
     hosted_workspace,
     matrix_text,
 )
@@ -414,31 +413,24 @@ class GitHubRunProvenance:
 
 
 def _single_member(outer: bytes, name: str) -> bytes:
-    try:
-        with zipfile.ZipFile(io.BytesIO(outer)) as bundle:
-            names = [item for item in bundle.namelist() if not item.endswith("/")]
-            if names != [name]:
-                _error("provenance.artifact_shape", f"artifact must hold only {name}")
-            return bundle.read(name)
-    except zipfile.BadZipFile as exc:
-        raise ReceiptEvidencePipelineError(
-            "provenance.artifact_shape", "artifact is not a zip"
-        ) from exc
+    members = bounded_zip_members(outer)
+    if list(members) != [name]:
+        _error("provenance.artifact_shape", f"artifact must hold only {name}")
+    return members[name]
 
 
 def _wheel_identity(outer: bytes) -> str:
     """The qualified wheel's file identity, from separately verified bytes."""
 
-    try:
-        with zipfile.ZipFile(io.BytesIO(outer)) as bundle:
-            wheels = [n for n in bundle.namelist() if n.endswith(".whl")]
-            if len(wheels) != 1:
-                _error("provenance.artifact_shape", "exactly one qualified wheel")
-            return "sha256:" + hashlib.sha256(bundle.read(wheels[0])).hexdigest()
-    except zipfile.BadZipFile as exc:
-        raise ReceiptEvidencePipelineError(
-            "provenance.artifact_shape", "wheel artifact is not a zip"
-        ) from exc
+    wheels = {
+        name: content
+        for name, content in bounded_zip_members(outer).items()
+        if name.endswith(".whl")
+    }
+    if len(wheels) != 1:
+        _error("provenance.artifact_shape", "exactly one qualified wheel")
+    (content,) = wheels.values()
+    return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
 __all__ = [

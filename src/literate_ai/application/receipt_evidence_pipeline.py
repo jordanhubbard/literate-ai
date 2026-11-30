@@ -680,15 +680,66 @@ def job_requirement(
     )
 
 
-def _archive_member(archive: bytes, name: str) -> bytes | None:
+ZIP_MAX_MEMBERS = 1024
+ZIP_MAX_MEMBER_BYTES = 16 * 1024 * 1024
+ZIP_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+def bounded_zip_members(
+    content: bytes,
+    *,
+    max_members: int = ZIP_MAX_MEMBERS,
+    max_member_bytes: int = ZIP_MAX_MEMBER_BYTES,
+    max_total_bytes: int = ZIP_MAX_TOTAL_BYTES,
+) -> dict[str, bytes]:
+    """Every file member of a downloaded ZIP, within finite resource bounds.
+
+    The member count and every declared uncompressed size are checked before any
+    member is read; each read then streams with a cap one byte above the declared
+    size (so a member expanding beyond its declaration refuses), and the aggregate
+    is bounded. Directory entries are skipped; duplicate names refuse.
+    """
+
     import io
     import zipfile
 
-    with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-        try:
-            return bundle.read(name)
-        except KeyError:
-            return None
+    try:
+        bundle = zipfile.ZipFile(io.BytesIO(content))
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise ReceiptEvidencePipelineError(
+            "pipeline.archive_invalid", "not a ZIP archive"
+        ) from exc
+    with bundle:
+        members = [item for item in bundle.infolist() if not item.is_dir()]
+        if len(bundle.infolist()) > max_members:
+            _error("pipeline.archive_bounds", "too many archive members")
+        if any(item.file_size > max_member_bytes for item in members) or (
+            sum(item.file_size for item in members) > max_total_bytes
+        ):
+            _error("pipeline.archive_bounds", "declared archive sizes exceed bounds")
+        result: dict[str, bytes] = {}
+        total = 0
+        for item in members:
+            if item.filename in result:
+                _error("pipeline.archive_invalid", "duplicate archive member")
+            try:
+                with bundle.open(item) as stream:
+                    data = stream.read(item.file_size + 1)
+            except (zipfile.BadZipFile, OSError, ValueError, EOFError) as exc:
+                raise ReceiptEvidencePipelineError(
+                    "pipeline.archive_invalid", "archive member is corrupt"
+                ) from exc
+            if len(data) != item.file_size:
+                _error("pipeline.archive_bounds", "member size differs from its header")
+            total += len(data)
+            if total > max_total_bytes:
+                _error("pipeline.archive_bounds", "archive exceeds its aggregate bound")
+            result[item.filename] = data
+    return result
+
+
+def _archive_member(archive: bytes, name: str) -> bytes | None:
+    return bounded_zip_members(archive).get(name)
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True)
@@ -947,15 +998,12 @@ def _rebase_archive(archive: bytes, prefix: str) -> bytes:
     import zipfile
 
     stream = io.BytesIO()
-    with (
-        zipfile.ZipFile(io.BytesIO(archive)) as source,
-        zipfile.ZipFile(stream, "w") as target,
-    ):
-        for name in sorted(source.namelist()):
-            if name.startswith(prefix) and not name.endswith("/"):
+    with zipfile.ZipFile(stream, "w") as target:
+        for name, content in sorted(bounded_zip_members(archive).items()):
+            if name.startswith(prefix):
                 target.writestr(
                     zipfile.ZipInfo(name.removeprefix(prefix), (1980, 1, 1, 0, 0, 0)),
-                    source.read(name),
+                    content,
                 )
     return stream.getvalue()
 
@@ -963,6 +1011,7 @@ def _rebase_archive(archive: bytes, prefix: str) -> bytes:
 __all__ = [
     "RUN_LISTING_SCHEMA",
     "VerifiedRunListing",
+    "bounded_zip_members",
     "collect_job",
     "discover_job",
     "hosted_workspace",
