@@ -18,6 +18,10 @@ from literate_ai.adapters.ssh_transport import (
     powershell_literal,
 )
 
+# D74: retained gate logs. Only a bounded tail of each travels over SSH.
+GATE_LOG_STREAMS = ("stdout", "stderr")
+LOG_TAIL_BYTES = 32 * 1024
+MAXIMUM_GATE_LOG_BYTES = 512 * 1024 * 1024
 UNSAFE_CHECKOUT = 73
 BUSY_CHECKOUT = 75
 DIRTY_CHECKOUT = 77
@@ -225,6 +229,14 @@ def release_worker_origin(
     return urlunsplit((location.scheme, host, location.path, "", ""))
 
 
+def _windows_argument(value: str) -> str:
+    """One Start-Process argument, quoted for the Windows command line."""
+
+    if value and not any(character in value for character in ' \t"'):
+        return value
+    return '"' + value.replace('"', '\\"') + '"'
+
+
 def _windows_command(script: str) -> str:
     # Windows OpenSSH can start cmd.exe before PowerShell. Compress the guard
     # to keep an ordinary invocation inside that shell's command-line budget.
@@ -412,8 +424,12 @@ git rev-parse HEAD
 
         Only for a verified archive; refused ones stay for triage.
         """
-        if not re.fullmatch(r"\.git/litai-evidence-[0-9a-f]{32}\.tar\.gz", relative):
-            raise ValueError("only a token-named handoff archive can be discarded")
+        if not re.fullmatch(
+            r"\.git/litai-(evidence-[0-9a-f]{32}\.tar\.gz|"
+            r"gate-[0-9a-f]{32}\.(stdout|stderr)\.log)",
+            relative,
+        ):
+            raise ValueError("only a token-named handoff file can be discarded")
         if self.windows:
             target = powershell_home_path(f"{self.directory}/{relative}")
             return _windows_command(
@@ -467,6 +483,63 @@ git rev-parse HEAD
             "}\n"
         )
 
+    def log_relative(self, stream: str) -> str:
+        """A retained gate log, relative to the checkout (D74), named by the token."""
+        if stream not in GATE_LOG_STREAMS:
+            raise ValueError("a gate log stream is stdout or stderr")
+        return f".git/litai-gate-{self.token}.{stream}.log"
+
+    def _posix_logs(self) -> str:
+        """Bounded tails over the channel, then the log seal, under reservation."""
+        out, err = (shlex.quote(self.log_relative(s)) for s in GATE_LOG_STREAMS)
+        return (
+            f"tail -c {LOG_TAIL_BYTES} {out} 2>/dev/null || :\n"
+            f"tail -c {LOG_TAIL_BYTES} {err} >&2 2>/dev/null || :\n"
+            "log_seal() {\n"
+            '    if [ -f "$1" ] && [ ! -L "$1" ]; then\n'
+            "        size=$(wc -c < \"$1\" | tr -d ' ')\n"
+            f'        if [ "$size" -gt {MAXIMUM_GATE_LOG_BYTES} ]; then '
+            "printf 'oversize %s' \"$size\"; else\n"
+            '        printf \'sha256:%s %s\' "$( (sha256sum "$1" 2>/dev/null || '
+            'shasum -a 256 "$1") | cut -d\' \' -f1)" "$size"; fi\n'
+            "    else printf 'absent 0'; fi\n"
+            "}\n"
+            "printf '\\n%s %s %s %s\\n' litai-gate-logs \"$token\" "
+            f'"$(log_seal {out})" "$(log_seal {err})" >&2\n'
+        )
+
+    def _windows_logs(self) -> str:
+        out, err = (powershell_literal(self.log_relative(s)) for s in GATE_LOG_STREAMS)
+        return (
+            f"$gateLogs = @({out}, {err})\n"
+            "function Write-GateTail($path, $stream) {\n"
+            "  $full = Join-Path $d $path\n"
+            "  if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return }\n"
+            "  $file = [IO.File]::OpenRead($full)\n"
+            f"  try {{ $count = [Math]::Min($file.Length, {LOG_TAIL_BYTES}); "
+            "[void]$file.Seek(-$count, [IO.SeekOrigin]::End); "
+            "$buffer = New-Object byte[] $count; "
+            "$read = $file.Read($buffer, 0, $count); "
+            "$stream.Write($buffer, 0, $read); $stream.Flush() }\n"
+            "  finally { $file.Dispose() }\n"
+            "}\n"
+            "Write-GateTail $gateLogs[0] ([Console]::OpenStandardOutput())\n"
+            "Write-GateTail $gateLogs[1] ([Console]::OpenStandardError())\n"
+            "function Get-LogSeal($path) {\n"
+            "  $full = Join-Path $d $path\n"
+            "  if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or "
+            "((Get-Item -LiteralPath $full).Attributes -band "
+            "[IO.FileAttributes]::ReparsePoint)) { return 'absent 0' }\n"
+            "  $size = (Get-Item -LiteralPath $full).Length\n"
+            f'  if ($size -gt {MAXIMUM_GATE_LOG_BYTES}) {{ return "oversize $size" }}\n'
+            "  $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $full)"
+            ".Hash.ToLowerInvariant()\n"
+            '  return "sha256:$hash $size"\n'
+            "}\n"
+            '[Console]::Error.Write("`nlitai-gate-logs $token $(Get-LogSeal '
+            '$gateLogs[0]) $(Get-LogSeal $gateLogs[1])`n")\n'
+        )
+
     def gate(
         self,
         revision: str,
@@ -474,6 +547,7 @@ git rev-parse HEAD
         overlay: dict[str, str],
         *,
         handoff: str | None = None,
+        retained_logs: bool = False,
     ) -> str:
         """The reserved gate command.
 
@@ -481,23 +555,55 @@ git rev-parse HEAD
         archive is SEALED while the reservation is still held: its sha256 and
         size (or ``absent``) are written to stderr as
         ``litai-worker-evidence <token> ...`` immediately before the terminal
-        receipt. Without it, the command is unchanged.
+        receipt.
+
+        With ``retained_logs`` (D74), the gate's full stdout and stderr go to
+        token-named retained logs in the checkout. Only a bounded tail of each
+        (``LOG_TAIL_BYTES``) and the log seal ``litai-gate-logs <token> ...``
+        travel over the channel, so a large gate never meets the SSH output cap.
+        The gate's exit status is unchanged. Without either option, the command
+        is unchanged.
         """
         ps_environment = "\n".join(
             f"$env:{name} = {powershell_literal(value)}"
             for name, value in overlay.items()
         )
         ps_argv = " ".join(powershell_literal(item) for item in argv)
+        if retained_logs:
+            out, err = (shlex.quote(self.log_relative(s)) for s in GATE_LOG_STREAMS)
+            posix_run = f"( {shlex.join(argv)} ) > {out} 2> {err}"
+            ps_out, ps_err = (
+                powershell_literal(self.log_relative(s)) for s in GATE_LOG_STREAMS
+            )
+            arguments = ", ".join(
+                powershell_literal(_windows_argument(item)) for item in argv[1:]
+            )
+            executable = powershell_literal(argv[0])
+            windows_run = (
+                "try {\n"
+                f"  $gateProcess = Start-Process -FilePath {executable} "
+                + (f"-ArgumentList @({arguments}) " if argv[1:] else "")
+                + "-WorkingDirectory $d -NoNewWindow -Wait -PassThru "
+                f"-RedirectStandardOutput (Join-Path $d {ps_out}) "
+                f"-RedirectStandardError (Join-Path $d {ps_err})\n"
+                "  $global:LASTEXITCODE = $gateProcess.ExitCode\n"
+                "} catch { $global:LASTEXITCODE = 127 }"
+            )
+            posix_logs, windows_logs = self._posix_logs(), self._windows_logs()
+        else:
+            posix_run = f"( {shlex.join(argv)} )"
+            windows_run = f"& {ps_argv}"
+            posix_logs = windows_logs = ""
         return self._command(
             posix=f"""
 reserved && [ "$(git rev-parse HEAD)" = '{revision}' ] || exit 73
 {posix_export_prefix(overlay) if overlay else ":"}
 set +e
-( {shlex.join(argv)} )
+{posix_run}
 gate_status=$?
 set -e
 reserved && [ "$(git rev-parse HEAD)" = '{revision}' ] || exit 73
-{self._posix_seal(handoff)}release_reservation || exit 74
+{posix_logs}{self._posix_seal(handoff)}release_reservation || exit 74
 printf '\n%s %s\n' litai-release-reservation-released "$token" >&2
 exit "$gate_status"
 """,
@@ -506,11 +612,11 @@ if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ exit 73 }}
 {ps_environment}
 $ErrorActionPreference = 'Continue'
 $global:LASTEXITCODE = 127
-& {ps_argv}
+{windows_run}
 $gateStatus = $global:LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ exit 73 }}
-{self._windows_seal(handoff)}Release-Reservation
+{windows_logs}{self._windows_seal(handoff)}Release-Reservation
 [Console]::Error.Write("`nlitai-release-reservation-released $token`n")
 exit $gateStatus
 """,

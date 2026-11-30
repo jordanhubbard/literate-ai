@@ -395,6 +395,37 @@ def parse_seal(stderr: bytes, token: str) -> tuple[str, int] | str | None:
     return None
 
 
+LOG_SEAL_PREFIX = "litai-gate-logs"
+
+
+def parse_log_seal(stderr: bytes, token: str) -> dict[str, tuple[str, int]] | None:
+    """The D74 gate-log seal for ``token``: per stream ``(digest|absent|oversize, n)``.
+
+    It is one of the last three non-empty stderr lines (before the handoff seal
+    and the already-removed receipt). None when there is no valid seal.
+    """
+
+    lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines()]
+    for line in [line for line in lines if line][-3:]:
+        words = line.split()
+        if len(words) != 6 or words[0] != LOG_SEAL_PREFIX or words[1] != token:
+            continue
+        seal: dict[str, tuple[str, int]] = {}
+        for stream, (state, size) in zip(
+            ("stdout", "stderr"),
+            ((words[2], words[3]), (words[4], words[5])),
+            strict=True,
+        ):
+            if not size.isdigit():
+                return None
+            if state in {"absent", "oversize"} or _DIGEST.fullmatch(state):
+                seal[stream] = (state, int(size))
+            else:
+                return None
+        return seal
+    return None
+
+
 @dataclass(frozen=True)
 class WorkerEvidence:
     """The typed outcome of one handoff, with its content-addressed locator."""
@@ -775,6 +806,7 @@ __all__ = [
     "handoff_path",
     "handoff_relative",
     "instrumentation_overlay",
+    "parse_log_seal",
     "parse_seal",
     "produce_for_run",
     "produce_from_environment",

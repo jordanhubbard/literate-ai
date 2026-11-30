@@ -481,9 +481,24 @@
                 "path": {"const": "worker-evidence-handoff.tar.gz"},
                 "nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
               }
+            },
+            "logs": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "stdout": {"$ref": "urn:literate-ai:schema:v2:project-release-contracts#/$defs/qualification_run_log"},
+                "stderr": {"$ref": "urn:literate-ai:schema:v2:project-release-contracts#/$defs/qualification_run_log"}
+              }
             }
           }
         }
+      }
+    },
+    "qualification_run_log": {
+      "type": "object", "additionalProperties": false,
+      "required": ["digest", "bytes"],
+      "properties": {
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
       }
     },
     "release_qualification": {

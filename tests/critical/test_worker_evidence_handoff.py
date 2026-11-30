@@ -575,7 +575,22 @@ class _StubRunner:
 class ControllerTests(_Fixture):
     """The controller path with a stub worker, transport and runner."""
 
-    def gate(self, os_family, *, seal, returncode=0, archive_for=None, requested=True):
+    def gate(
+        self,
+        os_family,
+        *,
+        seal,
+        returncode=0,
+        archive_for=None,
+        requested=True,
+        logs=None,
+        log_seal="match",
+    ):
+        """``logs``: stream -> bytes the stub worker holds (default: small logs).
+
+        ``log_seal``: ``match`` (the real digests), ``mismatch`` (wrong digest),
+        ``absent`` (no log file) or ``none`` (no log seal at all).
+        """
         checkout = ReleaseWorkerCheckout.create(
             "~/.litai", "e" * 64, windows=os_family == "windows"
         )
@@ -583,7 +598,35 @@ class ControllerTests(_Fixture):
         _suite, _gates, argv, _actual = _route(os_family)
         archive = archive_for(token) if archive_for is not None else None
         discard = checkout.discard(handoff.handoff_relative(token))
+        discards = {
+            discard,
+            *(checkout.discard(checkout.log_relative(s)) for s in ("stdout", "stderr")),
+        }
+        held = (
+            {"stdout": b"gate output\n", "stderr": b"gate errors\n"}
+            if logs is None
+            else logs
+        )
         commands = []
+
+        def log_line() -> str:
+            if log_seal == "none":
+                return ""
+            fields = []
+            for stream in ("stdout", "stderr"):
+                content = held[stream]
+                if log_seal == "absent":
+                    fields.append("absent 0")
+                elif log_seal == "mismatch":
+                    fields.append(f"sha256:{'0' * 64} {len(content)}")
+                else:
+                    fields.append(f"{handoff._sha256(content)} {len(content)}")
+            return f"litai-gate-logs {token} {' '.join(fields)}\n"
+
+        def tail(content: bytes) -> bytes:
+            from literate_ai.adapters.release_worker_checkout import LOG_TAIL_BYTES
+
+            return content[-LOG_TAIL_BYTES:]
 
         def gate_result():
             if seal == "archive":
@@ -593,11 +636,19 @@ class ControllerTests(_Fixture):
                 line = f"litai-worker-evidence {token} absent"
             else:
                 line = "no seal"
-            return SshProcessResult(
-                returncode,
-                b"out",
-                f"err\n{line}\n".encode() + checkout.terminal_receipt,
+            channel_stderr = (
+                tail(held["stderr"])
+                + f"\n{log_line()}{line}\n".encode()
+                + checkout.terminal_receipt
             )
+            channel = SshProcessResult(returncode, tail(held["stdout"]), channel_stderr)
+            from literate_ai.adapters.ssh_transport import MAX_SSH_OUTPUT_BYTES
+
+            # The channel stays under the SSH output cap whatever the gate printed.
+            self.assertLess(
+                len(channel.stdout) + len(channel.stderr), MAX_SSH_OUTPUT_BYTES
+            )
+            return channel
 
         runner = _StubRunner(gate_result)
         fetched = []
@@ -608,11 +659,15 @@ class ControllerTests(_Fixture):
 
             def download(self, source, destination, **_options):
                 fetched.append(source)
+                for stream in ("stdout", "stderr"):
+                    if source.endswith(checkout.log_relative(stream)):
+                        Path(destination).write_bytes(held[stream])
+                        return
                 Path(destination).write_bytes(archive)
 
         def arguments(_worker, command, *_args, **_kwargs):
             commands.append(command)
-            return ("discard", command) if command == discard else ("gate", command)
+            return ("discard", command) if command in discards else ("gate", command)
 
         worker = SimpleNamespace(
             worker_id="w",
@@ -654,8 +709,14 @@ class ControllerTests(_Fixture):
                 result, error = call(), None
             except ProjectReleaseError as exc:
                 result, error = None, exc
-        expected = handoff.handoff_path(checkout.directory, token)
-        self.assertTrue(all(item == expected for item in fetched), fetched)
+        expected = {
+            handoff.handoff_path(checkout.directory, token),
+            *(
+                f"{checkout.directory}/{checkout.log_relative(s)}"
+                for s in ("stdout", "stderr")
+            ),
+        }
+        self.assertTrue(all(item in expected for item in fetched), fetched)
         return SimpleNamespace(
             result=result,
             error=error,
@@ -664,6 +725,7 @@ class ControllerTests(_Fixture):
             evidence=evidence,
             token=token,
             discard=discard,
+            log_discards=discards - {discard},
         )
 
     def test_verified_handoff_is_attached_reread_and_only_then_cleaned(self) -> None:
@@ -680,7 +742,12 @@ class ControllerTests(_Fixture):
                 entry = done.result["evidence_handoff"]
                 self.assertEqual(entry["state"], "verified")
                 self.assertEqual(entry["locator"]["nonce"], done.token)
-                self.assertEqual(done.runner.discarded, [done.discard])
+                self.assertEqual(
+                    set(done.runner.discarded), {done.discard, *done.log_discards}
+                )
+                self.assertEqual(
+                    entry["logs"]["stdout"]["bytes"], len(b"gate output\n")
+                )
                 # The seal is in the reserved gate command, before release.
                 gate = _script(done.commands[0])
                 self.assertIn(
@@ -784,3 +851,103 @@ class PosixSealExecutionTests(unittest.TestCase):
             content = b"sealed archive bytes"
             (root / relative).write_bytes(content)
             self.assertEqual(seal(), (handoff._sha256(content), len(content)))
+
+
+class RetainedLogTests(ControllerTests):
+    """D74: full gate logs are retained, sealed, retrieved and verified."""
+
+    test_verified_handoff_is_attached_reread_and_only_then_cleaned = None
+    test_requested_but_missing_or_refused_is_never_covered = None
+    test_the_original_gate_failure_is_preserved = None
+    test_a_route_without_a_producer_is_explicitly_unqualified = None
+    test_without_the_request_the_gate_is_unchanged = None
+
+    def test_output_above_the_cap_stays_off_the_channel_and_verifies(self) -> None:
+        from literate_ai.adapters.ssh_transport import MAX_SSH_OUTPUT_BYTES
+
+        big = {
+            "stdout": b"o" * (MAX_SSH_OUTPUT_BYTES * 2) + b"\nlast stdout line\n",
+            "stderr": b"e" * (MAX_SSH_OUTPUT_BYTES + 7) + b"\nlast stderr line\n",
+        }
+        done = self.gate("linux", seal="none", requested=False, logs=big)
+        self.assertIsNone(done.error, done.error)
+        self.assertEqual(
+            done.result["gate"]["stdout_digest"],
+            project_releases._digest_text(big["stdout"].decode()),
+        )
+        nodes = done.evidence.reduced()["nodes"]
+        (node,) = [n for n in nodes if n["path"].endswith("worker/w/release-gate")]
+        self.assertEqual(node["pins"]["worker_gate_logs"], "verified")
+        outputs = {o.get("role"): o for o in node["outputs"]}
+        self.assertEqual(outputs["worker-gate-stdout"]["bytes"], len(big["stdout"]))
+        self.assertEqual(len(done.runner.discarded), 2)
+
+    def test_a_log_digest_mismatch_is_refused(self) -> None:
+        done = self.gate("linux", seal="none", requested=False, log_seal="mismatch")
+        self.assertEqual(done.error.code, "release.worker_logs_refused")
+        self.assertEqual(done.runner.discarded, [])
+
+    def test_a_missing_log_or_seal_is_unknown(self) -> None:
+        for log_seal in ("absent", "none"):
+            with self.subTest(seal=log_seal):
+                done = self.gate(
+                    "windows", seal="none", requested=False, log_seal=log_seal
+                )
+                self.assertEqual(done.error.code, "release.worker_logs_unknown")
+                self.assertEqual(done.runner.discarded, [])
+
+    def test_the_original_failure_is_preserved_and_logs_retained(self) -> None:
+        for log_seal in ("match", "absent"):
+            with self.subTest(seal=log_seal):
+                done = self.gate(
+                    "linux",
+                    seal="none",
+                    requested=False,
+                    returncode=5,
+                    log_seal=log_seal,
+                )
+                self.assertEqual(done.error.code, "release.gate_failed")
+                self.assertIn("exit status 5", str(done.error))
+                self.assertTrue(
+                    any("worker gate logs" in note for note in done.error.__notes__)
+                )
+                self.assertEqual(done.runner.discarded, [])
+                nodes = done.evidence.reduced()["nodes"]
+                (node,) = [
+                    n for n in nodes if n["path"].endswith("worker/w/release-gate")
+                ]
+                self.assertEqual(len(node["pins"]["worker_gate_logs_triage"]), 2)
+
+
+class PosixRetainedLogExecutionTests(unittest.TestCase):
+    """The REAL POSIX log fragment: logs written, tails bounded, seal parses."""
+
+    def test_the_posix_wrapper_retains_logs_and_seals_them(self) -> None:
+        import subprocess
+
+        from literate_ai.adapters.release_worker_checkout import LOG_TAIL_BYTES
+
+        checkout = ReleaseWorkerCheckout.create("/w", "e" * 64, windows=False)
+        out = checkout.log_relative("stdout")
+        err = checkout.log_relative("stderr")
+        script = (
+            f"token={checkout.token}\n"
+            f"( head -c {3 * LOG_TAIL_BYTES} /dev/zero; echo end-out; "
+            f"echo end-err >&2; exit 4 ) > {out} 2> {err}\n"
+            "gate_status=$?\n" + checkout._posix_logs() + 'exit "$gate_status"\n'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".git").mkdir()
+            completed = subprocess.run(
+                ("sh", "-c", script), cwd=root, capture_output=True, timeout=30
+            )
+            full_out = (root / out).read_bytes()
+            full_err = (root / err).read_bytes()
+        self.assertEqual(completed.returncode, 4)
+        self.assertEqual(len(completed.stdout), LOG_TAIL_BYTES)
+        self.assertTrue(completed.stdout.endswith(b"end-out\n"))
+        self.assertGreater(len(full_out), LOG_TAIL_BYTES)
+        seal = handoff.parse_log_seal(completed.stderr, checkout.token)
+        self.assertEqual(seal["stdout"], (handoff._sha256(full_out), len(full_out)))
+        self.assertEqual(seal["stderr"], (handoff._sha256(full_err), len(full_err)))

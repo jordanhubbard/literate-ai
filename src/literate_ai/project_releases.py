@@ -3344,6 +3344,81 @@ def _collect_worker_evidence(
     return outcome
 
 
+def _collect_gate_logs(
+    root: Path,
+    worker: ExecutionWorker,
+    checkout,
+    *,
+    stderr: bytes,
+    evidence_node: EvidenceNode | None,
+    runner: BoundedRemoteProcessRunner,
+    timeout_seconds: float,
+) -> tuple[str, dict[str, bytes], dict[str, dict[str, object]]]:
+    """D74: the gate's retained full logs, by exact name, digest-verified.
+
+    Returns ``(state, logs, records)``. ``state`` is one of:
+    - ``verified``;
+    - ``refused:digest``;
+    - ``unknown:<seal-missing|absent|oversize|download>``.
+    ``logs`` holds the raw bytes of each stream; ``records`` the digest and size
+    of each. Only verified logs are ever returned as content.
+    """
+
+    import tempfile
+
+    from literate_ai.adapters.release_worker_checkout import (
+        GATE_LOG_STREAMS,
+        MAXIMUM_GATE_LOG_BYTES,
+    )
+    from literate_ai.worker_evidence_handoff import parse_log_seal
+
+    seal = parse_log_seal(stderr, checkout.token)
+    if seal is None:
+        return "unknown:seal-missing", {}, {}
+    for stream in GATE_LOG_STREAMS:
+        state, _size = seal[stream]
+        if state in {"absent", "oversize"}:
+            return f"unknown:{state}", {}, {}
+    directory = (
+        evidence_node.directory
+        if evidence_node is not None
+        else Path(tempfile.mkdtemp(prefix="litai-gate-logs-"))
+    )
+    logs: dict[str, bytes] = {}
+    records: dict[str, dict[str, object]] = {}
+    for stream in GATE_LOG_STREAMS:
+        digest, size = seal[stream]
+        destination = directory / f"worker-gate-{stream}.log"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            RemoteWorkerTransport(worker).download(
+                f"{checkout.directory}/{checkout.log_relative(stream)}",
+                destination,
+                cwd=root,
+                timeout_seconds=timeout_seconds,
+                runner=runner,
+                maximum_bytes=MAXIMUM_GATE_LOG_BYTES,
+                expected_digest=digest,
+            )
+            content = destination.read_bytes()
+        except (SshTransportError, OSError):
+            return "unknown:download", {}, {}
+        observed = "sha256:" + hashlib.sha256(content).hexdigest()
+        if evidence_node is not None:
+            evidence_node.add_output(
+                role=f"worker-gate-{stream}",
+                path=destination,
+                media_type="text/plain",
+                digest=observed,
+                bytes=len(content),
+            )
+        if observed != digest or len(content) != size:
+            return "refused:digest", {}, {}
+        logs[stream] = content
+        records[stream] = {"digest": observed, "bytes": len(content)}
+    return "verified", logs, records
+
+
 def _run_release_gate_on_one_worker(
     root: Path,
     policy: ReleasePolicy,
@@ -3416,7 +3491,9 @@ def _run_release_gate_on_one_worker(
                 ),
             }
             handoff = handoff_relative(checkout.token)
-        gate_command = checkout.gate(revision, argv, overlay, handoff=handoff)
+        gate_command = checkout.gate(
+            revision, argv, overlay, handoff=handoff, retained_logs=True
+        )
         if isinstance(evidence_node, EvidenceNode):
             evidence_node.add_pins(checkout_state="uncertain")
         try:
@@ -3496,6 +3573,52 @@ def _run_release_gate_on_one_worker(
                     worker_evidence_state=handoff_outcome.state,
                     worker_evidence_digest=handoff_outcome.digest,
                 )
+        sync_timeout = min(_WORKER_SYNC_TIMEOUT_SECONDS, policy.gate_timeout_seconds)
+        log_state, logs, log_records = _collect_gate_logs(
+            root,
+            worker,
+            checkout,
+            stderr=stderr,
+            evidence_node=(
+                evidence_node if isinstance(evidence_node, EvidenceNode) else None
+            ),
+            runner=runner,
+            timeout_seconds=sync_timeout,
+        )
+        if log_state == "verified":
+            # The FULL retained logs, not the channel's bounded tails.
+            stdout_text = logs["stdout"].decode("utf-8", errors="replace")
+            stderr_text = logs["stderr"].decode("utf-8", errors="replace")
+        if isinstance(evidence_node, EvidenceNode):
+            evidence_node.add_pins(worker_gate_logs=log_state)
+        passed_and_verified = (
+            not completed.returncode
+            and log_state == "verified"
+            and (handoff_outcome is None or handoff_outcome.verified)
+        )
+        triage = []
+        for relative in (
+            checkout.log_relative("stdout"),
+            checkout.log_relative("stderr"),
+        ):
+            if passed_and_verified:
+                try:
+                    runner.run(
+                        remote_execute_arguments(
+                            worker,
+                            checkout.discard(relative),
+                            sync_timeout,
+                            login_shell=worker.requirements.os_family != "windows",
+                        ),
+                        cwd=root,
+                        timeout_seconds=sync_timeout,
+                    )
+                except SshTransportError:
+                    pass
+            else:
+                triage.append(f"{checkout.directory}/{relative}")
+        if triage and isinstance(evidence_node, EvidenceNode):
+            evidence_node.add_pins(worker_gate_logs_triage=triage)
         duration_ms = round((time.monotonic() - started) * 1000)
         if completed.returncode:
             # The ORIGINAL gate failure is what is raised; the handoff state is
@@ -3512,7 +3635,16 @@ def _run_release_gate_on_one_worker(
             )
             if handoff_outcome is not None:
                 failure.add_note(f"worker evidence handoff: {handoff_outcome.state}")
+            failure.add_note(f"worker gate logs: {log_state}")
             raise failure
+        if log_state != "verified":
+            # A passing gate whose full logs are not verified is never a pass.
+            raise ProjectReleaseError(
+                "release.worker_logs_refused"
+                if log_state.startswith("refused:")
+                else "release.worker_logs_unknown",
+                f"worker {worker.worker_id!r} gate logs are {log_state}",
+            )
         if handoff_outcome is not None and not handoff_outcome.verified:
             # A REQUESTED handoff that is not verified blocks admission: the
             # cell is never covered on an adjacent label alone.
@@ -3543,7 +3675,12 @@ def _run_release_gate_on_one_worker(
                 "stderr_digest": _digest_text(stderr_text),
             },
             **(
-                {"evidence_handoff": handoff_outcome.to_record()}
+                {
+                    "evidence_handoff": {
+                        **handoff_outcome.to_record(),
+                        "logs": log_records,
+                    }
+                }
                 if handoff_outcome is not None
                 else {}
             ),
