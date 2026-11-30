@@ -66,6 +66,24 @@ def _origin(root):
     return _read_contract(root, _ORIGIN, ProjectInitializationOrigin)
 
 
+def assert_check_only(case, validator):
+    """Census bracket of ONE validator call on each side of containment: the
+    legacy tree first, then (after the REAL metadata apply) the contained
+    tree. The outcome is not the subject; the census is."""
+    for phase in ("legacy", "contained"):
+        if phase == "contained":
+            case.apply_metadata()
+            case.assertTrue((case.root / "litai").is_dir())
+        else:
+            case.assertFalse(os.path.lexists(case.root / "litai"))
+        before = census(case.root)
+        try:
+            report = validator(case.root)
+        except Exception as error:  # noqa: BLE001 - outcome is not the subject
+            report = error
+        case.assertEqual(census(case.root), before, (phase, report))
+
+
 class _Content(LegacyFixture):
     def setUp(self):
         super().setUp()
@@ -293,16 +311,11 @@ class ContentStepTests(_Content):
 
     def test_content_validator_is_check_only_on_this_fixture(self):
         """PROVED on the legacy-root fixture: the content step's validator
-        writes nothing (no source-intelligence synchronization)."""
+        writes nothing on the legacy tree (before containment) and on the
+        contained tree (after the real metadata apply). Provider "none"."""
         from literate_ai.adapters.project_layout_content_step import _validator
 
-        self.apply_metadata()
-        before = census(self.root)
-        try:
-            report = _validator(self.root)
-        except Exception as error:  # noqa: BLE001 - outcome is not the subject
-            report = error
-        self.assertEqual(census(self.root), before, report)
+        assert_check_only(self, _validator)
 
     def test_changed_live_input_refuses_before_any_write(self):
         step = self.step(validator=lambda root: None)
@@ -756,6 +769,31 @@ def _no_findings(*_args, **_kwargs):
     return ()
 
 
+def assert_nothing_applied(case, root, content_effects):
+    """No OWNER wrote: the metadata owner never placed ``litai/``, no content
+    journal exists, and every bound content effect's path still holds its
+    bound pre-image. (The composer's own L1/L2 coordination endpoints are the
+    composer's; a whole-tree census cannot separate them without naming.)"""
+    import hashlib
+
+    root = Path(root)
+    case.assertFalse(os.path.lexists(root / "litai"))
+    for row in content_effects:
+        path = root / row["path"]
+        if row["before"] is None:
+            case.assertFalse(os.path.lexists(path), row["path"])
+        else:
+            # Content effect paths are planned at their CONTAINED coordinates;
+            # before containment the pre-image lives at the root coordinate.
+            relative = row["path"].removeprefix("litai/")
+            live = root / relative if not path.exists() else path
+            case.assertEqual(
+                "sha256:" + hashlib.sha256(live.read_bytes()).hexdigest(),
+                row["before"],
+                row["path"],
+            )
+
+
 class _Journey(LegacyFixture):
     """A CURRENT-source legacy root with a local edit beside an upstream change."""
 
@@ -1071,6 +1109,15 @@ class _Parent(unittest.TestCase):
     def apply_metadata(self):
         return LegacyFixture.apply_metadata(self)
 
+    @staticmethod
+    def bound(meta, choices=None):
+        """The composer's update plan as a successor sees it: the reviewed
+        content choices and the bound metadata step identity."""
+        return {
+            "content_decisions": choices or content_decisions(),
+            "steps": [{"owner": "metadata", "plan_identity": meta["plan_identity"]}],
+        }
+
     held = _Content.held
 
 
@@ -1182,7 +1229,7 @@ class ParentContentStepTests(_Parent):
         self.assertNotEqual(plain.plan_identity, planned.plan_identity)
         lineage_rows = [row for row in planned.effects if row["proof"] == "lineage"]
         self.assertEqual(len(lineage_rows), 2)
-        self.apply_metadata()
+        meta = self.apply_metadata()
         with self.held(), content_inputs(
             content_decisions(follow_ref="release-2"), None, provider=self.provider
         ):
@@ -1190,7 +1237,7 @@ class ParentContentStepTests(_Parent):
                 self.root,
                 planned.to_dict(),
                 {},
-                {"content_decisions": content_decisions(follow_ref="release-2")},
+                self.bound(meta, content_decisions(follow_ref="release-2")),
             )
         from literate_ai.adapters.repository_lineage import (
             FilesystemRepositoryLineageStore,
@@ -1235,7 +1282,7 @@ class ParentContentStepTests(_Parent):
         ``test_real_validator_refusal_rolls_the_composite_back_exactly``."""
         step = self.step(validator=lambda root: None)
         planned = self.planned(step)
-        self.apply_metadata()
+        meta = self.apply_metadata()
         with self.held(), content_inputs(
             content_decisions(), None, provider=self.provider
         ):
@@ -1243,7 +1290,7 @@ class ParentContentStepTests(_Parent):
                 self.root,
                 planned.to_dict(),
                 {},
-                {"content_decisions": content_decisions()},
+                self.bound(meta),
             )
         self.assertIn(_PARENT_FLAVOR, result["applied"])
         merged = (self.root / _PARENT_FLAVOR).read_bytes()
@@ -1257,7 +1304,7 @@ class ParentContentStepTests(_Parent):
         metadata-only tree; the journal restores every pre-image exactly."""
         step = self.step()
         planned = self.planned(step)
-        self.apply_metadata()
+        meta = self.apply_metadata()
         before = census(self.root)
         with self.held(), content_inputs(
             content_decisions(), None, provider=self.provider
@@ -1267,7 +1314,7 @@ class ParentContentStepTests(_Parent):
                     self.root,
                     planned.to_dict(),
                     {},
-                    {"content_decisions": content_decisions()},
+                    self.bound(meta),
                 )
         self.assertEqual(raised.exception.code, "project.layout.content_refused")
         self.assertIn("project.documentation_link_missing", raised.exception.message)
@@ -1278,36 +1325,29 @@ class ParentContentStepTests(_Parent):
         prefix = journal.relative_to(self.root).as_posix()
 
         def outside(rows):
-            # The journal is retained evidence; the lineage writer's lock is
-            # the lineage owner's own coordination endpoint.
+            # The journal is retained evidence. Nothing else is exempt: the
+            # lineage writer's lock endpoint is the metadata owner's issued
+            # node (present in ``before``) and must be EXACTLY unchanged.
             return {
                 key: row
                 for key, row in rows.items()
-                if key != prefix
-                and not key.startswith(prefix + "/")
-                and not key.endswith("repository-lineage.lock")
+                if key != prefix and not key.startswith(prefix + "/")
             }
 
         self.assertEqual(outside(census(self.root)), outside(before))
         self.assertTrue(os.path.lexists(journal / "rolled-back"))
 
     def test_composite_validator_is_check_only_on_this_fixture(self):
-        """PROVED on this fixture, not assumed: the composite validator (no
-        source-intelligence synchronization) leaves every node, mode and byte
-        unchanged, before and after containment. Scope: the fixture's
-        configured provider; see the log for CodeGraph-contained policies."""
+        """PROVED on this fixture, not assumed: the composite validator leaves
+        every node, mode and byte unchanged on the LEGACY tree (before
+        containment) and on the CONTAINED tree (after the real metadata
+        apply). Scope: provider "none"; configured CodeGraph policies are
+        ``SourceIntelligenceGateTests``."""
         from literate_ai.adapters.project_layout_composite_content import (
             composite_validator,
         )
 
-        self.apply_metadata()
-        for _round in range(2):
-            before = census(self.root)
-            try:
-                report = composite_validator(self.root)
-            except Exception as error:  # noqa: BLE001 - outcome is not the subject
-                report = error
-            self.assertEqual(census(self.root), before, report)
+        assert_check_only(self, composite_validator)
 
     def test_validation_failure_restores_the_exact_composite_pre_images(self):
         def fail(root):
@@ -1315,7 +1355,7 @@ class ParentContentStepTests(_Parent):
 
         step = self.step(validator=fail)
         planned = self.planned(step)
-        self.apply_metadata()
+        meta = self.apply_metadata()
         before = census(self.root)
         with self.held(), content_inputs(
             content_decisions(), None, provider=self.provider
@@ -1325,10 +1365,449 @@ class ParentContentStepTests(_Parent):
                     self.root,
                     planned.to_dict(),
                     {},
-                    {"content_decisions": content_decisions()},
+                    self.bound(meta),
                 )
         self.assertEqual(raised.exception.code, "project.layout.content_refused")
         self.assert_restored(before, planned.plan_identity)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class LineageLockCustodyTests(_Parent):
+    """The lineage writer's lock endpoint (``litai/.literate/repository-
+    lineage.lock``) is the METADATA owner's issued L3 coordinate: its journal's
+    recorded lock custody grants it, never its name. The composite opens it
+    existing-only and proves the issued node and security before, while held
+    and after release."""
+
+    def prepared(self):
+        step = self.step(validator=lambda root: None)
+        planned = self.planned(step)
+        meta = self.apply_metadata()
+        return step, planned, meta
+
+    def apply(self, step, planned, plan):
+        with self.held(), content_inputs(
+            content_decisions(), None, provider=self.provider
+        ):
+            return step.apply_bound(self.root, planned.to_dict(), {}, plan)
+
+    def lock(self):
+        from literate_ai.adapters.repository_lineage import _lineage_writer_lock_path
+
+        return _lineage_writer_lock_path(self.root)
+
+    def test_issued_lock_is_the_recorded_node_and_unchanged(self):
+        step, planned, meta = self.prepared()
+        lock = self.lock()
+        before = lock.lstat()
+        self.apply(step, planned, self.bound(meta))
+        after = lock.lstat()
+        self.assertEqual(
+            (before.st_dev, before.st_ino, before.st_mode, before.st_size),
+            (after.st_dev, after.st_ino, after.st_mode, after.st_size),
+        )
+        assert_effects_published(self, self.root, planned.effects)
+
+    def test_replaced_lock_node_refuses_before_any_write(self):
+        step, planned, meta = self.prepared()
+        lock = self.lock()
+        content = lock.read_bytes()
+        # The issued node stays ALIVE (moved aside), so the substitute cannot
+        # reuse its inode: same bytes and mode, a genuinely different node.
+        aside = lock.with_name("issued-lineage-lock-aside")
+        lock.rename(aside)
+        lock.write_bytes(content)
+        os.chmod(lock, stat.S_IMODE(aside.lstat().st_mode))
+        issued, substitute = aside.lstat(), lock.lstat()
+        self.assertNotEqual(
+            (issued.st_dev, issued.st_ino), (substitute.st_dev, substitute.st_ino)
+        )
+        before = census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(step, planned, self.bound(meta))
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        # Both nodes preserved exactly; nothing written, no journal.
+        self.assertEqual(census(self.root), before)
+        self.assertEqual(aside.lstat().st_ino, issued.st_ino)
+        self.assertEqual(lock.lstat().st_ino, substitute.st_ino)
+        self.assertEqual(lock.read_bytes(), content)
+        self.assertEqual(aside.read_bytes(), content)
+        self.assertFalse(os.path.lexists(journal_path(self.root, planned.plan_identity)))
+
+    def test_removed_lock_is_never_created(self):
+        step, planned, meta = self.prepared()
+        self.lock().unlink()
+        before = census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(step, planned, self.bound(meta))
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assertEqual(census(self.root), before)
+        self.assertFalse(os.path.lexists(self.lock()))
+
+    def test_unbound_metadata_custody_refuses(self):
+        step, planned, _meta = self.prepared()
+        before = census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(step, planned, {"content_decisions": content_decisions()})
+        self.assertEqual(raised.exception.code, "project.layout.lineage_lock_unissued")
+        self.assertEqual(census(self.root), before)
+
+
+def _configure_source_intelligence(root: Path, mode: str):
+    """A CONFIGURED CodeGraph policy (the shape the S8 tests use) with the
+    project-maintenance stage at ``mode``; the manifest is the project's own."""
+    import json
+
+    manifest = root / "literate.project.json"
+    value = json.loads(manifest.read_bytes())
+    stages = dict(value["source_intelligence"]["stages"])
+    stages = {name: "off" for name in stages}
+    stages["project-maintenance"] = mode
+    value["source_intelligence"] = {
+        **value["source_intelligence"],
+        "provider_id": "codegraph-cli",
+        "command": "codegraph",
+        "minimum_version": "1.6.0",
+        "artifact_path": ".codegraph/codegraph.db",
+        "stages": stages,
+    }
+    manifest.write_bytes(json.dumps(value, indent=2).encode() + b"\n")
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class SourceIntelligenceGateTests(_Parent):
+    """CodeGraph policies inside the envelope: the provider is NEVER invoked
+    by the content validators (neither ``sync`` nor ``check``, which stages
+    shadow files and a cache lock under the project). A required policy is
+    refused typed at PLAN time; a preferred one validates read-only and is
+    reported pending renewal by its owner. CURRENT-source parent fixture."""
+
+    def forbid_provider(self):
+        from unittest.mock import patch
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("the source-intelligence provider was invoked")
+
+        return patch(
+            "literate_ai.adapters.project_validation."
+            "CodeGraphProjectSourceIntelligence",
+            forbidden,
+        )
+
+    def test_required_policy_is_refused_typed_at_plan_time(self):
+        _configure_source_intelligence(self.root, "required")
+        planned = self.planned(self.step())
+        self.assertFalse(planned.applicable)
+        self.assertEqual(
+            planned.blockers[0]["code"], "project.layout.source_intelligence_unbound"
+        )
+        self.assertEqual(planned.effects, ())
+
+    def test_preferred_policy_validators_never_invoke_the_provider(self):
+        from literate_ai.adapters.project_layout_composite_content import (
+            composite_validator,
+        )
+        from literate_ai.adapters.project_layout_content_step import _validator
+
+        _configure_source_intelligence(self.root, "preferred")
+        planned = self.planned(self.step())
+        self.assertTrue(planned.applicable, planned.blockers)
+        reports = []
+        for phase in ("legacy", "contained"):
+            if phase == "contained":
+                self.apply_metadata()
+            for validator in (_validator, composite_validator):
+                before = census(self.root)
+                with self.forbid_provider():
+                    try:
+                        reports.append(validator(self.root))
+                    except AssertionError:
+                        raise
+                    except Exception as error:  # noqa: BLE001 - not the subject
+                        reports.append(error)
+                self.assertEqual(
+                    census(self.root), before, (phase, validator.__name__)
+                )
+        statuses = [
+            report["source_intelligence"]["status"]
+            for report in reports
+            if isinstance(report, dict)
+        ]
+        self.assertTrue(statuses)
+        for status in statuses:
+            self.assertEqual(status["state"], "unavailable")
+            self.assertEqual(
+                status["reason_code"], "project.source_intelligence_readonly_unsupported"
+            )
+
+    def test_preferred_policy_pending_renewal_is_bound_in_the_plan(self):
+        """The pending renewal is a PLAN fact bound in the content identity
+        (and equal in the native re-plan, which then applies)."""
+        _configure_source_intelligence(self.root, "preferred")
+        step = self.step(validator=lambda root: None)
+        planned = self.planned(step)
+        self.assertTrue(planned.applicable, planned.blockers)
+        from literate_ai.adapters.project_layout_content_step import (
+            _composite_identity,
+        )
+
+        self.assertNotEqual(
+            planned.plan_identity,
+            _composite_identity(
+                planned.private, content_decisions(), planned.effects, ()
+            ),
+        )
+        rows = getattr(planned, "pending_qualification", None)
+        if rows is not None:
+            (row,) = rows
+            self.assertEqual(row["owner"], "source intelligence")
+        # The renewal command is a REAL command of the owner's parser.
+        import shlex
+
+        from literate_ai.adapters.project_layout_content_step import (
+            SOURCE_INTELLIGENCE_RENEWAL,
+        )
+        from literate_ai.cli.dispatch import _parser
+
+        words = shlex.split(SOURCE_INTELLIGENCE_RENEWAL)
+        self.assertEqual(words[0], "litai")
+        parsed = _parser().parse_args(words[1:])
+        self.assertEqual(parsed.source_intelligence_command, "sync")
+        meta = self.apply_metadata()
+        with self.forbid_provider(), self.held(), content_inputs(
+            content_decisions(), None, provider=self.provider
+        ):
+            step.apply_bound(self.root, planned.to_dict(), {}, self.bound(meta))
+        assert_effects_published(self, self.root, planned.effects)
+
+    @unittest.skipUnless(
+        "pending_qualification"
+        in getattr(
+            __import__(
+                "literate_ai.adapters.project_layout_update", fromlist=["StepPlan"]
+            ).StepPlan,
+            "__dataclass_fields__",
+            {},
+        ),
+        "PENDING core composer channel StepPlan.pending_qualification "
+        "(BATCH-PLAN content-4 spec C1): the owner's bound pending rows cannot "
+        "reach update_plan / the public result until the composer aggregates them",
+    )
+    def test_preferred_policy_pending_renewal_reaches_the_public_plan(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        _configure_source_intelligence(self.root, "preferred")
+        with content_inputs(content_decisions(), None, provider=self.provider):
+            plan = composer.plan_update_layout(
+                self.root,
+                _DECISIONS,
+                steps=(composer.MetadataStep(), self.step()),
+                content=content_decisions(),
+            )
+        self.assertIn(
+            "source intelligence",
+            [row["owner"] for row in plan["pending_qualification"]],
+        )
+
+
+_STAMP = "2026-11-30T12:00:00+00:00"
+
+
+class _PublicParent(_Parent):
+    """The PUBLIC ``litai update`` front door (parser, layout stage, composer
+    plan and its locked re-plan) on the parent fixture. The only seams are the
+    modeled parent source (no network), the framework resource origin, and the
+    fixture's initializing origin given to the REGISTERED content step (the
+    fixture has no installed origin); every owner and the composer are real."""
+
+    def invoke(self, *arguments):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_content_step as module
+        from tests.critical.test_update_layout_cli import invoke
+
+        registered = module.content_step
+        with ExitStack() as stack:
+            stack.enter_context(modeled_origin())
+            stack.enter_context(
+                patch(
+                    "literate_ai.cli.project._repository_fetch_provider",
+                    return_value=self.provider,
+                )
+            )
+            stack.enter_context(
+                patch.object(
+                    module,
+                    "content_step",
+                    lambda: registered(origin_provider=lambda: self.origin),
+                )
+            )
+            return invoke("update", str(self.root), *arguments)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ParentPublicPathTests(_PublicParent):
+    """Public-path counters for the composite content's bound inputs."""
+
+    def plan(self, *extra):
+        code, value = self.invoke("--rewrite-reference", _REFERENCE, *extra)
+        self.assertIn(code, (0, 1), value)
+        result = value["result"]
+        content = next(
+            row for row in result["layout"]["steps"] if row["owner"] == "content"
+        )
+        self.assertTrue(content["applicable"], content["blockers"])
+        self.assertTrue(content["effects"])
+        return result, content
+
+    def test_rewrite_reference_with_content_effects_is_typed(self):
+        """Counter (Codex): ``--rewrite-reference`` beside non-empty content
+        rows (no ``kind``) is a typed plan, not a raw KeyError."""
+        result, content = self.plan()
+        self.assertTrue(any("kind" not in row for row in content["effects"]))
+        self.assertEqual(result["mode"], "read-only-plan")
+        self.assertIn("update_plan_identity", result)
+
+    def reviewed(self):
+        first, content = self.plan()
+        stamp = first["provenance_time"]
+        self.assertTrue(
+            any(
+                row.get("bound", {}).get("materialized_at") == stamp
+                for row in content["effects"]
+            )
+        )
+        apply = (
+            "--rewrite-reference", _REFERENCE,
+            "--apply", "--acknowledge", "--expect-plan", first["update_plan_identity"],
+        )
+        return first, content, stamp, apply
+
+    def test_reviewed_provenance_time_reproduces_the_public_identity(self):
+        """Counter (Codex, ea4157f37), FRONT DOOR: the instant is bound and
+        REVIEWED. Separate plan invocations with the reviewed instant give the
+        same identity, another instant another identity; the generated
+        apply_command carries the exact reviewed values. A separate apply
+        invocation WITHOUT it is a typed ``provenance_time_required`` naming the
+        flag, with another instant a typed ``plan_stale`` naming that instant;
+        no owner writes."""
+        first, content, stamp, apply = self.reviewed()
+        again, _content = self.plan("--provenance-time", stamp)
+        self.assertEqual(again["update_plan_identity"], first["update_plan_identity"])
+        other, _content = self.plan("--provenance-time", _STAMP)
+        self.assertNotEqual(other["update_plan_identity"], first["update_plan_identity"])
+        self.assertIn("--provenance-time " + stamp, first["apply_command"])
+        self.assertIn(
+            "--expect-plan " + first["update_plan_identity"], first["apply_command"]
+        )
+        code, value = self.invoke(*apply)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(
+            value["error"]["code"], "project.layout.provenance_time_required"
+        )
+        self.assertIn("--provenance-time", value["error"]["message"])
+        code, value = self.invoke(*apply, "--provenance-time", _STAMP)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(value["error"]["code"], "project.layout.plan_stale")
+        self.assertIn(_STAMP, value["error"]["message"])
+        assert_nothing_applied(self, self.root, content["effects"])
+
+    def test_reviewed_instant_passes_the_composers_locked_comparison(self):
+        """Counter (Codex, ea4157f37), COMPOSER: a separate apply invocation
+        with the exact reviewed instant passes the composer's locked
+        whole-plan re-plan comparison; it then applies, or (while core's
+        pending owners keep the default composition non-applicable) refuses
+        ONLY as ``plan_blocked``. KNOWN CORE DEFECT (probe p-locked): under
+        L1 + L2-legacy the FRAMEWORK step's identity differs (content,
+        metadata, catalog and output identities are equal), so this fails
+        ``plan_stale`` until core repairs the locked framework re-plan."""
+        first, content, stamp, apply = self.reviewed()
+        code, value = self.invoke(*apply, "--provenance-time", stamp)
+        if first["applicable"]:
+            self.assertEqual(code, 0, value)
+            self.assertEqual(value["result"]["status"], "applied", value)
+        else:
+            self.assertNotEqual(code, 0)
+            self.assertEqual(
+                value["error"]["code"], "project.layout.plan_blocked", value
+            )
+            assert_nothing_applied(self, self.root, content["effects"])
+
+    def test_invalid_provenance_time_is_refused_typed(self):
+        for stamp in ("2026-11-30T12:00:00", "2026-11-30T13:00:00+01:00", "now"):
+            with self.subTest(stamp=stamp):
+                code, value = self.invoke(
+                    "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
+                )
+                self.assertNotEqual(code, 0)
+                self.assertEqual(
+                    value["error"]["code"], "project.layout.provenance_time_invalid"
+                )
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ParentComposerJourneyTests(_Parent):
+    """The composer's envelope (``plan_update_layout`` then
+    ``apply_update_layout``, which RE-PLANS under L1/L2 and compares the WHOLE
+    update plan identity) with the metadata and content owners, on the parent
+    fixture. Composer seam: steps, audit and an injected passing validator
+    (the real validator refuses this partial metadata-only tree; see
+    ``test_real_validator_refusal_rolls_the_composite_back_exactly``)."""
+
+    def steps(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        return (
+            composer.MetadataStep(),
+            self.step(validator=lambda root: None),
+        )
+
+    def run_envelope(self, plan_stamp, apply_stamp):
+        from literate_ai.adapters import project_layout_update as composer
+
+        steps = self.steps()
+        with content_inputs(
+            content_decisions(), None, provider=self.provider,
+            provenance_time=plan_stamp,
+        ):
+            plan = composer.plan_update_layout(
+                self.root, _DECISIONS, steps=steps, content=content_decisions()
+            )
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        before = census(self.root)
+        with content_inputs(
+            content_decisions(), None, provider=self.provider,
+            provenance_time=apply_stamp,
+        ):
+            try:
+                result = composer.apply_update_layout(
+                    self.root,
+                    plan["update_plan_identity"],
+                    _DECISIONS,
+                    steps=steps,
+                    audit=_no_findings,
+                    content=content_decisions(),
+                )
+            except ProjectLayoutPlanError as error:
+                result = error
+        return plan, before, result
+
+    def test_unchanged_inputs_apply_through_the_locked_re_plan(self):
+        plan, _before, result = self.run_envelope(_STAMP, _STAMP)
+        self.assertIsInstance(result, dict, result)
+        self.assertEqual(result["status"], "applied", result)
+        merged = (self.root / _PARENT_FLAVOR).read_bytes()
+        self.assertIn(b"# Parent", merged)
+        self.assertTrue(merged.endswith(b"Local policy\n"))
+        assert_effects_published(self, self.root, plan["steps"][-1]["effects"])
+
+    def test_another_instant_is_plan_stale_before_any_write(self):
+        plan, _before, result = self.run_envelope(
+            _STAMP, "2026-11-30T12:00:01+00:00"
+        )
+        self.assertIsInstance(result, ProjectLayoutPlanError)
+        self.assertEqual(result.code, "project.layout.plan_stale")
+        assert_nothing_applied(self, self.root, plan["steps"][-1]["effects"])
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -1369,10 +1848,10 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         plan = value["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
         self.assertEqual(plan["steps"][-1]["owner"], "content")
-        return value["update_plan_identity"]
+        return value["update_plan_identity"], value["provenance_time"]
 
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):
-        identity = self.plan()
+        identity, stamp = self.plan()
         before = census(self.root)
 
         def fail(root):
@@ -1381,6 +1860,7 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         code, value = self.invoke(
             "--rewrite-reference", _REFERENCE,
             "--apply", "--acknowledge", "--expect-plan", identity,
+            "--provenance-time", stamp,
             validator=fail,
         )
         self.assertNotEqual(code, 0)
@@ -1389,6 +1869,7 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         code, value = self.invoke(
             "--rewrite-reference", _REFERENCE,
             "--apply", "--acknowledge", "--expect-plan", identity,
+            "--provenance-time", stamp,
         )
         self.assertEqual(code, 0, value)
         self.assertEqual(value["status"], "applied")
