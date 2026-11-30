@@ -868,9 +868,29 @@ def apply_update_layout(
     # After release: the composer's own L1 lease file and L2-legacy lifecycle
     # lock are retired through their lock owner (never unlinked).
     retired = _retire_composer_locks(root, plan)
-    return _result(plan, envelope, results, status="applied", archived=archived) | (
-        {"retired_locks": retired} if retired else {}
-    )
+    # Final containment comes from an ACTUAL post-release audit (no held
+    # coordinate is excluded any more), never from the applied status alone.
+    # Residue after the commit is honest recover/archive work: it never
+    # compensates across the commit boundary.
+    residue = _post_release_residue(root)
+    result = _result(plan, envelope, results, status="applied", archived=archived)
+    result["full_containment"] = not residue
+    if residue:
+        result["post_commit_residue"] = residue
+    if retired:
+        result["retired_locks"] = retired
+    return result
+
+
+def _post_release_residue(root: Path) -> list[str]:
+    """The composer's own root coordination still present after release.
+
+    The containment audit during apply excluded these as HELD; after release
+    nothing is excluded, so any remaining one (a live or foreign lock, or an
+    emptied lock directory not yet retired by node) is reported."""
+    return [
+        name for name in _held_root_coordination(root) if os.path.lexists(root / name)
+    ]
 
 
 def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
