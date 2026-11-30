@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 from literate_ai.adapters.component_lock_operations import (
@@ -40,8 +40,8 @@ from literate_ai.adapters.component_resolution_audits import (
 )
 from literate_ai.adapters.lifecycle_lock import (
     ProjectLifecycleLockError,
+    borrow_project_lifecycle_lock,
     project_lifecycle_lock,
-    require_lifecycle_owner,
 )
 from literate_ai.adapters.standard_lifecycle_binding import (
     StandardLifecycleBindingError,
@@ -81,27 +81,29 @@ _LARGE_REVIEW_POLICY_IDENTITY = canonical_identity(
 @contextmanager
 def _lifecycle_writer_scope(
     selected_root: Path, *, writes: bool, lifecycle_owned: bool, operation: str
-) -> Iterator[None]:
-    """Hold, or validate, the project lifecycle lock around a lock writer.
+) -> Iterator[bool]:
+    """Hold, or borrow, the project lifecycle lock around a lock writer.
 
-    Read-only modes and standalone Component data (no project coordinate) take
-    nothing. Contention refuses immediately; this command never waits.
+    Yields whether this scope holds the project's lifecycle lock. Read-only
+    modes and standalone Component data (no project coordinate) take nothing.
+    ``lifecycle_owned`` borrows the caller's live original owner, validated on
+    entry and exit; it never acquires. Contention refuses immediately.
     """
     if not writes:
-        yield
+        yield False
         return
     project = discover_project(selected_root)
     if project is None:
-        yield
+        yield False
         return
     try:
-        if lifecycle_owned:
-            require_lifecycle_owner(project.root)
-            scope = nullcontext()
-        else:
-            scope = project_lifecycle_lock(project.root, operation=operation)
+        scope = (
+            borrow_project_lifecycle_lock(project.root, operation=operation)
+            if lifecycle_owned
+            else project_lifecycle_lock(project.root, operation=operation)
+        )
         with scope:
-            yield
+            yield True
     except ProjectLifecycleLockError as exc:
         raise LockCommandError(exc.code, exc.message) from exc
 
