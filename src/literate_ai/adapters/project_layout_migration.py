@@ -1188,12 +1188,84 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
         _require_worktree_members(root, ("litai/" + PROJECT_FILENAME,))
 
 
-def _inspect(root: Path, path: Path, files: dict, *, successors: bool = False) -> None:
+# G8 / design §7.2: the successor owners whose RETAINED residue (rolled-back
+# journal, retained coordination inodes, scaffolding) the metadata rollback
+# may carry inside the placed directory, each ONLY through that owner's ONE
+# canonical decoder of its own journal, bound to the EXPECTED step identity
+# and verified against its RECORDED nodes (never a name or prefix scan).
+# CLOSED dispatch: a fixed owner set resolved by explicit imports, each
+# delegate pinned (function object and code) on first use; no caller- or
+# plugin-supplied callback. Decoder: ``(root, base, plan_identity) ->
+# set[str]`` of names relative to ``base`` (placed ``litai`` or ``future``).
+# EXTENSION POINT (integrator, content merge): add ``"content"`` here with
+# an adapter binding the EXPECTED content step identity to the content
+# owner's canonical decoder (its ``admit_content_residue(root, base)`` scans
+# journals; the adapter must never admit unrelated history).
+_SUCCESSOR_OWNERS = frozenset({"catalog", "framework"})
+
+
+def _residue_delegates():
+    from literate_ai.adapters.project_layout_continuation import (
+        admit_catalog_residue,
+    )
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        admit_framework_residue,
+    )
+
+    return {"catalog": admit_catalog_residue, "framework": admit_framework_residue}
+
+
+_RESIDUE_PINS: dict = {}
+
+
+def _successor_residue(root: Path, base: Path, journals) -> set[str]:
+    delegates = _residue_delegates()
+    if set(delegates) != _SUCCESSOR_OWNERS:
+        _fail("recovery_conflict", "successor residue owners changed")
+    if not _RESIDUE_PINS:
+        _RESIDUE_PINS.update(
+            {owner: (fn, fn.__code__) for owner, fn in delegates.items()}
+        )
+    for owner, fn in delegates.items():
+        pinned, code = _RESIDUE_PINS[owner]
+        if fn is not pinned or fn.__code__ is not code:
+            _fail("recovery_conflict", "original successor residue decoder changed")
+    admitted: set[str] = set()
+    for owner, identity in journals:
+        if owner in delegates:
+            admitted |= delegates[owner](root, base, identity)
+    return admitted
+
+
+def _validate_successor_journals(journals) -> tuple:
+    if type(journals) is not tuple or any(
+        type(row) is not tuple
+        or len(row) != 2
+        or type(row[0]) is not str
+        or type(row[1]) is not str
+        for row in journals
+    ):
+        _fail("recovery_conflict", "successor journals must be (owner, identity)")
+    return journals
+
+
+def _inspect(
+    root: Path,
+    path: Path,
+    files: dict,
+    *,
+    successors: bool = False,
+    journals: tuple = (),
+) -> None:
     _require_framework_git_boundary(root, path)
     _held_current()
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
     _held_current()
     if successors:
+        # The composer's successor steps (owner, bound identity): their own
+        # canonical decoders admit exactly their recorded residue.
+        for name in _successor_residue(root, path, journals):
+            observed.pop(name, None)
         # G8 (rollback only): residue the output/config owner ISSUED inside
         # the placed directory is admitted only through that owner's ONE
         # canonical decoder of its journal custody records (native node,
@@ -1717,7 +1789,9 @@ def _load_journal(
     return journal, intent
 
 
-def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None:
+def _rollback(
+    root: Path, directory: Path, intent: dict, namespace=None, journals: tuple = ()
+) -> None:
     plan, files = intent["plan"], intent["files"]
     edits = intent.get("edits", {})
     _guard_git(root, plan)
@@ -1731,9 +1805,9 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
     current = placed if visible else future
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
-    _inspect(root, current, files, successors=True)
+    _inspect(root, current, files, successors=True, journals=journals)
     with _reserve(root, current) as reservation:
-        _inspect(root, current, files, successors=True)
+        _inspect(root, current, files, successors=True, journals=journals)
         for path, item in files.items():
             old, backup = root / path, directory / "original" / path
             old_present, backup_present = os.path.lexists(old), os.path.lexists(backup)
@@ -1780,7 +1854,7 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
             ):
                 _fail("recovery_conflict", f"edited reference changed: {path}")
         if visible:
-            _inspect(root, placed, files, successors=True)
+            _inspect(root, placed, files, successors=True, journals=journals)
             with reservation.moving(placed, future):
                 _move_directory(
                     placed, future, intent["future_node"], namespace=namespace
@@ -1954,7 +2028,11 @@ def recover_legacy_layout_migration(
     *,
     acknowledge: bool,
     successor_plan_identity: str | None = None,
+    successor_journals: tuple = (),
 ) -> dict:
+    """``successor_journals``: the update composer's LATER steps as
+    ``(owner, bound plan identity)``; their retained residue inside the placed
+    directory is admitted only by each owner's canonical decoder."""
     if not acknowledge:
         _fail("acknowledgement_required", "acknowledge rollback of the exact migration")
     root = Path(root).absolute()
@@ -1964,12 +2042,16 @@ def recover_legacy_layout_migration(
     ) as namespace:
         bind_coordination_custody(namespace, coordination)
         return _recover_legacy_layout_migration(
-            root, expected, successor_plan_identity, namespace
+            root,
+            expected,
+            successor_plan_identity,
+            namespace,
+            _validate_successor_journals(successor_journals),
         )
 
 
 def _recover_legacy_layout_migration(
-    root, expected, successor_plan_identity, namespace
+    root, expected, successor_plan_identity, namespace, journals=()
 ):
     layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
@@ -2000,7 +2082,7 @@ def _recover_legacy_layout_migration(
         journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
-        _rollback(root, journal, intent, namespace)
+        _rollback(root, journal, intent, namespace, journals)
         archive = coordination.rolled_back(journal.stat().st_ino)
         _move_directory(
             journal, archive, list(directory_node(journal)), namespace=namespace
