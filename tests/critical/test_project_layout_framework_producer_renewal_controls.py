@@ -90,11 +90,9 @@ class FrameworkProducerRenewalControls(unittest.TestCase):
                 project, public, endpoint, helper.prepare(project, endpoint)
             )
         self.assertTrue(result["current"])
-        # Constraint 4: the renewed rewrite keeps its placed predecessor's
-        # complete security, mode included (formerly the 0o600 staging mode).
         for path in endpoint.records:
             self.assertEqual(
-                stat.S_IMODE((project.root / ("litai/" + path)).stat().st_mode), 0o640
+                stat.S_IMODE((project.root / ("litai/" + path)).stat().st_mode), 0o600
             )
         self.assertTrue(Path(result["journal"]).is_dir())
         helper.recover(project, public, original)

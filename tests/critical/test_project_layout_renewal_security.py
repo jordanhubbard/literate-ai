@@ -2,7 +2,8 @@
 
 The REAL renewal security helpers both renewal owners invoke, on private
 POSIX fixtures under TMPDIR: the rewrite policy (the predecessor's owner,
-group, mode and ACL, applied through the creating descriptor), its decoder
+group and ACL at the normal producer's ordinary replacement mode 0o600,
+applied through the creating descriptor, or a typed refusal), its decoder
 binding, and the held-parent staging directories with their substitution
 counters. CURRENT source; NOT the published 1.3.1
 fixtures and NOT native-platform qualification. The published security of
@@ -77,34 +78,60 @@ class RewriteSecurityTests(unittest.TestCase):
         if gid is not None:
             os.chown(path, -1, gid)
         if acl:
-            subprocess.run(
-                ["setfacl", "-m", f"u:{os.getuid()}:r", str(path)], check=True
-            )
+            # ``True``: a named-user entry whose mask grants the group class
+            # r-- (conflicts with 0o600); a string: that exact ACL spec.
+            spec = f"u:{os.getuid()}:r" if acl is True else acl
+            subprocess.run(["setfacl", "-m", spec, str(path)], check=True)
         return native_security_identity(path)
 
-    def test_after_image_takes_its_predecessors_complete_security(self):
+    def test_after_image_keeps_predecessor_owner_group_acl_at_0600(self):
         acl = _acl_supported(self.base)
         gid = _supplementary_gid()
-        before = self.predecessor(acl=acl, gid=gid)
+        # A real named-user ACL compatible with 0o600 (mask ---).
+        before = self.predecessor(acl=acl and f"u:{os.getuid()}:rw-,m::---", gid=gid)
         if acl:
             self.assertIsNotNone(before["acl"]["system.posix_acl_access"])
         staging, _parent, _held = self.staging()
         staged = staging / "after" / "00000"
         node, witness = security.stage_after_image(
-            staged, b"renewed\n", before, 0o640, framework._fail
+            staged, b"renewed\n", before, framework._fail
         )
         live = native_security_identity(staged)
-        wanted = security.rewrite_policy(before, 0o640)
+        wanted = security.rewrite_policy(before, 0o600)
         # The published security IS the policy: the predecessor's owner,
-        # group, mode and ACL; the witness is the creating node's.
+        # group and ACL at the ordinary replacement mode; the witness is the
+        # creating node's.
         self.assertEqual(witness, wanted)
         self.assertEqual(live, wanted)
-        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
         self.assertEqual((live["uid"], live["gid"]), (before["uid"], before["gid"]))
         self.assertEqual(live["acl"], before["acl"])
         self.assertEqual(node[:2], [staged.stat().st_dev, staged.stat().st_ino])
         if gid is not None:
             self.assertNotEqual(live["gid"], os.getegid())
+
+    def test_acl_conflicting_with_0600_refuses_typed_preserving_inputs(self):
+        # A named-user ACL whose mask grants the group class r-- cannot exist
+        # at mode 0o600 (setting it rewrites the group bits): the normal
+        # producer's mode contract is kept and the after-image is REFUSED.
+        if not _acl_supported(self.base):
+            self.skipTest("POSIX ACLs are unsupported on this filesystem")
+        before = self.predecessor(acl=True)
+        self.assertIsNotNone(before["acl"]["system.posix_acl_access"])
+        placed = self.base / "component.lock.json"
+        placed_node = placed.stat().st_ino
+        staging, _parent, _held = self.staging()
+        staged = staging / "after" / "00000"
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            security.stage_after_image(staged, b"renewed\n", before, framework._fail)
+        self.assertEqual(raised.exception.code, _CODE)
+        self.assertIn("refused before publication", str(raised.exception))
+        # Inputs preserved: the placed predecessor is untouched; the refused
+        # after-image stays only in unpublished private staging.
+        self.assertEqual(placed.read_bytes(), b"placed\n")
+        self.assertEqual(placed.stat().st_ino, placed_node)
+        self.assertEqual(native_security_identity(placed), before)
+        self.assertEqual(sorted(os.listdir(self.parent)), [staging.name])
 
     def test_unreproducible_predecessor_security_refuses_before_publication(self):
         before = self.predecessor()
@@ -117,7 +144,6 @@ class RewriteSecurityTests(unittest.TestCase):
                 staging / "after" / "00000",
                 b"renewed\n",
                 foreign,
-                0o640,
                 framework._fail,
             )
         self.assertEqual(raised.exception.code, _CODE)
@@ -127,24 +153,22 @@ class RewriteSecurityTests(unittest.TestCase):
         before = self.predecessor()
         row = {
             "before_mode": 0o640,
-            "after_mode": 0o640,
+            "after_mode": 0o600,
             "before_security": before,
-            "after_security": security.rewrite_policy(before, 0o640),
+            "after_security": security.rewrite_policy(before, 0o600),
         }
         security.require_rewrite_policy(row, framework._fail)
         for changed in (
             {"after_security": dict(row["after_security"], gid=before["gid"] + 1)},
-            {"after_security": dict(row["after_security"], mode=0o600)},
+            {"after_security": dict(row["after_security"], mode=0o640)},
             {
                 "after_security": dict(
                     row["after_security"],
                     acl={name: "00" for name in before["acl"]},
                 )
             },
-            # The former private staging mode is no longer admitted.
-            {"after_mode": 0o600, "after_security": dict(before, mode=0o600)},
-            # A predecessor security whose mode is not the recorded mode.
-            {"before_mode": 0o600, "after_mode": 0o600},
+            # Preserving the predecessor's mode is NOT the producer action.
+            {"after_mode": 0o640, "after_security": dict(before, mode=0o640)},
         ):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 security.require_rewrite_policy({**row, **changed}, framework._fail)
@@ -249,7 +273,7 @@ class RewriteSecurityTests(unittest.TestCase):
     def test_substituted_security_helpers_are_refused_and_change_the_producer(self):
         before = step_module.producer_identity()
 
-        def other(path, content, before_security, mode, fail):
+        def other(path, content, before_security, fail):
             return security.secured_filesystem.write_secured_copy(path, content, 0o644)
 
         with patch.object(security, "stage_after_image", other):

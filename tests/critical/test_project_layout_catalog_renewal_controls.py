@@ -176,15 +176,13 @@ class CatalogRenewalControls(unittest.TestCase):
                 layout_lease=renewal.current_layout_lease(project.root),
             )
         self.assertTrue(result["writes"])
-        # Constraint 4: the renewed rewrite keeps its placed predecessor's
-        # complete security, mode included (formerly the 0o600 staging mode).
         for name in (
             "component.lock.json",
             "component.resolution-audit.macos-host.json",
         ):
             self.assertEqual(
                 (project.root / "litai/components/peer" / name).stat().st_mode & 0o777,
-                0o640,
+                0o600,
             )
         helper.recover(project, original, inodes, plan)
         for name in (

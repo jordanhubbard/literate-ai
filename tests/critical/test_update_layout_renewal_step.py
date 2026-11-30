@@ -44,10 +44,11 @@ def _no_findings(*_args, **_kwargs):
 
 
 def _assert_published_rewrite_security(case, root, record):
-    """Constraint 4 on a REAL renewal: each published after-image has its
-    placed predecessor's complete security (mode and ownership included),
-    the journal binds exactly that, and the private staging directories carry
-    the held-descriptor witnesses (0o700, no ACL)."""
+    """Constraint 4 on a REAL renewal: each published after-image keeps its
+    placed predecessor's owner, group and ACL at the normal producer's
+    ordinary replacement mode 0o600, the journal binds exactly that, and the
+    private staging directories carry the held-descriptor witnesses (0o700,
+    no ACL)."""
     import stat
 
     from literate_ai.adapters.project_layout_native_security import (
@@ -59,10 +60,13 @@ def _assert_published_rewrite_security(case, root, record):
         published = root / coordinate
         live = native_security_identity(published)
         case.assertEqual(int(row["after_node"][1]), published.stat().st_ino)
-        case.assertEqual(row["after_security"], row["before_security"])
-        case.assertEqual(row["after_mode"], row["before_mode"])
+        case.assertEqual(
+            row["after_security"], {**row["before_security"], "mode": 0o600}
+        )
+        case.assertEqual(row["after_mode"], 0o600)
         case.assertEqual(live, row["after_security"])
-        case.assertEqual(stat.S_IMODE(published.stat().st_mode), row["before_mode"])
+        case.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+        case.assertEqual(live["acl"], row["before_security"]["acl"])
         case.assertEqual(
             (published.stat().st_uid, published.stat().st_gid),
             (row["before_security"]["uid"], row["before_security"]["gid"]),

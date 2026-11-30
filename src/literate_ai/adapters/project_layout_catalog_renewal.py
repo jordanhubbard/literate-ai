@@ -708,11 +708,11 @@ def _stage(
         if filesystem._file(root / coordinate)[0] != node:
             _fail("catalog producer placed preimage changed during capture")
         # Constraint 4 (both @2 and @3): the rewrite keeps its predecessor's
-        # owner, group, mode and ACL, applied through the creating
-        # descriptor; a mismatch refuses before
+        # owner, group and ACL at the ordinary replacement mode (0o600),
+        # applied through the creating descriptor; a mismatch refuses before
         # publication. Only @3 binds the witness into its journal.
         witness = _AFTER_IMAGE(
-            incoming / "after" / slot, payload, before_security, mode, _fail
+            incoming / "after" / slot, payload, before_security, _fail
         )
         after_node, after_bytes, after_mode = filesystem._file(
             incoming / "after" / slot

@@ -6,20 +6,23 @@ carries the staging directory's owner, group and inherited ACL. Both renewal
 owners (framework v2, catalog @3) instead apply the SAME policy as core's
 fresh copies (``project_layout_filesystem.write_secured_copy``):
 
-- the rewrite keeps its placed predecessor's COMPLETE security identity
-  (POSIX owner, group, mode and every POSIX ACL extended attribute; Windows
-  owner, group, control and DACL). A rewrite's planned mode is its
-  predecessor's mode: a POSIX access ACL's mask IS the mode's group class, so
-  keeping the ACL at any other mode is self-contradictory. (Before
-  constraint 4 the after-image took the private staging mode ``0o600`` and
-  the staging directory's owner, group and inherited ACL.)
+- the rewrite keeps its placed predecessor's owner, group and COMPLETE ACL
+  (POSIX extended attributes; Windows owner, group, control and DACL);
+- at the PLANNED mode, which is the normal producer's ordinary replacement
+  mode: the finite pair publisher admits only ``preserve_mode=False``, and
+  the ordinary atomic writer (``ProjectConfigurationStore._replace``:
+  ``mkstemp``) publishes such a replacement at ``0o600``. D1 = A admits only
+  that normal producer action, so the mode contract is not changed here.
+- OR REFUSE: a predecessor access ACL whose mask conflicts with ``0o600``
+  (setting the ACL rewrites the mode's group class) cannot be reproduced at
+  the planned mode, so the after-image is refused before publication (it is
+  only in unpublished private staging; the placed inputs are untouched).
 
 Owner, group, ACL and mode are applied THROUGH the creating descriptor, the
-witness is that descriptor's, and any mismatch refuses before publication
-(the after-image exists only in unpublished private staging). The journal
-binds ``after_security`` and its decoder requires
-``after_security == rewrite_policy(before_security, before_mode)`` and
-``after_mode == before_mode``.
+witness is that descriptor's, and any mismatch refuses before publication.
+The journal binds ``after_security`` and its decoder requires
+``after_mode == 0o600`` and
+``after_security == rewrite_policy(before_security, 0o600)``.
 
 Staging directories are created by ``create_owned_staging``: ``mkdirat``
 relative to a HELD parent descriptor, ``openat`` relative to that same held
@@ -53,33 +56,34 @@ from pathlib import Path
 
 from literate_ai.adapters import project_layout_filesystem as secured_filesystem
 
+ORDINARY_REPLACEMENT_MODE = 0o600
 STAGING_MODE = 0o700
 
 
-def rewrite_policy(before_security, mode):
+def rewrite_policy(before_security, mode=ORDINARY_REPLACEMENT_MODE):
     """The required complete security of a rewrite: its placed predecessor's
-    identity; POSIX additionally requires that identity's mode to be the
-    planned ``mode`` (Windows has no mode field)."""
+    owner, group and ACL at the planned mode (Windows has no mode field)."""
     if type(before_security) is not dict:
         raise ValueError("renewal predecessor security is malformed")
-    if before_security.get("kind") == "posix" and before_security.get("mode") != mode:
-        raise ValueError("renewal predecessor mode differs from its security")
+    if before_security.get("kind") == "posix":
+        return {**before_security, "mode": mode}
     return dict(before_security)
 
 
-def stage_after_image(path, content, before_security, mode, fail):
+def stage_after_image(path, content, before_security, fail):
     """Create the staged after-image under the rewrite policy and return its
     creating-descriptor witness ``(node, security)``; refuse before
     publication when the policy cannot be applied or the witness differs."""
     try:
-        wanted = rewrite_policy(before_security, mode)
+        wanted = rewrite_policy(before_security, ORDINARY_REPLACEMENT_MODE)
         node, security = secured_filesystem.write_secured_copy(
-            Path(path), content, mode, wanted
+            Path(path), content, ORDINARY_REPLACEMENT_MODE, wanted
         )
     except (OSError, ValueError, AttributeError) as error:
         fail(
             "renewal after-image cannot take its predecessor's access control "
-            f"({type(error).__name__}: {error}); refused before publication"
+            f"at the ordinary replacement mode ({type(error).__name__}: {error}); "
+            "refused before publication"
         )
     if security != wanted:
         fail("renewal after-image security differs from its rewrite policy")
@@ -88,10 +92,10 @@ def stage_after_image(path, content, before_security, mode, fail):
 
 def require_rewrite_policy(row, fail):
     """Decoder binding: the recorded after-image security IS the policy."""
-    if row["after_mode"] != row["before_mode"]:
-        fail("renewal after-image mode differs from its predecessor's mode")
+    if row["after_mode"] != ORDINARY_REPLACEMENT_MODE:
+        fail("renewal after-image mode is not the ordinary replacement mode")
     try:
-        wanted = rewrite_policy(row["before_security"], row["before_mode"])
+        wanted = rewrite_policy(row["before_security"], ORDINARY_REPLACEMENT_MODE)
     except ValueError:
         fail("renewal predecessor security is malformed")
     if row["after_security"] != wanted:
@@ -220,6 +224,7 @@ def _create_windows(parent, name, children, fail):
 
 
 __all__ = [
+    "ORDINARY_REPLACEMENT_MODE",
     "STAGING_MODE",
     "create_owned_staging",
     "require_rewrite_policy",

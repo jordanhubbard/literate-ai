@@ -530,11 +530,11 @@ def _stage(
             _fail("normal producer placed preimage changed during capture")
         slot = f"{index:05d}"
         payload = payloads[coordinate]
-        # Constraint 4: the rewrite keeps its predecessor's owner, group,
-        # mode and ACL, applied through the creating descriptor; a mismatch
-        # refuses before publication.
+        # Constraint 4: the rewrite keeps its predecessor's owner, group and
+        # ACL at the ordinary replacement mode (0o600), applied through the
+        # creating descriptor; a mismatch refuses before publication.
         witness = _AFTER_IMAGE(
-            incoming / "after" / slot, payload, before_security, mode, _fail
+            incoming / "after" / slot, payload, before_security, _fail
         )
         after_node, after_bytes, after_mode = filesystem._file(
             incoming / "after" / slot
