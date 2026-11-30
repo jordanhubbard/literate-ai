@@ -48,6 +48,7 @@ from tests.support.development_evidence_fixtures import (
     UnitProject,
     development_policy,
     write_private,
+    write_release_policy,
 )
 
 _REVISION = "a" * 40
@@ -673,6 +674,9 @@ class MutatingCallbackTests(DevelopmentEvidenceTestCase):
                     maximum_run_age_seconds=999,
                 )
             ),
+            "release-policy": lambda: write_release_policy(
+                project.root, (self.inputs.signer.public_key,)
+            ),
             "revocations": lambda: self.inputs.write_revocations(
                 EvidenceRevocations(int(time.time()) - 59, 10**10, (), (), ())
             ),
@@ -803,7 +807,9 @@ class MutatingCallbackTests(DevelopmentEvidenceTestCase):
                     nested.append(self.produce())
                 else:
                     nested.append(self.decide())
-                self.project.data.write_bytes(b"# nested mutation\n")
+                write_release_policy(
+                    self.project.root, (self.inputs.signer.public_key,)
+                )
 
             return hook
 

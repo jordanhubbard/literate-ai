@@ -18,9 +18,11 @@ from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.contracts.worker_telemetry_authorization import WorkerTelemetryScope
 from literate_ai.security.evidence import Ed25519EvidenceSigner, EvidenceRevocations
 from tests.support.development_evidence_fixtures import (
+    REPOSITORY_MANIFEST,
     DevelopmentEvidenceInputs,
     development_policy,
     write_private,
+    write_release_policy,
 )
 
 _WORKFLOW = canonical_identity("consumer-contract")
@@ -187,19 +189,107 @@ class DevelopmentEvidenceConfigurationTests(unittest.TestCase):
         self.assertIsNotNone(self.inputs.load())
 
     def test_release_receipt_signer_keys_are_isolated(self):
+        key = self.inputs.signer.public_key
+        other = Ed25519EvidenceSigner(bytes(range(5, 37))).public_key
+        root = self.inputs.project_root
+        write_release_policy(root, (key,))
+        self.assertRefused("release_key_reused")
+        write_release_policy(root, (other,))
+        self.assertIsNotNone(self.inputs.load())
         with mock.patch.object(
             configuration,
-            "release_evidence_signer_public_keys",
-            return_value=frozenset({self.inputs.signer.public_key}),
-        ) as release:
-            self.assertRefused("release_key_reused")
-        release.assert_called_once_with(self.inputs.project_root)
-        with mock.patch.object(
-            configuration,
-            "release_evidence_signer_public_keys",
+            "capture_release_signer_isolation",
             side_effect=ValueError("release policy unreadable"),
         ):
             self.assertRefused("configuration_unavailable")
+
+    def held_then(self, mutate):
+        held = self.inputs.load()
+        held.require_unchanged()
+        mutate()
+        with self.assertRaises(DevelopmentEvidenceConfigurationError) as raised:
+            held.require_unchanged()
+        self.assertEqual(
+            raised.exception.code, "development_evidence.configuration_changed"
+        )
+
+    def test_release_policy_appearing_after_load_fails_the_held_guard(self):
+        # Codex witness (codex-config-isolation-2401325a9.json): load with no
+        # release policy, then a real policy trusting the same key appears.
+        root = self.inputs.project_root
+        key = self.inputs.signer.public_key
+        self.held_then(lambda: write_release_policy(root, (key,)))
+        self.assertRefused("release_key_reused")
+        for path in (root / "literate.release.json", root / "verification"):
+            if path.is_dir():
+                for child in path.iterdir():
+                    child.unlink()
+                path.rmdir()
+            else:
+                path.unlink()
+        (root / "litai").mkdir()
+        (root / "litai" / "literate.project.json").write_bytes(
+            REPOSITORY_MANIFEST.read_bytes()
+        )
+        self.held_then(lambda: write_release_policy(root, (key,), contained=True))
+
+    def test_release_policy_or_trust_changes_and_removal_fail_the_held_guard(self):
+        root = self.inputs.project_root
+        key = self.inputs.signer.public_key
+        other = Ed25519EvidenceSigner(bytes(range(5, 37))).public_key
+        third = Ed25519EvidenceSigner(bytes(range(6, 38))).public_key
+        policy, trust = write_release_policy(root, (other,))
+        self.held_then(lambda: write_release_policy(root, (other, key)))
+        write_release_policy(root, (other,))
+        self.held_then(lambda: trust.write_bytes(trust.read_bytes() + b" "))
+        write_release_policy(root, (other,))
+        self.held_then(lambda: write_release_policy(root, (third,)))
+        write_release_policy(root, (other,))
+        self.held_then(policy.unlink)
+        write_release_policy(root, (other,))
+        self.held_then(trust.unlink)
+
+    def test_symlinked_release_placement_refuses_and_fails_the_held_guard(self):
+        root = self.inputs.project_root
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (root / "litai").symlink_to(elsewhere, target_is_directory=True)
+        self.assertRefused("configuration_unavailable")
+        (root / "litai").unlink()
+        self.held_then(
+            lambda: (root / "litai").symlink_to(elsewhere, target_is_directory=True)
+        )
+        (root / "litai").unlink()
+        policy, _trust = write_release_policy(
+            elsewhere, (Ed25519EvidenceSigner(bytes(range(5, 37))).public_key,)
+        )
+        self.held_then(lambda: (root / "literate.release.json").symlink_to(policy))
+
+    def test_telemetry_isolation_is_limited_to_declared_scopes(self):
+        # No host inventory of telemetry configurations exists; an undeclared
+        # scope reusing the key is the stated residual, not a silent claim.
+        scope_path = self.inputs.config_root / "telemetry" / "scope.json"
+        key = self.inputs.signer.public_key
+        other = Ed25519EvidenceSigner(bytes(range(2, 34))).public_key
+        write_private(
+            scope_path, json.dumps(_scope(key, other).to_dict()).encode(), mode=0o644
+        )
+        self.assertIsNotNone(self.inputs.load())
+        self.inputs.write(telemetry_scopes=[str(scope_path)])
+        self.assertRefused("telemetry_key_reused")
+        self.assertIn("residual", configuration.__doc__)
+        self.assertIn("No host\ninventory", configuration.__doc__)
+        third = Ed25519EvidenceSigner(bytes(range(4, 36))).public_key
+        write_private(
+            scope_path, json.dumps(_scope(other, third).to_dict()).encode(), mode=0o644
+        )
+        self.held_then(
+            lambda: write_private(
+                scope_path,
+                json.dumps(_scope(key, third).to_dict()).encode(),
+                mode=0o644,
+            )
+        )
 
     def test_require_unchanged_detects_each_held_input(self):
         for mutate in (

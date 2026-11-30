@@ -412,3 +412,63 @@ class UnitDoubles:
             self.project, self.documents(None), hooks=self.hooks
         )
         return self.last
+
+
+REPOSITORY_RELEASE_POLICY = REPOSITORY_MANIFEST.parent / "literate.release.json"
+
+
+def write_release_policy(
+    project_root: Path, public_keys: tuple[bytes, ...], *, contained: bool = False
+) -> tuple[Path, Path]:
+    """A real release policy whose authenticated receipt trusts ``public_keys``.
+
+    Uses this repository's release policy plus an ``authenticated_receipt``
+    binding to a pinned trust document under the project root; test seeds only.
+    """
+    from literate_ai.security.evidence import EvidenceSignerRule, EvidenceTrustPolicy
+
+    base = Path(project_root) / ("litai" if contained else "")
+    trust = EvidenceTrustPolicy(
+        tuple(
+            sorted(
+                (
+                    EvidenceSignerRule(
+                        key,
+                        "release:test",
+                        ("release:repository",),
+                        (canonical_identity({"fixture": "release-workflow"}),),
+                        (canonical_identity({"fixture": "release-target"}),),
+                        (DerivationRun.SCHEMA,),
+                        (),
+                        0,
+                        10**10,
+                    )
+                    for key in public_keys
+                ),
+                key=lambda rule: rule.key_identity.uri,
+            )
+        ),
+        1,
+        1000,
+        100,
+        5,
+        10**9,
+        100,
+    )
+    trust_path = Path(project_root) / "verification" / "release-trust.json"
+    trust_path.parent.mkdir(parents=True, exist_ok=True)
+    trust_path.write_bytes(json.dumps(trust.to_dict()).encode())
+    policy = json.loads(REPOSITORY_RELEASE_POLICY.read_bytes())
+    policy["authenticated_receipt"] = {
+        "plan_path": "verification/release-plan.json",
+        "plan_identity": canonical_identity({"fixture": "plan"}).uri,
+        "policy_path": "verification/release-trust.json",
+        "policy_identity": trust.identity.uri,
+        "revocations_path": "verification/release-revocations.json",
+        "bundle_store": "verification/bundles",
+        "stores": [{"id": "release", "kind": "filesystem", "location": "verification"}],
+    }
+    base.mkdir(parents=True, exist_ok=True)
+    policy_path = base / "literate.release.json"
+    policy_path.write_bytes(json.dumps(policy).encode())
+    return policy_path, trust_path

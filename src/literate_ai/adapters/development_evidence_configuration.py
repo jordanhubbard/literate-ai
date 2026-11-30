@@ -8,9 +8,20 @@ re-observes those owned inputs locally and calls nothing else.
 
 The trust this configures is same-operator development reuse for one consumer
 contract only. It never satisfies release, package or ``CurrentEvidenceMap``
-acceptance, and its key must differ from every declared worker-telemetry scope
-key and every release receipt signer of the project. The roadmap-unit consumer
-that would use it is inactive (see ADR 0078).
+acceptance. Its key must differ from every release receipt signer of the project;
+the release placement, policy and trust bytes (or their absences) behind that
+check are captured by the release-evidence owner and held here, so a release
+policy that appears or changes afterwards fails ``require_unchanged``.
+
+Telemetry isolation is deliberately narrower and stated as a residual. No host
+inventory of worker-telemetry configurations exists: each controller and
+receiver is started with an explicit configuration path and nothing records
+those paths. This reader therefore cannot prove isolation from every telemetry
+key on the host. It refuses only keys in the telemetry scopes the configuration
+declares, and holds those scope bytes; an undeclared telemetry configuration
+reusing the key is not detected. Closing that needs a telemetry registry, which
+does not exist. The roadmap-unit consumer that would use this is inactive (see
+ADR 0078).
 """
 
 from __future__ import annotations
@@ -29,7 +40,7 @@ from literate_ai.security.evidence.records import DerivationRun, EvidenceLocator
 from literate_ai.security.evidence.trust import EvidenceRevocations, EvidenceTrustPolicy
 
 from .private_inputs import PrivateInputUnsafeError, private_input_guard
-from .release_evidence import release_evidence_signer_public_keys
+from .release_evidence import capture_release_signer_isolation
 from .user_paths import _project_directory, resolve_user_paths
 
 DEVELOPMENT_EVIDENCE_CONFIGURATION_SCHEMA = (
@@ -184,9 +195,10 @@ def load_development_evidence_configuration(
             return None
         guards = []
         inputs = PinnedInputClosure(
-            maximum_files=4 + _MAXIMUM_TELEMETRY_SCOPES,
-            maximum_file_bytes=_MAXIMUM_DOCUMENT_BYTES,
-            maximum_total_bytes=8 * _MAXIMUM_DOCUMENT_BYTES,
+            maximum_files=4 + _MAXIMUM_TELEMETRY_SCOPES + 8,
+            # Captured release inputs keep the release owner's own byte bounds.
+            maximum_file_bytes=4 * _MAXIMUM_DOCUMENT_BYTES,
+            maximum_total_bytes=32 * _MAXIMUM_DOCUMENT_BYTES,
         )
 
         def read(selected: Path, label: str, limit: int, *, private: bool) -> bytes:
@@ -298,8 +310,12 @@ def load_development_evidence_configuration(
             isolated.add(bytes.fromhex(scope.controller_public_key))
         if rule.public_key in isolated:
             _refuse("telemetry_key_reused")
-        if rule.public_key in release_evidence_signer_public_keys(Path(project_root)):
+        release = capture_release_signer_isolation(Path(project_root))
+        if rule.public_key in release.public_keys:
             _refuse("release_key_reused")
+        # Held with every other input: the final guard re-observes the captured
+        # release placement, policy and trust bytes, never a live policy read.
+        inputs.include(release.closure)
         signer = None
         if role == "producer":
             key = read(key_path, "private-key", 32, private=True)
