@@ -268,8 +268,14 @@ def _guard(root, journal, record, frame_journal, frame, lease, namespace):
     _bindings()
 
 
-def _decode(root, expected, component, target, frame):
-    journal = _path(root, expected, component["source_root"], target)
+def _decode(root, expected, component, target, frame, journal=None):
+    """``journal``: the SAME owner journal at another base (the metadata
+    rollback's ``future``); named exactly as ``_path`` names it."""
+    named = _path(root, expected, component["source_root"], target)
+    if journal is None:
+        journal = named
+    elif journal.name != named.name:
+        _fail("normal producer journal name binds another selection")
     try:
         raw = filesystem._file(journal / "intent.json")[1]
         record = json.loads(raw, object_pairs_hook=native._unique)
@@ -1008,13 +1014,48 @@ def terminal_renewal_journals(root, bound):
     return found
 
 
+def rolled_back_renewal_residue(root, bound, base=None):
+    """G8 residue: every bound journal ROLLED BACK (canonical ``rolled-back``
+    marker, empty ``before``) with its validated members; the closing
+    membership must equal them exactly. ``base``: the placed ``litai``
+    (None) or the metadata journal's ``future``."""
+    found = []
+    for journal, decoded in _bound_decoded(root, bound, base):
+        markers = set()
+        for marker in _MARKERS:
+            if os.path.lexists(journal / marker):
+                _marker_current(journal, decoded, marker)
+                markers.add(marker)
+        if "rolled-back" not in markers:
+            _fail("normal producer residue requires its rolled-back journal")
+        if native._names(journal / "before"):
+            _fail("normal producer residue still holds restored inputs")
+        slots = {row["slot"] for row in decoded["entries"].values()}
+        after = set(native._names(journal / "after"))
+        if not after <= slots:
+            _fail("normal producer residue holds an unrecorded slot")
+        admitted = {"intent.json", *markers, *_DIRECTORIES} | {
+            "after/" + slot for slot in after
+        }
+        # Each present after slot was proved exact by ``_journal_proof``.
+        present = set(native._names(journal)) | {
+            f"{area}/{name}"
+            for area in _DIRECTORIES
+            for name in native._names(journal / area)
+        }
+        if present != admitted:
+            _fail("normal producer residue journal holds an unrecorded member")
+        found.append((journal, admitted))
+    return found
+
+
 def bound_renewal_journals(root, bound):
     """Discovery (recovery, applied): bound journals in ANY state, each
     proved by the shared canonical predicates."""
     return [journal for journal, _decoded in _bound_decoded(root, bound)]
 
 
-def _bound_decoded(root, bound):
+def _bound_decoded(root, bound, base=None):
     """The v2 renewal journals bound to the composer step ``bound``.
 
     Every candidate under ``litai/.literate`` with the owner's journal prefix
@@ -1029,7 +1070,8 @@ def _bound_decoded(root, bound):
     """
     ContentIdentity.parse_uri(bound)
     root = Path(root).absolute()
-    directory = root / "litai/.literate"
+    moved = base is not None
+    directory = (Path(base) if moved else root / "litai") / ".literate"
     try:
         names = sorted(os.listdir(directory))
     except FileNotFoundError:
@@ -1046,7 +1088,13 @@ def _bound_decoded(root, bound):
             record = json.loads(raw, object_pairs_hook=native._unique)
             plan_identity = record["plan_identity"]
             selection = record["selection"]
-            frame_journal, frame = framework._decode(root, plan_identity)
+            frame_journal, frame = framework._decode(
+                root,
+                plan_identity,
+                directory / framework.journal_path(root, plan_identity).name
+                if moved
+                else None,
+            )
             (component,) = [
                 row
                 for row in frame["components"]
@@ -1061,7 +1109,12 @@ def _bound_decoded(root, bound):
                 "foreign data under the normal producer journal prefix",
             ) from error
         journal, decoded = _decode(
-            root, plan_identity, component, selection["target"], frame
+            root,
+            plan_identity,
+            component,
+            selection["target"],
+            frame,
+            candidate if moved else None,
         )
         if journal != candidate:
             _fail("normal producer journal is not at its owner coordinate")

@@ -74,6 +74,7 @@ def _blocked(code: str, message: str, rows=()) -> tuple[str, tuple[dict, ...]]:
 def producer_identity() -> str:
     """Code identity of the deterministic producer action (no callbacks)."""
     from literate_ai.adapters import component_lock_operations as operations
+    from literate_ai.adapters import project_layout_catalog_renewal as catalog
     from literate_ai.adapters import project_layout_framework_renewal as renewal
     from literate_ai.adapters import project_layout_pair_publication as publication
     from literate_ai.adapters.component_lock_planning import (
@@ -91,9 +92,20 @@ def producer_identity() -> str:
         FilesystemComponentLockPlanner.plan_with_snapshot,
         FilesystemComponentLockPlanner.plan_snapshot,
         ComponentLockResolver.resolve,
+        # The framework-placed path ...
         renewal.renew_placed_framework_component,
         renewal._renew_prepared_component,
         renewal._stage,
+        renewal._decode,
+        renewal._write_marker,
+        renewal._marker_current,
+        # ... and the catalog-placed path actually invoked for P_cat pairs.
+        catalog.renew_placed_catalog_component,
+        catalog._stage,
+        catalog._decode,
+        catalog._guard,
+        catalog._write_marker,
+        catalog._marker_present,
         publication.publish_prepared_pair,
     )
     digest = hashlib.sha256()
@@ -430,18 +442,31 @@ def _identity(framework, catalog, effects) -> str:
     ).uri
 
 
+def _framework_marker(journal: Path, intent: dict, name: str) -> bool:
+    """The framework owner's canonical marker reader: False when absent, True
+    only for its owner-issued marker of THIS intent (v4: its own creation
+    witness; older: exact owner bytes); anything else refuses."""
+    from literate_ai.adapters import project_layout_framework_transaction as tx
+
+    if not os.path.lexists(journal / name):
+        return False
+    tx.marker_witness(journal, intent, name)
+    return True
+
+
 def _native_pairs(root: Path, framework_identity: str, catalog_identity):
     """(placing owner, source, destination, target) from each placing
-    owner's PLACED journal, in the planning order (catalog, framework)."""
+    owner's PLACED journal, in the planning order (catalog, framework).
+    Placement is proved by each owner's ONE canonical marker reader."""
     from literate_ai.adapters import project_layout_continuation as continuation
     from literate_ai.adapters import project_layout_framework_transaction as tx
 
     pairs = []
     if catalog_identity is not None:
         parent, intent = continuation._decode_intent(root, catalog_identity)
-        if not os.path.lexists(parent / "completed") or os.path.lexists(
-            parent / "rolled-back"
-        ):
+        if not continuation.marker_present(
+            parent, intent, "completed"
+        ) or continuation.marker_present(parent, intent, "rolled-back"):
             _fail("closure_changed", "renewal needs the catalog owner's placement")
         pairs.extend(
             ("catalog", row["source_root"], row["destination_root"], target)
@@ -449,8 +474,8 @@ def _native_pairs(root: Path, framework_identity: str, catalog_identity):
             for target in row["target_names"]
         )
     journal, frame = tx._decode(root, framework_identity)
-    if not os.path.lexists(journal / "placed") or os.path.lexists(
-        journal / "rolled-back"
+    if not _framework_marker(journal, frame, "placed") or _framework_marker(
+        journal, frame, "rolled-back"
     ):
         _fail("closure_changed", "renewal needs the framework owner's placed journal")
     pairs.extend(
@@ -523,13 +548,59 @@ def _catalog_identity(plan):
 
 
 def renewal_journals(root: Path, plan_identity: str) -> list[Path]:
-    """Renewal journals bound to THIS step identity, through the renewal
-    owner's ORIGINAL canonical decoder and native witness proof."""
+    """Renewal journals bound to THIS step identity (catalog, then framework),
+    each through its renewal owner's ORIGINAL canonical decoders and shared
+    native witness proof; foreign data under either prefix refuses."""
+    catalog, framework = _bound_journals(Path(root), plan_identity)
+    return [*catalog, *framework]
+
+
+def _bound_journals(root: Path, plan_identity: str):
+    from literate_ai.adapters.project_layout_catalog_renewal import (
+        bound_catalog_renewal_journals,
+    )
     from literate_ai.adapters.project_layout_framework_renewal import (
         bound_renewal_journals,
     )
 
-    return bound_renewal_journals(Path(root), plan_identity)
+    return (
+        bound_catalog_renewal_journals(root, plan_identity),
+        bound_renewal_journals(root, plan_identity),
+    )
+
+
+def admit_renewal_residue(root: Path, base: Path, expected: str) -> set[str]:
+    """Names (relative to ``base``: the placed ``litai`` or the metadata
+    journal's ``future``) the metadata rollback may carry as THIS step's
+    retained residue after the placing owners' recoveries ROLLED BACK its
+    renewals (G8, design §7.2).
+
+    Only the renewal journals bound to ``expected`` (the renewal step
+    identity), discovered at ``base`` and proved by each renewal owner's
+    ORIGINAL decoders (each placing owner's journal decoded at the SAME base)
+    and shared canonical predicates; each must carry its canonical
+    ``rolled-back`` marker with every preimage restored, and its CLOSING
+    membership must be exactly the validated members. Unbound or foreign
+    journals are never admitted.
+    """
+    from literate_ai.adapters.project_layout_catalog_renewal import (
+        rolled_back_catalog_renewal_residue,
+    )
+    from literate_ai.adapters.project_layout_framework_renewal import (
+        rolled_back_renewal_residue,
+    )
+
+    root, base = Path(root).absolute(), Path(base).absolute()
+    moved = None if base == root / "litai" else base
+    names = set()
+    for residue in (
+        rolled_back_catalog_renewal_residue(root, expected, moved),
+        rolled_back_renewal_residue(root, expected, moved),
+    ):
+        for journal, members in residue:
+            prefix = journal.relative_to(base).as_posix()
+            names |= {prefix} | {f"{prefix}/{name}" for name in members}
+    return names
 
 
 def renewal_step():
@@ -585,14 +656,15 @@ def renewal_step():
             pairs = []
             for row, value in zip(rows, prepared, strict=True):
                 if row["placed_by"] == "catalog":
-                    # The catalog renewal journal (v1) binds the catalog plan
-                    # and its framework successor, not this step: OPEN.
+                    # The catalog renewal journal (@3) binds this step, the
+                    # catalog journal it names, and its framework successor.
                     result = renew_placed_catalog_component(
                         root,
                         catalog,
                         prepared=value,
                         layout_lease=lease,
                         successor_plan_identity=framework,
+                        bound=bound["plan_identity"],
                     )
                 else:
                     result = renew_placed_framework_component(
@@ -602,7 +674,14 @@ def renewal_step():
                         layout_lease=lease,
                         bound=bound["plan_identity"],
                     )
-                if result["current"] is not (row["action"] == "current"):
+                # The producer's result: ``current`` is the pair's state AFTER
+                # the call (always True on success); ``writes`` is the action
+                # it actually took. The bound action ``renew`` must be exactly
+                # a write and ``current`` exactly none (rs1: comparing
+                # ``current`` to the PRE-call action refused every renewal).
+                if result.get("current") is not True or result.get("writes") is not (
+                    row["action"] == "renew"
+                ):
                     raise ProjectLayoutPlanError(
                         "closure_changed",
                         "the producer action differs from the bound action",
@@ -628,18 +707,24 @@ def renewal_step():
 
         def compensate(self, root: Path, plan_identity: str) -> dict:
             # design §7.1: the framework owner's recovery restores its
+            # renewals and the catalog owner's recovery restores its
             # renewals; no renewal is recovered twice.
+            catalog, framework = _bound_journals(Path(root), plan_identity)
             return {
-                "delegated": "framework",
-                "journals": [
-                    str(path) for path in renewal_journals(Path(root), plan_identity)
-                ],
+                "delegated": {
+                    "catalog": [str(path) for path in catalog],
+                    "framework": [str(path) for path in framework],
+                },
+                "journals": [str(path) for path in (*catalog, *framework)],
             }
 
         def archive(self, root: Path, plan_identity: str) -> dict:
             # Renewal journals stay in place as history, like the placed
             # framework journal they are bound to; each must be TERMINALLY
             # renewed (canonical ``renewed`` marker, no ``rolled-back``).
+            from literate_ai.adapters.project_layout_catalog_renewal import (
+                terminal_catalog_renewal_journals,
+            )
             from literate_ai.adapters.project_layout_framework_renewal import (
                 terminal_renewal_journals,
             )
@@ -647,7 +732,10 @@ def renewal_step():
             return {
                 "retained": [
                     str(path)
-                    for path in terminal_renewal_journals(Path(root), plan_identity)
+                    for path in (
+                        *terminal_catalog_renewal_journals(Path(root), plan_identity),
+                        *terminal_renewal_journals(Path(root), plan_identity),
+                    )
                 ]
             }
 
@@ -656,6 +744,7 @@ def renewal_step():
 
 __all__ = [
     "OWNER",
+    "admit_renewal_residue",
     "native_renewal_rows",
     "plan_renewal",
     "producer_identity",

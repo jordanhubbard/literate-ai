@@ -43,6 +43,23 @@ def _no_findings(*_args, **_kwargs):
     return ()
 
 
+def _restoring_renewal_step(path: Path, original: bytes):
+    """The REAL renewal step; after its apply (refusal included) the test's
+    in-place foreign edit of an owner-placed input is undone in place (same
+    inode), so the placing owners' own recoveries are exercised against the
+    state they placed. The drift is real at the renewal boundary."""
+    base = type(renewal_step())
+
+    class Restoring(base):
+        def apply_bound(self, *args, **kwargs):
+            try:
+                return super().apply_bound(*args, **kwargs)
+            finally:
+                path.write_bytes(original)
+
+    return Restoring()
+
+
 @unittest.skipUnless(os.name == "posix", "converted owner fixture")
 class RenewalStepTests(LegacyFixture):
     @classmethod
@@ -157,8 +174,8 @@ class RenewalStepTests(LegacyFixture):
         seen = {}
         original = step_module.native_renewal_rows
 
-        def spy(root, framework):
-            rows, prepared = original(root, framework)
+        def spy(root, framework, catalog=None):
+            rows, prepared = original(root, framework, catalog)
             seen["rows"] = rows
             return rows, prepared
 
@@ -175,12 +192,23 @@ class RenewalStepTests(LegacyFixture):
         self.assertTrue(plan["applicable"], plan["blockers"])
         (effect,) = self.renewal(plan)["effects"][:1]
         component = self.root / effect["path"] / "component.md"
+        saved = {}
 
         def after(name):
             if name == "framework":
-                component.write_bytes(component.read_bytes() + b"\nChanged.\n")
+                saved["bytes"] = component.read_bytes()
+                component.write_bytes(saved["bytes"] + b"\nChanged.\n")
 
-        result = self.apply(plan, after_step=after)
+        # rs1: an UNRESTORED foreign edit of the framework-placed payload made
+        # the framework owner's recovery refuse (it never overwrites a foreign
+        # change), so the edit is undone after the renewal refusal.
+        legacy = (self.root / effect["source"] / "component.md").read_bytes()
+        steps = self.steps
+        self.steps = (*steps[:-1], _restoring_renewal_step(component, legacy))
+        try:
+            result = self.apply(plan, after_step=after)
+        finally:
+            self.steps = steps
         self.assertEqual(result["status"], "compensated", result)
         self.assertEqual(result["error"]["code"], "project.layout.closure_changed")
         statuses = {row["owner"]: row["status"] for row in result["compensation"]}
@@ -385,6 +413,239 @@ class RenewalJournalWitnessTests(unittest.TestCase):
         )
         with self.assertRaises(ProjectLayoutPlanError):
             renewal_step().archive(root, self.BOUND)
+
+
+def _initialize_component_catalog_project(case):
+    """``tests.e2e.test_project_update_merge._initialize_catalog_project`` on
+    ``LEGACY_ROOT_FIXTURE`` (the REAL initializer with a real inherited
+    imported Flavor), plus ONE inherited imported Component ``components/peer``
+    recorded by the same initializer in ``.literate/imports.json``; its
+    lock/audit pair is then produced by the NORMAL producer at the legacy
+    coordinate (derived evidence is never inherited)."""
+    from literate_ai.adapters.component_lock_application import (
+        update_component_lock,
+    )
+    from literate_ai.adapters.project_initialization import (
+        FilesystemProjectInitializationAdapter,
+    )
+    from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+    from literate_ai.adapters.repository_catalogs import (
+        InheritedCatalogFile,
+        InheritedCatalogItem,
+        InheritedCatalogPlan,
+    )
+    from tests.support.fixtures_test_repository_updates import (
+        TEMPLATE,
+        fixture,
+        flavor_item,
+        origin,
+    )
+
+    temporary = tempfile.TemporaryDirectory()
+    case.addCleanup(temporary.cleanup)
+    case.root = (Path(temporary.name) / "project").resolve()
+    selection, _root_node, child, lineage = fixture()
+    content = (TEMPLATE / "samples/hello-component/component.md").read_bytes()
+    content = content.replace(
+        b"Portable greeting application", b"Independent peer application"
+    )
+    peer = InheritedCatalogItem(
+        "component",
+        "peer",
+        child,
+        (InheritedCatalogFile("components/peer/component.md", content, False),),
+    )
+    catalogs = InheritedCatalogPlan(
+        lineage, (flavor_item(child, "lang-python", "lang-python"), peer)
+    )
+    FilesystemProjectInitializationAdapter(
+        standard_binding_provider=lambda: None,
+        initialization_origin_provider=origin,
+        repository_lineage_resolver=lambda _: lineage,
+        repository_catalog_planner=lambda _: catalogs,
+    ).initialize(
+        case.root,
+        empty=True,
+        source_intelligence_provider="none",
+        parent_selection=selection,
+        flavor_selectors=("+python", "+macos"),
+        _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE,
+    )
+    definition = ProjectConfigurationStore.discover(case.root).definition
+    update_component_lock(
+        case.root / "components/peer",
+        target_name="macos-host",
+        flavor_selectors=(),
+        flavor_roots=tuple(case.root / path for path in definition.flavor_roots),
+    )
+    commit(case.root)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CatalogRenewalStepTests(unittest.TestCase):
+    """Catalog-placed renewals against the REAL issued P_cat (CURRENT source;
+    not published 1.3.1; not native-platform qualification)."""
+
+    PEER = "litai/components/peer"
+
+    def setUp(self):
+        from literate_ai.adapters.project_layout_catalog_step import catalog_step
+
+        _initialize_component_catalog_project(self)
+        self.steps = (
+            composer.MetadataStep(),
+            catalog_step(),
+            framework_step(),
+            renewal_step(),
+        )
+
+    def origin(self):
+        from literate_ai.adapters import project_layout_framework_resources as res
+        from tests.support.fixtures_test_repository_updates import origin
+
+        return patch.object(res, "_read_current_origin", return_value=origin())
+
+    def plan(self):
+        with self.origin():
+            return composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
+
+    def apply(self, plan, **options):
+        options.setdefault("audit", _no_findings)
+        with self.origin():
+            return composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                _DECISIONS,
+                steps=self.steps,
+                **options,
+            )
+
+    def rows(self, plan):
+        return {row["owner"]: row for row in plan["steps"]}
+
+    def test_catalog_renewal_is_issued_bound_and_applied_natively(self):
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        rows = self.rows(plan)
+        bound = rows["renewal"]
+        owners = [effect["placed_by"] for effect in bound["effects"]]
+        self.assertIn("catalog", owners)
+        # Catalog effects precede framework effects (planning order).
+        self.assertEqual(owners, sorted(owners))
+        (peer,) = [e for e in bound["effects"] if e["path"] == self.PEER]
+        self.assertEqual(peer["placed_by"], "catalog")
+        self.assertEqual(peer["source"], "components/peer")
+        self.assertEqual(
+            bound["plan_identity"],
+            canonical_identity(
+                {
+                    "owner": "renewal",
+                    "framework": rows["framework"]["plan_identity"],
+                    "catalog": rows["catalog"]["plan_identity"],
+                    "effects": bound["effects"],
+                }
+            ).uri,
+        )
+        self.assertFalse((self.root / "litai").exists())
+        seen = {}
+        original = step_module.native_renewal_rows
+
+        def spy(root, framework, catalog_identity=None):
+            seen["catalog"] = catalog_identity
+            rows, prepared = original(root, framework, catalog_identity)
+            seen["rows"] = rows
+            return rows, prepared
+
+        with patch.object(step_module, "native_renewal_rows", spy):
+            result = self.apply(plan)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(seen["catalog"], rows["catalog"]["plan_identity"])
+        # EXACT equality, no normalization.
+        self.assertEqual(seen["rows"], bound["effects"])
+        journals = catalog.bound_catalog_renewal_journals(
+            self.root, bound["plan_identity"]
+        )
+        if peer["action"] == "renew":
+            (journal,) = journals
+            record = json.loads((journal / "intent.json").read_bytes())
+            self.assertEqual(record["schema"], "literate-ai/catalog-producer-renewal@3")
+            self.assertEqual(record["bound"], bound["plan_identity"])
+            self.assertEqual(
+                record["catalog_journal"], rows["catalog"]["plan_identity"]
+            )
+            for row in record["entries"].values():
+                self.assertIn("after_security", row)
+                self.assertIn("before_security", row)
+            marker = json.loads((journal / "renewed").read_bytes())
+            self.assertEqual(marker["marker"], "renewed")
+            self.assertEqual(
+                catalog.terminal_catalog_renewal_journals(
+                    self.root, bound["plan_identity"]
+                ),
+                [journal],
+            )
+            self.assertIn(
+                str(journal),
+                renewal_step().archive(self.root, bound["plan_identity"])["retained"],
+            )
+            self.assertTrue(renewal_step().applied(self.root, bound["plan_identity"]))
+        else:
+            self.assertEqual(journals, [])
+        for path in peer["outputs"]:
+            self.assertTrue((self.root / path).is_file())
+
+    def test_catalog_input_drift_refuses_closure_changed_before_renewal(self):
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        bound = self.rows(plan)["renewal"]
+        component = self.root / self.PEER / "component.md"
+        legacy = (self.root / "components/peer/component.md").read_bytes()
+
+        def after(name):
+            if name == "framework":
+                component.write_bytes(legacy + b"\nChanged.\n")
+
+        self.steps = (
+            *self.steps[:-1],
+            _restoring_renewal_step(component, legacy),
+        )
+        result = self.apply(plan, after_step=after)
+        self.assertEqual(result["error"]["code"], "project.layout.closure_changed")
+        statuses = {row["owner"]: row["status"] for row in result["compensation"]}
+        self.assertEqual(statuses["renewal"], "refused_before_write")
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertFalse(renewal_journals(self.root, bound["plan_identity"]))
+
+
+class ForeignCatalogRenewalJournalTests(unittest.TestCase):
+    """The forged-intent counter under the CATALOG renewal owner's prefix."""
+
+    def test_forged_bound_intent_refuses_at_every_entry(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        expected = "sha256:" + "a" * 64
+        journal = root / "litai/.literate/catalog-renewal-foreign"
+        journal.mkdir(parents=True)
+        forged = json.dumps({"bound": expected}).encode()
+        (journal / "intent.json").write_bytes(forged)
+        step = renewal_step()
+        for call in (
+            lambda: renewal_journals(root, expected),
+            lambda: step.applied(root, expected),
+            lambda: step.compensate(root, expected),
+            lambda: step.archive(root, expected),
+            lambda: step_module.admit_renewal_residue(root, root / "litai", expected),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                call()
+            self.assertEqual(
+                raised.exception.code,
+                "project.layout.catalog_producer_renewal_conflict",
+            )
+        self.assertEqual((journal / "intent.json").read_bytes(), forged)
 
 
 if __name__ == "__main__":

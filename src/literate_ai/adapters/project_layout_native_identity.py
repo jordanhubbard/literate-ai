@@ -313,6 +313,7 @@ def _renewal(value, decode):
     if result.get("schema") not in (
         "literate-ai/catalog-producer-renewal@1",
         "literate-ai/catalog-producer-renewal@2",
+        "literate-ai/catalog-producer-renewal@3",
     ):
         raise ValueError("original catalog renewal schema required")
     result["entries"] = _rows(result["entries"], ("node", "after_node"), decode)
