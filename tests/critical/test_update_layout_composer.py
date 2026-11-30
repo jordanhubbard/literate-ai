@@ -518,6 +518,98 @@ class ComposerTests(unittest.TestCase):
                 self.assert_restored()
 
 
+_PENDING = {
+    "path": "litai/literate.project.json",
+    "owner": "source intelligence",
+    "reason": "not invoked inside the containment update; renewed afterwards",
+    "renewal_command": "litai project source-intelligence sync",
+}
+
+
+class PendingStep(InjectedStep):
+    """An injected owner whose plan leaves one row pending qualification."""
+
+    def __init__(self, rows=(_PENDING,)):
+        super().__init__()
+        self.rows = rows
+
+    def plan(self, root, decisions):
+        plan = super().plan(root, decisions)
+        return composer.StepPlan(
+            plan.owner,
+            plan.plan_identity,
+            plan.effects,
+            pending_qualification=self.rows,
+        )
+
+
+@unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
+class PendingQualificationChannelTests(unittest.TestCase):
+    """The StepPlan pending channel (content-4 spec, BATCH-PLAN core-12):
+    a step's rows reach the public plan after the fixed rows, in step order,
+    bind ``update_plan_identity`` and reach the public apply result."""
+
+    setUpClass = ComposerTests.__dict__["setUpClass"]
+    setUp = ComposerTests.setUp
+    plan = ComposerTests.plan
+    apply = ComposerTests.apply
+
+    def _with(self, rows):
+        self.injected = PendingStep(rows)
+        self.steps = (composer.MetadataStep(), self.injected)
+        return self.plan()
+
+    def test_step_rows_follow_the_fixed_rows_and_reach_the_public_result(self):
+        plan = self._with((_PENDING,))
+        rows = plan["pending_qualification"]
+        self.assertEqual(
+            [row["owner"] for row in rows],
+            ["test receipt", "documentation authority", "source intelligence"],
+        )
+        self.assertEqual(rows[-1], _PENDING)
+        self.assertEqual(plan["steps"][-1]["pending_qualification"], [_PENDING])
+        result = self.apply(plan, audit=passing_audit)
+        self.assertEqual(result["status"], "applied")
+        self.assertIn(_PENDING, result["pending_qualification"])
+
+    def test_rows_bind_the_update_plan_identity(self):
+        with_row = self._with((_PENDING,))
+        without = self._with(())
+        self.assertNotEqual(
+            with_row["update_plan_identity"], without["update_plan_identity"]
+        )
+        self.assertNotEqual(
+            with_row["steps"][-1]["closure"], without["steps"][-1]["closure"]
+        )
+        # An empty channel leaves the pre-channel closure byte-identical.
+        self.assertEqual(
+            without["steps"][-1]["closure"],
+            composer.canonical_identity(
+                {
+                    "owner": "injected",
+                    "plan_identity": "sha256:" + "1" * 64,
+                    "effects": list(self.injected.plan(self.root, {}).effects),
+                }
+            ).uri,
+        )
+
+    def test_malformed_rows_refuse_typed_never_dropped(self):
+        for rows in (
+            [_PENDING],
+            ({**_PENDING, "extra": "x"},),
+            ({key: value for key, value in _PENDING.items() if key != "reason"},),
+            ({**_PENDING, "path": ""},),
+            ({**_PENDING, "owner": 1},),
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    self._with(rows)
+                self.assertEqual(
+                    raised.exception.code,
+                    "project.layout.pending_qualification_invalid",
+                )
+
+
 class SelfAuthoringExclusionTests(unittest.TestCase):
     def test_framework_checkout_is_not_derived_and_untouched(self):
         temporary = tempfile.TemporaryDirectory()

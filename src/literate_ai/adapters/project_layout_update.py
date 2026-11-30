@@ -380,16 +380,25 @@ class StepPlan:
     # Releases the genuine selection custody behind ``predecessor``; owned by
     # the composer's planning context (``planned_steps``), never by the step.
     close: Any = field(default=None, compare=False)
+    # A PLAN fact (content-4 spec): rows ``{path, owner, reason,
+    # renewal_command}`` (all non-empty str) the owner leaves pending
+    # qualification. Passed by keyword; aggregated by the composer after its
+    # fixed rows, in step order, so it is surfaced by the public plan and
+    # result and bound into ``update_plan_identity`` through the closure.
+    pending_qualification: tuple[dict, ...] = ()
 
     @property
     def closure(self) -> str:
-        return canonical_identity(
-            {
-                "owner": self.owner,
-                "plan_identity": self.plan_identity,
-                "effects": list(self.effects),
-            }
-        ).uri
+        value = {
+            "owner": self.owner,
+            "plan_identity": self.plan_identity,
+            "effects": list(self.effects),
+        }
+        # Only a non-empty channel enters the closure, so every existing
+        # owner closure (and envelope binding) is byte-identical.
+        if self.pending_qualification:
+            value["pending_qualification"] = list(self.pending_qualification)
+        return canonical_identity(value).uri
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -399,6 +408,7 @@ class StepPlan:
             "applicable": self.applicable,
             "effects": list(self.effects),
             "blockers": list(self.blockers),
+            "pending_qualification": list(self.pending_qualification),
         }
 
 
@@ -744,6 +754,7 @@ def plan_update_layout(
                 "reason": "authority review marker becomes pending",
                 "renewal_command": "litai project documentation-review --record",
             },
+            *_step_pending_qualification(planned),
         ]
         plan["applicable"] = (
             bool(planned) and not blockers and all(item.applicable for item in planned)
@@ -765,6 +776,34 @@ def plan_update_layout(
         }
     ).uri
     return plan
+
+
+_PENDING_KEYS = ("owner", "path", "reason", "renewal_command")
+
+
+def _step_pending_qualification(planned) -> list[dict]:
+    """Each planned step's pending rows, in step order, shape-validated.
+
+    No dedupe by name and no filtering: a malformed row refuses typed
+    (``project.layout.pending_qualification_invalid``) rather than being
+    dropped, because a dropped pending would be a silent qualification."""
+    rows = []
+    for item in planned:
+        value = item.pending_qualification
+        if type(value) is not tuple:
+            _fail("pending_qualification_invalid", f"{item.owner}: not a tuple")
+        for row in value:
+            if (
+                type(row) is not dict
+                or tuple(sorted(row)) != _PENDING_KEYS
+                or any(type(row[key]) is not str or not row[key] for key in row)
+            ):
+                _fail(
+                    "pending_qualification_invalid",
+                    f"{item.owner}: malformed pending qualification row",
+                )
+            rows.append(dict(row))
+    return rows
 
 
 def _platform_path_blockers(root: Path, steps: list[dict]) -> list[dict]:

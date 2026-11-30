@@ -424,7 +424,7 @@ def _plan_codegraph(plan: _Plan) -> None:
                 "path": "litai/codegraph.db",
                 "owner": "source intelligence",
                 "reason": "the status binding names the old database coordinate",
-                "renewal_command": "litai project source-intelligence status",
+                "renewal_command": "litai project source-intelligence sync",
             }
         )
 
@@ -2118,6 +2118,7 @@ def output_config_step():
                 plan["applicable"],
                 tuple(plan["blockers"]),
                 plan,
+                pending_qualification=tuple(plan["pending_qualification"]),
             )
 
         def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
