@@ -8,6 +8,7 @@ Unknown path, never an unmediated run.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import ctypes
 import errno
@@ -1635,6 +1636,7 @@ class KernelInputTests(unittest.TestCase):
             "auxv": [["AT_HWCAP", 1], ["AT_PLATFORM", "aarch64"]],
             "limits": [["Max stack size", "8388608", "8388608", "bytes"]],
             "cpu": ["0x00000000410fd851"],
+            "memory": [["overcommit_memory", 0]],
         }
         first = m.kernel_inputs_identity(facts)
         self.assertEqual(first, m.kernel_inputs_identity(dict(facts)))
@@ -1643,6 +1645,8 @@ class KernelInputTests(unittest.TestCase):
             ("auxv", [["AT_HWCAP", 3], ["AT_PLATFORM", "aarch64"]]),
             ("limits", [["Max stack size", "8388608", "unlimited", "bytes"]]),
             ("cpu", ["0x00000000410fd871"]),
+            ("cpu", ["0x00000000410fd851", "affinity:0x00000000410fd871:1"]),
+            ("memory", [["overcommit_memory", 1]]),
         ):
             with self.subTest(name=name):
                 self.assertNotEqual(
@@ -2811,10 +2815,30 @@ static PyObject *py_fail(PyObject *self, PyObject *args) {
     }
     return Py_BuildValue("li", result, errno);
 }
+/* Hardware state a child reads without a syscall (D64/D65 review):
+   PACIA and PACGA of fixed inputs, MIDR_EL1 (emulated MRS), RDVL. */
+static PyObject *py_hw(PyObject *self, PyObject *unused) {
+    (void)self;
+    (void)unused;
+    register unsigned long x0 asm("x0") = 0x0000aaaabbbbccccUL;
+    register unsigned long x1 asm("x1") = 42;
+    asm volatile(".inst 0xdac10020" : "+r"(x0) : "r"(x1)); /* pacia x0, x1 */
+    unsigned long pa = x0;
+    x0 = 0x1234;
+    x1 = 0x5678;
+    asm volatile(".inst 0x9ac13000" : "+r"(x0) : "r"(x1)); /* pacga x0, x0, x1 */
+    unsigned long ga = x0;
+    unsigned long midr;
+    asm volatile("mrs %0, midr_el1" : "=r"(midr));
+    asm volatile(".inst 0x04bf5020" : "=r"(x0)); /* rdvl x0, #1 */
+    unsigned long vl = x0;
+    return Py_BuildValue("kkkk", pa, ga, midr, vl);
+}
 static PyMethodDef methods[] = {
     {"futex", py_futex, METH_VARARGS, ""},
     {"free", py_free, METH_VARARGS, ""},
     {"fail", py_fail, METH_VARARGS, ""},
+    {"hw", py_hw, METH_NOARGS, ""},
     {0}};
 static struct PyModuleDef module = {
     PyModuleDef_HEAD_INIT, "litai_native_kernel", 0, -1, methods};
@@ -2906,6 +2930,59 @@ PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
         self.assertEqual(whole.stdout, b"(4112, 0)\n")
         checked = {name for name, answer, _n in clean.counts if answer == "checked"}
         self.assertLessEqual({"mmap", "write", "futex"}, checked)
+
+    def test_hardware_state_is_bound_in_a_real_child(self) -> None:
+        """D64/D65 review: a sealed native extension reads PACIA and PACGA of
+        fixed inputs, MIDR_EL1 and RDVL without a syscall. With the reviewed
+        PAC keys, the CPU class and the vector length they are identical
+        across children and equal the bound values; removing a binding is
+        Unknown. (Skipped where the host lacks PAuth or SVE: no fake
+        positive.)"""
+
+        auxv = Path("/proc/self/auxv").read_bytes()
+        hwcap = dict(
+            struct.unpack_from("<QQ", auxv, offset)
+            for offset in range(0, len(auxv) - 15, 16)
+        ).get(16, 0)
+        needed = policy.HWCAP_PACA | policy.HWCAP_PACG | policy.HWCAP_SVE
+        if hwcap & needed != needed:
+            self.skipTest("host lacks PAuth or SVE")
+        library = self._native_kernel_library()
+        first, second = (self._native_call(library, "k.hw()") for _ in range(2))
+        self.assertEqual(first.refusals, (), first.refusals)
+        self.assertEqual(second.refusals, (), second.refusals)
+        self.assertEqual(first.stdout, second.stdout)
+        pa, ga, midr, vl = ast.literal_eval(first.stdout.decode())
+        chosen, _cpus = m._cpu_affinity()
+        self.assertEqual(midr, int(chosen, 16))
+        self.assertEqual(vl, policy.SVE_VECTOR_LENGTH_BYTES)
+        self.assertNotEqual(pa, 0x0000AAAABBBBCCCC)  # signed, not stripped
+        removals = (
+            (
+                "exec-stop-pac-unbound",
+                patch.object(m, "_set_regset", lambda *_args: None),
+            ),
+            (
+                "inherited-cpu-affinity",
+                patch.object(
+                    m,
+                    "_STAGE",
+                    m._STAGE.replace('os.sched_setaffinity(0, s["cpus"])\n', ""),
+                ),
+            ),
+            (
+                "exec-stop-sve-vector-length",
+                patch.object(policy, "SVE_VECTOR_LENGTH_BYTES", 32),
+            ),
+        )
+        for reason, removal in removals:
+            with self.subTest(reason=reason), removal:
+                run = self._native_call(library, "k.hw()")
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals),
+                    (run.refusals, run.stdout),
+                )
+                self.assertTrue(run.unknown)
 
     def test_native_futex_pi_is_refused(self) -> None:
         """A sealed native extension's raw FUTEX_LOCK_PI_PRIVATE would have
@@ -3276,6 +3353,52 @@ class ExecStopUnitTests(unittest.TestCase):
         self.assertTrue(sites[0][0].startswith("mrs-generic-timer"))
         self.assertTrue(sites[1][0].startswith("mrs-pmu"))
 
+    def test_counter_scan_refuses_hardware_random_reads(self) -> None:
+        """RNDR and RNDRRS (any Rt) are found; neighbouring system-register
+        reads are not. Portable: the scanner only reads bytes, nothing runs."""
+
+        words = (
+            (0xD53B2400, "mrs-rndr"),  # mrs x0, rndr
+            (0xD53B241F, "mrs-rndr"),  # mrs xzr, rndr
+            (0xD53B2423, "mrs-rndrrs"),  # mrs x3, rndrrs
+        )
+        neighbours = (
+            0xD53B2440,  # op2=2: not RNDR/RNDRRS
+            0xD53B2500,  # CRm=5
+            0xD5332400,  # op1=3 with L=0: msr, not a read
+            0xD53BE042,  # cntvct is found under its own label, checked apart
+        )
+        image = b"".join(struct.pack("<I", word) for word, _label in words)
+        image += b"".join(struct.pack("<I", word) for word in neighbours[:3])
+        descriptor = os.memfd_create("litai-rng-control")
+        self.addCleanup(os.close, descriptor)
+        os.write(descriptor, image)
+        sites = m._counter_read_sites(descriptor)
+        self.assertEqual(
+            [(label.split(":")[0], offset) for label, offset in sites],
+            [(label, 4 * index) for index, (_word, label) in enumerate(words)],
+        )
+        # An image with neither is clean.
+        clean = os.memfd_create("litai-rng-clean")
+        self.addCleanup(os.close, clean)
+        os.write(clean, b"".join(struct.pack("<I", w) for w in neighbours[:3]))
+        self.assertEqual(m._counter_read_sites(clean), [])
+
+    def test_hardware_profile_and_cpu_lists(self) -> None:
+        """SME and MTE hosts are outside the reviewed profile; CPU lists."""
+
+        def auxv(hwcap2: int) -> bytes:
+            return struct.pack("<QQQQ", 26, hwcap2, 0, 0)
+
+        m._require_hardware_profile(auxv(0x801AF3FF))  # this profile's HWCAP2
+        for bit, name in policy.UNSUPPORTED_HWCAP2:
+            with self.subTest(name=name), self.assertRaises(m.MediationUnknown) as e:
+                m._require_hardware_profile(auxv(bit))
+            self.assertEqual(e.exception.reason, f"unsupported-hardware:{name}")
+        self.assertEqual(m._cpu_list("0-3,8,10-11\n"), (0, 1, 2, 3, 8, 10, 11))
+        for bad in ("", "3-1", "a", "0-"):
+            self.assertIsNone(m._cpu_list(bad), bad)
+
     def _counter_image(self, size: int, offsets: tuple[int, ...]) -> int:
         image = bytearray(size)
         for offset in offsets:
@@ -3418,6 +3541,7 @@ class InheritedStateTests(unittest.TestCase):
                 "SigIgn": "0000000000000000",
                 "Umask": "0022",
                 "TracerPid": str(threading.get_native_id()),
+                "Cpus_allowed_list": "0-1",
             },
             "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
@@ -3481,6 +3605,9 @@ class InheritedStateTests(unittest.TestCase):
             patch.object(m.os, "stat", fake_stat),
             patch.object(m.os, "listdir", fake_listdir),
             patch.object(m, "_cpu_identity", return_value=["0x00000000410fd851"]),
+            patch.object(
+                m, "_cpu_affinity", return_value=("0x00000000410fd851", (0, 1))
+            ),
         ):
             self.supervisor.check_inherited_state(self.PID)
         return self.supervisor.kernel_facts
@@ -3489,6 +3616,12 @@ class InheritedStateTests(unittest.TestCase):
         with self.assertRaises(m.MediationUnknown) as refusal:
             self.check(**changes)
         self.assertEqual(refusal.exception.reason, reason)
+
+    def test_cpu_affinity_and_hardware_profile_refuse(self) -> None:
+        status = {**self.good["status"], "Cpus_allowed_list": "0-19"}
+        self.refused("inherited-cpu-affinity", status=status)
+        auxv = _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234), (26, 1 << 23))
+        self.refused("unsupported-hardware:HWCAP2_SME", auxv=auxv)
 
     def test_positive_path_binds_kernel_facts(self) -> None:
         facts = self.check()

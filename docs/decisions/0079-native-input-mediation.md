@@ -432,7 +432,28 @@ identity. Each is checked in every run.
   a separate review decision, so it stays in `OPEN_RESIDUALS`.
 
 A page fault outside a call that cannot be met is an OOM kill and never a
-clean run. `KERNEL_SEMANTICS` names
+clean run.
+
+- **Hardware state readable without a syscall (D64/D65 review).**
+  `HARDWARE_INPUTS` names each item and its disposition:
+  - `RNDR`/`RNDRRS` are refused by the sealed-image scan, like the timer and
+    PMU reads; `HWCAP2_RNG` only says the feature exists.
+  - The SVE vector length is set by the stage for the exec
+    (`PR_SVE_SET_VL` with `ONEXEC`) to `SVE_VECTOR_LENGTH_BYTES`, and the exec
+    stop requires it (`NT_ARM_SVE`) when `HWCAP_SVE`.
+  - The per-exec random pointer-authentication keys are replaced at the exec
+    stop, before the loader's first instruction, by reviewed keys
+    (`NT_ARM_PACA_KEYS`, `NT_ARM_PACG_KEYS`), read back.
+  - The stage pins the child to the CPUs of one MIDR class
+    (`CPU_AFFINITY_RULE`), so the emulated `MIDR_EL1`, the C library's cached
+    copy, `CTR_EL0` and `DCZID_EL0` do not depend on scheduling; the
+    inherited-state check requires that CPU set.
+  - Every CPU's MIDR and REVIDR, the affinity class and the boot parameters'
+    digest join the kernel-inputs identity (schema `@4`), which with uname and
+    the HWCAPs fixes the sanitized `ID_AA64*` values.
+  - SME and MTE hosts are outside the reviewed profile (Unknown).
+  On the review host the native control showed `PACIA`, `PACGA` and
+  `MIDR_EL1` differing between two children before this change. `KERNEL_SEMANTICS` names
 the exact kernel behaviour each binding relies on, with its control.
 `kernel-provided-inputs` remains in `OPEN_RESIDUALS`.
 

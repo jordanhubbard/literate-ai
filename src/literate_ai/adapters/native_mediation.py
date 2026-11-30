@@ -1720,6 +1720,10 @@ for resource, soft, hard in s["limits"]:
         os._exit(117)
 if libc.personality(L(s["personality"])) == -1:
     os._exit(116)
+os.sched_setaffinity(0, s["cpus"])
+# The SVE vector length the exec'd child starts with (reviewed); a host
+# without SVE refuses the call, and the exec stop then requires no SVE.
+libc.prctl(L(50), L(s["sve_vl"] | (1 << 18)), L(0), L(0), L(0))
 os.fchdir(s["cwd"])
 if s["exec"] != 3:
     os.dup2(s["exec"], 3, inheritable=False)
@@ -2813,6 +2817,7 @@ class _Supervisor:
         if kinds.count(25) != 1:
             raise MediationUnknown("exec-stop-auxv-random")
         pointer = next(value for _slot, kind, value in entries if kind == 25)
+        hwcap = next((value for _slot, kind, value in entries if kind == 16), 0)
         self.scan_counter_reads(self.loader_key or "loader", self.exec_memfd)
         try:
             for slot in cleared:
@@ -2823,6 +2828,7 @@ class _Supervisor:
                 raise MediationUnknown("exec-stop-auxv-not-cleared")
             if _read_memory(pid, pointer, 16) != AT_RANDOM_BYTES:
                 raise MediationUnknown("exec-stop-random-unbound")
+            hardware = _bind_hardware_state(pid, hwcap)
             svc = _loader_syscall_instruction(pid, maps, loader, self.exec_memfd)
             removed = [row for row in maps if row[6] in policy.EXEC_STOP_UNMAPPED]
             for start, end, *_rest in removed:
@@ -2865,6 +2871,7 @@ class _Supervisor:
             "random": pointer,
             "unmapped": len(removed),
             "guarded": len(guards),
+            **hardware,
         }
         self.at_random_bound = True
         self.record(
@@ -3162,7 +3169,11 @@ class _Supervisor:
         for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
             if applied.get(label) != (str(soft), str(hard)):
                 raise MediationUnknown(f"inherited-limit:{resource}")
+        _chosen, cpus = _cpu_affinity()
+        if _cpu_list(status.get("Cpus_allowed_list", "")) != cpus:
+            raise MediationUnknown("inherited-cpu-affinity")
         raw_auxv = _proc_read(f"/proc/{pid}/auxv", 65536)
+        _require_hardware_profile(raw_auxv)
         auxv = _auxv_facts(pid, raw_auxv)
         # AT_RANDOM was bound and AT_SYSINFO_EHDR cleared at the exec stop, on
         # the initial stack the loader reads; /proc/<pid>/auxv is the kernel's
@@ -3183,6 +3194,37 @@ class _Supervisor:
             "cpu": _cpu_identity(),
             "memory": _memory_facts(),
         }
+
+
+def _cpu_list(text: str) -> tuple[int, ...] | None:
+    """A kernel CPU list ("0-3,8") as sorted CPU numbers; None if malformed."""
+
+    cpus: set[int] = set()
+    for part in text.strip().split(","):
+        match = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", part)
+        if match is None:
+            return None
+        first = int(match.group(1))
+        last = int(match.group(2) or first)
+        if last < first or last - first > 4096:
+            return None
+        cpus.update(range(first, last + 1))
+    return tuple(sorted(cpus))
+
+
+def _require_hardware_profile(raw_auxv: bytes) -> None:
+    """The reviewed profile has no SME and no MTE (policy.UNSUPPORTED_HWCAP2)."""
+
+    hwcap2 = 0
+    for offset in range(0, len(raw_auxv) - 15, 16):
+        kind, value = struct.unpack_from("<QQ", raw_auxv, offset)
+        if kind == 0:
+            break
+        if kind == 26:
+            hwcap2 = value
+    for bit, name in policy.UNSUPPORTED_HWCAP2:
+        if hwcap2 & bit:
+            raise MediationUnknown(f"unsupported-hardware:{name}")
 
 
 AT_RANDOM_BYTES = hashlib.sha256(policy.AT_RANDOM_SEED.encode("ascii")).digest()[:16]
@@ -3240,18 +3282,18 @@ def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
     """(label, offset) of every 4-aligned counter-reading word of an image."""
 
     encodings = policy.COUNTER_READ_ENCODINGS
-    if any(mask != 0xFFFFF000 for _label, mask, _value in encodings):
+    if any(mask & 0xFFFF0000 != 0xFFFF0000 for _label, mask, _value in encodings):
         raise MediationUnknown("counter-encoding-unsupported")  # pragma: no cover
-    # mask 0xFFFFF000: bytes 3 and 2 fixed, the high nibble of byte 1 fixed.
+    # Every mask fixes the two high bytes: they prefilter candidate words, and
+    # each candidate's whole word is then tested against every (mask, value).
     pattern = re.compile(
         b"|".join(
-            b"["
-            + re.escape(bytes([(value >> 8) & 0xF0]))
-            + b"-"
-            + re.escape(bytes([(value >> 8) & 0xF0 | 0x0F]))
-            + b"]"
-            + re.escape(bytes([(value >> 16) & 0xFF, value >> 24]))
-            for _label, _mask, value in encodings
+            sorted(
+                {
+                    re.escape(bytes([(value >> 16) & 0xFF, value >> 24]))
+                    for _label, _mask, value in encodings
+                }
+            )
         ),
         re.DOTALL,
     )
@@ -3268,7 +3310,7 @@ def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
         if len(data) != want:
             raise MediationUnknown("counter-scan-short-read")
         for match in pattern.finditer(data):
-            offset = match.start() - 1
+            offset = match.start() - 2
             if offset < 0 or offset % 4:
                 continue
             (word,) = struct.unpack_from("<I", data, offset)
@@ -3517,6 +3559,66 @@ def _clear_auxv_entry(pid: int, slot: int) -> None:
     _write_memory(pid, slot, struct.pack("<QQ", policy.AT_IGNORE, 0))
 
 
+_NT_ARM_SVE = 0x405
+_NT_ARM_PACA_KEYS = 0x407
+_NT_ARM_PACG_KEYS = 0x408
+
+
+def _get_regset(pid: int, note: int, size: int) -> bytes:
+    buffer = ctypes.create_string_buffer(size)
+    vector = _IOVec(ctypes.addressof(buffer), size)
+    _ptrace(_PTRACE_GETREGSET, pid, note, ctypes.addressof(vector))
+    return buffer.raw[: vector.length]
+
+
+def _set_regset(pid: int, note: int, data: bytes) -> None:
+    buffer = ctypes.create_string_buffer(data, len(data))
+    vector = _IOVec(ctypes.addressof(buffer), len(data))
+    _ptrace(_PTRACE_SETREGSET, pid, note, ctypes.addressof(vector))
+
+
+def _pac_key(name: str) -> bytes:
+    return hashlib.sha256(f"{policy.PAC_KEY_SEED}:{name}".encode("ascii")).digest()[:16]
+
+
+PAC_ADDRESS_KEYS = b"".join(_pac_key(name) for name in ("ia", "ib", "da", "db"))
+PAC_GENERIC_KEY = _pac_key("ga")
+
+
+def _bind_hardware_state(pid: int, hwcap: int) -> dict[str, int]:
+    """At the exec stop: the reviewed PAC keys and the SVE vector length.
+
+    With HWCAP_PACA/HWCAP_PACG the child's per-exec random keys are replaced
+    by the reviewed keys and read back; with HWCAP_SVE its vector length must
+    be ``SVE_VECTOR_LENGTH_BYTES`` (set by the stage for this exec). Anything
+    else is Unknown (``policy.HARDWARE_INPUTS``).
+    """
+
+    bound = {"pac": 0, "sve_vl": 0}
+    try:
+        if hwcap & policy.HWCAP_PACA:
+            _set_regset(pid, _NT_ARM_PACA_KEYS, PAC_ADDRESS_KEYS)
+            if _get_regset(pid, _NT_ARM_PACA_KEYS, 64) != PAC_ADDRESS_KEYS:
+                raise MediationUnknown("exec-stop-pac-unbound")
+            bound["pac"] |= 1
+        if hwcap & policy.HWCAP_PACG:
+            _set_regset(pid, _NT_ARM_PACG_KEYS, PAC_GENERIC_KEY)
+            if _get_regset(pid, _NT_ARM_PACG_KEYS, 16) != PAC_GENERIC_KEY:
+                raise MediationUnknown("exec-stop-pac-unbound")
+            bound["pac"] |= 2
+        if hwcap & policy.HWCAP_SVE:
+            header = _get_regset(pid, _NT_ARM_SVE, 16)
+            if len(header) < 10:
+                raise MediationUnknown("exec-stop-sve-vector-length")
+            (length,) = struct.unpack_from("<H", header, 8)
+            if length != policy.SVE_VECTOR_LENGTH_BYTES:
+                raise MediationUnknown("exec-stop-sve-vector-length")
+            bound["sve_vl"] = length
+    except OSError as exc:
+        raise MediationUnknown("exec-stop-hardware-unbound") from exc
+    return bound
+
+
 def _bind_at_random(pid: int, pointer: int) -> None:
     """Write AT_RANDOM_BYTES over the child's 16 AT_RANDOM bytes."""
 
@@ -3525,24 +3627,60 @@ def _bind_at_random(pid: int, pointer: int) -> None:
     _write_memory(pid, pointer, AT_RANDOM_BYTES)
 
 
-def _cpu_identity() -> list[str]:
-    """The sorted per-CPU MIDR_EL1 values (a host fact); else Unknown."""
+def _cpu_registers(pattern: str) -> dict[int, str]:
+    """CPU number -> one identification register value; else Unknown."""
 
     import glob
 
-    paths = sorted(glob.glob(policy.CPU_IDENTITY_GLOB))
+    paths = glob.glob(pattern)
     if not paths or len(paths) > 4096:
         raise MediationUnknown("cpu-identity-unavailable")
-    values = []
+    values = {}
     for path in paths:
+        match = re.search(r"/cpu([0-9]+)/regs/", path)
         try:
             value = _proc_read(path, 64).strip().decode("ascii")
         except (OSError, UnicodeDecodeError) as exc:
             raise MediationUnknown("cpu-identity-unavailable") from exc
-        if not re.fullmatch(r"0x[0-9a-f]{16}", value):
+        if match is None or not re.fullmatch(r"0x[0-9a-f]{16}", value):
             raise MediationUnknown("cpu-identity-unavailable")
-        values.append(value)
-    return sorted(values)
+        values[int(match.group(1))] = value
+    return values
+
+
+def _cpu_affinity() -> tuple[str, tuple[int, ...]]:
+    """(MIDR class, its CPUs) under ``policy.CPU_AFFINITY_RULE``."""
+
+    midr = _cpu_registers(policy.CPU_IDENTITY_GLOB)
+    counts: dict[str, int] = {}
+    for value in midr.values():
+        counts[value] = counts.get(value, 0) + 1
+    chosen = sorted(counts, key=lambda value: (-counts[value], value))[0]
+    return chosen, tuple(sorted(cpu for cpu, value in midr.items() if value == chosen))
+
+
+def _cpu_identity() -> list[str]:
+    """The bound CPU facts (a host fact); else Unknown.
+
+    Every CPU's MIDR_EL1 (sorted), every CPU's REVIDR_EL1 (sorted), the
+    affinity class the child is pinned to, and the boot parameters' digest:
+    together with uname and the HWCAPs they fix what a child can read from
+    the emulated identification registers (``policy.HARDWARE_INPUTS``).
+    """
+
+    midr = _cpu_registers(policy.CPU_IDENTITY_GLOB)
+    revidr = _cpu_registers(policy.CPU_REVISION_GLOB)
+    chosen, cpus = _cpu_affinity()
+    try:
+        boot = _proc_read(policy.BOOT_PARAMETERS_PATH, 65536)
+    except OSError as exc:
+        raise MediationUnknown("cpu-identity-unavailable") from exc
+    return [
+        *sorted(midr.values()),
+        *(f"revidr:{value}" for value in sorted(revidr.values())),
+        f"affinity:{chosen}:{','.join(str(cpu) for cpu in cpus)}",
+        "boot:sha256:" + hashlib.sha256(boot).hexdigest(),
+    ]
 
 
 def _elf_dynamic_symbol(read, name: str) -> int | None:
@@ -3675,7 +3813,7 @@ def kernel_inputs_identity(facts: Mapping[str, object]) -> str:
         raise ValueError("kernel-input facts are uname, auxv, limits, cpu, memory")
     return canonical_identity(
         {
-            "schema": "literate-ai/native-mediation-kernel-inputs@3",
+            "schema": "literate-ai/native-mediation-kernel-inputs@4",
             "uname": list(facts["uname"]),
             "auxv": [list(item) for item in facts["auxv"]],
             "limits": [list(item) for item in facts["limits"]],
@@ -4085,6 +4223,8 @@ class MediatedChild:
                     for number, _name, _label, soft, hard in policy.RESOURCE_LIMITS
                 ],
                 "personality": policy.CHILD_PERSONALITY,
+                "cpus": list(_cpu_affinity()[1]),
+                "sve_vl": policy.SVE_VECTOR_LENGTH_BYTES,
                 "filter": filter_bytes(mediation_filter_program()).hex(),
                 "flags": _FILTER_FLAGS,
             }

@@ -603,6 +603,83 @@ AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
     ("__pointer_chk_guard", 8, 16, 0xFFFFFFFFFFFFFFFF),
 )
 CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
+CPU_REVISION_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/revidr_el1"
+BOOT_PARAMETERS_PATH = "/proc/cmdline"
+
+# Unprivileged-readable hardware state (S4d D64/D65 consolidated review). Each
+# row is (state, how a child reads it, disposition, mechanism). Dispositions:
+# "bound" (reset or set to a reviewed value in the owned child and checked),
+# "refused" (its instruction is refused by the sealed-image scan), "profile"
+# (the reviewed profile requires the feature absent; present is Unknown),
+# "identity" (a host fact folded into the kernel-inputs identity), "own" (the
+# child's own state, set only by its own deterministic code).
+HARDWARE_INPUTS: tuple[tuple[str, str, str, str], ...] = (
+    ("RNDR/RNDRRS", "MRS S3_3_C2_C4_{0,1}", "refused", "COUNTER_READ_ENCODINGS"),
+    (
+        "generic timer and PMU",
+        "MRS CRn=14 / CRn=9",
+        "refused",
+        "COUNTER_READ_ENCODINGS",
+    ),
+    (
+        "SVE vector length",
+        "RDVL/CNTB, no syscall",
+        "bound",
+        "stage PR_SVE_SET_VL(SVE_VECTOR_LENGTH_BYTES | ONEXEC); the exec stop "
+        "requires NT_ARM_SVE vl == SVE_VECTOR_LENGTH_BYTES when HWCAP_SVE",
+    ),
+    (
+        "SME streaming vector length, ZA",
+        "RDSVL, SMSTART",
+        "profile",
+        "HWCAP2_SME absent",
+    ),
+    ("MTE random tags", "IRG", "profile", "HWCAP2_MTE absent"),
+    (
+        "pointer-authentication keys",
+        "PACIA/PACIB/PACDA/PACDB/PACGA results in memory",
+        "bound",
+        "the exec stop sets NT_ARM_PACA_KEYS and NT_ARM_PACG_KEYS to the "
+        "reviewed keys of PAC_KEY_SEED and reads them back, before the "
+        "loader's first instruction",
+    ),
+    (
+        "MIDR_EL1 (emulated MRS) and the C library's cached copy",
+        "MRS MIDR_EL1; ld.so cpu features",
+        "bound",
+        "the stage pins the child to the CPUs of one MIDR class "
+        "(CPU_AFFINITY_RULE); the inherited-state check requires that set; "
+        "the class is in the kernel-inputs identity",
+    ),
+    (
+        "CTR_EL0, DCZID_EL0",
+        "MRS (direct or emulated)",
+        "bound",
+        "same CPU class (CPU_AFFINITY_RULE)",
+    ),
+    (
+        "REVIDR_EL1, sanitized ID_AA64*_EL1, SSBS default",
+        "MRS (emulated, system-wide sanitized)",
+        "identity",
+        "every CPU's MIDR and REVIDR, the kernel release and version (uname), "
+        "the HWCAPs (auxv) and the boot parameters (BOOT_PARAMETERS_PATH "
+        "digest) are in the kernel-inputs identity",
+    ),
+    ("TPIDR_EL0, TPIDRRO_EL0, FPCR, FPSR", "MRS", "own", "set by the child's own code"),
+)
+SVE_VECTOR_LENGTH_BYTES = 16
+PAC_KEY_SEED = "literate-ai/native-mediation-pac-keys@1"
+HWCAP_SVE = 1 << 22
+HWCAP_PACA = 1 << 30
+HWCAP_PACG = 1 << 31
+UNSUPPORTED_HWCAP2: tuple[tuple[int, str], ...] = (
+    (1 << 18, "HWCAP2_MTE"),
+    (1 << 23, "HWCAP2_SME"),
+)
+CPU_AFFINITY_RULE = (
+    "the CPUs whose MIDR_EL1 is the most common value; on a tie, the lowest "
+    "MIDR_EL1 value"
+)
 
 # The owned child's pre-instruction exec stop (S4d-3, D36). The stage requests
 # PTRACE_TRACEME from the owner thread that spawned it and stops itself with
@@ -664,9 +741,15 @@ OVERCOMMIT_MODES = (0, 1)
 # other image at its CHECKED mmap). A word matching any (label, mask, value)
 # here is Unknown, so CNTVCT_EL0, CNTPCT_EL0 and their self-synchronized forms
 # (and every other generic-timer or PMU MRS) are unreachable in a known run.
+# The hardware random-number reads RNDR and RNDRRS (MRS S3_3_C2_C4_0 and
+# S3_3_C2_C4_1, any Rt) are refused the same way: HWCAP2_RNG (bound through
+# AT_HWCAP2) only says the feature exists, it does not bind the values, so
+# they would bypass the emulated getrandom on a host that has them.
 COUNTER_READ_ENCODINGS: tuple[tuple[str, int, int], ...] = (
     ("mrs-generic-timer: op0=3 op1=3 CRn=14", 0xFFFFF000, 0xD53BE000),
     ("mrs-pmu: op0=3 op1=3 CRn=9", 0xFFFFF000, 0xD53B9000),
+    ("mrs-rndr: S3_3_C2_C4_0", 0xFFFFFFE0, 0xD53B2400),
+    ("mrs-rndrrs: S3_3_C2_C4_1", 0xFFFFFFE0, 0xD53B2420),
 )
 
 # Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
@@ -1089,6 +1172,16 @@ def native_mediation_policy_document() -> dict[str, object]:
                 ],
             ],
             "cpu_identity": CPU_IDENTITY_GLOB,
+            "hardware": {
+                "inputs": [list(item) for item in HARDWARE_INPUTS],
+                "sve_vector_length": SVE_VECTOR_LENGTH_BYTES,
+                "pac_key_seed": PAC_KEY_SEED,
+                "hwcap": [HWCAP_SVE, HWCAP_PACA, HWCAP_PACG],
+                "unsupported_hwcap2": [list(item) for item in UNSUPPORTED_HWCAP2],
+                "affinity": CPU_AFFINITY_RULE,
+                "revision": CPU_REVISION_GLOB,
+                "boot_parameters": BOOT_PARAMETERS_PATH,
+            },
             "exec_stop": {
                 "protocol": EXEC_STOP_PROTOCOL,
                 "at_ignore": AT_IGNORE,
