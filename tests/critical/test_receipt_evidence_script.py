@@ -79,6 +79,21 @@ class InactiveTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("--key-file", err)
 
+    def test_the_evidence_run_flags_go_together_with_publish(self):
+        base = ["sign", *SIGN, *("--key-file", "k", "--retained-until", "1")]
+        for extra in (
+            ["--release-plan", "plan.json", "--publish"],
+            ["--check-output", "checked.json", "--publish"],
+            ["--release-plan", "plan.json", "--check-output", "checked.json"],
+        ):
+            with self.subTest(extra=extra):
+                status, out, err = _run(
+                    [*base, *extra, "--out", "o"],
+                    {"LITAI_RECEIPT_EVIDENCE": "enabled"},
+                )
+                self.assertEqual((status, out), (2, ""))
+                self.assertIn("--release-plan and --check-output", err)
+
 
 class ProvisionTests(unittest.TestCase):
     def test_provision_writes_only_the_reviewed_trust_files(self):

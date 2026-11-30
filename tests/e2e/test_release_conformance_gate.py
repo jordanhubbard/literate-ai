@@ -693,6 +693,159 @@ class ReleaseConformanceGateTests(SampleConformanceChainTests):
             checked["authenticated_receipt_identity"],
         )
 
+    def prepared_release(self, name):
+        """Plan and prepare with the unchanged owners; sign nothing yet.
+
+        COMPONENT SCOPE: this class patches the lock reader and the Standard
+        planner (setUpClass), so the evidence-run tests built on this helper
+        prove the coordinator's sequencing and refusals, not the actual-owner
+        chain. The actual-owner proof is the single final combined control
+        (batch-plan item 67); test_release_conformance_actual_owners covers
+        the unpatched owners on a real component root.
+
+        Returns the project, the plan path, the prepared head, a git helper and
+        a function that signs this project's conformance matrix for a head.
+        """
+
+        from literate_ai.project_releases import create_release_plan, prepare_release
+
+        project = self.conformance_project(name)
+        roots = self.publish_roots(project, report())
+        (project / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## Unreleased\n\n- Qualified conformance.\n"
+        )
+        self.configure(project, "v", conformance=self.conformance_config(roots))
+        path = _release_policy_path(project)
+        policy_document = json.loads(path.read_text())
+        policy_document["schema"] = "literate-ai/release-policy@1"
+        path.write_text(json.dumps(policy_document, indent=2) + "\n")
+        self.commit_and_tag(project, "unused")
+        remote = project.parent / f"{name}-remote.git"
+
+        def git(*arguments, cwd=project):
+            return subprocess.run(
+                ["git", "-C", str(cwd), *arguments],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**os.environ, **GIT_IDENTITY},
+            ).stdout.strip()
+
+        git("branch", "-M", "main")
+        git("init", "-q", "--bare", str(remote), cwd=project.parent)
+        git("remote", "add", "origin", str(remote))
+        git("push", "-q", "-u", "origin", "main")
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=remote)
+        plan = create_release_plan(project, transition="patch", explicit_version=None)
+        plan_path = project.parent / f"{name}-plan.json"
+        plan_path.write_text(json.dumps(plan))
+        prepare_release(project, plan_path)
+        refresh_authority_review(project)
+        authority = validated_project_authority_identity(
+            project, synchronize_source_intelligence=False
+        )
+        revision = rebuild_project_authority_identity(authority, self.locks)
+        git("add", "-A")
+        git("commit", "-q", "-m", f"Prepare {plan['next_version']}")
+        git("push", "-q", "origin", "main")
+        head = git("rev-parse", "HEAD")
+
+        def sign(for_head=head, project_authority=authority):
+            candidate, binding, handoff = self.conformance_receipt(
+                report(), revision=revision
+            )
+            return signed_chain(
+                candidate,
+                binding,
+                project_authority=project_authority,
+                manifest=evidence_manifest(head=for_head),
+                conformance_handoff=handoff,
+            )
+
+        return project, plan, plan_path, head, git, sign
+
+    def run_evidence(self, project, plan_path, prepared):
+        from literate_ai.adapters.release_evidence_run import run_release_evidence
+
+        return run_release_evidence(
+            project,
+            plan_path,
+            prepared,
+            token="test-token",
+            output=project.parent / f"{project.name}-checked.json",
+            store=self.store,
+            clock=lambda: NOW,
+        )
+
+    def published(self, project, head):
+        _, policy = load_release_policy(project)
+        binding = policy.authenticated_receipt
+        release = release_evidence.evidence_release(project, binding)
+        store = self.store(REPOSITORY_NAME, release)
+        try:
+            store.get_named(f"current-{head}.json")
+        except Exception:  # noqa: BLE001 - absent means not published
+            return False
+        return True
+
+    def test_the_evidence_run_publishes_then_passes_the_real_check(self):
+        from literate_ai.adapters.release_evidence_run import STEPS
+        from literate_ai.project_releases import publish_release
+
+        project, plan, plan_path, head, git, sign = self.prepared_release("run-ok")
+        record = self.run_evidence(project, plan_path, sign())
+        self.assertEqual(record["steps"], list(STEPS))
+        self.assertEqual(record["head"], head)
+        self.assertEqual(record["publication"]["head"], head)
+        self.assertTrue(record["authenticated_receipt_identity"])
+        # The run never tags; only the unchanged release owner does, afterwards.
+        self.assertEqual(git("tag", "--list"), "")
+        receipt = publish_release(
+            project,
+            project.parent / "run-ok-checked.json",
+            authorize_external_write=True,
+        )
+        self.assertEqual(receipt["revision"], head)
+        self.assertEqual(git("tag", "--list"), plan["tag"])
+
+    def test_the_evidence_run_stops_at_the_first_refusing_step(self):
+        from literate_ai.adapters.release_evidence_run import ReleaseEvidenceRunError
+
+        project, _plan, plan_path, head, git, sign = self.prepared_release("run-no")
+        output = project.parent / "run-no-checked.json"
+        # head: a matrix signed for another head, or an authored untracked file.
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign(for_head="c" * 40))
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed), ("head", ())
+        )
+        (project / "stray.md").write_text("untracked authored source\n")
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign())
+        self.assertEqual(caught.exception.step, "head")
+        (project / "stray.md").unlink()
+        # publish: the matrix names another project authority; nothing is
+        # published and the release check never runs.
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, plan_path, sign(project_authority=_id("other")))
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed), ("publish", ("head",))
+        )
+        self.assertFalse(output.exists())
+        # check: published evidence, but the release plan is not this release's.
+        changed = json.loads(plan_path.read_text())
+        changed["next_version"] = "9.9.9"
+        stale = project.parent / "run-no-stale-plan.json"
+        stale.write_text(json.dumps(changed))
+        with self.assertRaises(ReleaseEvidenceRunError) as caught:
+            self.run_evidence(project, stale, sign())
+        self.assertEqual(
+            (caught.exception.step, caught.exception.completed),
+            ("check", ("head", "publish")),
+        )
+        self.assertTrue(self.published(project, head))
+        self.assertEqual(git("tag", "--list"), "")
+
     def test_evidence_for_another_revision_is_never_published(self):
         project = self.conformance_project("other-revision")
         roots = self.publish_roots(project, report(), publish=False)
