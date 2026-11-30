@@ -113,6 +113,7 @@ from literate_ai.projects import (
 from literate_ai.test_receipts import (
     load_project_test_receipt_candidate,
     load_project_test_receipt_provisional,
+    publish_new_candidate_bytes,
     update_project_test_receipt_finalized_value,
     validate_project_test_receipt_provisional,
 )
@@ -358,63 +359,31 @@ def _write_standard_candidate(
     *,
     require_current: Callable[[], None] | None = None,
 ) -> None:
-    """Write the finalized in-process Standard receipt to one new external path.
+    """Publish the finalized in-process Standard receipt as one new external file.
 
     ``require_current`` is the caller's local-only finalization guard. It runs
-    after this owner's last effectful callback; a refusal removes the file.
+    after this owner's last effectful callback. The final path stays absent until
+    both have accepted the staged bytes, then a no-clobber link publishes them.
     """
 
     content = canonical_json_bytes(finalized.to_dict()) + b"\n"
     require_scoped_runtime_candidate(path)
     owner = current_native_root_run()
-    descriptor = -1
-    created = None
-    try:
+
+    def current() -> None:
+        if owner is not None:
+            owner.require_current()
         require_scoped_runtime_candidate(path)
-        descriptor = os.open(
-            path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-            0o600,
-        )
-        if owner is not None or require_current is not None:
-            created = os.fstat(descriptor)
-        with os.fdopen(descriptor, "wb") as stream:
-            descriptor = -1
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if owner is not None:
-                owner.require_current()
-            if require_current is not None:
-                require_current()
-    except BaseException as exc:
-        if descriptor >= 0:
-            os.close(descriptor)
-            descriptor = -1
-        if created is not None:
-            try:
-                observed = path.lstat()
-                if (observed.st_dev, observed.st_ino) == (
-                    created.st_dev,
-                    created.st_ino,
-                ):
-                    path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as cleanup_error:
-                raise CliFailure(
-                    "rebuild.candidate_cleanup_failed",
-                    "The refused candidate receipt could not be removed",
-                ) from cleanup_error
-        if isinstance(exc, OSError):
-            raise CliFailure(
-                "rebuild.candidate_write_failed",
-                "Standard candidate receipt could not be written atomically",
-            ) from exc
-        raise
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
+        if require_current is not None:
+            require_current()
+
+    try:
+        publish_new_candidate_bytes(path, content, current)
+    except OSError as exc:
+        raise CliFailure(
+            "rebuild.candidate_write_failed",
+            "Standard candidate receipt could not be written atomically",
+        ) from exc
 
 
 def _standard_root_product_result(
@@ -699,7 +668,6 @@ def _standard_rebuild_from_args(
                     live_run.require_current()
                 receipt_update = None
                 if getattr(args, "update_receipt", False):
-                    require_finalization_current()
                     receipt_update = update_project_test_receipt_finalized_value(
                         project,
                         finalized,
@@ -709,7 +677,6 @@ def _standard_rebuild_from_args(
                 if candidate_path is not None:
                     if live_run is not None:
                         live_run.require_current()
-                    require_finalization_current()
                     _write_standard_candidate(
                         candidate_path,
                         finalized,

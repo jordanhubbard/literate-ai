@@ -586,6 +586,45 @@ def write_project_test_receipt_finalized_candidate(
                 "interrupted stage is preserved for operator review",
             ) from exc
         return
+
+    def verify(published: Path) -> None:
+        loaded, canonical = load_project_test_receipt_candidate(published)
+        if loaded != candidate or canonical != content:
+            raise OSError
+
+    try:
+        # This retained caller keeps its original post-publication recheck.
+        publish_new_candidate_bytes(
+            destination,
+            content,
+            current,
+            verify=verify,
+            after_publication=current,
+        )
+    except (OSError, ProjectError) as exc:
+        raise ProjectError(
+            "project.test_receipt_candidate_write_failed",
+            "finalized project test receipt candidate must be atomically written "
+            "to one new external file",
+        ) from exc
+
+
+def publish_new_candidate_bytes(
+    destination: Path,
+    content: bytes,
+    current: Callable[[], None],
+    *,
+    verify: Callable[[Path], None] | None = None,
+    after_publication: Callable[[], None] | None = None,
+) -> None:
+    """Link staged bytes to one new path only after ``current`` accepts them.
+
+    The bytes are staged and verified in an owned sibling file. ``current`` runs
+    once, while the destination is absent, and is the last callback before the
+    no-clobber link. After the link only local storage checks run: identity and
+    ``verify``'s readback. ``after_publication`` exists solely for a caller that
+    already rechecked after publication. A refusal leaves no owned destination.
+    """
     temporary: Path | None = None
     committed_identity: tuple[int, int] | None = None
     try:
@@ -608,7 +647,9 @@ def write_project_test_receipt_finalized_candidate(
         os.chmod(temporary, 0o600)
         observed = temporary.stat()
         committed_identity = (observed.st_dev, observed.st_ino)
+        _require_staged_bytes(temporary, content, committed_identity)
         current()
+        _require_staged_bytes(temporary, content, committed_identity)
         if os.name == "nt":
             os.rename(temporary, destination)
         else:
@@ -616,12 +657,12 @@ def write_project_test_receipt_finalized_candidate(
         observed = destination.stat()
         if (observed.st_dev, observed.st_ino) != committed_identity:
             raise OSError
-        loaded, canonical = load_project_test_receipt_candidate(destination)
-        if loaded != candidate or canonical != content:
-            raise OSError
-        current()
+        if verify is not None:
+            verify(destination)
+        if after_publication is not None:
+            after_publication()
         _fsync_directory(parent)
-    except (OSError, ProjectError) as exc:
+    except BaseException:
         try:
             if destination.exists() and not destination.is_symlink():
                 observed = destination.stat()
@@ -629,14 +670,22 @@ def write_project_test_receipt_finalized_candidate(
                     destination.unlink()
         except OSError:
             pass
-        raise ProjectError(
-            "project.test_receipt_candidate_write_failed",
-            "finalized project test receipt candidate must be atomically written "
-            "to one new external file",
-        ) from exc
+        raise
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _require_staged_bytes(
+    temporary: Path, content: bytes, identity: tuple[int, int]
+) -> None:
+    observed = temporary.lstat()
+    if (
+        (observed.st_dev, observed.st_ino) != identity
+        or not stat.S_ISREG(observed.st_mode)
+        or temporary.read_bytes() != content
+    ):
+        raise OSError("staged candidate bytes changed before publication")
 
 
 def _fsync_directory(directory: Path) -> None:

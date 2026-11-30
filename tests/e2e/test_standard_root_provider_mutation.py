@@ -52,6 +52,7 @@ from literate_ai.contracts import (
 )
 from literate_ai.contracts.native_root_continuation import NativeRootRunPolicy
 from literate_ai.projects import load_project
+from literate_ai.test_receipts import publish_new_candidate_bytes
 from tests.support import fixtures_test_cli_rebuild as cli_fixture
 from tests.support.fixtures_test_project_cli import refresh_authority_review
 
@@ -271,28 +272,113 @@ class _DistributionObserver:
     ran. A writer name fires only inside that publication owner's own callback.
     """
 
-    def __init__(self, control: Path, mutator: str, plan) -> None:
+    def __init__(self, control: Path, mutator: str, plan, candidate: Path) -> None:
         self.control, self.mutator, self.plan = control, mutator, plan
+        self.candidate = candidate
         self.fired = False
+        self.candidate_visible_when_fired = None
+        # Final-path visibility at every binding callback inside the candidate
+        # publication owner, mutating or not.
+        self.candidate_visible_in_writer: list[bool] = []
 
     def __call__(self):
+        if self._inside("_write_standard_candidate"):
+            self.candidate_visible_in_writer.append(self.candidate.exists())
         if (
             not self.fired
-            and self.mutator != "provider"
+            and self.mutator in ("after-members", *WRITERS)
             and (self.control / "armed").exists()
-            and (self.mutator == "after-members" or self._inside_writer())
+            and (
+                self.mutator == "after-members"
+                or (self.mutator in WRITERS and self._inside(WRITERS[self.mutator]))
+            )
         ):
             self.fired = True
+            self.candidate_visible_when_fired = self.candidate.exists()
             _apply(self.plan)
         return DISTRIBUTION
 
-    def _inside_writer(self) -> bool:
+    @staticmethod
+    def _inside(name: str) -> bool:
         frame = sys._getframe()
         while frame is not None:
-            if frame.f_code.co_name == WRITERS[self.mutator]:
+            if frame.f_code.co_name == name:
                 return True
             frame = frame.f_back
         return False
+
+
+class _CandidateCallbackSpy:
+    """Observe the existing candidate publisher's own ``current`` callback.
+
+    Each call records whether the final path existed on entry and, when the
+    callback refused, whether it existed after the refusal. With the
+    ``candidate-callback`` mutator the first call also mutates the lock set.
+    """
+
+    def __init__(self, mutator: str, plan) -> None:
+        self.mutator, self.plan = mutator, plan
+        self.records: list[tuple[str, bool, bool | None]] = []
+
+    def __call__(self, destination, content, current, **kwargs):
+        def observed():
+            entry = destination.exists()
+            if self.mutator == "candidate-callback" and not self.records:
+                _apply(self.plan)
+            try:
+                current()
+            except BaseException:
+                self.records.append(("refused", entry, destination.exists()))
+                raise
+            self.records.append(("accepted", entry, None))
+
+        return publish_new_candidate_bytes(destination, content, observed, **kwargs)
+
+
+def spy_records(case):
+    return case.spy.records
+
+
+class CandidatePublicationOrderTests(unittest.TestCase):
+    """The existing no-clobber publisher calls its owner callback only before."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.destination = self.root / "candidate.json"
+
+    def test_callback_runs_once_before_the_link_and_never_after(self):
+        seen = []
+        publish_new_candidate_bytes(
+            self.destination,
+            b"{}\n",
+            lambda: seen.append(self.destination.exists()),
+            verify=lambda path: seen.append(("verify", path.read_bytes())),
+        )
+        self.assertEqual(seen, [False, ("verify", b"{}\n")])
+        self.assertEqual(
+            sorted(p.name for p in self.root.iterdir()), ["candidate.json"]
+        )
+
+    def test_refusing_callback_publishes_nothing_and_leaves_no_stage(self):
+        def refuse():
+            self.assertFalse(self.destination.exists())
+            raise RuntimeError("refused")
+
+        with self.assertRaises(RuntimeError):
+            publish_new_candidate_bytes(self.destination, b"{}\n", refuse)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_existing_destination_is_never_replaced(self):
+        self.destination.write_bytes(b"winner\n")
+        calls = []
+        with self.assertRaises(OSError):
+            publish_new_candidate_bytes(
+                self.destination, b"{}\n", lambda: calls.append(1)
+            )
+        self.assertEqual(calls, [])
+        self.assertEqual(self.destination.read_bytes(), b"winner\n")
 
 
 class StandardRootProviderMutationTests(unittest.TestCase):
@@ -348,7 +434,10 @@ class StandardRootProviderMutationTests(unittest.TestCase):
         (control / "mutation.json").write_text(
             json.dumps(plan if mutator == "provider" else [])
         )
-        observer = _DistributionObserver(control, mutator, plan)
+        candidate = root / "candidate.json"
+        observer = _DistributionObserver(control, mutator, plan, candidate)
+        spy = _CandidateCallbackSpy(mutator, plan)
+        self.spy = spy
         binding = ResolvedStandardProjectLifecycleDriver(
             DRIVER, DISTRIBUTION, POLICY, observer, lambda: POLICY
         )
@@ -418,9 +507,9 @@ class StandardRootProviderMutationTests(unittest.TestCase):
             result["component_lock_identities"] = [lock.uri]
             return result
 
-        candidate = root / "candidate.json"
         with (
             _Path(control),
+            patch("literate_ai.cli.rebuild.publish_new_candidate_bytes", spy),
             patch(
                 "literate_ai.cli.rebuild.resolve_standard_project_lifecycle_driver",
                 return_value=binding,
@@ -449,7 +538,23 @@ class StandardRootProviderMutationTests(unittest.TestCase):
         # The provider synchronized after every member ran, and mutated then.
         self.assertIn({"argv": ["sync"], "armed": True}, calls)
         self.assertTrue((control / "done").exists())
-        self.assertEqual(observer.fired, mutator != "provider")
+        self.assertEqual(observer.fired, mutator in ("after-members", *WRITERS))
+        # The publisher's callback runs at most once, never after publication:
+        # the final path is absent inside it, including when it mutates or
+        # refuses, and stays absent after a refusal.
+        self.assertLessEqual(len(spy.records), 1, spy.records)
+        for outcome, entry, after_refusal in spy.records:
+            self.assertFalse(entry, spy.records)
+            if outcome == "refused":
+                self.assertFalse(entry, spy.records)
+                self.assertFalse(after_refusal, spy.records)
+        if observer.fired:
+            self.assertFalse(observer.candidate_visible_when_fired)
+        self.assertNotIn(True, observer.candidate_visible_in_writer)
+        if native and mutator == "candidate-writer":
+            self.assertTrue(observer.candidate_visible_in_writer)
+        if mutator == "candidate-callback":
+            self.assertEqual(spy.records[0][0], "refused", spy.records)
         tracked = project / "litai/verification/current.json"
         self.assertEqual([p.name for p in tracked.parent.glob(".current.json.*")], [])
         if variant == "none":
@@ -477,6 +582,7 @@ class StandardRootProviderMutationTests(unittest.TestCase):
                     )
                     self.assertEqual(written.component_lock_identities, after)
                 self.assertEqual(tracked.read_bytes(), candidate.read_bytes())
+                self.assertEqual(spy_records(self), [("accepted", False, None)])
 
     def test_provider_lock_mutation_after_members_refuses_both_writes(self):
         for native in (False, True):
@@ -507,11 +613,17 @@ class StandardRootProviderMutationTests(unittest.TestCase):
             (native, "after-members", "rewrite-shared", True)
             for native in (False, True)
         ]
-        # Nested: only a native live run calls back inside a publication owner;
-        # the ordinary writers run no effectful callback of their own.
+        # Nested: a native live run calls the binding back inside each
+        # publication owner; the ordinary writers have no effectful callback.
         cases += [
             (True, writer, variant, writer == "receipt-writer")
             for writer in WRITERS
+            for variant in codes
+        ]
+        # Nested in the candidate publisher's own callback, both paths.
+        cases += [
+            (native, "candidate-callback", variant, False)
+            for native in (False, True)
             for variant in codes
         ]
         for native, mutator, variant, update_receipt in cases:

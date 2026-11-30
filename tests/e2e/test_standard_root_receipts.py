@@ -195,8 +195,10 @@ class StandardRootReceiptTests(unittest.TestCase):
             else:
                 self.assertEqual(status, 0, envelope)
                 self.assertEqual(calls, [(label, False, False) for label in LABELS])
+                # Rechecked before combine, then inside each publication owner
+                # after its last callback: the receipt and the candidate.
                 for snapshot in snapshots:
-                    snapshot.require_unchanged.assert_called_once()
+                    self.assertEqual(snapshot.require_unchanged.call_count, 3)
                 expected = combine(candidate(label) for label in LABELS)
                 result = envelope["result"]
                 self.assertEqual(
