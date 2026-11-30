@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,18 +62,46 @@ def canonical(root: Path) -> tuple[int, str, str]:
     return 0, subgate.CANONICAL_PASS_LINE + "\n", ""
 
 
-# D72 (open defect, owner): the DSSE decoder's base64 alt alphabet raises a
-# DeprecationWarning on Python 3.15. It is unrelated to this front door and is
-# not suppressed anywhere; this test only records it and excludes exactly that
-# one warning from the comparison. Any other warning fails the test.
+# D72 (open defect, coordinated repair wave): on Python 3.15 the DSSE decoder's
+# ``base64.b64decode(value, altchars=b"-_", validate=True)`` emits a
+# DeprecationWarning for standard-alphabet input. It is unrelated to this front
+# door and is not suppressed anywhere: script_main records warnings instead of
+# printing them and excludes only that one known warning, matched by category,
+# file, line and message. Any other warning, including any other
+# DeprecationWarning from dsse.py, fails the test.
+#
+# This is component-test isolation ONLY. It does not prove that the real CLI's
+# stderr is byte-identical: a real script process may still print the D72
+# warning. Remove this exclusion when the D72 repair lands; D72 must be repaired
+# before combined, unfiltered acceptance.
 D72_WARNING_CATEGORY = DeprecationWarning
 D72_WARNING_FILE = ("literate_ai", "security", "evidence", "dsse.py")
+D72_WARNING_SOURCE = 'base64.b64decode(value, altchars=b"-_", validate=True)'
+D72_WARNING_MESSAGE = re.compile(
+    r"invalid character '.' in Base64 data with altchars=b'-_' and "
+    r"validate=True will be an error in future Python versions"
+)
+
+
+def d72_warning_line() -> int:
+    """The one dsse.py line that makes the D72 call (found, not hard-coded)."""
+    source = REPOSITORY.joinpath("src", *D72_WARNING_FILE).read_text()
+    lines = [
+        number
+        for number, text in enumerate(source.splitlines(), start=1)
+        if D72_WARNING_SOURCE in text
+    ]
+    if len(lines) != 1:
+        raise AssertionError(f"D72 call site is not unique in dsse.py: {lines}")
+    return lines[0]
 
 
 def is_d72_warning(caught: warnings.WarningMessage) -> bool:
     return (
-        issubclass(caught.category, D72_WARNING_CATEGORY)
+        caught.category is D72_WARNING_CATEGORY
         and Path(caught.filename).parts[-len(D72_WARNING_FILE) :] == D72_WARNING_FILE
+        and caught.lineno == d72_warning_line()
+        and D72_WARNING_MESSAGE.fullmatch(str(caught.message)) is not None
     )
 
 
@@ -80,7 +109,7 @@ def script_main(root: Path) -> tuple[int, str, str]:
     """Run the real script's ``main``; return its exit status, stdout and stderr.
 
     Warnings are recorded rather than printed, so stderr is the script's own
-    output. Only the named D72 warning is excluded; any other fails here.
+    output. Only the known D72 warning is excluded; any other fails here.
     """
     import runpy
 
@@ -252,6 +281,53 @@ class ConfiguredRouteTests(_SignedFixture):
                 self.assertEqual(script_main(self.root), expected)
         # One real unit per run, never a SKIP, never a retry, never canonical.
         self.assertEqual((len(units), canonical_calls), (2, []))
+
+
+class D72ExclusionControls(unittest.TestCase):
+    """The D72 exclusion matches only the known warning; others still fail."""
+
+    def warning(
+        self,
+        *,
+        category=DeprecationWarning,
+        filename=None,
+        lineno=None,
+        message="invalid character '/' in Base64 data with altchars=b'-_' "
+        "and validate=True will be an error in future Python versions",
+    ):
+        return warnings.WarningMessage(
+            category(message),
+            category,
+            filename or str(REPOSITORY.joinpath("src", *D72_WARNING_FILE)),
+            d72_warning_line() if lineno is None else lineno,
+        )
+
+    def test_only_the_known_d72_warning_is_excluded(self) -> None:
+        self.assertTrue(is_d72_warning(self.warning()))
+        for name, caught in (
+            ("other message", self.warning(message="something else is deprecated")),
+            ("other line", self.warning(lineno=d72_warning_line() + 1)),
+            ("other file", self.warning(filename="/x/literate_ai/other.py")),
+            ("other category", self.warning(category=FutureWarning)),
+        ):
+            with self.subTest(name):
+                self.assertFalse(is_d72_warning(caught))
+
+    def test_an_unrelated_deprecation_warning_fails_the_script_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "warns.py"
+            script.write_text(
+                "import warnings\n"
+                "def main(argv):\n"
+                "    warnings.warn_explicit(\n"
+                "        'an unrelated deprecation', DeprecationWarning,\n"
+                f"        {str(REPOSITORY.joinpath('src', *D72_WARNING_FILE))!r},\n"
+                f"        {d72_warning_line()})\n"
+                "    return 0\n"
+            )
+            with mock.patch(f"{__name__}.SCRIPT", script):
+                with self.assertRaisesRegex(AssertionError, "an unrelated deprecation"):
+                    script_main(Path(temporary))
 
 
 if __name__ == "__main__":
