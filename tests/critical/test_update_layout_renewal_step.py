@@ -43,6 +43,35 @@ def _no_findings(*_args, **_kwargs):
     return ()
 
 
+def _assert_published_rewrite_security(case, root, record):
+    """Constraint 4 on a REAL renewal: each published after-image has its
+    placed predecessor's complete security (mode and ownership included),
+    the journal binds exactly that, and the private staging directories carry
+    the held-descriptor witnesses (0o700, no ACL)."""
+    import stat
+
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    case.assertTrue(record["entries"])
+    for coordinate, row in record["entries"].items():
+        published = root / coordinate
+        live = native_security_identity(published)
+        case.assertEqual(int(row["after_node"][1]), published.stat().st_ino)
+        case.assertEqual(row["after_security"], row["before_security"])
+        case.assertEqual(row["after_mode"], row["before_mode"])
+        case.assertEqual(live, row["after_security"])
+        case.assertEqual(stat.S_IMODE(published.stat().st_mode), row["before_mode"])
+        case.assertEqual(
+            (published.stat().st_uid, published.stat().st_gid),
+            (row["before_security"]["uid"], row["before_security"]["gid"]),
+        )
+    for name, witness in record["journal_security"].items():
+        case.assertEqual(witness["mode"], 0o700, name)
+        case.assertTrue(all(value is None for value in witness["acl"].values()))
+
+
 def _restoring_renewal_step(path: Path, original: bytes):
     """The REAL renewal step; after its apply (refusal included) the test's
     in-place foreign edit of an owner-placed input is undone in place (same
@@ -376,6 +405,7 @@ class RenewalJournalWitnessTests(unittest.TestCase):
     def test_v2_journal_binds_native_witnesses_and_its_step(self):
         root, _public, journal = self.renewed()
         record = json.loads((journal / "intent.json").read_bytes())
+        _assert_published_rewrite_security(self, root, record)
         self.assertEqual(
             record["schema"], "literate-ai/project-layout-framework-producer-renewal@2"
         )
@@ -661,14 +691,19 @@ class StaleCatalogRenewalStepTests(CatalogRenewalStepTests):
 
     STALE = True
 
+    # Definition-time skips: unittest skips these BEFORE the inherited
+    # (expensive) setUp; the base class keeps all three assertions.
+    @unittest.skip("the current case is the base class's fixture")
     def test_current_catalog_pair_is_bound_and_writes_no_journal(self):
-        self.skipTest("the current case is the base class's fixture")
+        raise AssertionError("skipped at definition time")
 
+    @unittest.skip("drift is covered on the base class's fixture")
     def test_catalog_input_drift_refuses_closure_changed_before_renewal(self):
-        self.skipTest("drift is covered on the base class's fixture")
+        raise AssertionError("skipped at definition time")
 
+    @unittest.skip("drift is covered on the base class's fixture")
     def test_withdrawn_catalog_drift_compensates_after_the_refusal(self):
-        self.skipTest("drift is covered on the base class's fixture")
+        raise AssertionError("skipped at definition time")
 
     def substitute(self, path):
         # Same bytes and mode, a NEW inode; the original is kept OUTSIDE the
@@ -727,6 +762,7 @@ class StaleCatalogRenewalStepTests(CatalogRenewalStepTests):
             self.assertEqual(
                 (self.root / coordinate).stat().st_ino, int(row["after_node"][1])
             )
+        _assert_published_rewrite_security(self, self.root, record)
         # Counter 1: a same-bytes substitute of a RETAINED slot refuses.
         (slot,) = sorted((journal / "before").iterdir())[:1]
         aside = self.substitute(slot)
