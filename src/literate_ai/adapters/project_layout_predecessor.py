@@ -33,6 +33,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
 
+from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts import canonical_identity
 
@@ -608,6 +609,43 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
     return declared
 
 
+_POSIX_SECURITY = {"kind", "mode", "uid", "gid", "acl"}
+_NT_SECURITY = {"kind", "owner", "group", "control", "dacl"}
+
+
+def _security_shape(value) -> bool:
+    """The exact, bounded shape ``native_security_identity`` produces."""
+    if type(value) is not dict:
+        return False
+    if value.get("kind") == "posix":
+        return (
+            set(value) == _POSIX_SECURITY
+            and all(type(value[key]) is int for key in ("mode", "uid", "gid"))
+            and type(value["acl"]) is dict
+            and len(value["acl"]) <= 4
+            and all(
+                type(key) is str
+                and len(key) <= 64
+                and (item is None or (type(item) is str and len(item) <= 131072))
+                for key, item in value["acl"].items()
+            )
+        )
+    if value.get("kind") == "nt":
+        return (
+            set(value) == _NT_SECURITY
+            and all(
+                item is None or (type(item) is str and len(item) <= 256)
+                for item in (value["owner"], value["group"])
+            )
+            and type(value["control"]) is int
+            and (
+                value["dacl"] is None
+                or (type(value["dacl"]) is str and len(value["dacl"]) <= 131072)
+            )
+        )
+    return False
+
+
 def metadata_lock_declarations(root: Path, journal: Path) -> dict:
     """The owner's lock coordinates, ONLY as its journal recorded them held.
 
@@ -677,11 +715,21 @@ def metadata_lock_declarations(root: Path, journal: Path) -> dict:
             or len(row["node"]) != 3
             or any(type(value) is not int for value in row["node"])
             or row["kind"] not in {"file", "directory"}
-            or type(row["security"]) is not dict
-            or len(row["security"]) > 16
+            or not _security_shape(row["security"])
         ):
             invalid(f"malformed row: {path}")
         live = root / path
+        # Every ancestor below the root must be a real directory, so a live
+        # read of an admitted key can never be redirected outside the root.
+        ancestor = root
+        for part in Path(path).parts[:-1]:
+            ancestor = ancestor / part
+            try:
+                node = ancestor.lstat()
+            except FileNotFoundError:
+                break
+            if not stat.S_ISDIR(node.st_mode) or stat_is_link_or_reparse(node):
+                invalid(f"lock coordinate ancestor is not a contained directory: {path}")
         declared[path] = {
             "kind": "owner-lock",
             "node": row["node"],

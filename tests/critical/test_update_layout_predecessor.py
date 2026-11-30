@@ -350,12 +350,41 @@ class PlannedPredecessorTests(unittest.TestCase):
                 "rows": {**original["rows"], some_key: {"node": "x"}},
             },
             "extra-field": {**original, "extra": 1},
+            "unbounded-security": {
+                **original,
+                "rows": {
+                    **original["rows"],
+                    some_key: {
+                        **original["rows"][some_key],
+                        "security": {
+                            **original["rows"][some_key]["security"],
+                            "extra": "x" * 300000,
+                        },
+                    },
+                },
+            },
         }
         for name, record in variants.items():
             with self.subTest(variant=name):
                 with self.assertRaises(ProjectLayoutPlanError):
                     attempt(record)
         self.assertEqual(foreign.read_text(), "foreign\n")  # preserved
+        # A lock-only parent replaced by a link to an outside directory: an
+        # admitted key is never read through it.
+        record_path.write_text(json.dumps(original))
+        lock_parent = next(
+            self.root / key
+            for key in original["rows"]
+            if key.startswith("litai/.litai-locks/") and key.count("/") == 2
+        )
+        outside = self.root.parent / "outside-locks"
+        os.replace(lock_parent, outside)
+        os.symlink(outside, lock_parent)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            predecessor.metadata_lock_declarations(self.root, journal)
+        self.assertIn(raised.exception.code, {
+            "project.layout.foreign_state", "project.layout.path_unsafe"
+        })
 
     def test_require_current_reruns_the_issuing_owner(self):
         value, _ = self.issue()
