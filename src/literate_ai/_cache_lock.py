@@ -593,27 +593,109 @@ def _security_of(path: Path | None = None, *, handle: int | None = None) -> dict
     return native_security_identity(path)
 
 
-def retire_idle_lock(path: Path, destination: Path) -> str:
+@contextmanager
+def hold_idle_lock(path: Path) -> Iterator[int]:
+    """Win ONE existing lock of this owner without waiting, and keep it.
+
+    Preflight custody for retirement: refuses ``live`` when another holder
+    has it, ``foreign`` when the node is not this owner's direct lock file
+    (type, link count, bytes read THROUGH the held descriptor, path identity).
+    Nothing is created. Yields the held descriptor; release and close follow.
+    """
+    path = Path(path).absolute()
+    _require_safe_ancestors(path.parent)
+    before = path.lstat()
+    if stat_is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
+        raise IdleLockRetirementError("foreign", f"lock coordinate is unsafe: {path}")
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except PermissionError as exc:
+        raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
+    try:
+        try:
+            _acquire(descriptor, path, timeout_seconds=0)
+        except CacheLockError as exc:
+            raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
+        try:
+            opened, _content = _idle_lock_view(descriptor)
+            if not _identity_matches(path, path.lstat(), descriptor, opened):
+                raise IdleLockRetirementError(
+                    "foreign", f"lock coordinate changed while held: {path}"
+                )
+            yield descriptor
+        finally:
+            _release(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _retire_held(path: Path, destination: Path, descriptor: int) -> str:
+    """POSIX: move the node this descriptor holds locked; nothing is unlinked."""
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        move_file_between_owned_parents_exclusive,
+    )
+
+    opened, content = _idle_lock_view(descriptor)
+    if not _identity_matches(path, path.lstat(), descriptor, opened):
+        raise IdleLockRetirementError(
+            "foreign", f"lock coordinate changed before retirement: {path}"
+        )
+    security = _security_of(path)
+    try:
+        move_file_between_owned_parents_exclusive(
+            path,
+            destination,
+            expected_source=(opened.st_dev, opened.st_ino, opened.st_mode),
+            expected_source_parent=directory_node(path.parent),
+            expected_destination_parent=directory_node(destination.parent),
+        )
+    except ValueError as exc:
+        raise IdleLockRetirementError(
+            "foreign", f"lock coordinate changed during retirement: {path}"
+        ) from exc
+    moved = destination.lstat()
+    if (
+        not _identity_matches(destination, moved, descriptor, os.fstat(descriptor))
+        or _idle_lock_view(descriptor)[1] != content
+        or _security_of(destination) != security
+    ):
+        raise IdleLockRetirementError(
+            "foreign", f"retired lock is not the proven node; preserved: {path}"
+        )
+    return "retired"
+
+
+def retire_idle_lock(path: Path, destination: Path, *, held: int | None = None) -> str:
     """Retire ONE idle lock file of this owner into owned history (row 26).
 
-    Never an unlink and never a pathname decision. This process first wins
-    the owner's own exclusive lock WITHOUT waiting through its own descriptor
-    (a held lock refuses ``live``), then inspects type, link count, bytes and
-    access-control identity THROUGH that descriptor, and moves exactly that
-    native node with the existing exclusive no-replace mover into
-    ``destination`` (a fresh name inside a directory the caller owns, such as
-    its journal). After the move the destination must still be the locked
-    node; a substitute is refused ``foreign`` and preserved where it landed.
-    Windows releases the lock, reopens with NO sharing and DELETE access (any
-    concurrent opener refuses ``live``), revalidates bytes, type, links and
-    security on that final exclusive handle, and renames THAT handle with
-    replace disabled. Returns ``"retired"`` or ``"absent"``. Peers that opened
-    the old coordinate re-verify path identity after acquiring and refuse or
-    retry.
+    Never an unlink and never a pathname decision. This process wins the
+    owner's own exclusive lock WITHOUT waiting through its own descriptor (a
+    held lock refuses ``live``), or BORROWS ``held``: a descriptor this
+    process already holds locked for ``path`` (``hold_idle_lock`` or a gate
+    acquired with ``exclusive_cache_lock``; POSIX only, so the lock is never
+    released between preflight and retirement). It inspects type, link
+    count, bytes and access-control identity THROUGH that descriptor and
+    moves exactly that native node with the existing exclusive no-replace
+    mover into ``destination`` (a fresh name inside a directory the caller
+    owns, such as its journal). After the move the destination must still be
+    the locked node; a substitute is refused ``foreign`` and preserved where
+    it landed. Windows wins the lock, releases it, reopens with NO sharing and
+    DELETE access (any concurrent opener refuses ``live``), revalidates bytes,
+    type, links and security on that final exclusive handle, and renames THAT
+    handle with replace disabled; a caller holding the lock must release it
+    first. Returns ``"retired"`` or ``"absent"``.
     """
     path, destination = Path(path).absolute(), Path(destination).absolute()
     _require_safe_ancestors(path.parent)
     _require_safe_ancestors(destination.parent)
+    if held is not None:
+        if _is_windows():
+            raise IdleLockRetirementError(
+                "live", "Windows retirement cannot borrow a held lock handle"
+            )
+        return _retire_held(path, destination, held)
     try:
         before = path.lstat()
     except FileNotFoundError:
@@ -629,51 +711,17 @@ def retire_idle_lock(path: Path, destination: Path) -> str:
         raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
     if _is_windows():
         return _retire_idle_lock_windows(path, destination, descriptor)
-    from literate_ai.adapters.exclusive_directory import (
-        directory_node,
-        move_file_between_owned_parents_exclusive,
-    )
-
     try:
         try:
             _acquire(descriptor, path, timeout_seconds=0)
         except CacheLockError as exc:
             raise IdleLockRetirementError("live", f"lock is held: {path}") from exc
         try:
-            opened, content = _idle_lock_view(descriptor)
-            if not _identity_matches(path, path.lstat(), descriptor, opened):
-                raise IdleLockRetirementError(
-                    "foreign", f"lock coordinate changed before retirement: {path}"
-                )
-            security = _security_of(path)
-            try:
-                move_file_between_owned_parents_exclusive(
-                    path,
-                    destination,
-                    expected_source=(opened.st_dev, opened.st_ino, opened.st_mode),
-                    expected_source_parent=directory_node(path.parent),
-                    expected_destination_parent=directory_node(destination.parent),
-                )
-            except ValueError as exc:
-                raise IdleLockRetirementError(
-                    "foreign", f"lock coordinate changed during retirement: {path}"
-                ) from exc
-            moved = destination.lstat()
-            if (
-                not _identity_matches(
-                    destination, moved, descriptor, os.fstat(descriptor)
-                )
-                or _idle_lock_view(descriptor)[1] != content
-                or _security_of(destination) != security
-            ):
-                raise IdleLockRetirementError(
-                    "foreign", f"retired lock is not the proven node; preserved: {path}"
-                )
+            return _retire_held(path, destination, descriptor)
         finally:
             _release(descriptor)
     finally:
         os.close(descriptor)
-    return "retired"
 
 
 def _retire_idle_lock_windows(
@@ -750,5 +798,6 @@ __all__ = [
     "IdleLockRetirementError",
     "cache_lock_path",
     "exclusive_cache_lock",
+    "hold_idle_lock",
     "retire_idle_lock",
 ]

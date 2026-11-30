@@ -456,19 +456,108 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
         self.assertEqual(raised.exception.code, "project.layout.live_state")
         self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
 
-    def test_held_idle_lock_refuses_live_and_recovery_restores(self):
+    def assert_untouched(self, plan, snapshot):
+        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def snapshot(self):
+        return {
+            p.relative_to(self.root).as_posix(): (
+                _node(p),
+                p.read_bytes()
+                if p.is_file() and not p.name.endswith(".lock")
+                else None,
+            )
+            for p in sorted(self.root.rglob("*"))
+            if not p.relative_to(self.root)
+            .as_posix()
+            # Lock coordinates are created on demand by their owners and are
+            # on-demand rows; user and framework files must not change.
+            .startswith(
+                (
+                    ".litai-locks",
+                    ".litai-cache-locks",
+                    ".literate-layout.write.lock",
+                    "litai/.litai",
+                    "litai/codegraph.lock",
+                )
+            )
+            and p.name not in {"lifecycle.lock"}
+        }
+
+    def test_held_existing_lock_refuses_before_any_write(self):
+        # Codex counter: a pre-existing held .literate.project.json.write.lock
+        # must refuse BEFORE the journal and before any user file moves.
         self.contain()
         lock = self.root / ".literate.project.json.write.lock"
         lock.write_bytes(b"\0")
         plan = self.plan()
+        before = self.snapshot()
         with exclusive_cache_lock(lock, existing_only=True):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.apply(plan)
         self.assertEqual(raised.exception.code, "project.layout.live_state")
-        self.assertTrue(lock.exists())
-        self.recover(plan)
-        for name in CONFIGS:
-            self.assertEqual((self.root / name).read_bytes(), self.bytes[name])
+        self.assert_untouched(plan, before)
+        self.assertTrue((self.root / "literate.workers.json").is_file())
+
+    def test_live_cache_runtime_entry_lock_refuses_before_any_write(self):
+        self.contain()
+        legacy, _contained = cache_root_lock_coordinates(
+            self.root, self.root / "_build", (self.root, self.root / "litai")
+        )
+        entry = legacy.parent / "build-results" / ("a" * 64 + ".lock")
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(b"\0")
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        before = self.snapshot()
+        with exclusive_cache_lock(entry, existing_only=True):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                self.apply(plan)
+        self.assertEqual(raised.exception.code, "project.layout.live_state")
+        self.assert_untouched(plan, before)
+
+    @unittest.skipIf(os.name == "nt", "FIFO creation is a POSIX model detail")
+    def test_unknown_cache_entry_type_refuses_under_the_gate(self):
+        self.contain()
+        plan = self.plan()
+        os.mkfifo(self.root / "_build" / "pipe")
+        before = self.snapshot()
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(plan)
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assert_untouched(plan, before)
+
+    def test_codegraph_writer_gate_refuses_a_live_writer_and_excludes_new_ones(self):
+        self.contain()
+        plan = self.plan()
+        writer = self.root / ".codegraph" / "codegraph.lock"
+        writer.write_bytes(str(os.getpid()).encode())  # a live CodeGraph writer
+        before = self.snapshot()
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(plan)
+        self.assertEqual(raised.exception.code, "project.layout.live_state")
+        self.assert_untouched(plan, before)
+        writer.unlink()
+        refused = []
+
+        def writer_starts(effect):
+            # CodeGraph's FileLock: exclusive create of its pid lock file.
+            for directory in (self.root / ".codegraph", self.root / "litai"):
+                path = directory / "codegraph.lock"
+                if not directory.exists():
+                    continue
+                try:
+                    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+                except FileExistsError:
+                    refused.append(path.parent.name)
+                else:
+                    self.fail("a CodeGraph writer started inside the update")
+
+        self.apply(plan, after_effect=writer_starts)
+        self.assertIn("litai", refused)
+        self.assertFalse((self.root / "litai" / "codegraph.lock").exists())
+        self.assertFalse((self.root / ".codegraph").exists())
 
 
 class OutputOwnerSubstitutionTests(OutputOwnerFixture):

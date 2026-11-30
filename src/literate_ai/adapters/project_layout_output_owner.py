@@ -163,8 +163,10 @@ def _require_update_custody(root: Path) -> None:
 
 
 class _Plan:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, own=None) -> None:
         self.root = root
+        # Coordinates of gates THIS update holds (observed under them).
+        self.own: dict[str, int | None] = dict(own or {})
         self.effects: list[dict[str, Any]] = []
         self.blockers: list[dict[str, Any]] = []
         self.pending: list[dict[str, Any]] = []
@@ -319,6 +321,7 @@ def _codegraph_provenance(root: Path) -> str | None:
 
 def _plan_codegraph(plan: _Plan) -> None:
     names, live_names = _codegraph_names()
+    own = plan.own
     directory = plan.root / CODEGRAPH_DIRECTORY
     present: dict[str, str] = {}
     if _exists(directory):
@@ -329,6 +332,8 @@ def _plan_codegraph(plan: _Plan) -> None:
             return
         unknown = []
         for name in sorted(os.listdir(directory)):
+            if f"{CODEGRAPH_DIRECTORY}/{name}" in own:
+                continue  # this update's own writer gate (held)
             if name in names:
                 present[name] = f"{CODEGRAPH_DIRECTORY}/{name}"
             else:
@@ -343,7 +348,7 @@ def _plan_codegraph(plan: _Plan) -> None:
             )
             return
     for name in names:
-        if _exists(plan.root / name):
+        if name not in own and _exists(plan.root / name):
             if name in present:
                 plan.block(
                     "ownership_ambiguous",
@@ -450,8 +455,20 @@ def _on_demand_coordinates(root: Path, effects: list[dict]) -> set[str]:
     return coordinates
 
 
-def _lock_content(path: Path) -> tuple[str | None, str | None]:
-    """(content hex, refusal code) read WITHOUT taking any lock."""
+def _lock_content(path: Path, held: int | None = None) -> tuple[str | None, str | None]:
+    """(content hex, refusal code) read WITHOUT taking any lock, or through
+    the descriptor this update already holds for it (Windows locks are
+    mandatory, so a held byte is read only through its holder)."""
+    if held is not None:
+        position = os.lseek(held, 0, os.SEEK_CUR)
+        try:
+            os.lseek(held, 0, os.SEEK_SET)
+            content = os.read(held, 2)
+        finally:
+            os.lseek(held, position, os.SEEK_SET)
+        if content not in (b"", b"\0"):
+            return None, "foreign_state"
+        return content.hex(), None
     try:
         descriptor = os.open(
             path,
@@ -534,14 +551,16 @@ def _plan_idle_locks(plan: _Plan, held: tuple[str, ...]) -> None:
             "owner": "_cache_lock",
             "proof": "lock owner coordinate",
         }
-        if not row["on_demand"]:
-            path = plan.root / relative
+        path = plan.root / relative
+        if _exists(path):
+            # Present rows prove type and owner bytes whether or not they are
+            # on-demand coordinates: live or foreign facts are never waived.
             if stat_is_link_or_reparse(path.lstat()) or not stat.S_ISREG(
                 path.lstat().st_mode
             ):
                 plan.block("foreign_state", relative, "not a direct lock file")
                 continue
-            content, refusal = _lock_content(path)
+            content, refusal = _lock_content(path, plan.own.get(relative))
             if refusal is not None:
                 plan.block(
                     refusal,
@@ -552,11 +571,14 @@ def _plan_idle_locks(plan: _Plan, held: tuple[str, ...]) -> None:
                     decision="retry when idle" if refusal == "live_state" else "manual",
                 )
                 continue
-            row.update(
-                node=_file_node(path),
-                content=content,
-                security=native_security_identity(path),
-            )
+            if not row["on_demand"]:
+                row.update(
+                    node=_file_node(path),
+                    content=content,
+                    security=native_security_identity(path),
+                )
+        elif not row["on_demand"]:
+            continue
         rows[relative] = row
     directories = {
         *present_directories,
@@ -586,13 +608,14 @@ def plan_output_config(
     *,
     declared: tuple[str, ...] = (),
     held: tuple[str, ...] = (),
+    _own: dict | None = None,
 ) -> dict[str, Any]:
     """Read-only owner plan. Its identity is independent of the manifest's
     current location and of on-demand lock coordinates, so the pre-metadata
     plan and the live plan after the metadata step bind the same closure."""
     root = Path(start).absolute()
     require_safe_directory(root)
-    plan = _Plan(root)
+    plan = _Plan(root, _own)
     _plan_cache_roots(plan)
     _plan_logs(plan)
     _plan_codegraph(plan)
@@ -788,30 +811,209 @@ def _scope(namespace, source: Path, target: Path):
     )
 
 
-def _hold_cache_locks(stack: ExitStack, root: Path, effects: list[dict]) -> None:
-    """The cache owner's lifecycle locks of BOTH layout generations for every
-    moved root (source and target), timeout 0. An absent coordinate is created
-    and held (absence is not exclusion); the legacy ones are on-demand rows of
-    this plan's own retirement list."""
-    from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
-    from literate_ai.cache_directories import cache_root_lock_coordinates
+class _Gates:
+    """Owner gates this update holds before its first write.
 
+    ``holds`` maps a legacy-generation lock coordinate (root relative) to its
+    own ExitStack and held descriptor, so retirement can BORROW the lock that
+    was won in preflight (POSIX) instead of releasing it. ``own`` names the
+    coordinates the re-plan observes as this update's own held gates.
+    """
+
+    def __init__(self, stack: ExitStack) -> None:
+        self.stack = stack
+        self.holds: dict[str, tuple[ExitStack, int]] = {}
+        self.own: set[str] = set()
+        self.codegraph: ExitStack | None = None
+
+    def hold(self, relative: str, enter) -> int:
+        local = ExitStack()
+        self.stack.callback(local.close)
+        descriptor = enter(local)
+        self.holds[relative] = (local, descriptor)
+        return descriptor
+
+
+def _live(effect_path: str, exc: Exception) -> ProjectLayoutPlanError:
+    error = ProjectLayoutPlanError(
+        "live_state", f"{effect_path} is in use by its owner; retry when idle"
+    )
+    error.__cause__ = exc
+    return error
+
+
+@contextmanager
+def _typed_codegraph_gate(gate):
+    """Typed results for CodeGraph's gate: refusal to acquire is live state;
+    a gate replaced while held is foreign state (the substitute is kept)."""
+    from literate_ai.project_source_index import ProjectSourceIntelligenceError
+
+    entered = False
+    try:
+        with gate as node:
+            entered = True
+            yield node
+    except ProjectSourceIntelligenceError as exc:
+        if not entered:
+            raise _live("CodeGraph state", exc) from exc
+        raise ProjectLayoutPlanError("foreign_state", exc.message) from exc
+
+
+def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _Gates:
+    """Win every owner gate and every existing lock row BEFORE the first write.
+
+    - The cache owner's lifecycle gates of BOTH generations for each moved
+      cache root (source and target), created when absent (absence is not
+      exclusion), then every existing entry/attempt lock under those gates'
+      lock directories, and the owner's unknown-entry tree check, all under
+      the gates (rows 22-23).
+    - CodeGraph's own writer gate (``codegraph.lock`` pid protocol) in the
+      legacy and the contained metadata directory (row 25).
+    - Every present retire-lock row, won without waiting (row 26).
+    Any held lock refuses ``live_state``; any non-owner node ``foreign_state``.
+    """
+    from literate_ai._cache_lock import (
+        CacheLockError,
+        IdleLockRetirementError,
+        exclusive_cache_lock,
+        hold_idle_lock,
+    )
+    from literate_ai.cache_directories import (
+        CacheDirectoryError,
+        _require_disposable_tree_safe,
+        cache_root_lock_coordinates,
+    )
+    from literate_ai.project_source_index import (
+        CODEGRAPH_WRITER_LOCK,
+        hold_codegraph_writer_gate,
+    )
+
+    gates = _Gates(stack)
+    effects = plan["effects"]
+
+    def relative(path: Path) -> str | None:
+        try:
+            value = path.relative_to(root).as_posix()
+        except ValueError:
+            return None
+        return None if value.startswith("litai/") else value
+
+    held_paths: set[Path] = set()
+
+    def hold_idle(path: Path, label: str) -> None:
+        key = relative(path)
+        if path in held_paths or (key is not None and key in gates.holds):
+            return
+        held_paths.add(path)
+        try:
+            if key is None:
+                stack.enter_context(hold_idle_lock(path))
+            else:
+                gates.hold(key, lambda local: local.enter_context(hold_idle_lock(path)))
+        except IdleLockRetirementError as exc:
+            if exc.state == "live":
+                raise _live(label, exc) from exc
+            raise ProjectLayoutPlanError("foreign_state", str(exc)) from exc
+
+    cache = [e for e in effects if e.get("owner") == "cache_directories"]
+    coordinates = [
+        (effect, coordinate)
+        for effect in cache
+        for path in (effect["path"], effect["to"])
+        for coordinate in cache_root_lock_coordinates(
+            root, root / path, (root, root / "litai")
+        )
+    ]
+
+    def entry_locks() -> None:
+        # Entry/attempt locks of a live runtime under each cache gate.
+        for effect, coordinate in coordinates:
+            if not _exists(coordinate.parent):
+                continue
+            for current, _subdirectories, names in os.walk(coordinate.parent):
+                for name in sorted(names):
+                    member = Path(current) / name
+                    if member != coordinate:
+                        hold_idle(member, effect["path"])
+
+    # 1. Win every EXISTING lock first, creating nothing: a live holder or a
+    #    foreign node refuses with the root exactly as it was.
     for effect in effects:
-        if effect.get("owner") != "cache_directories":
+        if effect["kind"] == "retire-lock" and _exists(root / effect["path"]):
+            hold_idle(root / effect["path"], effect["path"])
+    entry_locks()
+    # 2. The cache owner's lifecycle gates of BOTH generations, created when
+    #    absent (absence is not exclusion), then the runtime and unknown-entry
+    #    preflight again UNDER those gates.
+    for effect, coordinate in coordinates:
+        key = relative(coordinate)
+        if key is not None and key in gates.holds:
+            gates.own.add(key)
             continue
-        for path in (effect["path"], effect["to"]):
-            for coordinate in cache_root_lock_coordinates(
-                root, root / path, (root, root / "litai")
-            ):
-                try:
-                    stack.enter_context(
-                        exclusive_cache_lock(coordinate, timeout_seconds=0)
-                    )
-                except CacheLockError as exc:
-                    raise ProjectLayoutPlanError(
-                        "live_state",
-                        f"the cache root {effect['path']} is in use; retry when idle",
-                    ) from exc
+        captured: list[int] = []
+
+        def enter(local, coordinate=coordinate, captured=captured):
+            local.enter_context(
+                exclusive_cache_lock(
+                    coordinate, timeout_seconds=0, on_locked=captured.append
+                )
+            )
+            return captured[0]
+
+        if coordinate in held_paths:
+            continue
+        held_paths.add(coordinate)
+        try:
+            if key is None:
+                enter(stack)
+            else:
+                gates.hold(key, enter)
+                gates.own.add(key)
+        except CacheLockError as exc:
+            raise _live(effect["path"], exc) from exc
+    entry_locks()
+    for effect in cache:
+        try:
+            _require_disposable_tree_safe(root / effect["path"])
+        except CacheDirectoryError as exc:
+            raise ProjectLayoutPlanError(
+                "foreign_state",
+                f"{effect['path']} holds entries its cache owner never writes",
+            ) from exc
+    # 3. CodeGraph's own writer gate (pid lock protocol), both directories.
+    codegraph = [e for e in effects if e.get("owner") == "source intelligence"]
+    if codegraph:
+        legacy = (
+            root / CODEGRAPH_DIRECTORY
+            if any(e["path"].startswith(CODEGRAPH_DIRECTORY + "/") for e in codegraph)
+            else root
+        )
+        # Gates are staged privately in the framework metadata directory and
+        # released by native identity into this update's journal (or, before
+        # the journal exists, back into that private directory) — never
+        # unlinked.
+        staging = journal.parent
+
+        def retire_to():
+            archive = journal / _LOCKS
+            return archive if _exists(archive) else staging
+
+        gates.codegraph = ExitStack()
+        stack.callback(gates.codegraph.close)
+        gates.codegraph.enter_context(
+            _typed_codegraph_gate(
+                hold_codegraph_writer_gate(legacy, staging=staging, retire_to=retire_to)
+            )
+        )
+        gates.own.add((legacy / CODEGRAPH_WRITER_LOCK).relative_to(root).as_posix())
+        stack.enter_context(
+            _typed_codegraph_gate(
+                hold_codegraph_writer_gate(
+                    root / "litai", staging=staging, retire_to=retire_to
+                )
+            )
+        )
+    return gates
 
 
 def _require_proof_current(root: Path, effect: dict, coordinate: Path) -> None:
@@ -912,7 +1114,9 @@ def _require_lock_namespace_exact(root: Path, rows: list[dict]) -> None:
                 )
 
 
-def _retire_idle_locks(root: Path, rows: list[dict], archive: Path, namespace) -> list:
+def _retire_idle_locks(
+    root: Path, rows: list[dict], archive: Path, namespace, holds: dict
+) -> list:
     """Retire EXACTLY the planned rows into this owner's journal (row 26)."""
     from literate_ai._cache_lock import IdleLockRetirementError, retire_idle_lock
 
@@ -934,7 +1138,17 @@ def _retire_idle_locks(root: Path, rows: list[dict], archive: Path, namespace) -
                 _fail("foreign_state", f"{row['path']} changed after review")
             try:
                 with _scope(namespace, path, destination):
-                    state = retire_idle_lock(path, destination)
+                    held = holds.get(row["path"])
+                    if held is None:
+                        state = retire_idle_lock(path, destination)
+                    elif os.name == "nt":
+                        # Windows retirement reopens with no sharing; the
+                        # preflight handle must close first.
+                        held[0].close()
+                        state = retire_idle_lock(path, destination)
+                    else:
+                        # BORROW the lock won in preflight: never released.
+                        state = retire_idle_lock(path, destination, held=held[1])
             except IdleLockRetirementError as exc:
                 code = "live_state" if exc.state == "live" else "foreign_state"
                 raise ProjectLayoutPlanError(code, str(exc)) from exc
@@ -1003,11 +1217,31 @@ def apply_output_config(
     with _custody(root) as namespace, ExitStack() as locks:
         plan = plan_output_config(root, declared=declared, held=held)
         if plan["plan_identity"] != expected:
+            if plan["blockers"]:
+                first = plan["blockers"][0]
+                _fail(
+                    first["code"].removeprefix("project.layout."),
+                    f"{first['path']}: {first['reason']} (appeared after review)",
+                )
             _fail("plan_stale", "output/config inputs changed after review")
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed output/config plan is blocked")
         decode_output_plan(plan, root=root, expected=expected)
-        _hold_cache_locks(locks, root, plan["effects"])
+        gates = _acquire_gates(locks, root, plan, journal_path(root, expected))
+        # Observe again UNDER every owner gate: the closure must be unchanged.
+        observed = plan_output_config(
+            root,
+            declared=declared,
+            held=held,
+            _own={
+                **{key: None for key in gates.own},
+                **{key: value[1] for key, value in gates.holds.items()},
+            },
+        )
+        if observed["plan_identity"] != expected:
+            _fail(
+                "plan_stale", "output/config state changed while its gates were taken"
+            )
         journal = journal_path(root, expected)
         if _exists(journal):
             _fail("recovery_pending", "an output/config journal already exists")
@@ -1051,18 +1285,21 @@ def apply_output_config(
                 _require_source(root, effect)
                 _move(root, effect, namespace)
             elif effect["kind"] == "retire-directory":
+                # Release CodeGraph's writer gate held inside this directory
+                # (pid-checked, its own protocol), then retire the empty node.
+                if gates.codegraph is not None:
+                    gates.codegraph.close()
                 _retire_directory(root, journal, effect, namespace)
             else:
                 continue
             if after_effect is not None:
                 after_effect(effect)
-        # The cache owner's gates are released first: retirement proves
-        # idleness by winning each lock itself.
-        locks.close()
         if lock_rows:
             if list(directory_node(journal / _LOCKS)) != intent["locks_node"]:
                 _fail("recovery_conflict", "the lock retirement area was replaced")
-            retired = _retire_idle_locks(root, lock_rows, journal / _LOCKS, namespace)
+            retired = _retire_idle_locks(
+                root, lock_rows, journal / _LOCKS, namespace, gates.holds
+            )
             write_migration_file(
                 journal / "retired-locks.json", canonical_json_bytes(retired) + b"\n"
             )
@@ -1174,14 +1411,16 @@ def archive_output_config(root: Path, expected: str) -> dict[str, Any]:
     if not _exists(journal / "completed") or _exists(journal / "rolled-back"):
         _fail("recovery_conflict", "only a completed output/config journal is archived")
     if at_live:
-        _history_directory(root)
-        publish_directory_between_owned_parents_exclusive(
-            live,
-            target,
-            expected_source=directory_node(live),
-            expected_source_parent=directory_node(live.parent),
-            expected_destination_parent=directory_node(target.parent),
-        )
+        with _custody(root) as namespace:
+            _history_directory(root)
+            with _scope(namespace, live, target):
+                publish_directory_between_owned_parents_exclusive(
+                    live,
+                    target,
+                    expected_source=directory_node(live),
+                    expected_source_parent=directory_node(live.parent),
+                    expected_destination_parent=directory_node(target.parent),
+                )
     return {"journal": str(target)}
 
 
