@@ -1,0 +1,795 @@
+"""Native-input mediation (ADR 0079, S4d-1): policy tables, filter, namespace, controls.
+
+Filter tests interpret the compiled seccomp program on every platform. Namespace
+and supervisor-handler tests need Linux. End-to-end controls run a real mediated
+child and need every required kernel feature; elsewhere they skip, which is the
+Unknown path, never an unmediated run.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from literate_ai.adapters import native_mediation as m
+from literate_ai.contracts import native_mediation as policy
+
+ALLOW = m.SECCOMP_RET_ALLOW
+NOTIFY = m.SECCOMP_RET_USER_NOTIF
+KILL = m.SECCOMP_RET_KILL_PROCESS
+LINUX = sys.platform == "linux"
+
+EDGE_VALUES = (
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    0x10,
+    0x14,
+    0x20,
+    0x22,
+    0x800,
+    0x5401,
+    0x5413,
+    0x5450,
+    0x5451,
+    1030,
+    1034,
+    0x7FFFFFFF,
+    0x80000000,
+    0xFFFFFFFF,
+    0x100000000,
+    0x100000004,
+    0xFFFFFFFF00000000,
+    0xFFFFFFFF00000004,
+    0xFFFFFFFFFFFFFFFF,
+)
+
+
+def _reference_holds(condition: policy.ArgumentCondition, value: int) -> bool:
+    """Independent statement of each condition, for comparison with the filter."""
+
+    value &= 0xFFFFFFFFFFFFFFFF
+    low, high = value & 0xFFFFFFFF, value >> 32
+    if condition.kind == "high-zero":
+        return high == 0
+    if condition.kind == "low-clear":
+        return low & condition.mask == 0
+    if condition.kind == "low-in":
+        return high == 0 and low in condition.values
+    if condition.kind == "nonzero":
+        return value != 0
+    if condition.kind == "zero":
+        return value == 0
+    raise AssertionError(condition.kind)
+
+
+def _reference(number: int, arguments: tuple[int, ...]) -> int:
+    number &= 0xFFFFFFFF
+    if number in {nr for nr, _name in policy.KERNEL_ALLOW}:
+        return ALLOW
+    for nr, _name, conditions in policy.KERNEL_ALLOW_IF:
+        if nr == number:
+            if all(_reference_holds(c, arguments[c.argument]) for c in conditions):
+                return ALLOW
+            return NOTIFY
+    return NOTIFY
+
+
+class PolicyTableTests(unittest.TestCase):
+    def test_tables_are_disjoint_and_named(self) -> None:
+        allow = [nr for nr, _name in policy.KERNEL_ALLOW]
+        allow_if = [nr for nr, _name, _c in policy.KERNEL_ALLOW_IF]
+        emulated = [nr for nr, _name in policy.EMULATED]
+        checked = [nr for nr, _name in policy.CHECKED]
+        refused = [nr for nr, *_rest in policy.REFUSED]
+        for table in (allow, allow_if, emulated, checked, refused):
+            self.assertEqual(len(table), len(set(table)))
+        groups = [set(allow), set(allow_if), set(emulated), set(refused)]
+        for index, first in enumerate(groups):
+            for second in groups[index + 1 :]:
+                self.assertEqual(first & second, set())
+        # mmap is kernel-allowed without PROT_EXEC and checked with it; nothing else.
+        self.assertEqual(set(checked) & set(allow_if), {222})
+        self.assertEqual(
+            set(checked) & (set(allow) | set(emulated) | set(refused)), set()
+        )
+        for nr in allow + allow_if + emulated + checked + refused:
+            self.assertIsNotNone(policy.syscall_name(nr))
+        for _nr, _name, code, _reason in policy.REFUSED:
+            self.assertIn(code, {"EPERM", "ENOSYS", "EACCES"})
+
+    def test_path_and_mapping_creators_never_kernel_allowed(self) -> None:
+        allow = {name for _nr, name in policy.KERNEL_ALLOW}
+        for name in (
+            "openat",
+            "openat2",
+            "newfstatat",
+            "statx",
+            "execve",
+            "execveat",
+            "clone",
+            "clone3",
+            "mmap",
+            "mprotect",
+            "shmat",
+            "io_uring_setup",
+            "memfd_create",
+            "personality",
+            "seccomp",
+        ):
+            self.assertNotIn(name, allow)
+
+    def test_policy_identity_is_stable_and_covers_tables(self) -> None:
+        first = policy.native_mediation_policy_identity()
+        self.assertEqual(first, policy.native_mediation_policy_identity())
+        with patch.object(policy, "KERNEL_ALLOW", policy.KERNEL_ALLOW[:-1]):
+            self.assertNotEqual(first, policy.native_mediation_policy_identity())
+        self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
+        self.assertTrue(m.STAGE_DIGEST.startswith("sha256:"))
+        self.assertTrue(m.mediation_policy_identity().startswith("sha256:"))
+
+    def test_bounds_are_positive(self) -> None:
+        for name, value in policy.native_mediation_policy_document()["bounds"].items():
+            self.assertGreater(value, 0, name)
+
+
+class FilterTests(unittest.TestCase):
+    program = m.mediation_filter_program()
+
+    def test_every_number_takes_its_table_disposition(self) -> None:
+        numbers = list(range(0, 1100)) + [
+            -1,
+            -100,
+            0x7FFFFFFF,
+            0x80000000,
+            0xFFFFFFFF,
+            4096,
+            1 << 20,
+            (1 << 32) + 63,
+        ]
+        zero = (0, 0, 0, 0, 0, 0)
+        for number in numbers:
+            with self.subTest(number=number):
+                self.assertEqual(
+                    m.evaluate_filter(self.program, number, zero),
+                    _reference(number, zero),
+                )
+        # The default branch is the supervisor, never ALLOW.
+        self.assertEqual(self.program[-1], (m.BPF_RET_K, 0, 0, NOTIFY))
+
+    def test_conditional_arguments_halves_and_sign_extension(self) -> None:
+        for number, _name, conditions in policy.KERNEL_ALLOW_IF:
+            arguments_used = sorted({c.argument for c in conditions})
+            for argument in arguments_used:
+                for value in EDGE_VALUES:
+                    values = [0, 1, 0, 0, 0, 0]
+                    values[argument] = value
+                    values = tuple(values)
+                    with self.subTest(number=number, argument=argument, value=value):
+                        self.assertEqual(
+                            m.evaluate_filter(self.program, number, values),
+                            _reference(number, values),
+                        )
+        prot_exec = (0, 4096, policy.PROT_EXEC | policy.PROT_READ, 2, 3, 0)
+        for number in (222, 226, 288):
+            self.assertEqual(m.evaluate_filter(self.program, number, prot_exec), NOTIFY)
+        rwx_high = (0, 4096, 0xFFFFFFFF00000003, 0x22, 3, 0)
+        self.assertEqual(m.evaluate_filter(self.program, 222, rwx_high), NOTIFY)
+
+    def test_foreign_abi_is_killed(self) -> None:
+        for arch in (0, 0xC000003E, 0x40000003, 0x40000028, 0x800000B7, 0xFFFFFFFF):
+            for number in (0, 56, 63, 222, 0xFFFFFFFF):
+                with self.subTest(arch=arch, number=number):
+                    self.assertEqual(
+                        m.evaluate_filter(self.program, number, arch=arch), KILL
+                    )
+
+    def test_instruction_pointer_is_irrelevant(self) -> None:
+        for ip in (0, 1, 0xFFFFFFFFFFFFFFFF):
+            self.assertEqual(
+                m.evaluate_filter(self.program, 63, instruction_pointer=ip), ALLOW
+            )
+
+    def test_interpreter_refuses_unknown_instructions(self) -> None:
+        with self.assertRaises(ValueError):
+            m.evaluate_filter(((0x07, 0, 0, 0),), 0)
+        with self.assertRaises(ValueError):
+            m.evaluate_filter(((m.BPF_LD_W_ABS, 0, 0, 2),), 0)
+        bad = list(self.program)
+        bad[-1] = (m.BPF_RET_K, 0, 0, ALLOW)
+        # A default-ALLOW mutation is visible to the table comparison.
+        self.assertNotEqual(m.evaluate_filter(bad, 56), _reference(56, (0,) * 6))
+
+    def test_filter_bytes_round_trip(self) -> None:
+        raw = m.filter_bytes(self.program)
+        self.assertEqual(len(raw), 8 * len(self.program))
+        decoded = [struct.unpack_from("<HBBI", raw, i) for i in range(0, len(raw), 8)]
+        self.assertEqual(tuple(decoded), self.program)
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class NamespaceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-ns-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "d").mkdir()
+        (self.root / "d" / "b.txt").write_bytes(b"bee")
+        (self.root / "d" / "a.py").write_bytes(b"print(1)\n")
+        os.symlink("a.py", self.root / "d" / "link")
+        self.deadline = time.monotonic() + 30
+
+    def specs(self, *extra: m.NamespaceSpec) -> list[m.NamespaceSpec]:
+        d = str(self.root / "d")
+        return [
+            m.NamespaceSpec(d, "directory"),
+            m.NamespaceSpec(d + "/a.py", "file"),
+            m.NamespaceSpec(d + "/b.txt", "image"),
+            m.NamespaceSpec(d + "/link", "link"),
+            m.NamespaceSpec(d + "/absent", "absent"),
+            *extra,
+        ]
+
+    def bind(self, *extra: m.NamespaceSpec) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            self.specs(*extra), cwd=str(self.root / "d"), deadline=self.deadline
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def test_binding_seals_copies_and_normalizes_facts(self) -> None:
+        namespace = self.bind()
+        entry = namespace.entries[str(self.root / "d" / "a.py")]
+        self.assertEqual(os.pread(entry.memfd, 100, 0), b"print(1)\n")
+        with self.assertRaises(OSError):
+            os.pwrite(entry.memfd, b"x", 0)
+        facts = m._entry_facts(entry)
+        self.assertEqual(facts[0], m._encode_device())
+        self.assertEqual(facts[1], entry.index)
+        self.assertEqual((facts[4], facts[5]), (0, 0))
+        packed = m._pack_stat(facts)
+        self.assertEqual(len(packed), 128)
+        self.assertEqual(len(m._pack_statx(facts)), 256)
+        directory = namespace.entries[str(self.root / "d")]
+        self.assertEqual(
+            [name for name, _kind in directory.names], ["a.py", "b.txt", "link"]
+        )
+
+    def test_identity_ignores_inodes_and_follows_content(self) -> None:
+        first = self.bind().identity
+        path = self.root / "d" / "a.py"
+        directory = self.root / "d"
+        facts = path.stat()
+        dir_facts = directory.stat()
+        replacement = self.root / "d" / "a.new"
+        replacement.write_bytes(b"print(1)\n")
+        os.replace(replacement, path)
+        os.utime(path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+        os.utime(directory, ns=(dir_facts.st_atime_ns, dir_facts.st_mtime_ns))
+        self.assertNotEqual(path.stat().st_ino, facts.st_ino)
+        self.assertEqual(self.bind().identity, first)
+        path.write_bytes(b"print(2)\n")
+        os.utime(path, ns=(facts.st_atime_ns, facts.st_mtime_ns))
+        self.assertNotEqual(self.bind().identity, first)
+
+    def test_refusals_at_bind(self) -> None:
+        d = str(self.root / "d")
+        cases = [
+            [m.NamespaceSpec(d + "/b.txt", "absent")],
+            [m.NamespaceSpec(d + "/link", "file")],
+            [m.NamespaceSpec(d + "/a.py", "link")],
+            [m.NamespaceSpec("/proc/self/status", "synthetic-absent")],
+            [m.NamespaceSpec(d, "directory"), m.NamespaceSpec(d, "directory")],
+        ]
+        for specs in cases:
+            with self.subTest(specs=specs), self.assertRaises(m.MediationUnknown):
+                m.bind_namespace(specs, cwd=d, deadline=self.deadline)
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(
+                [m.NamespaceSpec(d + "/a.py", "file")], cwd=d, deadline=self.deadline
+            )
+        with (
+            patch.object(policy, "MAX_FILE_BYTES", 4),
+            self.assertRaises(m.MediationUnknown),
+        ):
+            self.bind()
+        with (
+            patch.object(policy, "MAX_DIRECTORY_ENTRIES", 2),
+            self.assertRaises(m.MediationUnknown),
+        ):
+            self.bind()
+        with self.assertRaises(m.MediationUnknown):
+            m.bind_namespace(self.specs(), cwd=d, deadline=time.monotonic() - 1)
+        with self.assertRaises(ValueError):
+            m.NamespaceSpec("relative", "file")
+        with self.assertRaises(ValueError):
+            m.NamespaceSpec("/a/../b", "file")
+
+    def test_dirent_records_are_whole_aligned_and_ordered(self) -> None:
+        namespace = self.bind()
+        records = m._dirent_records(namespace.entries[str(self.root / "d")])
+        names = []
+        for index, record in enumerate(records, start=1):
+            ino, off, length, _kind = struct.unpack_from("<QqHB", record)
+            self.assertEqual((ino, off, length), (index, index, len(record)))
+            self.assertEqual(length % 8, 0)
+            names.append(record[19:].split(b"\0", 1)[0])
+        self.assertEqual(names, [b".", b"..", b"a.py", b"b.txt", b"link"])
+
+    # -- supervisor handlers, exercised against this process ---------------
+
+    def supervisor(self, namespace: m.BoundNamespace, **overrides) -> m._Supervisor:
+        class _Process:
+            pid = os.getpid()
+
+        values = {
+            "namespace": namespace,
+            "process": _Process(),
+            "pidfd": os.pidfd_open(os.getpid()),
+            "listener": -1,
+            "exec_memfd": -1,
+            "deadline": self.deadline,
+            "discover": False,
+            "pipes": {},
+        }
+        values.update(overrides)
+        supervisor = m._Supervisor(**values)
+        self.addCleanup(os.close, values["pidfd"])
+        supervisor.valid = lambda identifier: True
+        return supervisor
+
+    def test_resolution_rules(self) -> None:
+        namespace = self.bind(m.NamespaceSpec("/proc/self/maps", "synthetic-absent"))
+        supervisor = self.supervisor(namespace)
+        d = str(self.root / "d")
+        pid = os.getpid()
+        key, trailing = supervisor.resolve(pid, policy.AT_FDCWD, b"a.py")
+        self.assertEqual((key, trailing), (d + "/a.py", False))
+        key, _t = supervisor.resolve(
+            pid, policy.AT_FDCWD, (d + "/./../d/b.txt").encode()
+        )
+        self.assertIsNotNone(key)
+        unbound = str(self.root) + "/nothere/../d/a.py"
+        with self.assertRaises(m._Refusal):  # '..' out of an unbound parent
+            supervisor.named(pid, policy.AT_FDCWD, unbound.encode(), False)
+        with self.assertRaises(m._Refusal) as refused:
+            supervisor.named(pid, policy.AT_FDCWD, b"/etc/hostname", False)
+        self.assertEqual(refused.exception.reason, "unlisted-path")
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, b"absent", False)
+        self.assertEqual(answer.exception.value, -errno.ENOENT)
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, b"a.py/", False)
+        self.assertEqual(answer.exception.value, -errno.ENOTDIR)
+        self.assertEqual(
+            supervisor.named(pid, policy.AT_FDCWD, b"link", False).path, d + "/a.py"
+        )
+        self.assertEqual(
+            supervisor.named(pid, policy.AT_FDCWD, b"link", True).kind, "link"
+        )
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.named(pid, policy.AT_FDCWD, f"/proc/{pid}/maps".encode(), False)
+        self.assertEqual(answer.exception.value, -errno.ENOENT)
+        with self.assertRaises(m._Refusal) as refused:
+            supervisor.resolve(pid, 12345, b"relative")
+        self.assertEqual(refused.exception.reason, "dirfd-untracked")
+        with self.assertRaises(m._Refusal):
+            supervisor.resolve(pid, policy.AT_FDCWD, b"/x" * 300)
+
+    def test_discovery_never_binds_kernel_state(self) -> None:
+        supervisor = self.supervisor(self.bind(), discover=True)
+        for key in ("/proc/self/status", "/sys/kernel", "/dev/null", "/proc"):
+            with self.subTest(key=key), self.assertRaises(m._Refusal) as refused:
+                supervisor.lookup(key)
+            self.assertEqual(refused.exception.reason, "kernel-state-path")
+
+    def test_strings_are_bounded(self) -> None:
+        buffer = ctypes.create_string_buffer(b"a" * (policy.MAX_PATH_BYTES + 8))
+        with self.assertRaises(m.MediationUnknown):
+            m._read_string(os.getpid(), ctypes.addressof(buffer))
+        short = ctypes.create_string_buffer(b"/ok\0")
+        self.assertEqual(m._read_string(os.getpid(), ctypes.addressof(short)), b"/ok")
+
+    def test_mapping_rules(self) -> None:
+        namespace = self.bind()
+        supervisor = self.supervisor(namespace)
+        d = str(self.root / "d")
+        image = os.open(
+            f"/proc/self/fd/{namespace.entries[d + '/b.txt'].memfd}", os.O_RDONLY
+        )
+        plain = os.open(
+            f"/proc/self/fd/{namespace.entries[d + '/a.py'].memfd}", os.O_RDONLY
+        )
+        other = os.open(d + "/b.txt", os.O_RDONLY)
+        for descriptor in (image, plain, other):
+            self.addCleanup(os.close, descriptor)
+        rx, rwx = policy.PROT_READ | policy.PROT_EXEC, 7
+        private = policy.MAP_PRIVATE
+        cases = [
+            (
+                (rwx, private | policy.MAP_ANONYMOUS, image),
+                "anonymous-executable-mapping",
+            ),
+            (
+                (rx, private | policy.MAP_ANONYMOUS, image),
+                "anonymous-executable-mapping",
+            ),
+            ((rx, private | policy.MAP_ANONYMOUS, -1), "anonymous-executable-mapping"),
+            ((rwx, private, image), "writable-executable-mapping"),
+            ((rx, policy.MAP_SHARED, image), "executable-mapping-not-private"),
+            ((rx, private | 0x100, image), "executable-mapping-flags"),
+            ((rx | 0x40, private, image), "executable-mapping-prot"),
+            ((rx | (1 << 32), private, image), "mapping-high-bits"),
+            ((rx, private | (1 << 32), image), "mapping-high-bits"),
+            ((rx, private, plain), "executable-mapping-not-image"),
+            ((rx, private, other), "executable-mapping-unbound"),
+        ]
+        for (prot, flags, descriptor), reason in cases:
+            with self.subTest(reason=reason, prot=prot, flags=flags):
+                with self.assertRaises(m._Refusal) as refused:
+                    supervisor.h_mmap(
+                        os.getpid(),
+                        1,
+                        [0, 4096, prot, flags, descriptor & 0xFFFFFFFF, 0],
+                    )
+                self.assertEqual(refused.exception.reason, reason)
+        accepted = supervisor.h_mmap(
+            os.getpid(),
+            1,
+            [0, 4096, rx, private | policy.MAP_FIXED | policy.MAP_DENYWRITE, image, 0],
+        )
+        self.assertTrue(accepted.startswith("continue image"))
+        for number in (226, 288):
+            for prot in (rx, rwx, policy.PROT_EXEC):
+                with self.assertRaises(m._Refusal) as refused:
+                    supervisor.dispatch(
+                        os.getpid(), 1, number, [0, 4096, prot, 0, 0, 0]
+                    )
+                self.assertEqual(refused.exception.reason, "executable-protection")
+
+    def test_directory_cursor_follows_descriptions(self) -> None:
+        namespace = self.bind()
+        supervisor = self.supervisor(namespace)
+        entry = namespace.entries[str(self.root / "d")]
+        first = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        second = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        alias = os.dup(first)
+        duplicate = int(__import__("fcntl").fcntl(first, 1030, 0))
+        for descriptor in (first, second, alias, duplicate):
+            self.addCleanup(os.close, descriptor)
+        supervisor.directories += [
+            m._Description(first, entry, m._dirent_records(entry)),
+            m._Description(second, entry, m._dirent_records(entry)),
+        ]
+        pid = os.getpid()
+        buffer = ctypes.create_string_buffer(4096)
+        record = len(m._dirent_records(entry)[0])
+
+        def getdents(descriptor: int, count: int) -> int:
+            with self.assertRaises(m._Emulated) as answer:
+                supervisor.h_getdents(
+                    pid, 1, [descriptor, ctypes.addressof(buffer), count]
+                )
+            return answer.exception.value
+
+        self.assertEqual(getdents(first, record), record)  # "." only
+        self.assertEqual(getdents(alias, 4096) > 0, True)  # same description continues
+        self.assertEqual(getdents(duplicate, 4096), 0)  # exhausted for every alias
+        self.assertEqual(getdents(second, 4096) > 0, True)  # independent offset
+        self.assertEqual(getdents(second, 1), 0)
+        with self.assertRaises(m._Emulated) as answer:  # rewind through an alias
+            supervisor.h_lseek(pid, 1, [alias, 0, 0])
+        self.assertEqual(answer.exception.value, 0)
+        self.assertEqual(getdents(first, 1), -errno.EINVAL)  # nothing fits
+        with self.assertRaises(m._Emulated) as answer:
+            supervisor.h_lseek(pid, 1, [first, 0, 1])
+        self.assertEqual(answer.exception.value, 0)
+        with self.assertRaises(m._Refusal):
+            supervisor.h_lseek(pid, 1, [first, 99, 0])
+        with self.assertRaises(m._Refusal):
+            supervisor.h_lseek(pid, 1, [first, 0, 2])
+        self.assertEqual(supervisor.h_lseek(pid, 1, [0, 0, 0]), "continue")
+        with self.assertRaises(m._Emulated):
+            supervisor.h_lseek(pid, 1, [second, 0, 0])
+        # ``count`` is child-controlled: the answer is bounded by the policy.
+        with patch.object(policy, "MAX_DIRENT_RESPONSE_BYTES", record):
+            self.assertEqual(getdents(second, 0xFFFFFFFF), record)
+
+    def test_untracked_descriptors_are_refused(self) -> None:
+        supervisor = self.supervisor(self.bind())
+        descriptor = os.open(str(self.root / "d"), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        with self.assertRaises(m._Refusal):
+            supervisor.h_getdents(os.getpid(), 1, [descriptor, 0, 4096])
+        with self.assertRaises(m._Refusal):
+            supervisor.descriptor_facts(os.getpid(), descriptor)
+
+    def test_named_refusals_and_default(self) -> None:
+        supervisor = self.supervisor(self.bind())
+        for number, _name, code, reason in policy.REFUSED:
+            if number in {221, 281}:
+                continue
+            with self.subTest(number=number), self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [0] * 6)
+            self.assertEqual(
+                (refused.exception.reason, refused.exception.code),
+                (reason, getattr(errno, code)),
+            )
+        for number in (43, 179 + 10000, 0xFFFFFFFF):
+            with self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [0] * 6)
+            self.assertEqual(refused.exception.reason, "unexpected-syscall")
+        supervisor.exec_done = True  # after the bootstrap, every exec is refused
+        for number in (221, 281):
+            with self.assertRaises(m._Refusal) as refused:
+                supervisor.dispatch(os.getpid(), 1, number, [3, 0, 0, 0, 0x1000, 0])
+            self.assertEqual(refused.exception.reason, "exec-refused")
+
+
+def _support() -> m.MediationSupport:
+    return m.mediation_support(
+        stage_python=sys.executable, deadline=time.monotonic() + 30
+    )
+
+
+_SUPPORT = None
+
+
+def _supported() -> bool:
+    global _SUPPORT
+    if not LINUX:
+        return False
+    if _SUPPORT is None:
+        _SUPPORT = _support()
+    return _SUPPORT.supported
+
+
+_ENVIRONMENT = {
+    "LC_ALL": "C",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONHASHSEED": "0",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONSAFEPATH": "1",
+    "PYTHONUTF8": "1",
+    "TZ": "UTC0",
+}
+
+
+def _loader_seed(executable: str) -> list[tuple[str, str]]:
+    with open(executable, "rb") as stream:
+        interpreter = m.elf_interpreter_of_descriptor(stream.fileno())
+    if interpreter is None:
+        raise unittest.SkipTest("runtime has no PT_INTERP")
+    seed = []
+    key = interpreter
+    for _depth in range(policy.MAX_LINK_DEPTH):
+        if not os.path.islink(key):
+            seed.append(("image", key))
+            return seed
+        seed.append(("link", key))
+        target = os.readlink(key)
+        if not target.startswith("/"):
+            target = key.rsplit("/", 1)[0] + "/" + target
+        key = m._normalize(target)
+    raise unittest.SkipTest("loader link chain too deep")
+
+
+class _Mediated(unittest.TestCase):
+    runtime = os.path.realpath(sys.executable)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _supported():
+            raise unittest.SkipTest(
+                f"mediation unsupported: {_SUPPORT and _SUPPORT.reason}"
+            )
+        cls.cwd = tempfile.mkdtemp(prefix="litai-med-")
+        for name in ("one", "two", "three"):
+            Path(cls.cwd, name).write_text(name)
+        cls.seed = [
+            ("directory", cls.cwd),
+            ("image", cls.runtime),
+            *_loader_seed(cls.runtime),
+            *((kind, path) for path, kind, _target in policy.SYNTHETIC_ANSWERS),
+        ]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.cwd, True)
+
+    def run_code(
+        self, items, code: str, *, seconds: float = 60, discover: bool = False
+    ):
+        deadline = time.monotonic() + seconds
+        specs = [m.NamespaceSpec(path, kind) for kind, path in items]
+        with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+            return m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=deadline,
+                stage_python=sys.executable,
+                discover=discover,
+            )
+
+    def draft(self, code: str) -> list[tuple[str, str]]:
+        items = list(self.seed)
+        for _attempt in range(12):
+            run = self.run_code(items, code, discover=True)
+            images = {path for kind, path in run.discovered if kind == "image"}
+            known = {path for _kind, path in items}
+            new = [
+                (kind, path)
+                for kind, path in run.discovered
+                if kind != "image" and path not in known
+            ]
+            before = list(items)
+            items = [
+                ("image" if path in images else kind, path) for kind, path in items
+            ]
+            items += [("image" if path in images else kind, path) for kind, path in new]
+            if items == before:
+                return items
+        self.fail("namespace draft did not converge")
+
+
+class MediatedRunTests(_Mediated):
+    def test_loader_and_interpreter_start_with_no_refusal(self) -> None:
+        items = self.draft("pass")
+        run = self.run_code(items, "import sys; print(sys.flags.safe_path)")
+        self.assertEqual(run.refusals, ())
+        self.assertEqual((run.returncode, run.stdout), (0, b"True\n"))
+        self.assertTrue(run.unknown)
+        answers = {(name, answer) for name, answer, _count in run.counts}
+        self.assertIn(("openat", "addfd"), answers)
+        self.assertIn(("mmap", "continued"), answers)
+        self.assertIn(("execveat", "continued"), answers)
+        self.assertNotIn(("openat", "continued"), answers)
+        self.assertNotIn(("newfstatat", "continued"), answers)
+        self.assertIn("kernel-provided-inputs", run.open_residuals)
+        again = self.run_code(items, "import sys; print(sys.flags.safe_path)")
+        self.assertEqual(
+            (again.namespace_identity, again.launch_identity, again.policy_identity),
+            (run.namespace_identity, run.launch_identity, run.policy_identity),
+        )
+
+    def test_controls_are_sticky_unknown(self) -> None:
+        items = self.draft("pass")
+        controls = {
+            "open('/etc/hostname')": "unlisted-path:/etc/hostname",
+            "import os; os.fork()": "clone-refused",
+            "import os; os.execv('/bin/true', ['true'])": "exec-refused",
+            "import os; os.lseek(os.open('.', os.O_RDONLY), 77, 0)": "directory-seek",
+            "open('one', 'w')": "write-open",
+        }
+        for code, reason in controls.items():
+            with self.subTest(code=code):
+                run = self.run_code(items, code)
+                self.assertTrue(
+                    any(item.startswith(reason) for item in run.refusals), run.refusals
+                )
+
+    def test_unlisted_pyc_is_unknown_even_when_the_child_succeeds(self) -> None:
+        items = self.draft("pass")
+        bytecode = [path for kind, path in items if path.endswith(".pyc")]
+        if not bytecode:
+            self.skipTest("runtime read no bytecode")
+        reduced = [item for item in items if item[1] != bytecode[0]]
+        run = self.run_code(reduced, "pass")
+        self.assertEqual(run.returncode, 0)
+        self.assertIn(f"unlisted-path:{bytecode[0]}", run.refusals)
+
+    def test_directory_listing_through_aliases(self) -> None:
+        code = (
+            "import os\n"
+            "d = os.open('.', os.O_RDONLY | os.O_DIRECTORY)\n"
+            "a = sorted(os.listdir(d)); b = sorted(os.listdir(os.dup(d)))\n"
+            "c = sorted(os.listdir('.'))\n"
+            "print(a == b == c, a)\n"
+        )
+        items = self.draft(code)
+        run = self.run_code(items, code)
+        self.assertEqual(run.refusals, ())
+        self.assertEqual(run.stdout, b"True ['one', 'three', 'two']\n")
+
+    def test_anonymous_executable_mapping_with_image_descriptor(self) -> None:
+        code = (
+            "import mmap, os\n"
+            "fd = os.open('/lib/aarch64-linux-gnu/libc.so.6', os.O_RDONLY)\n"
+            "try:\n"
+            "    mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,\n"
+            "              prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)\n"
+            "except OSError as exc:\n"
+            "    print('refused', exc.errno)\n"
+        )
+        if not os.path.exists("/lib/aarch64-linux-gnu/libc.so.6"):
+            self.skipTest("no aarch64 libc at the control path")
+        items = self.draft(code)
+        run = self.run_code(items, code)
+        self.assertIn("anonymous-executable-mapping", run.refusals)
+        self.assertIn(b"refused", run.stdout)
+
+    def test_deadline_kills_and_reaps(self) -> None:
+        items = self.draft("pass")
+        started = time.monotonic()
+        run = self.run_code(items, "while True: pass", seconds=4)
+        self.assertLess(time.monotonic() - started, 4 + 12)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_unanswered_notification_is_killed_at_the_deadline(self) -> None:
+        items = list(self.seed)
+        started = time.monotonic()
+        with patch.object(m._Supervisor, "handle", lambda self, notice: None):
+            run = self.run_code(items, "pass", seconds=3)
+        self.assertLess(time.monotonic() - started, 3 + 12)
+        self.assertIn("bootstrap-exec-missing", run.refusals)
+        self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_unsupported_is_unknown_without_a_child(self) -> None:
+        unsupported = m.MediationSupport(False, "injected")
+        with (
+            patch.object(m, "mediation_support", return_value=unsupported),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            run = self.run_code(list(self.seed), "pass")
+        self.assertEqual(run.refusals, ("unsupported:injected",))
+        self.assertIsNone(run.returncode)
+
+
+@unittest.skipUnless(LINUX, "support detection reads Linux facts")
+class SupportTests(unittest.TestCase):
+    def test_missing_features_are_unsupported(self) -> None:
+        deadline = time.monotonic() + 30
+        cases = {
+            "platform": patch.object(m.sys, "platform", "darwin"),
+            "machine": patch.object(m.platform, "machine", return_value="s390x"),
+        }
+        if _supported():
+            cases["notification-sizes"] = patch.object(
+                m, "_syscall", side_effect=lambda *a: 0
+            )
+        for reason, patcher in cases.items():
+            with self.subTest(reason=reason), patcher:
+                support = m.mediation_support(
+                    stage_python=sys.executable, deadline=deadline
+                )
+            self.assertFalse(support.supported)
+            self.assertEqual(support.reason, reason)
+        with patch.object(m, "_proc_read", return_value=b"0\n"):
+            support = m.mediation_support(
+                stage_python=sys.executable, deadline=deadline
+            )
+        self.assertFalse(support.supported)
+        expired = m.mediation_support(
+            stage_python=sys.executable, deadline=time.monotonic() - 1
+        )
+        self.assertFalse(expired.supported)
+
+    def test_elf_interpreter(self) -> None:
+        self.assertIsNone(m.elf_interpreter(b"not elf"))
+        with open(os.path.realpath(sys.executable), "rb") as stream:
+            interpreter = m.elf_interpreter_of_descriptor(stream.fileno())
+            stream.seek(0)
+            whole = stream.read()
+        self.assertEqual(m.elf_interpreter(whole), interpreter)
+        if interpreter is not None:
+            self.assertTrue(interpreter.startswith("/"))
+        # A truncated image never yields an interpreter.
+        self.assertIsNone(m.elf_interpreter(whole[:64]))
+
+
+if __name__ == "__main__":
+    unittest.main()
