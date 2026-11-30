@@ -60,9 +60,10 @@ def _views(root, journal, intent, lease, namespace, successor):
     renewal._guard(root, journal, intent, lease, namespace, successor=successor)
     if "retired-source" not in intent["journal_directories"]:
         _fail("original v1 catalog journal supports rollback, not source closure")
-    if not os.path.lexists(journal / "completed") or os.path.lexists(
-        journal / "rolled-back"
-    ):
+    # The ONE canonical catalog marker reader (owner-issued, witnessed).
+    if not native.marker_present(
+        journal, intent, "completed"
+    ) or native.marker_present(journal, intent, "rolled-back"):
         _fail("source closure requires completed original catalog placement")
     selected = {}
     for component, target in renewal._pairs(intent):
@@ -175,7 +176,7 @@ def _location(root, journal, intent, record):
 @contextmanager
 def _held(root, journal, intent, lease, namespace, successor, record):
     _normal_current(root, journal, intent, lease, namespace, successor)
-    source, archive, _path = physical._fixed_paths(root, record)
+    source, archive, _path = physical._fixed_paths(root, record, journal)
     actual = archive if os.path.lexists(archive) else source
     identity = canonical_identity(source_closure_wire(record)).uri
     with ExitStack() as stack:
@@ -226,8 +227,8 @@ def _held(root, journal, intent, lease, namespace, successor, record):
         current()
 
 
-def _move(root, record, namespace):
-    source, archive, _path = physical._fixed_paths(root, record)
+def _move(root, record, namespace, journal):
+    source, archive, _path = physical._fixed_paths(root, record, journal)
     with (
         native._parent_scope(namespace, source.parent),
         native._parent_scope(namespace, archive.parent),
@@ -245,7 +246,7 @@ def _move(root, record, namespace):
 
 def _close(root, journal, intent, component, lease, namespace, successor, move):
     record = _record(root, journal, intent, component)
-    source, archive, path = physical._fixed_paths(root, record)
+    source, archive, path = physical._fixed_paths(root, record, journal)
     if os.path.lexists(path):
         physical.source_closure_records(root, journal, intent)
         if os.path.lexists(archive):
@@ -299,7 +300,7 @@ def _close(root, journal, intent, component, lease, namespace, successor, move):
                 )
             filesystem._flush(path.parent)
         current()
-        move(root, record, namespace)
+        move(root, record, namespace, journal)
         current()
 
 
@@ -327,7 +328,7 @@ def finalize_catalog_components(root, expected, *, successor_plan_identity=None)
         if names != {component["source_root"] for component in intent["components"]}:
             _fail("original catalog source closing inventory is incomplete")
         for record in records:
-            source, archive, _path = physical._fixed_paths(root, record)
+            source, archive, _path = physical._fixed_paths(root, record, journal)
             if os.path.lexists(source) or not os.path.lexists(archive):
                 _fail("original catalog source namespace remains live")
         return {
@@ -406,6 +407,7 @@ def _bind():
                 native,
                 (
                     "_decode_intent",
+                    "marker_present",
                     "_current",
                     "_operation",
                     "_reserve",

@@ -180,7 +180,8 @@ def catalog_predecessor(public, selection, references, *, plan_again):
     # (nearest bound parent's policy, fails closed under a default ACL, as for
     # P_fw); present -> preexisting and unchanged; present+empty refuses.
     identity = "sha256:" + hashlib.sha256(_COORDINATION_BYTES).hexdigest()
-    for path in native._coordination_coordinates(_component_records(selection)):
+    records = _component_records(selection)
+    for path in native._coordination_coordinates(records):
         if path in created:
             _fail(f"catalog coordination is also a payload: {path}")
         bound = observations.get(path)
@@ -245,6 +246,7 @@ def catalog_predecessor(public, selection, references, *, plan_again):
         context=context,
         current=current,
         previous=previous,
+        components=records,
     )
 
 

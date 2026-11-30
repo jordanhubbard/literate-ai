@@ -2510,7 +2510,7 @@ def _bind_catalog_recovery(query):
                 for source, entry in entries.items():
                     if _entry_state(root, journal, source, entry) != "original":
                         _fail("recovery_conflict", "catalog original was not restored")
-                if not os.path.lexists(journal / "rolled-back"):
+                if not marker_present(journal, intent, "rolled-back"):
                     _write_marker(journal, intent, "rolled-back")
                 _owner()._flush(journal)
                 _current(

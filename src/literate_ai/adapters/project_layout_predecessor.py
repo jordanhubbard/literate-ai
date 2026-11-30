@@ -61,6 +61,10 @@ class PlannedPredecessor:
     context: object
     previous: PlannedPredecessor | None
     _current: object  # the issuing owner's own currentness callback
+    # The issuing owner's OWN Component transition records (frozen): the
+    # source namespaces its plan leaves for the finalization owner to close
+    # (design §5.2 "finalization: planned with them"). Never a name list.
+    components: object = ()
 
     @property
     def identity(self) -> str:
@@ -222,6 +226,7 @@ def issue_predecessor(
     current,
     rewritten: dict | None = None,
     previous: PlannedPredecessor | None = None,
+    components: tuple = (),
 ) -> PlannedPredecessor:
     """Issue one predecessor from an owner's planner (internal to owners)."""
     if previous is not None:
@@ -249,6 +254,7 @@ def issue_predecessor(
         context,
         previous,
         current,
+        _freeze(list(components)),
     )
     return _register(value)
 

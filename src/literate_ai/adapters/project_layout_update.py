@@ -576,7 +576,10 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-PENDING_OWNERS = ("renewal", "finalization")
+# The renewal owner's step lives on its own branch; the integration merge sets
+# ``_RENEWAL_REGISTERED`` and drops "renewal" here in the same reviewed edit.
+PENDING_OWNERS = ("renewal",)
+_RENEWAL_REGISTERED = False
 
 
 def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
@@ -643,6 +646,9 @@ def planned_steps(root: Path, decisions: dict, selected: Sequence[OwnerStep]):
 
 def default_steps() -> tuple[OwnerStep, ...]:
     from literate_ai.adapters.project_layout_catalog_step import catalog_step
+    from literate_ai.adapters.project_layout_finalization_step import (
+        finalization_step,
+    )
     from literate_ai.adapters.project_layout_framework_step import framework_step
     from literate_ai.adapters.project_layout_output_owner import output_config_step
 
@@ -652,7 +658,21 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # natively after the metadata step (renewal successor once registered).
     # S8: the output/config owner after them; its plan is closure-equal across
     # the manifest move (S8-OWNER-CONTRACT.md).
-    return (MetadataStep(), catalog_step(), framework_step(), output_config_step())
+    # Finalization (design §5.2 order 5) closes the Component source
+    # namespaces the catalog/framework intents leave, after renewal.
+    renewal: tuple[OwnerStep, ...] = ()
+    if _RENEWAL_REGISTERED:  # pragma: no cover - set by the renewal merge
+        from literate_ai.adapters.project_layout_renewal_step import renewal_step
+
+        renewal = (renewal_step(),)
+    return (
+        MetadataStep(),
+        catalog_step(),
+        framework_step(),
+        *renewal,
+        finalization_step(),
+        output_config_step(),
+    )
 
 
 # --------------------------------------------------------------------------

@@ -123,7 +123,7 @@ class ComposerTests(unittest.TestCase):
         # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
             [row["owner"] for row in first["steps"]],
-            ["metadata", "catalog", "framework", "output/config"],
+            ["metadata", "catalog", "framework", "finalization", "output/config"],
         )
         # Owners without predecessor-bound planning stay typed blockers; the
         # plan is never applicable on a partial closure.

@@ -40,14 +40,20 @@ def _created_policy(security, mode):
 _COORDINATION_BYTES = b"\0"
 
 
-def _coordination(selection, plan):
-    """The transaction's own Component coordination coordinates for ``plan``."""
+def _component_records(selection, plan):
+    """The transaction's OWN Component records for ``plan`` (its writer
+    derives exactly these at apply, ``_component_records``)."""
+    from literate_ai.adapters import project_layout_framework_transaction as tx
+
+    return tx._component_records(selection, tx._action_entries(plan))
+
+
+def _coordination(records):
+    """The transaction's own Component coordination coordinates for ``records``."""
     import hashlib
 
     from literate_ai.adapters import project_layout_continuation as native
-    from literate_ai.adapters import project_layout_framework_transaction as tx
 
-    records = tx._component_records(selection, tx._action_entries(plan))
     identity = "sha256:" + hashlib.sha256(_COORDINATION_BYTES).hexdigest()
     return {
         path: {"source": source, "identity": identity}
@@ -185,7 +191,8 @@ def framework_predecessor(public, selection):
     # does. Source coordination stays in place (its closure is the separate
     # finalizer). The policy of a sourceless creation is the nearest bound
     # parent's at the planned mode (fails closed under a default ACL).
-    for path, row in _coordination(selection, plan).items():
+    records = _component_records(selection, plan)
+    for path, row in _coordination(records).items():
         if path in created:
             _fail(f"framework coordination is also a payload: {path}")
         bound = observations.get(path)
@@ -247,6 +254,7 @@ def framework_predecessor(public, selection):
         context=context,
         current=current,
         previous=previous,
+        components=records,
     )
 
 

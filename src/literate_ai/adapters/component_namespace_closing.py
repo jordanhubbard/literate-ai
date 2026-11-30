@@ -286,7 +286,7 @@ def _validate_record(record, root, plan=None):
     return record
 
 
-def read_source_namespace_record(root, plan, path):
+def read_source_namespace_record(root, plan, path, *, journal=None):
     """Strict data reopen; caller still acquires a fresh original recovery gate."""
     from literate_ai.adapters.project_layout_migration import _file
 
@@ -306,7 +306,7 @@ def read_source_namespace_record(root, plan, path):
         _validate_record(value, root, plan)
         if (
             canonical_identity(original_wire).uri != identity
-            or _fixed_paths(root, value)[2] != path
+            or _fixed_paths(root, value, journal)[2] != path
         ):
             _fail("source closure record identity/coordinate differs")
         return value
@@ -456,16 +456,27 @@ def _residual(path, record, *, restored=False):
             _fail("source residual file changed")
 
 
-def _fixed_paths(root, record):
+def _fixed_paths(root, record, journal=None):
+    """Exact closing coordinates. ``journal``: the catalog owner's DECODED
+    journal directory. A v3 (composer-bound) journal is named by its BOUND
+    identity, never by the native plan identity the record carries, so every
+    caller holding the decoded journal passes it; without it (v1/v2 callers)
+    the journal is named by the record's plan identity, as before."""
     source = root / _coordinate(record["source_root"])
-    journal = (
-        root
-        / "litai/.literate"
-        / (
-            "catalog-placement-"
-            + canonical_identity({"layout_plan": record["plan_identity"]}).digest
+    if journal is None:
+        journal = (
+            root
+            / "litai/.literate"
+            / (
+                "catalog-placement-"
+                + canonical_identity({"layout_plan": record["plan_identity"]}).digest
+            )
         )
-    )
+    elif (
+        Path(journal).parent != root / "litai/.literate"
+        or re.fullmatch(r"catalog-placement-[0-9a-f]{64}", Path(journal).name) is None
+    ):
+        _fail("source closure journal is not a catalog owner coordinate")
     slot = canonical_identity(
         {"source_root": record["source_root"], "plan_identity": record["plan_identity"]}
     ).digest
@@ -735,13 +746,13 @@ def source_namespace_closing(
 
 
 @contextmanager
-def restored_source_namespace(root, record):
+def restored_source_namespace(root, record, *, journal=None):
     """Restore original directory BEFORE caller opens any normal source fence."""
     root = Path(root)
     # Original public recovery verifies the durable record identity and exact
     # acknowledged plan before this private data-restoration owner is entered.
     _validate_record(record, root)
-    source, archive, _ = _fixed_paths(root, record)
+    source, archive, _ = _fixed_paths(root, record, journal)
     with ProjectConfigurationStore.layout_lock(root), _owned_stack() as stack:
         lease = current_layout_lease(root)
         require_layout_lease(lease, root)
@@ -827,7 +838,7 @@ def source_closure_records(root, journal, intent):
             "source_root": source,
             "plan_identity": intent["plan"]["plan_identity"],
         }
-        _, archive, path = _fixed_paths(root, partial)
+        _, archive, path = _fixed_paths(root, partial, journal)
         expected[path.name] = source
         expected[archive.name] = source
     records, found = [], set()
@@ -851,7 +862,7 @@ def source_closure_records(root, journal, intent):
                 _fail("unknown source closure extension member")
             if entry.name.endswith(".json"):
                 record = read_source_namespace_record(
-                    root, intent["plan"], Path(entry.path)
+                    root, intent["plan"], Path(entry.path), journal=journal
                 )
                 source = record["source_root"]
                 if record["source_node"] != intent["original_directories"].get(source):
@@ -894,7 +905,7 @@ def source_closure_records(root, journal, intent):
 def source_closure_location(root, journal, intent, coordinate):
     """Map only exact ORIGINAL physical data while normal logical stores expire."""
     for record in source_closure_records(root, journal, intent):
-        source, archive, _ = _fixed_paths(root, record)
+        source, archive, _ = _fixed_paths(root, record, journal)
         live, retired = os.path.lexists(source), os.path.lexists(archive)
         if live == retired:
             _fail("source closure has ambiguous or missing physical custody")
@@ -913,7 +924,9 @@ def restore_retired_source_namespaces(root, journal, intent):
     """Original recovery enters this BEFORE its ordinary live journal guards."""
     with _owned_stack() as stack:
         for record in source_closure_records(root, journal, intent):
-            stack.enter_context(restored_source_namespace(root, record))
+            stack.enter_context(
+                restored_source_namespace(root, record, journal=journal)
+            )
         yield
 
 
