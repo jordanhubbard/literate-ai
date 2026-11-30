@@ -22,6 +22,7 @@ from literate_ai._filesystem import (
     stat_is_link_or_reparse,
 )
 from literate_ai.adapters.builders._process import run_bounded_process
+from literate_ai.adapters.project_layout_held_controls import held_read
 from literate_ai.adapters.update_merge import UpdateBases
 from literate_ai.contracts import (
     CatalogImportsFile,
@@ -287,6 +288,7 @@ def _capture(
     selected_scopes: tuple[str, ...] | None = None,
     opaque_scopes: tuple[str, ...] = (),
     census: dict[str, tuple[str, ...]] | None = None,
+    unread: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, bytes]]:
     """Bound a no-follow observation, including unknown and special members.
 
@@ -294,6 +296,11 @@ def _capture(
     descending or reading them. ``census`` receives every scanned directory's
     complete, bounded entry-name list, so a scoped observation still proves
     the name custody of each parent it visits (design §9).
+
+    ``unread`` names direct files that are censused (type, links, size, stamp)
+    but never opened: a caller's own held Windows byte-range lock files, whose
+    locked byte no second handle may read. Their ``identity`` is ``None`` and
+    they are absent from the returned contents.
     """
     if selected_scopes is not None:
         for scope in selected_scopes:
@@ -381,6 +388,25 @@ def _capture(
                     or total + named.st_size > _MAX_TOTAL_BYTES
                 ):
                     _fail("byte_limit", "containment observation exceeds byte limit")
+                if relative in unread:
+                    record.update(size=named.st_size, identity=None)
+                    observations[relative] = record
+                    continue
+                if os.name == "nt":
+                    # A lock byte this process holds is readable only through
+                    # its holder's descriptor (mandatory Windows locks).
+                    held = held_read(path)
+                    if held is not None:
+                        if held[0]["node"][:2] != [named.st_dev, named.st_ino]:
+                            _fail(
+                                "capture_changed",
+                                f"containment member changed: {relative}",
+                            )
+                        total += len(held[1])
+                        contents[relative] = held[1]
+                        record.update(size=len(held[1]), identity=held[0]["identity"])
+                        observations[relative] = record
+                        continue
                 fd = os.open(
                     path,
                     os.O_RDONLY

@@ -9,8 +9,9 @@ import posixpath
 import re
 import stat
 import subprocess
+import sys
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -30,11 +31,15 @@ from literate_ai.adapters.project_layout_filesystem import (
     read_migration_file,
     write_migration_file,
 )
+from literate_ai.adapters.project_layout_held_controls import seal_dependencies
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_boundaries as _bind_native_identity_boundaries,
 )
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_calls as _bind_native_identity_calls,
+)
+from literate_ai.adapters.project_layout_operation_custody import (
+    hold_migration_namespaces,
 )
 from literate_ai.adapters.project_layout_planning import (
     _CONVERSION_RECORDS,
@@ -82,6 +87,14 @@ from literate_ai.test_receipts import (
 )
 
 globals().update(_bind_native_identity_calls(globals(), ("stat_identity_value",)))
+# The planner's held Windows lock reader is reached through ``_capture``.
+_held_current = seal_dependencies(
+    lambda message: _fail("recovery_conflict", message),
+    (sys.modules[__name__], "_capture"),
+    (sys.modules[_capture.__module__], "_capture"),
+    (sys.modules[_capture.__module__], "held_read"),
+    binding=(sys.modules[__name__], "_held_current"),
+)
 del _bind_native_identity_calls
 
 SCHEMA = "literate-ai/project-layout-migration@1"
@@ -190,8 +203,8 @@ def layout_coordination(root: Path) -> LayoutCoordination:
     """
     root = Path(root)
     require_safe_directory(root)
-    if os.name != "posix":
-        _fail("migration_platform", "exclusive legacy migration requires POSIX custody")
+    # S4: the POSIX-only gate is removed; Windows writers run under
+    # ``hold_migration_namespaces`` custody bound by ``bind_coordination_custody``.
     if os.environ.keys() & _GIT_ENVIRONMENT:
         _fail("git_unavailable", "migration requires actual Git worktree authority")
     directory = ProjectConfigurationStore.layout_metadata_directory(root)
@@ -314,8 +327,34 @@ def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
 
 
 def _worktree(root: Path) -> Path:
-    """Compatibility: the coordination container (Git admin or root coordinate)."""
+    """Compatibility: the coordination container (Git admin or root coordinate).
+
+    NOT necessarily Git administration: for a Git subdirectory or a project
+    without Git it is the project-scoped root dot-container. Namespace custody
+    must use ``bind_coordination_custody``, never treat this as a Git admin.
+    """
     return layout_coordination(root).container
+
+
+def bind_coordination_custody(namespace, coordination: LayoutCoordination) -> None:
+    """Bind S4 Windows namespace custody by the REAL coordination scope.
+
+    - Git worktree toplevel: the genuine Git administration directory is
+      bound as the Git admin (``hold_git_admin``).
+    - Git subdirectory / no Git: the coordinate is the project-scoped root
+      dot-container INSIDE the already-held project root. It is never passed
+      off as Git administration; mutation parents stay confined to the held
+      root (``hold_project_scoped``). The container may not exist yet.
+
+    POSIX yields no namespace owner (None): existing descriptor-relative
+    exclusive publication and lifecycle/layout locks keep their behaviour.
+    """
+    if namespace is None:
+        return
+    if coordination.project_scoped:
+        namespace.hold_project_scoped(coordination.container)
+    else:
+        namespace.hold_git_admin(coordination.container)
 
 
 def _require_worktree_members(root: Path, coordinates: tuple[str, ...]) -> None:
@@ -828,23 +867,100 @@ def _known_locks(root: Path, framework: Path) -> tuple[Path, ...]:
     )
 
 
-@contextmanager
-def _reserve(root: Path, future: Path):
+def _hold_framework_locks(held: ExitStack, root: Path, framework: Path) -> None:
     from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
 
-    with ExitStack() as held:
-        for framework in (root, future):
-            lifecycle, *others = _known_locks(root, framework)
-            require_safe_directory(lifecycle.parent, allow_missing=True)
-            # The lifecycle coordinate is held as a live original owner, so the
-            # migration's own nested Component writes can borrow it.
-            held.enter_context(
-                hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
-            )
-            for path in others:
-                require_safe_directory(path.parent, allow_missing=True)
-                held.enter_context(exclusive_cache_lock(path, timeout_seconds=0))
+    lifecycle, *others = _known_locks(root, framework)
+    require_safe_directory(lifecycle.parent, allow_missing=True)
+    # The lifecycle coordinate is held as a live original owner, so the
+    # migration's own nested Component writes can borrow it.
+    held.enter_context(
+        hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
+    )
+    for path in others:
+        require_safe_directory(path.parent, allow_missing=True)
+        held.enter_context(exclusive_cache_lock(path, timeout_seconds=0))
+
+
+def _lock_file_identity(path: Path):
+    from literate_ai._cache_lock import _Kernel32Windows
+    from literate_ai._filesystem import stat_is_link_or_reparse
+
+    named = path.lstat()
+    if stat_is_link_or_reparse(named) or named.st_nlink != 1:
+        _fail("recovery_conflict", f"held framework lock is unsafe: {path.name}")
+    kernel = _Kernel32Windows()
+    handle = kernel.open_reparse_aware(str(path))
+    try:
+        return kernel.file_identity(handle)
+    finally:
+        kernel.close(handle)
+
+
+class _Reservation:
+    """Held current and framework-coordinate locks for one metadata step."""
+
+    def __init__(self, root: Path, held: ExitStack, framework: Path) -> None:
+        self._root, self._held, self._framework = root, held, framework
+        self._stack = ExitStack()
+        held.enter_context(self._stack)
+        _hold_framework_locks(self._stack, root, framework)
+
+    @contextmanager
+    def moving(self, source: Path, target: Path):
+        """Keep framework locks across the exclusive rename of their directory.
+
+        POSIX holds them continuously (an open descriptor never blocks a
+        rename). Windows refuses to rename a directory that contains a handle
+        without FILE_SHARE_DELETE, and the shared lock owners deliberately open
+        without it, so the locks are handed off: their native file IDs are
+        recorded, they are released, the directory moves, and the SAME native
+        files are re-acquired at the target before any further effect. The
+        layout lease (L1) stays held throughout; a peer that took a lock in the
+        handoff makes the timeout-0 re-acquisition refuse (journal retained).
+        """
+        if os.name != "nt" or source != self._framework:
+            yield
+            return
+        names = [path.relative_to(source) for path in _known_locks(self._root, source)]
+        identities = {name: _lock_file_identity(source / name) for name in names}
+        self._stack.close()
         yield
+        if list(_known_locks(self._root, target)) != [target / n for n in names]:
+            _fail("recovery_conflict", "framework lock coordinates differ at target")
+        for name, identity in identities.items():
+            if _lock_file_identity(target / name) != identity:
+                _fail("recovery_conflict", "framework lock changed during handoff")
+        self._framework, self._stack = target, ExitStack()
+        self._held.enter_context(self._stack)
+        _hold_framework_locks(self._stack, self._root, target)
+        for name, identity in identities.items():
+            if _lock_file_identity(target / name) != identity:
+                _fail("recovery_conflict", "framework lock changed during handoff")
+
+
+@contextmanager
+def _reserve(root: Path, future: Path):
+    with ExitStack() as held:
+        _hold_framework_locks(held, root, root)
+        yield _Reservation(root, held, future)
+
+
+def _held_lock_names(root: Path, framework: Path, base: Path) -> frozenset[str]:
+    """Windows: lock files this owner holds are censused, never re-read."""
+    if os.name != "nt":
+        return frozenset()
+    return frozenset(
+        path.relative_to(base).as_posix() for path in _known_locks(root, framework)
+    )
+
+
+def _scope(namespace, source: Path, target: Path):
+    return (
+        namespace.mutation_parents(source.parent, target.parent)
+        if namespace is not None
+        else nullcontext()
+    )
 
 
 def _require_framework_git_boundary(root: Path, directory: Path) -> None:
@@ -860,7 +976,9 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
 
 def _inspect(root: Path, path: Path, files: dict) -> None:
     _require_framework_git_boundary(root, path)
-    observed, _ = _capture(path)
+    _held_current()
+    observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
+    _held_current()
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
     expected = {name: (item["mode"], item["to"]) for name, item in files.items()}
@@ -900,6 +1018,7 @@ def _guard_application(
     (design §9). Returns the census for the placed check.
     """
     census: dict[str, tuple[str, ...]] = {}
+    _held_current()
     observed, _ = _capture(
         root,
         # Reviewed reference edits may target application documents that the
@@ -910,7 +1029,12 @@ def _guard_application(
         ),
         opaque_scopes=tuple(plan["opaque_scopes"]),
         census=census,
+        # S4 (Windows): this owner's own held byte-range lock files are
+        # censused, never re-read through a second handle.
+        unread=_held_lock_names(root, root, root)
+        | (_held_lock_names(root, root / "litai", root) if placed else frozenset()),
     )
+    _held_current()
     ignored_locks = {
         path.relative_to(root).as_posix() for path in _known_locks(root, root)
     }
@@ -1035,40 +1159,55 @@ def _guard_application(
     return names
 
 
-def _move_file(source: Path, target: Path, item: dict, *, edited: bool = False) -> None:
+def _move_file(
+    source: Path,
+    target: Path,
+    item: dict,
+    *,
+    edited: bool = False,
+    namespace=None,
+) -> None:
     node, content, mode = _file(source)
     expected = (
         (item["edited_node"], item["to"]) if edited else (item["node"], item["from"])
     )
     if (node, _identity(content), mode) != (*expected, item["mode"]):
         _fail("recovery_conflict", f"legacy producer record changed: {source.name}")
-    move_file_between_owned_parents_exclusive(
-        source,
-        target,
-        expected_source=tuple(node),
-        expected_source_parent=directory_node(source.parent),
-        expected_destination_parent=directory_node(target.parent),
-    )
+    with _scope(namespace, source, target):
+        move_file_between_owned_parents_exclusive(
+            source,
+            target,
+            expected_source=tuple(node),
+            expected_source_parent=directory_node(source.parent),
+            expected_destination_parent=directory_node(target.parent),
+        )
     if _file(target) != (node, content, mode):
         _fail("recovery_conflict", f"moved producer record changed: {source.name}")
     _flush(source.parent)
     _flush(target.parent)
 
 
-def _move_directory(source: Path, target: Path, node: list[int]) -> None:
-    publish_directory_between_owned_parents_exclusive(
-        source,
-        target,
-        expected_source=tuple(node),
-        expected_source_parent=directory_node(source.parent),
-        expected_destination_parent=directory_node(target.parent),
-    )
+def _move_directory(
+    source: Path, target: Path, node: list[int], *, namespace=None
+) -> None:
+    with _scope(namespace, source, target):
+        publish_directory_between_owned_parents_exclusive(
+            source,
+            target,
+            expected_source=tuple(node),
+            expected_source_parent=directory_node(source.parent),
+            expected_destination_parent=directory_node(target.parent),
+        )
     _flush(source.parent)
     _flush(target.parent)
 
 
 def _journal(
-    root: Path, coordination: LayoutCoordination, plan: dict, content: dict
+    root: Path,
+    coordination: LayoutCoordination,
+    plan: dict,
+    content: dict,
+    namespace=None,
 ) -> tuple[Path, dict]:
     with tempfile.TemporaryDirectory(
         prefix="litai-layout-stage-", dir=coordination.container
@@ -1115,7 +1254,9 @@ def _journal(
         for directory, _, _ in os.walk(incoming, topdown=False):
             _flush(Path(directory))
         target = coordination.journal
-        _move_directory(incoming, target, list(directory_node(incoming)))
+        _move_directory(
+            incoming, target, list(directory_node(incoming)), namespace=namespace
+        )
         return target, intent
 
 
@@ -1198,7 +1339,7 @@ def _load_journal(
     return journal, intent
 
 
-def _rollback(root: Path, directory: Path, intent: dict) -> None:
+def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None:
     plan, files = intent["plan"], intent["files"]
     edits = intent.get("edits", {})
     _guard_git(root, plan)
@@ -1213,7 +1354,7 @@ def _rollback(root: Path, directory: Path, intent: dict) -> None:
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
     _inspect(root, current, files)
-    with _reserve(root, current):
+    with _reserve(root, current) as reservation:
         _inspect(root, current, files)
         for path, item in files.items():
             old, backup = root / path, directory / "original" / path
@@ -1262,7 +1403,10 @@ def _rollback(root: Path, directory: Path, intent: dict) -> None:
                 _fail("recovery_conflict", f"edited reference changed: {path}")
         if visible:
             _inspect(root, placed, files)
-            _move_directory(placed, future, intent["future_node"])
+            with reservation.moving(placed, future):
+                _move_directory(
+                    placed, future, intent["future_node"], namespace=namespace
+                )
         for path, item in edits.items():
             live, backup, edited = (
                 root / path,
@@ -1271,12 +1415,12 @@ def _rollback(root: Path, directory: Path, intent: dict) -> None:
             )
             if os.path.lexists(backup):
                 if os.path.lexists(live):
-                    _move_file(live, edited, item, edited=True)
-                _move_file(backup, live, item)
+                    _move_file(live, edited, item, edited=True, namespace=namespace)
+                _move_file(backup, live, item, namespace=namespace)
         for path in _ordered_sources(files):
             backup = directory / "original" / path
             if os.path.lexists(backup):
-                _move_file(backup, root / path, files[path])
+                _move_file(backup, root / path, files[path], namespace=namespace)
         _guard_git(root, plan)
         if not os.path.lexists(marker):
             _write(marker, b"rolled back\n")
@@ -1301,6 +1445,31 @@ def apply_legacy_layout_migration(
     if snapshot is None:
         _fail("migration_profile", "no canonical legacy project is discoverable")
     root = snapshot.root
+    coordination = layout_coordination(root)
+    with hold_migration_namespaces(
+        root, git_marker=not coordination.project_scoped
+    ) as namespace:
+        bind_coordination_custody(namespace, coordination)
+        return _apply_legacy_layout_migration(
+            root,
+            expected,
+            references,
+            place_forward_skills,
+            place_imported_catalogs,
+            place_release_policy,
+            namespace,
+        )
+
+
+def _apply_legacy_layout_migration(
+    root,
+    expected,
+    references,
+    place_forward_skills,
+    place_imported_catalogs,
+    place_release_policy,
+    namespace,
+):
     layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
         plan, coordination, content = _read_selection(
@@ -1323,26 +1492,44 @@ def apply_legacy_layout_migration(
 
             return apply_catalog_continuation(content["catalog_continuation"], expected)
         _claim_container(coordination, expected)
-        journal, intent = _journal(root, coordination, plan, content)
+        journal, intent = _journal(root, coordination, plan, content, namespace)
         future = journal / "future"
         try:
-            with _reserve(root, future):
+            with _reserve(root, future) as reservation:
                 _guard_git(root, plan)
                 census = _guard_application(root, plan, placed=False)
                 _require_worktree_members(root, (*intent["files"], *intent["edits"]))
                 _inspect(root, future, intent["files"])
                 for path in _ordered_sources(intent["files"]):
                     _move_file(
-                        root / path, journal / "original" / path, intent["files"][path]
+                        root / path,
+                        journal / "original" / path,
+                        intent["files"][path],
+                        namespace=namespace,
                     )
                 _guard_git(root, plan)
                 _inspect(root, future, intent["files"])
                 _require_framework_git_boundary(root, root / "litai")
-                _move_directory(future, root / "litai", intent["future_node"])
+                with reservation.moving(future, root / "litai"):
+                    _move_directory(
+                        future,
+                        root / "litai",
+                        intent["future_node"],
+                        namespace=namespace,
+                    )
                 for path, item in intent["edits"].items():
-                    _move_file(root / path, journal / "original" / path, item)
                     _move_file(
-                        journal / "edited" / path, root / path, item, edited=True
+                        root / path,
+                        journal / "original" / path,
+                        item,
+                        namespace=namespace,
+                    )
+                    _move_file(
+                        journal / "edited" / path,
+                        root / path,
+                        item,
+                        edited=True,
+                        namespace=namespace,
                     )
                 _inspect(root, root / "litai", intent["files"])
                 _guard_application(root, plan, placed=True, before=census)
@@ -1378,6 +1565,19 @@ def recover_legacy_layout_migration(
     if not acknowledge:
         _fail("acknowledgement_required", "acknowledge rollback of the exact migration")
     root = Path(root).absolute()
+    coordination = layout_coordination(root)
+    with hold_migration_namespaces(
+        root, git_marker=not coordination.project_scoped
+    ) as namespace:
+        bind_coordination_custody(namespace, coordination)
+        return _recover_legacy_layout_migration(
+            root, expected, successor_plan_identity, namespace
+        )
+
+
+def _recover_legacy_layout_migration(
+    root, expected, successor_plan_identity, namespace
+):
     layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
         coordination = layout_coordination(root)
@@ -1407,9 +1607,11 @@ def recover_legacy_layout_migration(
         journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
-        _rollback(root, journal, intent)
+        _rollback(root, journal, intent, namespace)
         archive = coordination.rolled_back(journal.stat().st_ino)
-        _move_directory(journal, archive, list(directory_node(journal)))
+        _move_directory(
+            journal, archive, list(directory_node(journal)), namespace=namespace
+        )
     return {
         **intent["plan"],
         "writes": True,

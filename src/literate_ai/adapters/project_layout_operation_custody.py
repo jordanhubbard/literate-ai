@@ -75,6 +75,7 @@ class _MigrationNamespaces:
     def __init__(self, root, enter, checks):
         self.root = root
         self.admin = None
+        self.scoped = False
         self._enter = enter
         self._checks = checks
         self._active = True
@@ -97,7 +98,7 @@ class _MigrationNamespaces:
         before invoking layout_lock. Git bindings are still rechecked by the
         original migration. This function neither runs Git nor grants locality.
         """
-        if self.admin is not None:
+        if self.admin is not None or self.scoped:
             raise ValueError("migration Git admin already bound")
         self.require_current()
         directory = Path(directory)
@@ -107,11 +108,31 @@ class _MigrationNamespaces:
         self.admin = directory
         self.require_current()
 
+    def hold_project_scoped(self, container):
+        """Bind a PROJECT-SCOPED coordination (Git subdirectory or no Git).
+
+        The container is the root dot-coordinate inside the held project root;
+        it is not Git administration and may not exist yet. No admin is bound:
+        every later mutation parent must stay under the held root.
+        """
+        if self.admin is not None or self.scoped:
+            raise ValueError("migration coordination already bound")
+        self.require_current()
+        container = Path(container)
+        if (
+            not container.is_absolute()
+            or ".." in container.parts
+            or container.parent != self.root
+        ):
+            raise ValueError("project-scoped coordination must be a root child")
+        self.scoped = True
+        self.require_current()
+
     @contextmanager
     def mutation_parents(self, source_parent, destination_parent):
         """Pin only mutation parents; release before those parents move later."""
         self.require_current()
-        if self.admin is None:
+        if self.admin is None and not self.scoped:
             raise ValueError("migration Git admin not bound")
         from literate_ai.adapters.qualification_workspace_namespace import (
             hold_qualification_workspace_namespace,
@@ -121,7 +142,10 @@ class _MigrationNamespaces:
         if any(
             not path.is_absolute()
             or ".." in path.parts
-            or not (path.is_relative_to(self.root) or path.is_relative_to(self.admin))
+            or not (
+                path.is_relative_to(self.root)
+                or (self.admin is not None and path.is_relative_to(self.admin))
+            )
             for path in parents
         ):
             raise ValueError("migration mutation parent outside original namespaces")
@@ -146,12 +170,15 @@ class _MigrationNamespaces:
 
 
 @contextmanager
-def hold_migration_namespaces(root):
+def hold_migration_namespaces(root, *, git_marker=True):
     """Windows mutable root custody, POSIX no-op preserving existing owners.
 
     Yield None on POSIX: existing descriptor-relative exclusive publication and
     lifecycle/layout locks retain their exact default behavior. On Windows the
-    yielded owner must bind the genuine Git admin before any journal mutation.
+    yielded owner must bind the genuine Git admin before any journal mutation,
+    or, for a project-scoped (Git subdirectory / no-Git) coordination, bind
+    ``hold_project_scoped``; ``git_marker=False`` then holds no ``.git``
+    marker, which such a root does not have.
     No physical local-vs-remote volume policy is added to existing semantics.
     """
     if not _windows():
@@ -179,7 +206,9 @@ def hold_migration_namespaces(root):
 
             return current
 
-        checks = [enter(root), stack.enter_context(_hold_marker(root))]
+        checks = [enter(root)]
+        if git_marker:
+            checks.append(stack.enter_context(_hold_marker(root)))
         owner = _MigrationNamespaces(root, enter, checks)
         try:
             owner.require_current()

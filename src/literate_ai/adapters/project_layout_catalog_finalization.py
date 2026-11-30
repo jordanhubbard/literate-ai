@@ -3,6 +3,8 @@
 Original catalog intent and source/producer history stay immutable. Physical
 source control descriptors and original records supply bounded custody; they
 never restore a retired source transition or retarget a normal source store.
+Windows holds the source directory and its byte-locked controls through
+rename-compatible native handles (``project_layout_held_controls``).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from literate_ai.adapters import component_namespace_closing as physical
 from literate_ai.adapters import project_layout_catalog_renewal as renewal
 from literate_ai.adapters import project_layout_catalog_successor as successor_owner
 from literate_ai.adapters import project_layout_continuation as native
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.component_lock_planning import FilesystemComponentLockPlanner
 from literate_ai.adapters.exclusive_directory import (
@@ -27,6 +30,10 @@ from literate_ai.adapters.exclusive_directory import (
 )
 from literate_ai.adapters.locked_generation_authority import (
     FilesystemLockedGenerationAuthorityReader,
+)
+from literate_ai.adapters.project_layout_held_controls import (
+    hold_directory,
+    registered,
 )
 from literate_ai.adapters.project_layout_lease import (
     current_layout_lease,
@@ -172,19 +179,20 @@ def _held(root, journal, intent, lease, namespace, successor, record):
     actual = archive if os.path.lexists(archive) else source
     identity = canonical_identity(source_closure_wire(record)).uri
     with ExitStack() as stack:
-        directory = os.open(actual, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        stack.callback(os.close, directory)
+        _bindings()
+        directory = hold_directory(actual, stack)
         descriptors = {}
         for name, expected in record["coordination"].items():
-            fd = os.open(
-                name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
+            fd = directory.open_control(name, actual)
             stack.callback(os.close, fd)
             if physical._file_record(fd) != expected:
                 _fail("original source control changed before independent hold")
             _acquire(fd, actual / name, timeout_seconds=0)
             stack.callback(_release, fd)
             descriptors[name] = fd
+        _bindings()
+        stack.enter_context(registered(descriptors.values()))
+        _bindings()
 
         def current():
             _bindings()
@@ -194,10 +202,8 @@ def _held(root, journal, intent, lease, namespace, successor, record):
             if canonical_identity(source_closure_wire(record)).uri != identity:
                 _fail("original source record changed during normal closing check")
             actual = _location(root, journal, intent, record)
-            observed = os.fstat(directory)
             if (
-                [observed.st_dev, observed.st_ino, observed.st_mode]
-                != record["source_node"]
+                directory.node(actual) != record["source_node"]
                 or list(directory_node(actual)) != record["source_node"]
                 or list(directory_node(source.parent)) != record["source_parent_node"]
                 or list(directory_node(archive.parent)) != record["archive_parent_node"]
@@ -265,7 +271,13 @@ def _close(root, journal, intent, component, lease, namespace, successor, move):
             current()
             with native._parent_scope(namespace, pending.parent):
                 fd = os.open(
-                    pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+                    pending,
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_EXCL
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_BINARY", 0),
+                    0o600,
                 )
                 try:
                     with os.fdopen(fd, "wb", closefd=False) as stream:
@@ -294,8 +306,6 @@ def _close(root, journal, intent, component, lease, namespace, successor, move):
 def finalize_catalog_components(root, expected, *, successor_plan_identity=None):
     check, move = _bindings, _move
     check()
-    if os.name != "posix":
-        _fail("source closing needs qualified native rename-compatible control handles")
     root = Path(root).absolute()
     lease = current_layout_lease(root)
     require_layout_lease(lease, root)
@@ -347,6 +357,9 @@ def _bind():
             "renewal",
             "successor_owner",
             "native",
+            "held_controls",
+            "hold_directory",
+            "registered",
             "filesystem",
             "os",
             "uuid",
@@ -414,6 +427,7 @@ def _bind():
                 ),
             ),
             (filesystem, ("_file", "_identity", "_flush")),
+            (held_controls, held_controls.BOUND_DEPENDENCIES),
             (ProjectConfigurationStore, ("read",)),
             (FilesystemLockedGenerationAuthorityReader, ("load_catalog",)),
         )

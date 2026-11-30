@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import types
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -21,6 +22,11 @@ from literate_ai._filesystem import require_safe_directory
 from literate_ai.adapters.exclusive_directory import directory_node
 from literate_ai.adapters.project_layout_component_transition import (
     require_original_inherited_component_transition as _admit_inherited_component,
+)
+from literate_ai.adapters.project_layout_held_controls import (
+    held_view,
+    registered,
+    seal_dependencies,
 )
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_boundaries as _bind_native_identity_boundaries,
@@ -788,6 +794,13 @@ def _coordination_view(path):
         or before.st_size > 1024 * 1024
     ):
         _fail("recovery_conflict", "unsafe coordination endpoint")
+    # Windows byte-range locks are mandatory: a coordination byte this process
+    # holds is read only through its holder's descriptor (POSIX: always None).
+    _held_current()
+    held = held_view(path)
+    _held_current()
+    if held is not None:
+        return held
     flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)
@@ -1638,9 +1651,10 @@ def _component_fences(
     )
 
     with ExitStack() as held:
-        stores, guards = [], []
+        stores, guards, descriptors = [], [], []
 
         def capture(path, descriptor):
+            descriptors.append(descriptor)
             original = os.fstat(descriptor)
             native = _native_descriptor(descriptor)
 
@@ -1726,9 +1740,12 @@ def _component_fences(
 
         token = _FENCES.set((*_FENCES.get(), require_current))
         try:
-            require_current()
-            yield require_current
-            require_current()
+            _held_current()
+            with registered(descriptors):
+                _held_current()
+                require_current()
+                yield require_current
+                require_current()
         finally:
             active = False
             _FENCES.reset(token)
@@ -1736,9 +1753,13 @@ def _component_fences(
 
 @contextmanager
 def _operation(root):
-    with hold_migration_namespaces(root) as namespace:
-        if namespace is not None:
-            namespace.hold_git_admin(_owner()._worktree(root))
+    # Branch on the REAL coordination scope (merge of S4 with G5): the
+    # project-scoped root dot-container is never bound as Git administration.
+    coordination = _owner().layout_coordination(root)
+    with hold_migration_namespaces(
+        root, git_marker=not coordination.project_scoped
+    ) as namespace:
+        _owner().bind_coordination_custody(namespace, coordination)
         yield namespace
 
 
@@ -2186,6 +2207,13 @@ def _bind_catalog_recovery(query):
 
 
 recover_catalog_continuation = _bind_catalog_recovery(_successor_directory_query)
+
+_held_current = seal_dependencies(
+    lambda message: _fail("recovery_conflict", message),
+    (sys.modules[__name__], "held_view"),
+    (sys.modules[__name__], "registered"),
+    binding=(sys.modules[__name__], "_held_current"),
+)
 
 
 globals().update(

@@ -189,13 +189,23 @@ class UpdateLayoutCliTests(unittest.TestCase):
         self.assertEqual(state.unknown, ("_build",))
 
     def test_native_profile_is_audited_before_it_is_reported(self):
-        root = self.copy(self.contained)
-        baseline = root / "litai/.literate/initialization-baseline.json"
-        value = json.loads(baseline.read_text())
-        value["profile"] = "native"
-        baseline.write_text(json.dumps(value))
-        if composer.detect_layout_state(root).state == composer.BLOCKED:
-            self.skipTest("fixture baseline does not decode as native")
+        """A REAL native adoption (the onboard owner), asserted directly."""
+        from tests.support.native_repository import NativeRepositoryFixture
+
+        fixture = NativeRepositoryFixture()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        root = fixture.root
+        plan = fixture.cli("onboard", "adopt", root)["result"]
+        fixture.cli(
+            "onboard",
+            "adopt",
+            root,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            plan["plan_identity"],
+        )
         self.assertEqual(composer.detect_layout_state(root).state, composer.NATIVE)
         (root / "codegraph.db").write_bytes(b"")
         state = composer.detect_layout_state(root)
