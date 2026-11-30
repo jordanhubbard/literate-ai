@@ -3,6 +3,8 @@
 Only fixed original journal facts determine source/archive names and native
 preimages. Closure preserves original control inodes. Logical normal stores are
 never retargeted. No source proof or callback is reconstructed from these records.
+Windows holds the source directory and its byte-locked controls through
+rename-compatible native handles (``project_layout_held_controls``).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pathlib import Path
 from literate_ai._cache_lock import _acquire, _identity_matches, _release
 from literate_ai.adapters import component_namespace_closing as physical
 from literate_ai.adapters import project_layout_continuation as native
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -184,19 +187,17 @@ def _held(root, journal, intent, record, lease, namespace):
     source, archive, _ = _paths(root, journal, record)
     actual = archive if os.path.lexists(archive) else source
     with ExitStack() as stack:
-        directory = os.open(actual, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        stack.callback(os.close, directory)
+        directory = held_controls.HeldDirectory(actual, stack)
         held = {}
         for name, expected in record["coordination"].items():
-            fd = os.open(
-                name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
+            fd = directory.open_control(name, actual)
             stack.callback(os.close, fd)
             if physical._file_record(fd) != expected:
                 _fail("source control changed before independent closing hold")
             _acquire(fd, actual / name, timeout_seconds=0)
             stack.callback(_release, fd)
             held[name] = fd
+        stack.enter_context(held_controls.registered(held.values()))
 
         def current():
             framework._current(root, journal, intent, lease, namespace)
@@ -205,10 +206,10 @@ def _held(root, journal, intent, record, lease, namespace):
                 namespace.require_current()
             mapping = locations(root, journal, intent)
             path = mapping.get(record["source_root"], source)
-            observed = os.fstat(directory)
-            if [observed.st_dev, observed.st_ino, observed.st_mode] != record[
-                "source_node"
-            ] or list(directory_node(path)) != record["source_node"]:
+            if (
+                directory.node(path) != record["source_node"]
+                or list(directory_node(path)) != record["source_node"]
+            ):
                 _fail("held source directory changed")
             for name, fd in held.items():
                 target = path / name
@@ -225,8 +226,6 @@ def _held(root, journal, intent, record, lease, namespace):
 
 def close_component_source(root, journal, intent, component, lease, namespace):
     """Separate original physical owner; call after generic file fences release."""
-    if os.name != "posix":
-        _fail("source closing needs qualified native rename-compatible control handles")
     from literate_ai.adapters import project_layout_framework_transaction as framework
 
     source = component["source_root"] + "/component.md"
@@ -260,7 +259,12 @@ def close_component_source(root, journal, intent, component, lease, namespace):
         pending = Path(name)
         # Preserve a failed staging leaf; no unlink/delete grant is inferred.
         with pending.open("wb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            if os.name == "nt":
+                # Windows chmod maps only the read-only attribute; no fchmod
+                # before CPython 3.13. The private staging leaf stays writable.
+                os.chmod(pending, 0o600)
+            else:
+                os.fchmod(stream.fileno(), 0o600)
             stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
@@ -291,8 +295,6 @@ def restore_sources(root, journal, intent, lease, namespace):
     for record, _actual, archived in records(root, journal, intent):
         if not archived:
             continue
-        if os.name != "posix":
-            _fail("source restore needs qualified rename-compatible native handles")
         with _held(root, journal, intent, record, lease, namespace) as current:
             source, archive, _ = _paths(root, journal, record)
             current()

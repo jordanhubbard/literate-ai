@@ -2,6 +2,9 @@
 
 A separate versioned sidecar preserves immutable framework intent. Data states
 bind original control inodes, never a deserialized source actor or write grant.
+Windows holds both directories and the byte-locked controls through
+rename-compatible native handles (``project_layout_held_controls``), so the
+held control leaves themselves can be moved by the exclusive mover.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from pathlib import Path
 from literate_ai._cache_lock import _acquire, _release
 from literate_ai.adapters import component_namespace_closing as physical
 from literate_ai.adapters import project_layout_continuation as native
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -208,22 +212,17 @@ def _held(root, journal, intent, record, path, lease, namespace):
 
     frame._current(root, journal, intent, lease, namespace)
     with ExitStack() as stack:
-        source = os.open(
-            root / record["source_root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        )
-        stack.callback(os.close, source)
-        archive = os.open(
-            path / "controls", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        )
-        stack.callback(os.close, archive)
+        source_path = root / record["source_root"]
+        source = held_controls.HeldDirectory(source_path, stack)
+        archive = held_controls.HeldDirectory(path / "controls", stack)
         held = {}
         actuals = locations(root, journal, intent)
         for coordinate, row in record["controls"].items():
             actual = actuals[coordinate]
-            descriptor = source if actual == root / coordinate else archive
-            name = Path(coordinate).name if descriptor == source else row["slot"]
-            fd = os.open(
-                name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor
+            live = actual == root / coordinate
+            fd = (source if live else archive).open_control(
+                Path(coordinate).name if live else row["slot"],
+                source_path if live else path / "controls",
             )
             stack.callback(os.close, fd)
             if not native._coord_matches(physical._file_record(fd), row):
@@ -231,18 +230,18 @@ def _held(root, journal, intent, record, path, lease, namespace):
             _acquire(fd, actual, timeout_seconds=0)
             stack.callback(_release, fd)
             held[coordinate] = fd
+        stack.enter_context(held_controls.registered(held.values()))
 
         def current():
             frame._current(root, journal, intent, lease, namespace)
             require_layout_lease(lease, root)
             if namespace is not None:
                 namespace.require_current()
-            for fd, node in (
-                (source, record["source_node"]),
-                (archive, record["archive_node"]),
+            for directory, location, node in (
+                (source, source_path, record["source_node"]),
+                (archive, path / "controls", record["archive_node"]),
             ):
-                opened = os.fstat(fd)
-                if [opened.st_dev, opened.st_ino, opened.st_mode] != node:
+                if directory.node(location) != node:
                     _fail("original held source control parent changed")
             for coordinate, fd in held.items():
                 if not native._coord_matches(
@@ -291,10 +290,6 @@ def close_source_controls(root, journal, intent, component, lease, namespace):
         _fail("source controls require completed original framework placement")
     if os.path.lexists(root / component["source_root"] / "component.md"):
         _fail("original source authoring remains live")
-    if os.name != "posix":
-        _fail(
-            "source control closing requires qualified rename-compatible native handles"
-        )
     if native._FENCES.get():
         _fail("source controls close only after generic Component fences release")
     record, path = _stage(root, journal, intent, component, lease, namespace)
@@ -322,8 +317,6 @@ def restore_source_controls(root, journal, intent, lease, namespace):
     for record, path, rows in records(root, journal, intent):
         if not any(archived for _coordinate, _actual, archived in rows):
             continue
-        if os.name != "posix":
-            _fail("source control restore needs qualified native handles")
         with _held(root, journal, intent, record, path, lease, namespace) as current:
             for coordinate in record["controls"]:
                 current()
