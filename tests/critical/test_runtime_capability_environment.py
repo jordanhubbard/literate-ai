@@ -252,6 +252,68 @@ class RuntimeCapabilityEnvironmentTests(unittest.TestCase):
         self.assertIsNone(result["LITAI_CAPABILITY_STORAGE_API"])
         self.assertIsNone(result["LITAI_CAPABILITY_GHOST"])
 
+    def test_packaged_generated_tests_receive_no_capability_but_may_stub(self):
+        # Package-owned tripwire: the package's own validated binding and
+        # provider tool fields are present in the packaged base environment;
+        # only the LITAI_CAPABILITY_* namespace is removed outside EXECUTE.
+        custody = self.package_fixture()
+        own = str(custody.root / "own-binding")
+        with mock.patch.dict("os.environ", {"LITAI_REVIEW_UNRELATED_FIELD": "kept"}):
+            base = self.ports._packaged_environment(custody)
+        provider_fields = {
+            name: value
+            for name, value in base.items()
+            if name.startswith("LITAI_PROVIDER_")
+        }
+        self.assertTrue(provider_fields)
+        base["LITAI_CAPABILITY_SERVICE_API"] = own
+        execute = self.ports._packaged_runtime_environment(
+            dict(base), custody, ComponentCommandPhase.EXECUTE
+        )
+        self.assertTrue(
+            Path(execute["LITAI_CAPABILITY_SERVICE_API"]).is_relative_to(custody.root)
+        )
+        for phase in (ComponentCommandPhase.BUILD, ComponentCommandPhase.TEST):
+            with self.subTest(phase=phase):
+                environment = self.ports._packaged_runtime_environment(
+                    dict(base), custody, phase
+                )
+                self.assertFalse(
+                    [
+                        name
+                        for name in environment
+                        if name.casefold().startswith("litai_capability_")
+                    ]
+                )
+                self.assertEqual(
+                    {
+                        name: value
+                        for name, value in environment.items()
+                        if name.startswith("LITAI_PROVIDER_")
+                    },
+                    provider_fields,
+                )
+                self.assertEqual(environment["LITAI_REVIEW_UNRELATED_FIELD"], "kept")
+        # Stub positive: a generated test may still bind its own private
+        # in-test stub after launch under the packaged TEST environment.
+        stub_test = (
+            "import os,pathlib,subprocess,sys,tempfile; "
+            "assert 'LITAI_CAPABILITY_SERVICE_API' not in os.environ; "
+            "stub=pathlib.Path(tempfile.mkdtemp())/'stub.py'; "
+            "stub.write_text('print(\"stubbed\")'); "
+            "os.environ['LITAI_CAPABILITY_SERVICE_API']=str(stub); "
+            "print(subprocess.check_output([sys.executable,"
+            "os.environ['LITAI_CAPABILITY_SERVICE_API']],text=True).strip())"
+        )
+        completed = self.ports._run_with_environment(
+            (sys.executable, "-c", stub_test),
+            cwd=custody.root,
+            environment=self.ports._packaged_runtime_environment(
+                dict(base), custody, ComponentCommandPhase.TEST
+            ),
+        )
+        self.assertEqual(completed.stdout.strip(), "stubbed")
+
     def test_packaged_runtime_rejects_changed_tree_or_escaped_provider(self):
         custody = self.package_fixture()
         with self.subTest("changed package"):

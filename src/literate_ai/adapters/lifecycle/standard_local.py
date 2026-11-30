@@ -7937,10 +7937,17 @@ class LocalStandardLifecyclePorts:
         phase: ComponentCommandPhase,
         package_entrypoint: PackageEntrypoint | None = None,
     ) -> dict[str, str]:
-        if (
-            phase is not ComponentCommandPhase.EXECUTE
-            or self._checked_runtime_execution_plan() is None
-        ):
+        if phase is not ComponentCommandPhase.EXECUTE:
+            # Runtime capabilities are execute-only, packaged roots included:
+            # packaged generated tests use their own in-test stubs. Only the
+            # LITAI_CAPABILITY_* namespace is removed; provider tool fields
+            # and every other variable are preserved.
+            return {
+                name: value
+                for name, value in environment.items()
+                if not name.casefold().startswith("litai_capability_")
+            }
+        if self._checked_runtime_execution_plan() is None:
             return environment
         if local_tree_identity(custody.root) != custody.tree_identity:
             raise LocalStandardLifecycleError("runtime package custody changed")

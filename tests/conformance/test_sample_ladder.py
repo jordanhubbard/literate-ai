@@ -511,10 +511,20 @@ class NeutralSampleLadderTests(unittest.TestCase):
                         "LITAI_CAPABILITY_GHOST"
                     ]
 
+        def packaged_own_binding_at_test(bindings):
+            # Package-owned tripwire: even the package's own validated
+            # provider binding must not reach a packaged generated test.
+            for _name, phase, values, entrypoints, _root in bindings:
+                if phase != "execute":
+                    values["LITAI_CAPABILITY_INVOICE_SERVICE"] = entrypoints[
+                        "invoice-service"
+                    ]
+
         for change, message in (
             (packaged_withhold, "withheld packaged runtime capability binding"),
             (packaged_ambient, "foreign packaged runtime capability binding"),
-            (packaged_ambient_at_test, "foreign packaged runtime capability"),
+            (packaged_ambient_at_test, "injected outside packaged EXECUTE"),
+            (packaged_own_binding_at_test, "injected outside packaged EXECUTE"),
         ):
             with (
                 self.subTest(control=change.__name__),

@@ -1014,22 +1014,19 @@ def assert_execute_capability_bindings(report: dict[str, object]) -> None:
     if set(executed) != set(_EXPECTED_RUNTIME_CAPABILITIES):
         raise AssertionError("not every Component executed with observed bindings")
     packaged_executions = 0
+    packaged_tests = 0
     for name, phase, bindings, packaged_entrypoints, root in report[
         "packaged_capability_bindings"
     ]:
         if phase != "execute":
-            # Open question (recorded, not decided here): a packaged root's
-            # non-EXECUTE command currently receives the package's own
-            # lifecycle-owned provider bindings. Never accept anything else.
-            closure = {
-                variable: packaged_entrypoints[provider]
-                for pairs in _EXPECTED_RUNTIME_CAPABILITIES.values()
-                for variable, provider in pairs
-            }
-            if any(closure.get(key) != value for key, value in bindings.items()):
+            # Packaged generated tests run against in-test stubs: not even the
+            # package's own provider binding may reach a non-EXECUTE command.
+            if bindings:
                 raise AssertionError(
-                    f"foreign packaged runtime capability binding ({phase}, {name})"
+                    f"runtime capability injected outside packaged EXECUTE "
+                    f"({phase}, {name})"
                 )
+            packaged_tests += phase == "test"
             continue
         expected = {
             variable: packaged_entrypoints[provider]
@@ -1048,6 +1045,10 @@ def assert_execute_capability_bindings(report: dict[str, object]) -> None:
         packaged_executions += 1
     if not packaged_executions:
         raise AssertionError("packaged root EXECUTE bindings were not observed")
+    if not packaged_tests:
+        # The lifecycle succeeded, so the packaged generated test passed with
+        # its in-test stubs and no lifecycle binding: the stub positive.
+        raise AssertionError("packaged root TEST was not observed")
 
 
 def assert_sources_reindexed_in_final_custody(
