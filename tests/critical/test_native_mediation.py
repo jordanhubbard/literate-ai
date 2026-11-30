@@ -2505,6 +2505,13 @@ def _in_fork(call) -> bytes:
         os.waitpid(pid, 0)
 
 
+def _retire_abandoned(namespace: m.BoundNamespace) -> None:
+    """Test fixture only: release a namespace whose owner thread has ended."""
+
+    for entry in namespace.entries.values():
+        m._retire(entry)
+
+
 @unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
 class AuthorityOwnerTests(unittest.TestCase):
     """Only the owning process and thread may close or retire (public API)."""
@@ -2607,6 +2614,9 @@ class AuthorityOwnerTests(unittest.TestCase):
         first.start()
         first.join()
         namespace, ident = bound[0]
+        # The owner thread has ended, so no close can retire this fixture:
+        # release its descriptors privately before any skip or assertion.
+        self.addCleanup(_retire_abandoned, namespace)
         reused = None
         for _attempt in range(200):
             seen: list = []
@@ -2625,12 +2635,13 @@ class AuthorityOwnerTests(unittest.TestCase):
             self.skipTest("the runtime did not reuse the finished thread ident")
         self.assertEqual(reused, (ident, False))
         self.assertFalse(namespace.closed)
-        for entry in namespace.entries.values():  # the test's own cleanup
-            m._retire(entry)
 
     def test_an_authority_never_adopts_a_foreign_namespace(self) -> None:
         namespace, error = _in_thread(self.bind)
         self.assertIsNone(error)
+        if namespace is not None:
+            # Bound in an ended thread: release it privately before asserting.
+            self.addCleanup(_retire_abandoned, namespace)
         with self.assertRaises(m.MediationUnknown) as refused:
             m.MediationAuthority(namespace)
         self.assertEqual(refused.exception.reason, "authority-foreign-namespace")
@@ -2641,8 +2652,6 @@ class AuthorityOwnerTests(unittest.TestCase):
         result, error = _in_thread(namespace.close)
         self.assertEqual((result, error), (False, None))
         self.assertFalse(namespace.closed)
-        for entry in namespace.entries.values():  # the test's own cleanup
-            m._retire(entry)
 
 
 def _descriptor_targets() -> dict[str, str]:
