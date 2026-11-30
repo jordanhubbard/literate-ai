@@ -330,8 +330,9 @@ def required_jobs(shape=REQUIRED_JOB_STEPS, authority=None):
             cell,
             tuple(
                 ReceiptEvidenceJobRequirement(
-                    job,
-                    tuple(
+                    name=job,
+                    target=f"{cell}/{job}",
+                    steps=tuple(
                         ReceiptEvidenceStepRequirement(
                             step,
                             "make python-check PYTHON_TEST_RELEASE_EVIDENCE=1 "
@@ -563,11 +564,28 @@ def evidence_job(
     return replace(job, **edits)
 
 
-def independent_selections(manifest, jobs, *, offset=5000, fallback=()):
+def discovery_archive(members):
+    """A discovery job's uploaded archive holding ``selections/<step>.json``."""
+
+    import io
+    import zipfile
+
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for step, content in sorted(members.items()):
+            archive.writestr(
+                zipfile.ZipInfo(f"selections/{step}.json", (1980, 1, 1, 0, 0, 0)),
+                content,
+            )
+    return stream.getvalue()
+
+
+def independent_selections(manifest, jobs, *, offset=5000, fallback=(), targets=None):
     """Selections as a separate discovery job published them (read from jobs).
 
-    Tests that substitute an executing job's archive pass the originals here, so
-    the archive never supplies its own expected selection.
+    One discovery artifact per job, holding every step's selection member. Tests
+    that substitute an executing job's archive pass the originals here, so the
+    archive never supplies its own expected selection.
     """
 
     import io
@@ -578,6 +596,11 @@ def independent_selections(manifest, jobs, *, offset=5000, fallback=()):
     )
 
     pristine = {item.name: item for item in fallback}
+    required = {
+        requirement.name: requirement.target
+        for _, requirements in manifest.required_jobs
+        for requirement in requirements
+    }
     result = []
     for job in jobs:
         source = job
@@ -589,27 +612,33 @@ def independent_selections(manifest, jobs, *, offset=5000, fallback=()):
             source = pristine.get(job.name, job)
         try:
             with zipfile.ZipFile(io.BytesIO(source.archive)) as archive:
-                names = sorted(
-                    name
+                members = {
+                    name.removeprefix("selections/").removesuffix(
+                        ".json"
+                    ): archive.read(name)
                     for name in archive.namelist()
                     if name.startswith("selections/")
-                )
-                contents = [(name, archive.read(name)) for name in names]
+                }
         except zipfile.BadZipFile:
             continue
-        for name, content in contents:
+        archive_bytes = discovery_archive(members)
+        for step, content in sorted(members.items()):
             result.append(
                 ReceiptEvidenceSelection(
-                    job.name,
-                    name.removeprefix("selections/").removesuffix(".json"),
-                    str(int(job.job_id) + offset),
-                    manifest.run_id,
-                    manifest.run_attempt,
-                    manifest.head_sha,
-                    job.cell,
-                    str(int(job.artifact_id) + offset),
-                    "sha256:" + hashlib.sha256(content).hexdigest(),
-                    content,
+                    job=job.name,
+                    step=step,
+                    discovery_job_id=str(int(job.job_id) + offset),
+                    discovery_job_name=f"discover/{job.name}",
+                    run_id=manifest.run_id,
+                    run_attempt=manifest.run_attempt,
+                    head_sha=manifest.head_sha,
+                    target=(targets or required).get(job.name, ""),
+                    artifact_id=str(int(job.artifact_id) + offset),
+                    artifact_name=f"discover-{job.name}",
+                    artifact_digest="sha256:"
+                    + hashlib.sha256(archive_bytes).hexdigest(),
+                    member_digest="sha256:" + hashlib.sha256(content).hexdigest(),
+                    archive=archive_bytes,
                 )
             )
     return tuple(result)

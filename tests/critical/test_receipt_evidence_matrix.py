@@ -31,6 +31,7 @@ from tests.support.standard_tested_pin_fixtures import (
     FINISHED,
     REQUIRED_JOBS,
     bound_root,
+    discovery_archive,
     evidence_job,
     evidence_jobs,
     evidence_manifest,
@@ -623,26 +624,81 @@ class ClosedManifestTests(unittest.TestCase):
         manifest = self.manifest
         jobs = self.jobs
         independent = independent_selections(manifest, jobs)
-        first = independent[0]
+        first, second = independent[0], independent[1]
+        other_members = discovery_archive({"python-check": b"{}"})
+
+        def same_artifact(**changes):
+            """Change every member of the first discovery artifact consistently."""
+            return tuple(
+                replace(item, **changes)
+                if item.artifact_id == first.artifact_id
+                else item
+                for item in independent
+            )
+
         cases = {
-            "receipt_evidence.selection_not_independent": replace(
-                first, discovery_job_id=jobs[0].job_id
+            "receipt_evidence.selection_not_independent": same_artifact(
+                discovery_job_id=jobs[0].job_id
             ),
-            "receipt_evidence.selection_foreign": replace(first, head_sha="e" * 40),
-            "receipt_evidence.selection_digest_mismatch": replace(
-                first, artifact_digest="sha256:" + "0" * 64
+            "receipt_evidence.selection_foreign": same_artifact(head_sha="e" * 40),
+            "receipt_evidence.selection_target_mismatch": same_artifact(
+                target="foreign-platform"
+            ),
+            # The listed artifact digest is the archive's, never the member's.
+            "receipt_evidence.selection_digest_mismatch": same_artifact(
+                artifact_digest=first.member_digest
             ),
         }
         for code, changed in cases.items():
             with self.subTest(code=code):
                 with self.assertRaises(ReceiptEvidenceError) as caught:
                     signed_chain(
-                        self.candidate,
-                        self.binding,
-                        jobs=jobs,
-                        selections=(changed, *independent[1:]),
+                        self.candidate, self.binding, jobs=jobs, selections=changed
                     )
                 self.assertEqual(caught.exception.code, code)
+        # A member digest that is really the archive hash also refuses.
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(
+                self.candidate,
+                self.binding,
+                jobs=jobs,
+                selections=(
+                    replace(first, member_digest=first.artifact_digest),
+                    *independent[1:],
+                ),
+            )
+        self.assertEqual(
+            caught.exception.code, "receipt_evidence.selection_digest_mismatch"
+        )
+        # One artifact id reused for different archive contents refuses.
+        reused = replace(
+            second,
+            artifact_id=first.artifact_id,
+            archive=other_members,
+            artifact_digest="sha256:" + hashlib.sha256(other_members).hexdigest(),
+        )
+        others = tuple(item for item in independent if item is not second)
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(
+                self.candidate,
+                self.binding,
+                jobs=jobs,
+                selections=(*others, reused),
+            )
+        self.assertEqual(
+            caught.exception.code, "receipt_evidence.selection_artifact_conflict"
+        )
+        # A discovery artifact that is an executing job's artifact refuses.
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(
+                self.candidate,
+                self.binding,
+                jobs=jobs,
+                selections=same_artifact(artifact_id=jobs[0].artifact_id),
+            )
+        self.assertEqual(
+            caught.exception.code, "receipt_evidence.selection_not_independent"
+        )
         with self.assertRaises(ReceiptEvidenceError) as caught:
             signed_chain(
                 self.candidate, self.binding, jobs=jobs, selections=independent[1:]
@@ -650,6 +706,21 @@ class ClosedManifestTests(unittest.TestCase):
         self.assertEqual(
             caught.exception.code, "receipt_evidence.selection_set_mismatch"
         )
+
+    def test_discovery_provenance_is_retained_in_the_signed_graph(self):
+        prepared = signed_chain(self.candidate, self.binding)
+        independent = independent_selections(self.manifest, self.jobs)
+        stored = {content for _, content in prepared.objects}
+        for item in independent:
+            self.assertIn(item.archive, stored)
+        environment = next(
+            content
+            for _, content in prepared.objects
+            if b"receipt-cell-environment" in content and b'"cell":"linux"' in content
+        )
+        self.assertIn(independent[0].artifact_digest.encode(), environment)
+        self.assertIn(independent[0].member_digest.encode(), environment)
+        self.assertIn(b'"discovery_job_id"', environment)
 
     def test_skips_are_retained_but_never_counted_as_passes(self):
         _, requirement = self.first()

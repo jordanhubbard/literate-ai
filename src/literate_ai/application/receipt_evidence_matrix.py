@@ -153,7 +153,7 @@ class ReceiptEvidenceCell:
 
     name: str
     environment: Mapping[str, object]
-    checks: tuple[tuple[str, bytes], ...]
+    checks: tuple[tuple, ...]
 
     def __post_init__(self) -> None:
         EvidenceArtifact(self.name, _blob(b""))
@@ -161,13 +161,16 @@ class ReceiptEvidenceCell:
             raise TypeError("cell environment must be a mapping")
         if not isinstance(self.checks, tuple) or not self.checks:
             _error("receipt_evidence.cell_unchecked", "every cell needs a check")
-        names = tuple(name for name, _ in self.checks)
+        names = tuple(item[0] for item in self.checks)
         if names != tuple(sorted(set(names))):
             _error("receipt_evidence.cell_invalid", "check names must be sorted")
-        for name, content in self.checks:
+        for item in self.checks:
+            if len(item) not in (2, 3):
+                _error("receipt_evidence.cell_invalid", "check entries")
+            name, content = item[0], item[1]
             if not isinstance(content, bytes) or not content:
                 _error("receipt_evidence.cell_invalid", "check reports must be bytes")
-            EvidenceArtifact(name, _blob(content))
+            EvidenceArtifact(name, _blob(content, *item[2:]))
 
 
 _NUMBER = re.compile(r"[1-9][0-9]{0,19}\Z")
@@ -256,10 +259,13 @@ class ReceiptEvidenceJobRequirement:
 
     name: str
     steps: tuple[ReceiptEvidenceStepRequirement, ...]
+    target: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
             _error("receipt_evidence.manifest_invalid", "job name required")
+        if not isinstance(self.target, str) or not self.target:
+            _error("receipt_evidence.manifest_invalid", "job target required")
         if (
             not isinstance(self.steps, tuple)
             or not self.steps
@@ -274,7 +280,11 @@ class ReceiptEvidenceJobRequirement:
             _error("receipt_evidence.manifest_invalid", "steps unique and sorted")
 
     def to_dict(self) -> dict[str, object]:
-        return {"name": self.name, "steps": [item.to_dict() for item in self.steps]}
+        return {
+            "name": self.name,
+            "target": self.target,
+            "steps": [item.to_dict() for item in self.steps],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,20 +621,52 @@ class ReceiptEvidenceSelection:
     """One step's pre-execution selection from its own discovery job and artifact.
 
     The discovery job runs before, and separately from, the job that executes the
-    tests; its artifact is listed and downloaded by the verifier on its own. The
-    test job's archive never supplies its own expected selection.
+    tests, on the same reviewed job target. ``archive`` is the discovery artifact as
+    downloaded, whose SHA-256 is the listed ``artifact_digest``; ``member_digest`` is
+    the separate SHA-256 of the selection member inside it. One archive may carry
+    several steps' members only under one artifact id with identical bytes.
     """
 
     job: str
     step: str
     discovery_job_id: str
+    discovery_job_name: str
     run_id: str
     run_attempt: str
     head_sha: str
-    platform: str
+    target: str
     artifact_id: str
+    artifact_name: str
     artifact_digest: str
-    content: bytes = field(repr=False)
+    member_digest: str
+    archive: bytes = field(repr=False)
+
+    @property
+    def member_name(self) -> str:
+        return f"selections/{self.step}.json"
+
+    @property
+    def content(self) -> bytes:
+        entries = _archive_entries(self.archive)
+        content = entries.get(self.member_name)
+        if content is None:
+            _error(
+                "receipt_evidence.selection_member_missing",
+                "the discovery artifact holds no selection for this step",
+            )
+        return content
+
+    def provenance(self) -> dict[str, str]:
+        return {
+            "discovery_job_id": self.discovery_job_id,
+            "discovery_job_name": self.discovery_job_name,
+            "target": self.target,
+            "artifact_id": self.artifact_id,
+            "artifact_name": self.artifact_name,
+            "artifact_digest": self.artifact_digest,
+            "member": self.member_name,
+            "member_digest": self.member_digest,
+        }
 
 
 def _verify_selection_sources(selection: Mapping[str, object], source_root) -> None:
@@ -675,6 +717,7 @@ def _independent_selection(
     step: ReceiptEvidenceStepRequirement,
     selection: ReceiptEvidenceSelection | None,
     source_root,
+    target: str,
 ) -> dict[str, object]:
     if selection is None:
         _error(
@@ -697,16 +740,30 @@ def _independent_selection(
             "receipt_evidence.selection_not_independent",
             "the executing job cannot supply its own selection",
         )
-    if not isinstance(selection.artifact_digest, str) or (
-        "sha256:" + hashlib.sha256(selection.content).hexdigest()
+    if selection.target != target:
+        _error(
+            "receipt_evidence.selection_target_mismatch",
+            "selection was discovered on another job target",
+        )
+    for digest in (selection.artifact_digest, selection.member_digest):
+        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+            _error("receipt_evidence.selection_digest_invalid", "digest format")
+    if not isinstance(selection.archive, bytes) or (
+        "sha256:" + hashlib.sha256(selection.archive).hexdigest()
         != selection.artifact_digest
     ):
         _error(
             "receipt_evidence.selection_digest_mismatch",
-            "selection bytes are not the listed discovery artifact",
+            "downloaded discovery archive is not the listed artifact",
         )
-    value = _selection(selection.content, step)
-    _verify_selection_sources(json.loads(selection.content), source_root)
+    content = selection.content
+    if "sha256:" + hashlib.sha256(content).hexdigest() != selection.member_digest:
+        _error(
+            "receipt_evidence.selection_digest_mismatch",
+            "selection member is not the recorded member digest",
+        )
+    value = _selection(content, step)
+    _verify_selection_sources(json.loads(content), source_root)
     return value
 
 
@@ -782,7 +839,7 @@ def _admit_job(
         )
     for step in requirement.steps:
         independent = selections_by_step.get(step.step)
-        if independent is not None and selections[step.step] != independent.content:
+        if independent is not None and (selections[step.step] != independent.content):
             _error(
                 "receipt_evidence.selection_mismatch",
                 "the job ran a selection other than the independently discovered one",
@@ -792,13 +849,29 @@ def _admit_job(
             reports[step.step],
             step,
             _independent_selection(
-                manifest, job, step, selections_by_step.get(step.step), source_root
+                manifest,
+                job,
+                step,
+                selections_by_step.get(step.step),
+                source_root,
+                requirement.target,
             ),
         )
         for step in requirement.steps
     }
+    discovery = []
+    for step in requirement.steps:
+        independent = selections_by_step[step.step]
+        discovery.append(
+            (
+                f"{job.job_id}-{step.step}-discovery-archive",
+                independent.archive,
+                "application/zip",
+            )
+        )
     checks = (
         [(f"{job.job_id}-collector", collector_bytes)]
+        + discovery
         + [(f"{job.job_id}-{step}", content) for step, content in reports.items()]
         + [
             (f"{job.job_id}-{step}-selection", content)
@@ -811,7 +884,12 @@ def _admit_job(
         "artifact_id": job.artifact_id,
         "artifact_name": job.artifact_name,
         "artifact_digest": job.artifact_digest,
+        "target": requirement.target,
         "counts": counts,
+        "discovery": {
+            step.step: selections_by_step[step.step].provenance()
+            for step in requirement.steps
+        },
     }
     return coordinates, checks
 
@@ -855,6 +933,25 @@ def receipt_evidence_cells(
         not isinstance(item, ReceiptEvidenceSelection) for item in selections
     ):
         raise TypeError("selections must be ReceiptEvidenceSelection values")
+    archives: dict[str, tuple[str, str, str]] = {}
+    owners: dict[str, str] = {}
+    executing = {item.artifact_id for item in jobs}
+    for item in selections:
+        bound = (item.artifact_digest, item.discovery_job_id, item.target)
+        if (
+            archives.setdefault(item.artifact_id, bound) != bound
+            or owners.setdefault(item.artifact_digest, item.artifact_id)
+            != item.artifact_id
+        ):
+            _error(
+                "receipt_evidence.selection_artifact_conflict",
+                "one discovery artifact id names different archives",
+            )
+        if item.artifact_id in executing:
+            _error(
+                "receipt_evidence.selection_not_independent",
+                "a discovery artifact cannot be an executing job's artifact",
+            )
     by_job: dict[str, dict[str, ReceiptEvidenceSelection]] = {}
     for item in selections:
         if item.step in by_job.setdefault(item.job, {}):
@@ -1097,7 +1194,7 @@ def prepare_receipt_evidence_matrix(
             )
         )
         checks = tuple(
-            EvidenceArtifact(name, add(content)) for name, content in cell.checks
+            EvidenceArtifact(item[0], add(item[1], *item[2:])) for item in cell.checks
         )
         record = PlatformRun(
             context, subject, derivation_ref, environment, checks, "passed"
