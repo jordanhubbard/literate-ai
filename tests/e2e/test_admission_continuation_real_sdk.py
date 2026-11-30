@@ -153,10 +153,12 @@ class _RealSdkContinuation(_PublicAdmissionContinuation):
         nodes = json.loads((self.component / "component.lock.json").read_text())[
             "nodes"
         ]
-        [sourced] = [node for node in nodes if node["revision"]["repository_sources"]]
-        [source] = sourced["revision"]["repository_sources"]
-        self.assertEqual(source["dependency"]["dependency_id"], "portable-lib")
-        self.assertEqual(source["resolved_commit"], vendor.checkout.resolved_commit)
+        sourced = [node for node in nodes if node["revision"]["repository_sources"]]
+        self.assertTrue(sourced)
+        for node in sourced:
+            [source] = node["revision"]["repository_sources"]
+            self.assertEqual(source["dependency"]["dependency_id"], "portable-lib")
+            self.assertEqual(source["resolved_commit"], vendor.checkout.resolved_commit)
         [root] = [
             node
             for node in nodes
@@ -967,11 +969,268 @@ class RealRepositorySdkDependencyDurableTests(_RealSdkBuildRun):
         )
 
 
+class RealRepositorySdkSharedConsumersTests(_RealSdkContinuation):
+    """Two runtime SDK consumers share one SDK acquisition and continuation.
+
+    The root and a generation dependency both declare the same locked
+    repository source, and both generated programs call the native SDK on every
+    run. One public `generate --admit --rebuild-after-admit` acquires the SDK
+    inputs for both consumers in one acquisition (the existing owner builds one
+    product per consumer selection inside it), admits both members, and the
+    continuation reuses exactly those live inputs for both nodes.
+    """
+
+    def _author_repository_source(self) -> None:
+        super()._author_repository_source()
+        root = self.component
+        peer = self.project / "litai/components/sdk-peer"
+        peer.mkdir(parents=True)
+        for name in ("component.md", "integration.md"):
+            (peer / name).write_bytes((root / name).read_bytes())
+        interface = peer / "interfaces" / "sdk-peer.md"
+        interface.parent.mkdir()
+        interface.write_text("# sdk-peer\n\nThe example.sdk-peer capability.\n")
+        path = peer / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        document["display_name"] = "sdk-peer"
+        document["sample"] = False
+        document["provides"] = [
+            *document["provides"],
+            {
+                "name": "example.sdk-peer",
+                "version": "1.0.0",
+                "interface": {"uri": "interfaces/sdk-peer.md", "pin": None},
+            },
+        ]
+        path.write_bytes(render_authoring_markdown(document, body))
+        path = root / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        document["requires"] = [
+            {
+                "requirement_id": "sdk-peer",
+                "capability": "example.sdk-peer",
+                "version_range": ">=1,<2",
+                "dependency_kind": "generation",
+                "optional": False,
+                "constraints": [],
+            }
+        ]
+        path.write_bytes(render_authoring_markdown(document, body))
+
+    def test_two_runtime_consumers_share_one_acquisition_and_continuation(self):
+        status, envelope, seen = self.continued("shared-sdk")
+        self.assertEqual(status, 0, envelope)
+        result = envelope["result"]
+        rebuilt = result["admitted_rebuild"]
+        self.assertTrue(rebuilt["passed"], rebuilt)
+        # One acquisition covering both consumers, under one lifecycle lock.
+        [inputs] = self.sdk.acquired
+        self.assertEqual(seen.locks, ["rebuild"])
+        identities = native_sdk_generation_identities(inputs, inputs.snapshot)
+        self.assertEqual(len(identities), 2)
+        self.assertTrue(all(identities.values()))
+        # The existing owner builds one product per consumer selection (each
+        # build plan binds its consumer revision); both builds ran inside the
+        # one acquisition, and nothing was built again afterwards.
+        self.assertEqual(
+            [command[1:] for command in self.sdk.native],
+            [("-S", "."), ("--build", "_build")] * 2,
+        )
+        # The continuation reused exactly the same live inputs for both nodes.
+        operations = [operation for operation, _owner in self.sdk.borrows]
+        self.assertEqual(operations, ["sdk-acquisition", "sdk-reuse"])
+        self.assertEqual(len({id(owner) for _op, owner in self.sdk.borrows}), 1)
+        [reused] = self.sdk.reused
+        self.assertIs(reused, inputs)
+        # Both consumers were generated once, admitted once and reused once.
+        admissions = result["source_admissions"]
+        self.assertEqual(len(admissions), 2)
+        self.assertEqual(
+            {item["component_revision"] for item in admissions}, set(identities)
+        )
+        self.assertEqual(len(seen.generated_nodes), 1)
+        self.assertEqual(len(seen.restored), 2)
+        self.assertEqual(len(seen.worker_checks), 2)
+        nodes = [
+            item for layer in rebuilt["dag"]["layers"] for item in layer["components"]
+        ]
+        self.assertEqual({item["revision"] for item in nodes}, set(identities))
+        self.assertEqual({item["source"] for item in nodes}, {"reused"})
+        # Both generated programs call the native SDK.
+        programs = [
+            path.read_text()
+            for path in (self.root / "build" / "generated-shared-sdk").rglob("main.py")
+        ]
+        self.assertEqual(sum("import vendor_math" in text for text in programs), 2)
+
+
+class RealRepositorySdkLibraryTests(_RealSdkBuildRun):
+    """A library root that consumes the real SDK keeps the library export.
+
+    The root is an importable Python library (native Python profile; the
+    build-make profile cannot export a Python library directory). Every locked
+    symbol calls the native SDK, so the generated tests and the verifier-owned
+    acceptance harness both run through the real SDK runtime.
+    """
+
+    HARNESS = b"""import importlib, json, pathlib, sys
+export, surface, cases = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+sys.path.insert(0, str(pathlib.Path(export) / "source"))
+imports = {item["capability"]: item for item in surface["capabilities"]}
+rows = []
+for case in cases:
+    item = imports[case["capability"]]
+    module = importlib.import_module(item["module"])
+    result = getattr(module, item["symbols"][0])(*case["arguments"])
+    rows.append(
+        {"case_id": case["case_id"], "capability": case["capability"], "result": result}
+    )
+print(json.dumps({"schema": "literate-ai/library-acceptance-results@1", "cases": rows}))
+"""
+
+    def _author_repository_source(self) -> None:
+        super()._author_repository_source()
+        project_file = self.project / "litai/literate.project.json"
+        definition = json.loads(project_file.read_text())
+        definition["default_flavor_selectors"] = [
+            item
+            for item in definition["default_flavor_selectors"]
+            if "build-make" not in item
+        ]
+        project_file.write_text(json.dumps(definition, indent=2) + "\n")
+        interfaces = self.component / "interfaces"
+        interfaces.mkdir()
+        (interfaces / "portable.md").write_text(
+            "# Portable\n\nportable_json(value) returns value times three.\n"
+        )
+        (interfaces / "scale.md").write_text(
+            "# Scale\n\nscale(value) returns value times three.\n"
+        )
+        path = self.component / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        document["kind"] = "library"
+        document["entrypoints"] = []
+        document["provides"] = [
+            {
+                "name": "application.portable-json",
+                "version": "1.0.0",
+                "interface": {"uri": "interfaces/portable.md", "pin": None},
+            },
+            {
+                "name": "hello-component.scale",
+                "version": "1.0.0",
+                "interface": {"uri": "interfaces/scale.md", "pin": None},
+            },
+        ]
+        path.write_bytes(render_authoring_markdown(document, body))
+
+    def write_library_oracle(self) -> None:
+        from literate_ai.adapters.locked_generation_authority import (
+            FilesystemLockedGenerationAuthorityReader,
+        )
+        from literate_ai.application.library_artifacts import (
+            project_library_import_surface,
+        )
+        from literate_ai.projects import load_project
+
+        project = load_project(self.project)
+        snapshot = FilesystemLockedGenerationAuthorityReader(
+            replay_repository_sources=True
+        ).read(
+            self.component,
+            target_name="host",
+            flavor_selectors=project.flavor_selectors_for(self.component, ()),
+            flavor_roots=project.roots("flavor"),
+        )
+        (node,) = snapshot.authority.lock.nodes
+        surface = project_library_import_surface(
+            node.revision.coordinate.name,
+            "python",
+            tuple(
+                (item.capability, item.interface_identity)
+                for item in node.interface_bindings
+            ),
+            declarations=node.revision.definition.library_imports,
+        )
+        acceptance = self.project / "litai/verification/acceptance"
+        (acceptance / "harness.py").write_bytes(self.HARNESS)
+        (acceptance / "hello-component.json").write_text(
+            json.dumps(
+                {
+                    "schema": "literate-ai/library-acceptance-oracle@1",
+                    "component": node.revision.coordinate.name,
+                    "specification_set_identity": (
+                        node.revision.specification_set_identity.uri
+                    ),
+                    "public_interface_identities": sorted(
+                        item.identity.uri for item in node.revision.public_interfaces
+                    ),
+                    "import_surface_identity": surface.identity.uri,
+                    "language": "python",
+                    "harness": "harness.py",
+                    "harness_identity": "sha256:"
+                    + hashlib.sha256(self.HARNESS).hexdigest(),
+                    "cases": [
+                        {
+                            "case_id": "scale",
+                            "capability": "hello-component.scale",
+                            "arguments": [4],
+                            "expected_result": 12,
+                        }
+                    ],
+                }
+            )
+        )
+        status, envelope = self.invoke(
+            "project", "documentation-review", str(self.project), "--record"
+        )
+        self.assertEqual(status, 0, envelope)
+
+    def test_sdk_library_root_builds_and_keeps_its_library_export(self):
+        self.write_library_oracle()
+        with self.observe_sdk(), observe_owners() as seen:
+            status, envelope = self.invoke(
+                "build",
+                SAMPLE,
+                "--project",
+                str(self.project),
+                "--allow-host-execution",
+            )
+        self.assertEqual(status, 0, envelope)
+        result = envelope["result"]
+        self.assertTrue(result["passed"], result)
+        self.assertNotIn("run", result)
+        self.assertEqual(
+            result["library_artifact"]["artifact_export"]["role"], "library"
+        )
+        # One real SDK build under the one build lock, reused by the rebuild.
+        self.require_one_real_sdk_build()
+        [inputs] = self.sdk.acquired
+        self.assertEqual(seen.locks, ["build"])
+        self.assertTrue(self.sdk.reused)
+        self.assertTrue(all(item is inputs for item in self.sdk.reused))
+        # The existing library export, with no SDK command or completion record.
+        [record_path] = self.project.rglob("generated/artifacts/*/execution.json")
+        record = json.loads(record_path.read_text())
+        self.assertIn("library_artifact", record)
+        self.assertIn("library_identity", record)
+        self.assertEqual(record["argv"], [])
+        self.assertNotIn("native_sdk_execution", record)
+        self.assertNotIn("native_sdk_completion", record)
+        [module] = record_path.parent.rglob("hello_component/scale.py")
+        self.assertIn("import vendor_math", module.read_text())
+        # A library is consumed through its import surface, not run.
+        self.vendor.remove_source()
+        status, envelope = self.invoke("run", SAMPLE, "--project", str(self.project))
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], "run.library_not_executable")
+
+
 class NativeSdkExportClassificationTests(unittest.TestCase):
     """Which export form an SDK build keeps, from the root's own result.
 
-    A unit control of the classifier only; the library form has no real
-    SDK-consuming library build here (see the hand-back's open findings).
+    A unit control of the classifier; the real SDK-consuming library build is
+    RealRepositorySdkLibraryTests.
     """
 
     def scope(self):

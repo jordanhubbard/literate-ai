@@ -72,6 +72,10 @@ if __name__ == "__main__":
 '''
 
 COPY = "import shutil,sys;shutil.copyfile(sys.argv[1],sys.argv[2])"
+LIBRARY_COPY = (
+    "import shutil,sys;shutil.copytree(sys.argv[1],sys.argv[2],"
+    "ignore=shutil.ignore_patterns('Makefile','tests','.literate'))"
+)
 MAKEFILE = f""".PHONY: all test clean
 all:
 \t"$(LITAI_LANGUAGE_TOOL)" -B -c "{COPY}" main.py "$(EXPORT_PATH)"
@@ -165,6 +169,126 @@ def _sdk_code(request):
     return "\n".join(imports) + "\n", "".join(checks)
 
 
+LIBRARY_SECTION = "## Required importable library artifact"
+LIBRARY_MAKEFILE = f""".PHONY: all test clean
+all:
+\t"$(LITAI_LANGUAGE_TOOL)" -B -c "{LIBRARY_COPY}" . "$(EXPORT_PATH)/source"
+test:
+\t@true
+clean:
+\t@true
+"""
+LIBRARY_TEST_MAIN = '''"""Generated-test dispatch for the fake coding CLI library."""
+
+import importlib
+import json
+import sys
+
+CASES = {cases!r}
+MODULE, SYMBOL = {target!r}
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--litai-test"]:
+        raise SystemExit("library main is generated-test dispatch only")
+    function = getattr(importlib.import_module(MODULE), SYMBOL)
+    print(
+        json.dumps(
+            {{
+                "schema": "literate-ai/generated-test-results@1",
+                "cases": [
+                    {{
+                        "case_id": case["case_id"],
+                        "outcome": "passed"
+                        if function(*case["arguments"]) == case["expected_result"]
+                        else "failed",
+                    }}
+                    for case in CASES
+                ],
+            }}
+        )
+    )
+'''
+
+
+def _json_block(request, section):
+    block = request[request.index(section) :]
+    start = block.index("```json") + len("```json")
+    return json.loads(block[start : block.index("```", start)])
+
+
+def _library_surface(request):
+    return _json_block(request, LIBRARY_SECTION) if LIBRARY_SECTION in request else None
+
+
+def _write_library(workspace, request, surface, recipe, sbom):
+    """Write a Python library whose every symbol calls the admitted native SDK.
+
+    Each locked symbol computes the integer `value * 3` through the fixture SDK's native
+    `scale` when the request requires admitted SDK imports (pure Python
+    otherwise). `source/main.py` only dispatches the generated tests.
+    """
+    if surface["language"] != "python":
+        raise ValueError("the fake provider writes Python libraries only")
+    dependencies = _sdk_dependencies(request)
+    packages = [item["import_surface"]["package"] for item in dependencies]
+    source = workspace / "source"
+    (source / "tests").mkdir(parents=True)
+    (source / ".literate").mkdir()
+    body = "".join(f"import {package}\n" for package in packages)
+    call = f"int({packages[0]}.scale(value, 3))" if packages else "value * 3"
+    for capability in surface["capabilities"]:
+        module = capability["module"].split(".")
+        directory = source.joinpath(*module[:-1])
+        directory.mkdir(parents=True, exist_ok=True)
+        for depth in range(1, len(module)):
+            init = source.joinpath(*module[:depth], "__init__.py")
+            if not init.exists():
+                init.write_text("", "utf-8")
+        functions = "".join(
+            f"\n\ndef {symbol}(value):\n    return {call}\n"
+            for symbol in capability["symbols"]
+        )
+        (directory / f"{module[-1]}.py").write_text(body + functions, "utf-8")
+    first = surface["capabilities"][0]
+    references = _citable_paths(request)[:1]
+    cases = [
+        {
+            "case_id": f"{category}-scale",
+            "category": category,
+            "specification_refs": references,
+            "arguments": [value],
+            "expected_result": value * 3,
+        }
+        for category, value in (
+            ("example", 2),
+            ("boundary", 0),
+            ("invariant", -3),
+        )
+    ]
+    (source / "main.py").write_text(
+        LIBRARY_TEST_MAIN.format(
+            cases=cases, target=(first["module"], first["symbols"][0])
+        ),
+        "utf-8",
+    )
+    if "build.system=make" in request:
+        (source / "Makefile").write_text(LIBRARY_MAKEFILE, "utf-8")
+    (source / "tests" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": "urn:literate-ai:schema:v1:generated-test-suite",
+                "recipe_identity": recipe,
+                "generation_mode": "major-rebuild",
+                "cases": cases,
+            },
+            indent=2,
+        )
+        + "\n",
+        "utf-8",
+    )
+    (source / ".literate" / "sbom.cdx.json").write_text(sbom + "\n", "utf-8")
+
+
 def _citable_paths(request):
     lines = request.splitlines()
     start = next(i for i, line in enumerate(lines) if "chosen only from:" in line)
@@ -182,6 +306,18 @@ def _citable_paths(request):
 def generate(workspace):
     request = (workspace / ".literate-ai-generation-request.md").read_text("utf-8")
     recipe = re.search(r"Recipe identity: `([^`]+)`", request).group(1)
+    library = _library_surface(request)
+    if library is not None:
+        marker = request.index(
+            '"$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json"'
+        )
+        document, _end = json.JSONDecoder().raw_decode(
+            request, request.rindex("{", 0, marker)
+        )
+        _add_sdk_components(document, _sdk_dependencies(request))
+        sbom = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+        _write_library(workspace, request, library, recipe, sbom)
+        return
     entrypoint = re.search(
         r"The required generated entrypoint is\s+`([^`]+)`", request
     ).group(1)
