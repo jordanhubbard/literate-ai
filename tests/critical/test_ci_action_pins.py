@@ -1544,3 +1544,31 @@ class WindowsGateLaunchTests(unittest.TestCase):
         self.assertEqual(
             step["run"].count("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"), 2
         )
+
+
+class ReleaseGateInputTests(unittest.TestCase):
+    """The E4 job checks its pre-E4 inputs before the long gate, never fakes them."""
+
+    def test_pre_e4_inputs_are_required_on_release_workers(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        job = workflow["jobs"]["release-gate"]
+        self.assertIn("self-hosted", str(job["runs-on"]))
+        self.assertIn("litai-release-worker", str(job["runs-on"]))
+        names = [step.get("name") for step in job["steps"]]
+        assertion = (
+            "Require the committed current test assertion before the release gate"
+        )
+        cli = "Require the live coding CLI the samples gate runs"
+        self.assertLess(names.index(assertion), names.index("Run the release gate"))
+        self.assertLess(names.index(cli), names.index("Run the release gate"))
+        steps = {step.get("name"): step for step in job["steps"]}
+        self.assertEqual(
+            steps[assertion]["run"],
+            "python -m literate_ai.cli project test-receipt require-current "
+            "--project .",
+        )
+        # Nothing in the job writes or updates a receipt.
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        job_text = text[text.index("\n  release-gate:\n") :]
+        for forbidden in ("test-receipt update", "test-receipt finalize", "--update"):
+            self.assertNotIn(forbidden, job_text)

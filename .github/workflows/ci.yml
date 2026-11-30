@@ -1412,7 +1412,10 @@ jobs:
     needs: profile
     if: needs.profile.outputs.full_qualification == 'true' && vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
     name: release-gate / ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+    # The raw E4 gate needs inputs no hosted runner has: the live coding CLI and
+    # its authentication for the samples gate. It runs on the reviewed release
+    # workers (literate.worker-template.json), registered at activation.
+    runs-on: [self-hosted, litai-release-worker, "${{ matrix.platform }}"]
     timeout-minutes: 360
     env:
       # The gate runners record their E4 gate nodes only with this flag.
@@ -1422,11 +1425,8 @@ jobs:
       matrix:
         include:
           - platform: linux
-            os: ubuntu-latest
           - platform: macos
-            os: macos-latest
           - platform: windows
-            os: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1469,6 +1469,17 @@ jobs:
         if: runner.os != 'Windows'
         timeout-minutes: 15
         run: make skill-evaluator-install
+      # Pre-E4 inputs, checked loudly before the long gate. The prepared source
+      # must already carry its outer-finalized current test assertion (committed
+      # by release prepare without changing the bound authority); nothing here
+      # produces or updates it, and the last gate still re-checks it.
+      - name: Require the committed current test assertion before the release gate
+        timeout-minutes: 10
+        run: python -m literate_ai.cli project test-receipt require-current --project .
+      - name: Require the live coding CLI the samples gate runs
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: python -c "from literate_ai.adapters.models.coding_cli import select_coding_cli; print(select_coding_cli().name)"
       - name: Run the release gate
         if: runner.os != 'Windows'
         timeout-minutes: 300
