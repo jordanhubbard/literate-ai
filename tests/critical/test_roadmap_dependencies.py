@@ -635,6 +635,20 @@ def _goals(queue=_CUSTOM):
     ).encode()
 
 
+def _stdlib_path_type_error(value):
+    """The running interpreter's own ``Path`` refusal, as the d50 adapter raised it.
+
+    The previous adapter called ``Path(relative)`` on manifest coordinates, so its
+    wrapped message is whatever this interpreter's pathlib says; it differs
+    between Python versions and is derived here rather than hardcoded.
+    """
+    try:
+        Path(value)
+    except TypeError as exc:
+        return str(exc)
+    raise AssertionError(f"pathlib accepted a non-path coordinate: {value!r}")
+
+
 _CYCLE = item("AAA-001", "AAA-001").encode()
 _CLEAN = item("AAA-001").encode()
 _CYCLE_MESSAGE = (
@@ -756,8 +770,7 @@ ROADMAP_READ_PORT_CASES = (
         (
             RoadmapDependencyError,
             "roadmap.dependency_authority_invalid",
-            "cannot validate roadmap: argument should be a str or an os.PathLike "
-            "object where __fspath__ returns a str, not 'int'",
+            "cannot validate roadmap: " + _stdlib_path_type_error(5),
         ),
         [_POLICY],
     ),
