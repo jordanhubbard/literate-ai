@@ -120,6 +120,30 @@ class DevelopmentEvidenceStoreTests(unittest.TestCase):
         with self.assertRaises(EvidenceStorageError):
             staged.read_back()
 
+    def test_discoverability_requires_the_held_directory_and_ancestors(self):
+        content = _entry().to_bytes()
+        with StagedIndexEntry(self.index_root, _PIN, _PLAN, content) as staged:
+            staged.require_discoverable()
+            directory = self.index_root / _PIN.digest
+            os.rename(directory, self.root / "retired")
+            directory.mkdir()
+            with self.assertRaises(EvidenceStorageError) as raised:
+                staged.require_discoverable()
+            self.assertEqual(
+                raised.exception.code, "evidence.development.index-namespace-changed"
+            )
+        with StagedIndexEntry(self.index_root, _PIN, _PLAN, content) as staged:
+            os.rename(self.index_root, self.root / "index-retired")
+            (self.index_root / _PIN.digest).mkdir(parents=True)
+            with self.assertRaises(EvidenceStorageError):
+                staged.require_discoverable()
+        with StagedIndexEntry(self.index_root, _PIN, _PLAN, content) as staged:
+            directory = self.index_root / _PIN.digest
+            os.rename(directory, self.root / "moved")
+            directory.symlink_to(self.root / "moved", target_is_directory=True)
+            with self.assertRaises(EvidenceStorageError):
+                staged.require_discoverable()
+
     def test_index_read_refuses_unsafe_entries(self):
         directory = self.index_root / _PIN.digest
         directory.mkdir(parents=True)

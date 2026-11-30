@@ -693,6 +693,13 @@ class ProducerOrderingTests(DevelopmentEvidenceTestCase):
                 record("rename", store_owner.StagedIndexEntry.publish),
             ),
             mock.patch.object(
+                store_owner.StagedIndexEntry,
+                "require_discoverable",
+                record(
+                    "discoverable", store_owner.StagedIndexEntry.require_discoverable
+                ),
+            ),
+            mock.patch.object(
                 owner,
                 "recheck_retained_evidence_graph",
                 record("recheck", owner.recheck_retained_evidence_graph),
@@ -720,6 +727,7 @@ class ProducerOrderingTests(DevelopmentEvidenceTestCase):
                 "readback",
                 "stage-readback",
                 "local",
+                "discoverable",
                 "clock",
                 "recheck",
                 "rename",
@@ -768,6 +776,49 @@ class ProducerOrderingTests(DevelopmentEvidenceTestCase):
                     self.assertEqual(
                         decision.scheduled.receipt, previous.documents.receipt
                     )
+
+    def test_replaced_index_directory_is_refused_before_the_rename(self):
+        # Codex probe (codex-k2-index-boundaries-a2bccf858.json): replace the
+        # held pin directory after the staged readback; the owner must not
+        # report publication into the retired directory.
+        retired = []
+        real_read_back = store_owner.StagedIndexEntry.read_back
+
+        def replace_directory(staged):
+            real_read_back(staged)
+            directory = staged._path
+            old = directory.with_name(directory.name + ".retired")
+            os.rename(directory, old)
+            directory.mkdir(mode=0o700)
+            retired.append(old)
+
+        with mock.patch.object(
+            store_owner.StagedIndexEntry, "read_back", replace_directory
+        ):
+            production = self.produce()
+        self.assertFalse(production.published)
+        self.assertEqual(
+            production.reason, "evidence.development.index-namespace-changed"
+        )
+        self.assertEqual(self.index_files(), [])
+        self.assertEqual(list(retired[0].glob("*.json")), [])
+        self.assertRuns(self.decide())
+
+    def test_replaced_index_ancestor_is_refused_before_the_rename(self):
+        def replace_root(staged, real=store_owner.StagedIndexEntry.read_back):
+            real(staged)
+            root = self.inputs.index_root
+            os.rename(root, root.with_name("index.retired"))
+            root.mkdir(mode=0o700)
+            (root / staged._path.name).mkdir(mode=0o700)
+
+        with mock.patch.object(store_owner.StagedIndexEntry, "read_back", replace_root):
+            production = self.produce()
+        self.assertFalse(production.published)
+        self.assertEqual(
+            production.reason, "evidence.development.index-namespace-changed"
+        )
+        self.assertEqual(self.index_files(), [])
 
     def test_mid_commit_interruption_leaves_only_orphans(self):
         calls = []

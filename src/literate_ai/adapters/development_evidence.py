@@ -749,6 +749,9 @@ def produce_development_evidence(
                     residual_gate,
                     key_purpose_gate,
                 )
+                # After every callback and hash: the held entry directory must
+                # still be the one readers resolve through the same ancestors.
+                staged.require_discoverable()
                 # Final decision: one clock sample, pure held trust and retention,
                 # the deadline, then the single owned rename and nothing else.
                 recheck_retained_evidence_graph(

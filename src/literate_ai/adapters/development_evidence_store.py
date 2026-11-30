@@ -259,12 +259,30 @@ def read_back_evidence_objects(
             _refuse("readback-mismatch")
 
 
+def _ancestry(directory: Path) -> tuple[tuple[str, int, int, int], ...]:
+    """Identity of a directory and every ancestor, without following links."""
+    chain = []
+    for path in (directory, *directory.parents):
+        metadata = path.lstat()
+        if not stat.S_ISDIR(metadata.st_mode):
+            _refuse("index-namespace-changed")
+        chain.append((str(path), metadata.st_dev, metadata.st_ino, metadata.st_mode))
+    return tuple(chain)
+
+
 class StagedIndexEntry:
     """A private, fsynced temporary entry beside its final name.
 
-    ``read_back`` is the last disk work before a caller's final decision;
-    ``publish`` is only the directory-relative rename. Unpublished staging is
-    discarded on close, best effort; a leftover temporary name is never read.
+    The entry directory is held by descriptor, and the identity of its path and
+    every ancestor is captured when staging starts. ``read_back`` is the last
+    disk read. ``require_discoverable`` re-observes that the held directory is
+    still the one at its path, through the same ancestors, so a rename lands
+    where readers look; callers run it after every callback and hash,
+    immediately before their final clock and deadline decision. ``publish`` is
+    only the directory-relative rename. The boundary is observational: a
+    same-user rename between the last check and the rename is not excluded.
+    Unpublished staging is discarded on close, best effort; a leftover
+    temporary name is never read.
     """
 
     def __init__(
@@ -289,6 +307,16 @@ class StagedIndexEntry:
             )
         except (OSError, UnsafeFilesystemPathError):
             _refuse("index-unsafe")
+        self._path = directory
+        try:
+            self._ancestry = _ancestry(directory)
+            held = os.fstat(self._directory)
+        except OSError:
+            self.close()
+            _refuse("index-unsafe")
+        if (held.st_dev, held.st_ino) != self._ancestry[0][1:3]:
+            self.close()
+            _refuse("index-namespace-changed")
         try:
             descriptor = os.open(
                 self._temporary,
@@ -329,6 +357,19 @@ class StagedIndexEntry:
                 _refuse("index-stage-changed")
         finally:
             os.close(descriptor)
+
+    def require_discoverable(self) -> None:
+        """Require the held directory to still be the one readers resolve."""
+        if self._directory is None:
+            _refuse("index-stage-changed")
+        try:
+            require_safe_directory(self._path)
+            current = _ancestry(self._path)
+            held = os.fstat(self._directory)
+        except (OSError, UnsafeFilesystemPathError):
+            _refuse("index-namespace-changed")
+        if current != self._ancestry or (held.st_dev, held.st_ino) != current[0][1:3]:
+            _refuse("index-namespace-changed")
 
     def publish(self) -> None:
         if self._published or self._directory is None:
