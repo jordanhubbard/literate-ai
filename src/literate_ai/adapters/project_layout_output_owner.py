@@ -3,31 +3,33 @@
 Design §3.1 row 16 and §3.2 rows 22-26. Every effect is decided by the
 EXISTING owner of that state, never by name:
 
-- ``_build``/``generated``: the cache owner's marker decision
-  (``cache_directories.cache_root_move_ownership``) and its lifecycle locks;
+- ``_build``/``generated``: the cache owner's marker
+  (``cache_directories.cache_root_ownership``), and that owner's lifecycle
+  locks of BOTH layout generations held across the move;
 - ``logs``: the project's declared ``log_dir`` and the profile writer's own
   file names (``diagnostics.PROFILE_LOG_NAMES``);
-- CodeGraph state: the source-intelligence owner's state names
-  (``project_source_index.CODEGRAPH_STATE_NAMES``); a sidecar or tool lock
+- CodeGraph state: the project's source-intelligence policy (provider and
+  artifact coordinate) and the owner's state names; a sidecar or tool lock
   means a writer may be live;
 - repo-local operator configs: the loader owner's P8 proof
-  (``user_config_migration.issue_repo_local_config_proof``), plus the native
-  access-control identity (``project_layout_native_security``);
-- idle lock files: the lock owner's identity-checked retirement
-  (``_cache_lock.retire_idle_lock``).
+  (``user_config_migration.issue_repo_local_config_proof``) re-issued before
+  and after the move, plus the full native access-control identity;
+- idle lock files: a CLOSED, preflighted list of the lock owners' own
+  coordinates, each retired by ``_cache_lock.retire_idle_lock``.
 
-Moves use only the existing exclusive no-replace movers with recorded native
-nodes, inside Windows namespace custody where the platform needs it. This
-owner journals its intent under ``litai/.literate/`` before its first write;
-recovery moves every still-owned node back by native identity and refuses
-foreign state. Idle-lock retirement is not reversed: lock owners recreate
-their coordinates on demand. Live, foreign and unknown state is BLOCKED before
-any write; nothing is swept or deleted.
+Every mutating entrypoint requires the live layout lease (L1) and a lifecycle
+owner of the project (L2, either layout generation). The full owner plan is
+journaled under ``litai/.literate/`` before the first write and decoded by ONE
+finite decoder for apply, recovery and archival. Live, foreign and unknown
+state is BLOCKED before any write; nothing is swept, deleted or discovered at
+apply time.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import stat
 import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -52,18 +54,35 @@ from literate_ai.contracts import canonical_identity, canonical_json_bytes
 
 OWNER = "output/config"
 PLAN_SCHEMA = "literate-ai/project-layout-output-config-plan@1"
-JOURNAL_SCHEMA = "literate-ai/project-layout-output-config-journal@1"
+JOURNAL_SCHEMA = "literate-ai/project-layout-output-config-journal@2"
 JOURNAL_PREFIX = "output-config-"
 
 CACHE_ROOTS = (("_build", "object"), ("generated", "generated-source"))
 LOG_ROOT = "logs"
 CODEGRAPH_DIRECTORY = ".codegraph"
+_CODEGRAPH_ARTIFACTS = {
+    ".codegraph/codegraph.db": CODEGRAPH_DIRECTORY,
+    "codegraph.db": ".",
+}
+# The metadata owner's reservation coordinates at the legacy root (its
+# ``_known_locks(root, root)`` minus the composer-held lifecycle lock). Their
+# owners create them on demand during the update.
 IDLE_LOCK_FILES = (
     ".literate.project.json.write.lock",
     ".literate/conversion-authority.lock",
     ".literate/repository-lineage.lock",
 )
-IDLE_LOCK_ROOTS = (".litai-cache-locks", ".litai-locks")
+CACHE_LOCK_ROOT = ".litai-cache-locks"
+_HEX = r"[0-9a-f]{64}"
+# The cache lock owner's closed coordinate shapes (``cache_lock_path`` callers).
+_CACHE_LOCK_FILE = re.compile(
+    rf"\.litai-cache-locks/{_HEX}/(lifecycle\.lock|ledger-write|node-counter|"
+    rf"build-results/{_HEX}\.lock|artifacts/{_HEX}\.lock|"
+    rf"generated-source/[A-Za-z0-9._-]+\.lock|{_HEX}/publication\.lock)"
+)
+_CACHE_LOCK_DIRECTORY = re.compile(
+    rf"\.litai-cache-locks(/{_HEX}(/(build-results|artifacts|generated-source|{_HEX}))?)?"
+)
 _MAX_LOCK_ENTRIES = 4096
 _RETIRED = "retired"
 _LOCKS = "retired-locks"
@@ -107,6 +126,36 @@ def _configs() -> tuple[str, ...]:
     )
 
     return (LEGACY_TEST_CONFIG, LEGACY_WORKER_CONFIG, LEGACY_WORKER_OBSERVATIONS)
+
+
+def _codegraph_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    from literate_ai.project_source_index import (
+        CODEGRAPH_LIVE_NAMES,
+        CODEGRAPH_STATE_NAMES,
+    )
+
+    return CODEGRAPH_STATE_NAMES, CODEGRAPH_LIVE_NAMES
+
+
+def _require_update_custody(root: Path) -> None:
+    """L1 (live layout lease) and L2 (lifecycle owner, either generation)."""
+    from literate_ai.adapters.lifecycle_lock import (
+        require_lifecycle_owner_of_generations,
+    )
+    from literate_ai.adapters.project_layout_lease import (
+        current_layout_lease,
+        require_layout_lease,
+    )
+
+    try:
+        require_layout_lease(current_layout_lease(root), root)
+        require_lifecycle_owner_of_generations(root)
+    except Exception as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict",
+            "the output/config owner requires the live layout lease and lifecycle "
+            "owner of this project",
+        ) from exc
 
 
 # --------------------------------------------------------------------------
@@ -247,12 +296,29 @@ def _plan_logs(plan: _Plan) -> None:
     plan.manifest["log_dir"] = "litai/" + LOG_ROOT
 
 
-def _plan_codegraph(plan: _Plan) -> None:
-    from literate_ai.project_source_index import (
-        CODEGRAPH_LIVE_NAMES,
-        CODEGRAPH_STATE_NAMES,
-    )
+def _codegraph_provenance(root: Path) -> str | None:
+    """The legacy location the project's policy binds, else None.
 
+    Before or after the manifest rewrite (``litai/codegraph.db``) the decision
+    is the same; the legacy coordinate then follows the files present.
+    """
+    from literate_ai.projects import ProjectConfigurationStore, ProjectError
+
+    try:
+        policy = ProjectConfigurationStore(root).read().definition.source_intelligence
+    except ProjectError:
+        return None
+    if policy.provider_id != "codegraph-cli":
+        return None
+    if policy.artifact_path in _CODEGRAPH_ARTIFACTS:
+        return _CODEGRAPH_ARTIFACTS[policy.artifact_path]
+    if policy.artifact_path == "litai/codegraph.db":
+        return "contained"
+    return None
+
+
+def _plan_codegraph(plan: _Plan) -> None:
+    names, live_names = _codegraph_names()
     directory = plan.root / CODEGRAPH_DIRECTORY
     present: dict[str, str] = {}
     if _exists(directory):
@@ -263,7 +329,7 @@ def _plan_codegraph(plan: _Plan) -> None:
             return
         unknown = []
         for name in sorted(os.listdir(directory)):
-            if name in CODEGRAPH_STATE_NAMES:
+            if name in names:
                 present[name] = f"{CODEGRAPH_DIRECTORY}/{name}"
             else:
                 unknown.append(name)
@@ -276,7 +342,7 @@ def _plan_codegraph(plan: _Plan) -> None:
                 decision="manual",
             )
             return
-    for name in CODEGRAPH_STATE_NAMES:
+    for name in names:
         if _exists(plan.root / name):
             if name in present:
                 plan.block(
@@ -290,7 +356,21 @@ def _plan_codegraph(plan: _Plan) -> None:
             present[name] = name
     if not present and not _exists(directory):
         return
-    live = sorted(name for name in present if name in CODEGRAPH_LIVE_NAMES)
+    bound = _codegraph_provenance(plan.root)
+    locations = {
+        CODEGRAPH_DIRECTORY if path.startswith(CODEGRAPH_DIRECTORY + "/") else "."
+        for path in present.values()
+    }
+    if bound is None or (bound != "contained" and locations - {bound}):
+        plan.block(
+            "unknown_member",
+            CODEGRAPH_DIRECTORY if _exists(directory) else sorted(present.values())[0],
+            "CodeGraph state is not bound by this project's source-intelligence "
+            "policy (provider and artifact coordinate)",
+            decision="--declare-application or manual",
+        )
+        return
+    live = sorted(name for name in present if name in live_names)
     if live:
         plan.block(
             "live_state",
@@ -300,7 +380,7 @@ def _plan_codegraph(plan: _Plan) -> None:
             decision="retry when idle",
         )
         return
-    for name in CODEGRAPH_STATE_NAMES:
+    for name in names:
         if name in present:
             plan.move(present[name], "file", "source intelligence", "P7")
     if _exists(directory):
@@ -349,14 +429,167 @@ def _plan_configs(plan: _Plan) -> None:
         plan.move(name, "file", "operator config loader", "P8", proof_record=proof)
 
 
+def _on_demand_coordinates(root: Path, effects: list[dict]) -> set[str]:
+    """Lock coordinates that owners in THIS update create on demand: the
+    metadata reservations, and the legacy-generation cache lifecycle gates
+    this step itself acquires for every moved cache root (source and
+    target). Their nodes are not bound (they may not exist at review); the
+    lock owner's identity-checked retirement proves each one at apply."""
+    from literate_ai.cache_directories import cache_root_lock_coordinates
+
+    coordinates = set(IDLE_LOCK_FILES)
+    for effect in effects:
+        if effect.get("owner") != "cache_directories":
+            continue
+        for path in (effect["path"], effect["to"]):
+            (lock,) = cache_root_lock_coordinates(root, root / path, (root,))
+            relative = lock.relative_to(root).as_posix()
+            coordinates.add(relative)
+            coordinates.add(Path(relative).parent.as_posix())
+            coordinates.add(CACHE_LOCK_ROOT)
+    return coordinates
+
+
+def _lock_content(path: Path) -> tuple[str | None, str | None]:
+    """(content hex, refusal code) read WITHOUT taking any lock."""
+    try:
+        descriptor = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
+    except PermissionError:
+        return None, "live_state"  # a mandatory Windows lock is held
+    try:
+        content = os.read(descriptor, 2)
+    except PermissionError:
+        return None, "live_state"
+    finally:
+        os.close(descriptor)
+    if content not in (b"", b"\0"):
+        return None, "foreign_state"
+    return content.hex(), None
+
+
+def _plan_idle_locks(plan: _Plan, held: tuple[str, ...]) -> None:
+    """A COMPLETE, finite retirement list of the lock owners' coordinates.
+
+    Every present member of ``.litai-cache-locks`` must match the cache lock
+    owner's closed shapes; anything else BLOCKS (it is never moved). Present
+    members that are not on-demand coordinates bind node, bytes and security.
+    """
+    on_demand = _on_demand_coordinates(plan.root, plan.effects)
+    rows: dict[str, dict[str, Any]] = {}
+    present_files, present_directories = [], []
+    for name in IDLE_LOCK_FILES:
+        if name not in held and _exists(plan.root / name):
+            present_files.append(name)
+    base = plan.root / CACHE_LOCK_ROOT
+    if CACHE_LOCK_ROOT not in held and _exists(base):
+        try:
+            require_safe_directory(base)
+        except Exception:
+            plan.block("path_unsafe", CACHE_LOCK_ROOT, "not a direct directory")
+            return
+        count = 0
+        for current, subdirectories, names in os.walk(base):
+            for entry in (*names, *subdirectories):
+                count += 1
+                if count > _MAX_LOCK_ENTRIES:
+                    _fail("entry_limit", "cache lock root exceeds the owner bound")
+                relative = (Path(current) / entry).relative_to(plan.root).as_posix()
+                node = (Path(current) / entry).lstat()
+                if entry in subdirectories and stat.S_ISDIR(node.st_mode):
+                    if not _CACHE_LOCK_DIRECTORY.fullmatch(relative):
+                        plan.block(
+                            "unknown_member",
+                            relative,
+                            "not a coordinate of the cache lock owner; kept",
+                            decision="manual",
+                        )
+                        subdirectories.remove(entry)
+                        continue
+                elif not _CACHE_LOCK_FILE.fullmatch(relative):
+                    plan.block(
+                        "unknown_member",
+                        relative,
+                        "not a coordinate of the cache lock owner; kept",
+                        decision="manual",
+                    )
+                    continue
+            present_directories.append(Path(current).relative_to(plan.root).as_posix())
+            present_files.extend(
+                (Path(current) / name).relative_to(plan.root).as_posix()
+                for name in names
+                if _CACHE_LOCK_FILE.fullmatch(
+                    (Path(current) / name).relative_to(plan.root).as_posix()
+                )
+            )
+    for relative in sorted({*present_files, *(on_demand - {CACHE_LOCK_ROOT})}):
+        if _CACHE_LOCK_DIRECTORY.fullmatch(relative):
+            continue
+        row: dict[str, Any] = {
+            "kind": "retire-lock",
+            "path": relative,
+            "on_demand": relative in on_demand,
+            "owner": "_cache_lock",
+            "proof": "lock owner coordinate",
+        }
+        if not row["on_demand"]:
+            path = plan.root / relative
+            if stat_is_link_or_reparse(path.lstat()) or not stat.S_ISREG(
+                path.lstat().st_mode
+            ):
+                plan.block("foreign_state", relative, "not a direct lock file")
+                continue
+            content, refusal = _lock_content(path)
+            if refusal is not None:
+                plan.block(
+                    refusal,
+                    relative,
+                    "the lock is held"
+                    if refusal == "live_state"
+                    else "the lock file holds data its owner never writes",
+                    decision="retry when idle" if refusal == "live_state" else "manual",
+                )
+                continue
+            row.update(
+                node=_file_node(path),
+                content=content,
+                security=native_security_identity(path),
+            )
+        rows[relative] = row
+    directories = {
+        *present_directories,
+        *(item for item in on_demand if _CACHE_LOCK_DIRECTORY.fullmatch(item)),
+    }
+    if CACHE_LOCK_ROOT in held:
+        directories = set()
+    for relative in sorted(directories, key=lambda item: (-item.count("/"), item)):
+        row = {
+            "kind": "retire-lock-directory",
+            "path": relative,
+            "on_demand": relative in on_demand,
+            "owner": "_cache_lock",
+            "proof": "lock owner coordinate",
+        }
+        if not row["on_demand"]:
+            row["node"] = _node(plan.root / relative, "directory")
+        rows["/" + relative] = row  # directories after files, deepest first
+    plan.effects.extend(
+        rows[key] for key in sorted(k for k in rows if not k.startswith("/"))
+    )
+    plan.effects.extend(rows[key] for key in rows if key.startswith("/"))
+
+
 def plan_output_config(
     start: Path,
     *,
     declared: tuple[str, ...] = (),
+    held: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Read-only owner plan. Its identity is independent of the manifest's
-    current location, so the pre-metadata plan and the live plan after the
-    metadata step bind the same closure (exact equality, design §6.2)."""
+    current location and of on-demand lock coordinates, so the pre-metadata
+    plan and the live plan after the metadata step bind the same closure."""
     root = Path(start).absolute()
     require_safe_directory(root)
     plan = _Plan(root)
@@ -364,14 +597,7 @@ def plan_output_config(
     _plan_logs(plan)
     _plan_codegraph(plan)
     _plan_configs(plan)
-    plan.effects.append(
-        {
-            "kind": "retire-idle-locks",
-            "paths": [*IDLE_LOCK_FILES, *IDLE_LOCK_ROOTS],
-            "owner": "_cache_lock",
-            "proof": "lock owner identity",
-        }
-    )
+    _plan_idle_locks(plan, tuple(held))
     # An operator declaration (design §5.5) settles ONLY an unknown member;
     # live, foreign, ambiguous or unsafe state can never be declared away.
     declared = tuple(sorted(set(declared)))
@@ -384,9 +610,10 @@ def plan_output_config(
     ]
     value: dict[str, Any] = {
         "schema": PLAN_SCHEMA,
-        "declared_application": list(declared),
         "owner": OWNER,
         "project": str(root),
+        "declared_application": list(declared),
+        "held": sorted(set(held)),
         "effects": plan.effects,
         "blockers": plan.blockers,
         "manifest_requirements": dict(sorted(plan.manifest.items())),
@@ -395,6 +622,96 @@ def plan_output_config(
         "writes": False,
     }
     value["plan_identity"] = canonical_identity(value).uri
+    return value
+
+
+# --------------------------------------------------------------------------
+# One canonical, finite decoder for journaled plans (live and archived)
+
+
+def _move_sources() -> dict[str, str]:
+    """Every source coordinate this owner may move, with its node kind."""
+    names, _live = _codegraph_names()
+    value = {name: "directory" for name, _kind in CACHE_ROOTS}
+    value[LOG_ROOT] = "directory"
+    value.update({name: "file" for name in _configs()})
+    value.update({name: "file" for name in names})
+    value.update({f"{CODEGRAPH_DIRECTORY}/{name}": "file" for name in names})
+    return value
+
+
+def _vector(value: Any) -> list[int]:
+    if (
+        type(value) is not list
+        or len(value) != 3
+        or any(type(part) is not int or part < 0 for part in value)
+    ):
+        _fail("recovery_conflict", "invalid journaled native node")
+    return value
+
+
+def _security(value: Any) -> dict:
+    keys = {
+        "posix": {"kind", "mode", "uid", "gid", "acl"},
+        "nt": {"kind", "owner", "group", "control", "dacl"},
+    }
+    if type(value) is not dict or set(value) != keys.get(value.get("kind"), set()):
+        _fail("recovery_conflict", "invalid journaled security identity")
+    return value
+
+
+def decode_output_plan(value: Any, *, root: Path, expected: str) -> dict:
+    """Recompute the acknowledged plan identity from the saved plan and accept
+    only finite, confined effect shapes. Used for apply journals, recovery
+    and archival alike (never a caller's string alone)."""
+    if type(value) is not dict or value.get("schema") != PLAN_SCHEMA:
+        _fail("recovery_conflict", "journaled output/config plan schema differs")
+    body = {key: item for key, item in value.items() if key != "plan_identity"}
+    if (
+        value.get("plan_identity") != expected
+        or canonical_identity(body).uri != expected
+        or value.get("project") != str(root)
+        or value.get("owner") != OWNER
+        or value.get("applicable") is not True
+        or value.get("blockers") != []
+        or type(value.get("effects")) is not list
+        or len(value["effects"]) > 2 * _MAX_LOCK_ENTRIES
+    ):
+        _fail("recovery_conflict", "journaled output/config plan is not the bound one")
+    sources = _move_sources()
+    for effect in value["effects"]:
+        if type(effect) is not dict:
+            _fail("recovery_conflict", "invalid journaled effect")
+        kind, path = effect.get("kind"), effect.get("path")
+        if kind == "move":
+            if (
+                sources.get(path) != effect.get("node_kind")
+                or effect.get("to") != "litai/" + str(path).split("/")[-1]
+            ):
+                _fail("recovery_conflict", "journaled move escapes its coordinates")
+            _vector(effect.get("node"))
+            _security(effect.get("security"))
+        elif kind == "retire-directory":
+            if path != CODEGRAPH_DIRECTORY:
+                _fail("recovery_conflict", "journaled retirement escapes its owner")
+            _vector(effect.get("node"))
+        elif kind == "retire-lock":
+            if not (path in IDLE_LOCK_FILES or _CACHE_LOCK_FILE.fullmatch(str(path))):
+                _fail("recovery_conflict", "journaled lock escapes its owner")
+            if effect.get("on_demand") is False:
+                _vector(effect.get("node"))
+                _security(effect.get("security"))
+            elif effect.get("on_demand") is not True:
+                _fail("recovery_conflict", "invalid journaled lock row")
+        elif kind == "retire-lock-directory":
+            if not _CACHE_LOCK_DIRECTORY.fullmatch(str(path)):
+                _fail("recovery_conflict", "journaled lock directory escapes its owner")
+            if effect.get("on_demand") is False:
+                _vector(effect.get("node"))
+            elif effect.get("on_demand") is not True:
+                _fail("recovery_conflict", "invalid journaled lock row")
+        else:
+            _fail("recovery_conflict", "unknown journaled effect kind")
     return value
 
 
@@ -417,29 +734,31 @@ def history_path(root: Path, expected: str) -> Path:
 
 
 def _load_intent(journal: Path, root: Path, expected: str) -> dict:
-    import json
-
     from literate_ai.adapters.project_layout_migration import _file
 
     try:
         intent = json.loads(_file(journal / "intent.json")[1])
         identity = intent.pop("identity")
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ProjectLayoutPlanError(
             "recovery_conflict", "output/config journal intent is invalid"
         ) from exc
     if (
-        canonical_identity(intent).uri != identity
-        or intent.get("schema") != JOURNAL_SCHEMA
-        or intent.get("project") != str(root)
-        or intent.get("plan_identity") != expected
+        type(intent) is not dict
+        or set(intent) != {"schema", "project", "plan", "retired_node", "locks_node"}
+        or canonical_identity(intent).uri != identity
+        or intent["schema"] != JOURNAL_SCHEMA
+        or intent["project"] != str(root)
     ):
         _fail("recovery_conflict", "output/config journal binds another plan")
+    _vector(intent["retired_node"])
+    _vector(intent["locks_node"])
+    intent["plan"] = decode_output_plan(intent["plan"], root=root, expected=expected)
     return intent
 
 
 # --------------------------------------------------------------------------
-# Custody
+# Custody and gates
 
 
 @contextmanager
@@ -470,34 +789,48 @@ def _scope(namespace, source: Path, target: Path):
 
 
 def _hold_cache_locks(stack: ExitStack, root: Path, effects: list[dict]) -> None:
-    """The cache owner's lifecycle locks for every moved root, timeout 0.
-
-    The legacy coordinate is locked only if it exists (creating it would add
-    root clutter); the contained coordinate is created inside ``litai``.
-    """
+    """The cache owner's lifecycle locks of BOTH layout generations for every
+    moved root (source and target), timeout 0. An absent coordinate is created
+    and held (absence is not exclusion); the legacy ones are on-demand rows of
+    this plan's own retirement list."""
     from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
     from literate_ai.cache_directories import cache_root_lock_coordinates
 
     for effect in effects:
         if effect.get("owner") != "cache_directories":
             continue
-        for source_or_target in (effect["path"], effect["to"]):
-            legacy, contained = cache_root_lock_coordinates(
-                root, root / source_or_target, (root, root / "litai")
-            )
-            try:
-                if _exists(legacy):
+        for path in (effect["path"], effect["to"]):
+            for coordinate in cache_root_lock_coordinates(
+                root, root / path, (root, root / "litai")
+            ):
+                try:
                     stack.enter_context(
-                        exclusive_cache_lock(
-                            legacy, timeout_seconds=0, existing_only=True
-                        )
+                        exclusive_cache_lock(coordinate, timeout_seconds=0)
                     )
-                stack.enter_context(exclusive_cache_lock(contained, timeout_seconds=0))
-            except CacheLockError as exc:
-                raise ProjectLayoutPlanError(
-                    "live_state",
-                    f"the cache root {effect['path']} is in use; retry when idle",
-                ) from exc
+                except CacheLockError as exc:
+                    raise ProjectLayoutPlanError(
+                        "live_state",
+                        f"the cache root {effect['path']} is in use; retry when idle",
+                    ) from exc
+
+
+def _require_proof_current(root: Path, effect: dict, coordinate: Path) -> None:
+    """P8: the loader owner re-issues its proof (bytes, contract, project) at
+    the coordinate; it must equal the plan's bound proof exactly."""
+    from literate_ai.adapters.user_config_migration import (
+        UserConfigMigrationError,
+        issue_repo_local_config_proof,
+    )
+
+    try:
+        proof = issue_repo_local_config_proof(root, effect["path"], coordinate)
+    except UserConfigMigrationError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state",
+            f"{effect['path']}: the loader owner refused: {exc.message}",
+        ) from exc
+    if proof != effect["proof_record"]:
+        _fail("foreign_state", f"{effect['path']} content changed after review")
 
 
 def _require_source(root: Path, effect: dict) -> None:
@@ -509,6 +842,10 @@ def _require_source(root: Path, effect: dict) -> None:
             "foreign_state",
             f"{effect['path']} access control changed after review",
         )
+    if effect.get("proof") == "P8":
+        _require_proof_current(root, effect, source)
+        if _node(source, effect["node_kind"]) != effect["node"]:
+            _fail("foreign_state", f"{effect['path']} was replaced during review")
 
 
 def _move(root: Path, effect: dict, namespace, *, back: bool = False) -> None:
@@ -535,6 +872,10 @@ def _move(root: Path, effect: dict, namespace, *, back: bool = False) -> None:
             "foreign_state",
             f"{effect['path']} access control differs after the move",
         )
+    if not back and effect.get("proof") == "P8":
+        _require_proof_current(root, effect, target)
+        if _node(target, "file") != effect["node"]:
+            _fail("foreign_state", f"{effect['path']} was replaced during the move")
 
 
 def _retire_directory(root: Path, journal: Path, effect: dict, namespace) -> None:
@@ -554,97 +895,89 @@ def _retire_directory(root: Path, journal: Path, effect: dict, namespace) -> Non
     flush_migration_directory(target.parent)
 
 
-def _idle_lock_candidates(root: Path, held: tuple[str, ...]):
-    """(files, directories bottom-up) under the fixed lock coordinates."""
-    files, directories = [], []
-    for name in IDLE_LOCK_FILES:
-        if name not in held and _exists(root / name):
-            files.append(root / name)
-    for name in IDLE_LOCK_ROOTS:
-        base = root / name
-        if name in held or not _exists(base):
-            continue
-        require_safe_directory(base)
-        count = 0
-        for current, subdirectories, names in os.walk(base, topdown=False):
-            for _entry in (*names, *subdirectories):
-                count += 1
-                if count > _MAX_LOCK_ENTRIES:
-                    _fail("entry_limit", f"{name} exceeds the lock owner bound")
-            files.extend(Path(current) / entry for entry in sorted(names))
-            directories.append(Path(current))
-    return files, directories
+def _require_lock_namespace_exact(root: Path, rows: list[dict]) -> None:
+    """At retirement time the lock namespace holds ONLY planned rows: this
+    owner never discovers additional moves or deletions."""
+    planned = {row["path"] for row in rows}
+    base = root / CACHE_LOCK_ROOT
+    if not _exists(base) or CACHE_LOCK_ROOT not in planned:
+        return
+    for current, subdirectories, names in os.walk(base):
+        for entry in (*subdirectories, *names):
+            relative = (Path(current) / entry).relative_to(root).as_posix()
+            if relative not in planned:
+                _fail(
+                    "foreign_state",
+                    f"{relative} appeared in the lock namespace after review; kept",
+                )
 
 
-def _retire_idle_locks(
-    root: Path, held: tuple[str, ...], archive: Path, namespace
-) -> list[dict]:
-    """Retire idle lock coordinates INTO this owner's journal (row 26).
-
-    Files go through the lock owner's identity-checked retirement
-    (``_cache_lock.retire_idle_lock``). Emptied lock directories are moved by
-    their observed native node with the exclusive mover; emptiness plus an
-    earlier lstat is never deletion authority, nothing is unlinked, and a
-    substituted node is refused and preserved where it is.
-    """
+def _retire_idle_locks(root: Path, rows: list[dict], archive: Path, namespace) -> list:
+    """Retire EXACTLY the planned rows into this owner's journal (row 26)."""
     from literate_ai._cache_lock import IdleLockRetirementError, retire_idle_lock
 
-    files, directories = _idle_lock_candidates(root, held)
-    rows = []
-    for index, path in enumerate(files):
+    _require_lock_namespace_exact(root, rows)
+    results = []
+    for index, row in enumerate(rows):
+        path = root / row["path"]
         destination = archive / f"{index:05d}-{path.name}"
-        try:
-            with _scope(namespace, path, destination):
-                state = retire_idle_lock(path, destination)
-        except IdleLockRetirementError as exc:
-            code = "live_state" if exc.state == "live" else "foreign_state"
-            raise ProjectLayoutPlanError(code, str(exc)) from exc
-        rows.append(
-            {
-                "path": path.relative_to(root).as_posix(),
-                "state": state,
-                "retained": destination.name if state == "retired" else None,
-            }
-        )
-    for index, path in enumerate(directories, start=len(files)):
-        node = _node(path, "directory")
-        if os.listdir(path):
-            _fail("live_state", f"{path.name} gained lock members; retry when idle")
-        destination = archive / f"{index:05d}-{path.name}"
-        try:
-            with _scope(namespace, path, destination):
-                publish_directory_between_owned_parents_exclusive(
-                    path,
-                    destination,
-                    expected_source=tuple(node),
-                    expected_source_parent=directory_node(path.parent),
-                    expected_destination_parent=directory_node(archive),
+        if not _exists(path):
+            if not row["on_demand"]:
+                _fail("foreign_state", f"{row['path']} vanished after review")
+            results.append({"path": row["path"], "state": "absent"})
+            continue
+        if row["kind"] == "retire-lock":
+            if not row["on_demand"] and (
+                _file_node(path) != row["node"]
+                or native_security_identity(path) != row["security"]
+            ):
+                _fail("foreign_state", f"{row['path']} changed after review")
+            try:
+                with _scope(namespace, path, destination):
+                    state = retire_idle_lock(path, destination)
+            except IdleLockRetirementError as exc:
+                code = "live_state" if exc.state == "live" else "foreign_state"
+                raise ProjectLayoutPlanError(code, str(exc)) from exc
+        else:
+            node = _node(path, "directory")
+            if not row["on_demand"] and node != row["node"]:
+                _fail("foreign_state", f"{row['path']} was replaced after review")
+            if os.listdir(path):
+                _fail(
+                    "live_state", f"{row['path']} gained lock members; retry when idle"
                 )
-        except ValueError as exc:
-            raise ProjectLayoutPlanError(
-                "foreign_state",
-                f"{path.relative_to(root).as_posix()} was replaced during "
-                "retirement; the substitute is preserved",
-            ) from exc
-        if os.listdir(destination):
-            # A peer created a lock meanwhile: put the node back, refuse live.
-            with _scope(namespace, destination, path):
-                publish_directory_between_owned_parents_exclusive(
-                    destination,
-                    path,
-                    expected_source=tuple(node),
-                    expected_source_parent=directory_node(archive),
-                    expected_destination_parent=directory_node(path.parent),
+            try:
+                with _scope(namespace, path, destination):
+                    publish_directory_between_owned_parents_exclusive(
+                        path,
+                        destination,
+                        expected_source=tuple(node),
+                        expected_source_parent=directory_node(path.parent),
+                        expected_destination_parent=directory_node(archive),
+                    )
+            except ValueError as exc:
+                raise ProjectLayoutPlanError(
+                    "foreign_state",
+                    f"{row['path']} was replaced during retirement; the substitute "
+                    "is preserved",
+                ) from exc
+            if os.listdir(destination):
+                with _scope(namespace, destination, path):
+                    publish_directory_between_owned_parents_exclusive(
+                        destination,
+                        path,
+                        expected_source=tuple(node),
+                        expected_source_parent=directory_node(archive),
+                        expected_destination_parent=directory_node(path.parent),
+                    )
+                _fail(
+                    "live_state", f"{row['path']} gained lock members; retry when idle"
                 )
-            _fail("live_state", f"{path.name} gained lock members; retry when idle")
-        rows.append(
-            {
-                "path": path.relative_to(root).as_posix(),
-                "state": "retired",
-                "retained": destination.name,
-            }
+            state = "retired"
+        results.append(
+            {"path": row["path"], "state": state, "retained": destination.name}
         )
-    return rows
+    return results
 
 
 # --------------------------------------------------------------------------
@@ -661,17 +994,19 @@ def apply_output_config(
 ) -> dict[str, Any]:
     """Apply the reviewed owner plan; the composer compensates any failure.
 
-    ``held`` names root lock coordinates the caller holds (they are retired by
-    their owners after release). ``after_effect`` is a test seam (crash and
-    substitution points), called after each completed effect.
+    Requires L1 and L2. ``held`` names root lock coordinates the caller holds
+    (retired by their owners after release). ``after_effect`` is a test seam
+    (crash and substitution points), called after each completed effect.
     """
     root = Path(start).absolute()
+    _require_update_custody(root)
     with _custody(root) as namespace, ExitStack() as locks:
-        plan = plan_output_config(root, declared=declared)
+        plan = plan_output_config(root, declared=declared, held=held)
         if plan["plan_identity"] != expected:
             _fail("plan_stale", "output/config inputs changed after review")
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed output/config plan is blocked")
+        decode_output_plan(plan, root=root, expected=expected)
         _hold_cache_locks(locks, root, plan["effects"])
         journal = journal_path(root, expected)
         if _exists(journal):
@@ -685,8 +1020,7 @@ def apply_output_config(
         intent = {
             "schema": JOURNAL_SCHEMA,
             "project": str(root),
-            "plan_identity": expected,
-            "effects": plan["effects"],
+            "plan": plan,
             "retired_node": list(directory_node(incoming / _RETIRED)),
             "locks_node": list(directory_node(incoming / _LOCKS)),
         }
@@ -695,9 +1029,8 @@ def apply_output_config(
             canonical_json_bytes({**intent, "identity": canonical_identity(intent).uri})
             + b"\n",
         )
-        flush_migration_directory(incoming / _RETIRED)
-        flush_migration_directory(incoming / _LOCKS)
-        flush_migration_directory(incoming)
+        for directory in (incoming / _RETIRED, incoming / _LOCKS, incoming):
+            flush_migration_directory(directory)
         with _scope(namespace, incoming, journal):
             publish_directory_between_owned_parents_exclusive(
                 incoming,
@@ -707,7 +1040,12 @@ def apply_output_config(
                 expected_destination_parent=directory_node(parent),
             )
         flush_migration_directory(parent)
-        retired = []
+        retired: list = []
+        lock_rows = [
+            effect
+            for effect in plan["effects"]
+            if effect["kind"] in {"retire-lock", "retire-lock-directory"}
+        ]
         for effect in plan["effects"]:
             if effect["kind"] == "move":
                 _require_source(root, effect)
@@ -715,18 +1053,19 @@ def apply_output_config(
             elif effect["kind"] == "retire-directory":
                 _retire_directory(root, journal, effect, namespace)
             else:
-                # The cache owner's own lifecycle locks are released first:
-                # retirement proves idleness by winning each lock itself.
-                locks.close()
-                if list(directory_node(journal / _LOCKS)) != intent["locks_node"]:
-                    _fail("recovery_conflict", "the lock retirement area was replaced")
-                retired = _retire_idle_locks(root, held, journal / _LOCKS, namespace)
-                write_migration_file(
-                    journal / "retired-locks.json",
-                    canonical_json_bytes(retired) + b"\n",
-                )
+                continue
             if after_effect is not None:
                 after_effect(effect)
+        # The cache owner's gates are released first: retirement proves
+        # idleness by winning each lock itself.
+        locks.close()
+        if lock_rows:
+            if list(directory_node(journal / _LOCKS)) != intent["locks_node"]:
+                _fail("recovery_conflict", "the lock retirement area was replaced")
+            retired = _retire_idle_locks(root, lock_rows, journal / _LOCKS, namespace)
+            write_migration_file(
+                journal / "retired-locks.json", canonical_json_bytes(retired) + b"\n"
+            )
         write_migration_file(journal / "completed", b"output/config complete\n")
         flush_migration_directory(journal)
     return {
@@ -743,12 +1082,14 @@ def applied_output_config(root: Path, expected: str) -> bool:
 
 
 def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
-    """Move every still-owned node back by native identity; foreign refuses.
+    """Move every still-owned node back by native identity (requires L1/L2).
 
     Idempotent across a crash during recovery: each node is checked at its
-    source and target coordinates; exactly one must hold the recorded node.
+    source and target coordinates. A node at neither coordinate is no longer
+    this owner's (a foreign change); it is preserved and reported (row 27).
     """
     root = Path(start).absolute()
+    _require_update_custody(root)
     journal = journal_path(root, expected)
     if not _exists(journal):
         _fail("recovery_unavailable", "no output/config journal is retained")
@@ -757,7 +1098,7 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
         _fail("recovery_conflict", "the output/config retirement area was replaced")
     restored, foreign = [], []
     with _custody(root) as namespace:
-        for effect in reversed(intent["effects"]):
+        for effect in reversed(intent["plan"]["effects"]):
             if effect["kind"] == "retire-directory":
                 retired = journal / _RETIRED / Path(effect["path"]).name
                 live = root / effect["path"]
@@ -788,9 +1129,6 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
             if at_source and at_target:
                 _fail("recovery_conflict", f"{effect['path']} is at both coordinates")
             if not at_source and not at_target:
-                # Never moved (a foreign change replaced it first) or replaced
-                # after the move: not this owner's node any more. Preserved and
-                # reported; still-owned nodes are restored exactly (row 27).
                 foreign.append(effect["path"])
                 continue
             if at_target:
@@ -813,11 +1151,6 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
 
 def archive_output_config(root: Path, expected: str) -> dict[str, Any]:
     """Post-commit only: move the completed journal into history (idempotent)."""
-    from literate_ai.adapters.lifecycle_lock import require_lifecycle_owner
-    from literate_ai.adapters.project_layout_lease import (
-        current_layout_lease,
-        require_layout_lease,
-    )
     from literate_ai.adapters.project_layout_migration import (
         _history_directory,
         layout_coordination,
@@ -827,19 +1160,14 @@ def archive_output_config(root: Path, expected: str) -> dict[str, Any]:
     )
 
     root = Path(root).absolute()
-    try:
-        require_layout_lease(current_layout_lease(root), root)
-        require_lifecycle_owner(root)
-    except Exception as exc:
-        raise ProjectLayoutPlanError(
-            "recovery_conflict", "archival requires the live lease and lifecycle owner"
-        ) from exc
+    _require_update_custody(root)
     require_committed_step_anywhere(layout_coordination(root), root, OWNER, expected)
     live, target = journal_path(root, expected), history_path(root, expected)
     at_live, at_history = _exists(live), _exists(target)
     if at_live == at_history:
         _fail(
-            "recovery_conflict", "the output/config journal must occupy one coordinate"
+            "recovery_conflict",
+            "the output/config journal must occupy exactly one coordinate",
         )
     journal = live if at_live else target
     _load_intent(journal, root, expected)
@@ -870,7 +1198,9 @@ def output_config_step():
 
         def plan(self, root: Path, decisions: dict) -> StepPlan:
             plan = plan_output_config(
-                root, declared=tuple(decisions.get("declare_application", ()))
+                root,
+                declared=tuple(decisions.get("declare_application", ())),
+                held=_held_root_coordination(root),
             )
             return StepPlan(
                 self.name,
@@ -902,13 +1232,14 @@ def output_config_step():
 
 
 __all__ = [
+    "CACHE_LOCK_ROOT",
     "CACHE_ROOTS",
     "IDLE_LOCK_FILES",
-    "IDLE_LOCK_ROOTS",
     "OWNER",
     "applied_output_config",
     "apply_output_config",
     "archive_output_config",
+    "decode_output_plan",
     "history_path",
     "journal_path",
     "output_config_step",

@@ -160,6 +160,26 @@ def require_lifecycle_owner(project_root: Path) -> LifecycleLockOwner:
     return owner
 
 
+def require_lifecycle_owner_of_generations(project_root: Path) -> LifecycleLockOwner:
+    """Refuse unless this context holds the project's lifecycle coordinate of
+    EITHER layout generation (legacy at the root, or contained in ``litai``).
+
+    A layout update holds the legacy coordinate before the metadata step and
+    the contained one after it; owner steps and their recoveries run in both.
+    """
+
+    root = Path(project_root).resolve(strict=True)
+    coordinates = {_lock_coordinate(root, root), _lock_coordinate(root, root / "litai")}
+    for owner in reversed(_CONTEXT_OWNERS.get()):
+        if owner.lock_path in coordinates and _owner_live(owner):
+            return owner
+    raise ProjectLifecycleLockError(
+        "lifecycle.owner_required",
+        "this mutation requires the project lifecycle lock held by the "
+        "current operation",
+    )
+
+
 @contextmanager
 def borrow_project_lifecycle_lock(
     project_root: Path, *, operation: str
@@ -470,6 +490,7 @@ __all__ = [
     "hold_project_lifecycle_lock",
     "current_lifecycle_owner",
     "require_lifecycle_owner",
+    "require_lifecycle_owner_of_generations",
     "ProjectLifecycleLockError",
     "project_lifecycle_lock",
     "project_lifecycle_lock_path",

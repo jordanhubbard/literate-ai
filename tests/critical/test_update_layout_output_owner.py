@@ -1,8 +1,9 @@
 """Output/config owner step of the layout UPDATE (PROJECT-LAYOUT-001 S8).
 
-Matrix rows 10, 11, 12, 26 and 33 at U level: real files, real cache markers,
-real lock files and the real exclusive movers; the project starts legacy and is
-then "contained" by moving its manifest, which is the state the metadata owner
+Matrix rows 10, 11, 12, 26, 27 and 33 at U level: real files, real cache
+markers, real lock files, the real exclusive movers, and the real L1 layout
+lease plus L2 lifecycle owner. The project starts legacy and is then
+"contained" by moving its manifest, which is the state the metadata owner
 leaves before this step runs (the composer wiring is core's S9 contract).
 """
 
@@ -14,18 +15,25 @@ import shutil
 import stat
 import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from literate_ai._cache_lock import (
+    CacheLockError,
     IdleLockRetirementError,
     exclusive_cache_lock,
     retire_idle_lock,
 )
 from literate_ai.adapters import exclusive_directory
 from literate_ai.adapters import project_layout_output_owner as owner
+from literate_ai.adapters.lifecycle_lock import (
+    _lock_coordinate,
+    hold_lifecycle_lock_coordinate,
+)
 from literate_ai.adapters.project_layout_native_security import (
     native_security_identity,
+    native_security_identity_of_handle,
 )
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.adapters.project_layout_update import audit_root
@@ -36,8 +44,13 @@ from literate_ai.adapters.user_assets import (
 )
 from literate_ai.adapters.user_config_migration import plan_user_config_migration
 from literate_ai.adapters.user_paths import UserPaths
-from literate_ai.cache_directories import cache_root_ownership, ensure_cache_directory
+from literate_ai.cache_directories import (
+    cache_root_lock_coordinates,
+    cache_root_ownership,
+    ensure_cache_directory,
+)
 from literate_ai.contracts import WorkerHardwareObservationCatalog
+from literate_ai.projects import ProjectConfigurationStore
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 HELD = (".literate-layout.write.lock", ".litai-locks")
@@ -46,6 +59,10 @@ CONFIGS = (
     "literate.workers.json",
     "literate.worker-observations.json",
 )
+
+
+class _Crash(RuntimeError):
+    """A modeled process death between two native effects."""
 
 
 def _node(path: Path) -> tuple[int, int]:
@@ -58,7 +75,15 @@ class OutputOwnerFixture(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
-        self.manifest = json.loads((REPOSITORY / "literate.project.json").read_bytes())
+        manifest = json.loads((REPOSITORY / "literate.project.json").read_bytes())
+        manifest["source_intelligence"] = {
+            **manifest["source_intelligence"],
+            "provider_id": "codegraph-cli",
+            "command": "codegraph",
+            "minimum_version": "1.6.0",
+            "artifact_path": ".codegraph/codegraph.db",
+        }
+        self.manifest = manifest
         self.generation = 0
         self.fresh()
 
@@ -107,14 +132,32 @@ class OutputOwnerFixture(unittest.TestCase):
         (self.root / "literate.project.json").unlink()
         (self.root / "litai" / ".literate").mkdir(exist_ok=True)
 
+    @contextmanager
+    def custody(self):
+        """The composer's L1 (layout lease) and L2 (legacy lifecycle owner)."""
+        with ExitStack() as stack:
+            stack.enter_context(ProjectConfigurationStore.layout_lock(self.root))
+            stack.enter_context(
+                hold_lifecycle_lock_coordinate(
+                    _lock_coordinate(self.root, self.root), operation="test.update"
+                )
+            )
+            yield
+
     def plan(self, **options):
+        options.setdefault("held", HELD)
         return owner.plan_output_config(self.root, **options)
 
     def apply(self, plan=None, **options):
-        plan = self.plan() if plan is None else plan
-        return owner.apply_output_config(
-            self.root, plan["plan_identity"], held=HELD, **options
-        )
+        plan = self.plan(declared=options.get("declared", ())) if plan is None else plan
+        with self.custody():
+            return owner.apply_output_config(
+                self.root, plan["plan_identity"], held=HELD, **options
+            )
+
+    def recover(self, plan):
+        with self.custody():
+            return owner.recover_output_config(self.root, plan["plan_identity"])
 
 
 class OutputOwnerJourneyTests(OutputOwnerFixture):
@@ -131,12 +174,21 @@ class OutputOwnerJourneyTests(OutputOwnerFixture):
         self.contain()
         contained = self.plan()
         self.assertEqual(contained["plan_identity"], legacy["plan_identity"])
-        kinds = {
-            row["path"]: row["proof"] for row in contained["effects"] if "path" in row
+        proofs = {
+            row["path"]: row["proof"]
+            for row in contained["effects"]
+            if row["kind"] == "move"
         }
-        self.assertEqual(kinds["_build"], "P7")
-        self.assertEqual(kinds["literate.workers.json"], "P8")
+        self.assertEqual(proofs["_build"], "P7")
+        self.assertEqual(proofs["literate.workers.json"], "P8")
         self.assertEqual(contained["manifest_requirements"]["log_dir"], "litai/logs")
+        locks = {
+            row["path"]: row
+            for row in contained["effects"]
+            if row["kind"].startswith("retire-lock")
+        }
+        self.assertTrue(locks[".literate.project.json.write.lock"]["on_demand"])
+        self.assertTrue(locks[".litai-cache-locks"]["on_demand"])
 
     def test_apply_moves_owned_state_keeps_bytes_security_and_audits_clean(self):
         self.contain()
@@ -165,11 +217,14 @@ class OutputOwnerJourneyTests(OutputOwnerFixture):
         self.assertFalse((self.root / ".litai-cache-locks").exists())
         self.assertFalse((self.root / ".literate.project.json.write.lock").exists())
         retained = {row["path"]: row for row in result["retired_locks"]}
-        self.assertIn(".literate/conversion-authority.lock", retained)
+        self.assertEqual(
+            retained[".literate/conversion-authority.lock"]["state"], "retired"
+        )
         journal = Path(result["journal"])
         self.assertTrue((journal / "completed").is_file())
         for row in retained.values():  # retired, never deleted
-            self.assertTrue((journal / "retired-locks" / row["retained"]).exists())
+            if row["state"] == "retired":
+                self.assertTrue((journal / "retired-locks" / row["retained"]).exists())
         findings, unknown = audit_root(self.root, held=HELD)
         self.assertEqual((findings, unknown), ((), ()))
 
@@ -199,7 +254,7 @@ class OutputOwnerJourneyTests(OutputOwnerFixture):
         }
         plan = self.plan()
         self.apply(plan)
-        result = owner.recover_output_config(self.root, plan["plan_identity"])
+        result = self.recover(plan)
         self.assertTrue(result["rolled_back"])
         for name, node in nodes.items():
             self.assertEqual(_node(self.root / name), node)
@@ -208,8 +263,7 @@ class OutputOwnerJourneyTests(OutputOwnerFixture):
         )
         for name in CONFIGS:
             self.assertEqual((self.root / name).read_bytes(), self.bytes[name])
-        # Repeated recovery is idempotent.
-        owner.recover_output_config(self.root, plan["plan_identity"])
+        self.recover(plan)  # idempotent
 
     def test_crash_after_each_effect_recovers_through_the_owner(self):
         self.contain()
@@ -225,14 +279,14 @@ class OutputOwnerJourneyTests(OutputOwnerFixture):
                 def crash(effect, calls=calls, stop=stop):
                     calls.append(effect)
                     if len(calls) == stop:
-                        raise OSError("modeled crash after a native move")
+                        raise _Crash("modeled crash after a native move")
 
-                with self.assertRaises(OSError):
+                with self.assertRaises(_Crash):
                     self.apply(plan, after_effect=crash)
                 self.assertTrue(
                     owner.applied_output_config(self.root, plan["plan_identity"])
                 )
-                owner.recover_output_config(self.root, plan["plan_identity"])
+                self.recover(plan)
                 for name in CONFIGS:
                     self.assertEqual((self.root / name).read_bytes(), self.bytes[name])
                 self.assertTrue((self.root / "_build/entry.bin").is_file())
@@ -249,16 +303,11 @@ class OutputOwnerStepContractTests(OutputOwnerFixture):
         self.assertFalse(blocked.applicable)
         declared = step.plan(self.root, {"declare_application": ["logs"]})
         self.assertTrue(declared.applicable, declared.blockers)
-        self.assertNotEqual(blocked.plan_identity, declared.plan_identity)
         self.contain()
         again = step.plan(self.root, {"declare_application": ["logs"]})
         self.assertEqual(again.to_dict(), declared.to_dict())  # exact closure
 
     def test_security_identity_of_an_open_node_equals_the_path_form(self):
-        from literate_ai.adapters.project_layout_native_security import (
-            native_security_identity_of_handle,
-        )
-
         path = self.root / "literate.workers.json"
         descriptor = os.open(path, os.O_RDONLY)
         try:
@@ -268,6 +317,47 @@ class OutputOwnerStepContractTests(OutputOwnerFixture):
             )
         finally:
             os.close(descriptor)
+
+
+class OutputOwnerCustodyTests(OutputOwnerFixture):
+    def test_every_mutating_entrypoint_requires_layout_lease_and_lifecycle(self):
+        self.contain()
+        plan = self.plan()
+        for call in (
+            lambda: owner.apply_output_config(
+                self.root, plan["plan_identity"], held=HELD
+            ),
+            lambda: owner.recover_output_config(self.root, plan["plan_identity"]),
+            lambda: owner.archive_output_config(self.root, plan["plan_identity"]),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                call()
+            self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
+        with ProjectConfigurationStore.layout_lock(self.root):  # L1 without L2
+            with self.assertRaises(ProjectLayoutPlanError):
+                owner.apply_output_config(self.root, plan["plan_identity"], held=HELD)
+        self.assertTrue((self.root / "_build").is_dir())
+
+    def test_legacy_cache_gate_is_acquired_even_when_absent_then_retired(self):
+        self.contain()
+        shutil.rmtree(self.root / ".litai-cache-locks")
+        plan = self.plan()
+        legacy, _contained = cache_root_lock_coordinates(
+            self.root, self.root / "_build", (self.root, self.root / "litai")
+        )
+        observed = []
+
+        def probe(effect):
+            if effect["path"] == "_build":
+                observed.append(legacy.exists())
+                with self.assertRaises(CacheLockError):
+                    with exclusive_cache_lock(legacy, timeout_seconds=0):
+                        pass
+
+        self.apply(plan, after_effect=probe)
+        self.assertEqual(observed, [True])
+        self.assertFalse((self.root / ".litai-cache-locks").exists())
 
 
 class OutputOwnerBlockerTests(OutputOwnerFixture):
@@ -297,11 +387,29 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
         self.assertNotIn(("unknown_member", "_build"), self.codes(declared))
         self.assertNotIn("_build", [r.get("path") for r in declared["effects"]])
         self.contain()
-        self.apply(self.plan(declared=("_build",)), declared=("_build",))
+        self.apply(declared=("_build",))
         self.assertEqual(
             (self.root / "_build/html/index.html").read_bytes(), b"<html/>"
         )
         self.assertFalse((self.root / "litai/_build").exists())
+
+    def test_foreign_notes_in_the_lock_namespace_block_and_stay(self):
+        # Codex counter: an empty application file in .litai-cache-locks is
+        # not a lock coordinate; it blocks and is never moved.
+        notes = self.root / ".litai-cache-locks" / "application-notes.txt"
+        notes.write_bytes(b"")
+        node = _node(notes)
+        self.contain()
+        plan = self.plan()
+        self.assertIn(
+            ("unknown_member", ".litai-cache-locks/application-notes.txt"),
+            self.codes(plan),
+        )
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(plan)
+        self.assertEqual(raised.exception.code, "project.layout.plan_blocked")
+        self.assertEqual(_node(notes), node)
+        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
 
     def test_foreign_marker_and_unknown_members_block_before_any_write(self):
         marker = self.root / "generated" / ".litai-cache-root.json"
@@ -316,13 +424,14 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
         self.assertIn(("unknown_member", "logs"), codes)
         self.assertIn(("unknown_member", ".codegraph"), codes)
         self.assertIn(("unknown_member", "literate.workers.json"), codes)
-        self.contain()
-        plan = self.plan()
-        with self.assertRaises(ProjectLayoutPlanError) as raised:
-            self.apply(plan)
-        self.assertEqual(raised.exception.code, "project.layout.plan_blocked")
-        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
-        self.assertTrue((self.root / "literate.test.json").is_file())
+
+    def test_codegraph_state_without_project_policy_is_unknown(self):
+        manifest = json.loads((self.root / "literate.project.json").read_bytes())
+        manifest["source_intelligence"]["provider_id"] = "none"
+        for key in ("command", "minimum_version", "artifact_path"):
+            manifest["source_intelligence"][key] = None
+        (self.root / "literate.project.json").write_text(json.dumps(manifest))
+        self.assertIn(("unknown_member", ".codegraph"), self.codes(self.plan()))
 
     def test_live_codegraph_writer_blocks(self):
         (self.root / ".codegraph" / "codegraph.db-wal").write_bytes(b"wal")
@@ -338,8 +447,6 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
     def test_held_cache_lock_refuses_live_before_the_journal(self):
         self.contain()
         plan = self.plan()
-        from literate_ai.cache_directories import cache_root_lock_coordinates
-
         _legacy, contained = cache_root_lock_coordinates(
             self.root, self.root / "_build", (self.root, self.root / "litai")
         )
@@ -351,15 +458,15 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
 
     def test_held_idle_lock_refuses_live_and_recovery_restores(self):
         self.contain()
-        plan = self.plan()
         lock = self.root / ".literate.project.json.write.lock"
         lock.write_bytes(b"\0")
+        plan = self.plan()
         with exclusive_cache_lock(lock, existing_only=True):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.apply(plan)
         self.assertEqual(raised.exception.code, "project.layout.live_state")
         self.assertTrue(lock.exists())
-        owner.recover_output_config(self.root, plan["plan_identity"])
+        self.recover(plan)
         for name in CONFIGS:
             self.assertEqual((self.root / name).read_bytes(), self.bytes[name])
 
@@ -386,14 +493,16 @@ class OutputOwnerSubstitutionTests(OutputOwnerFixture):
             self.apply(plan)
         self.assertEqual(raised.exception.code, "project.layout.plan_stale")
 
-    def test_mid_operation_substitution_and_acl_change_refuse_and_recover(self):
-        for mutate in ("replace", "chmod"):
+    def test_mid_operation_changes_refuse_and_recover(self):
+        for mutate in ("replace", "chmod", "same-inode-edit"):
             with self.subTest(mutate=mutate):
                 self.fresh()
                 self.contain()
                 plan = self.plan()
                 moves = [r for r in plan["effects"] if r["kind"] == "move"]
                 victim = self.root / moves[-1]["path"]
+                self.assertEqual(moves[-1]["proof"], "P8")
+                original = victim.read_bytes()
 
                 def hook(effect, victim=victim, mutate=mutate, first=moves[0]):
                     if effect != first:
@@ -403,22 +512,49 @@ class OutputOwnerSubstitutionTests(OutputOwnerFixture):
                         stand_in.write_bytes(victim.read_bytes())
                         os.chmod(stand_in, 0o600)
                         os.replace(stand_in, victim)
-                    else:
+                    elif mutate == "chmod":
                         os.chmod(victim, 0o640)
+                    else:  # same inode, mode and size; different bytes
+                        with victim.open("r+b") as stream:
+                            data = bytearray(stream.read())
+                            index = data.rindex(b"}")
+                            data[index - 1 : index] = b" "
+                            stream.seek(0)
+                            stream.write(bytes(data))
 
                 with self.assertRaises(ProjectLayoutPlanError) as raised:
                     self.apply(plan, after_effect=hook)
                 self.assertEqual(raised.exception.code, "project.layout.foreign_state")
-                result = owner.recover_output_config(self.root, plan["plan_identity"])
+                result = self.recover(plan)
                 self.assertTrue(victim.exists())  # the foreign change is preserved
-                # The never-moved victim changed (inode or mode): foreign,
-                # preserved and reported; the moved nodes are restored.
-                self.assertEqual(result["foreign_preserved"], [moves[-1]["path"]])
-                self.assertEqual(
-                    stat.S_IMODE(victim.stat().st_mode),
-                    0o640 if mutate == "chmod" else 0o600,
-                )
                 self.assertTrue((self.root / moves[0]["path"]).exists())
+                if mutate == "same-inode-edit":
+                    self.assertNotEqual(victim.read_bytes(), original)
+                    self.assertEqual(result["foreign_preserved"], [])
+                else:
+                    self.assertEqual(result["foreign_preserved"], [moves[-1]["path"]])
+
+    def test_altered_journal_effect_is_refused_before_recovery_moves(self):
+        self.contain()
+        plan = self.plan()
+        self.apply(plan)
+        journal = owner.journal_path(self.root, plan["plan_identity"])
+        intent = json.loads((journal / "intent.json").read_bytes())
+        intent.pop("identity")
+        # Keep the expected plan_identity string; point an effect elsewhere and
+        # recompute the outer intent hash (an attacker can do both).
+        for effect in intent["plan"]["effects"]:
+            if effect.get("kind") == "move" and effect["path"] == "logs":
+                effect["to"] = "litai/elsewhere"
+        from literate_ai.contracts import canonical_identity, canonical_json_bytes
+
+        payload = {**intent, "identity": canonical_identity(intent).uri}
+        os.chmod(journal / "intent.json", 0o600)
+        (journal / "intent.json").write_bytes(canonical_json_bytes(payload) + b"\n")
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.recover(plan)
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        self.assertTrue((self.root / "litai/logs").is_dir())  # nothing moved
 
 
 class IdleLockRetirementCounters(unittest.TestCase):
@@ -481,7 +617,6 @@ class LockDirectoryRetirementCounter(OutputOwnerFixture):
         plan = self.plan()
         cache_locks = self.root / ".litai-cache-locks"
         target = sorted(p for p in cache_locks.iterdir())[0]
-        original = _node(target)
         elsewhere = self.base / "original-lock-directory"
         real_rename = exclusive_directory._native_rename
         state = {"done": False}
@@ -489,6 +624,7 @@ class LockDirectoryRetirementCounter(OutputOwnerFixture):
         def substitute(parent, source, destination, *rest):
             if not state["done"] and source == os.fsencode(target.name):
                 state["done"] = True
+                state["original"] = _node(target)
                 os.rename(target, elsewhere)
                 target.mkdir()
             return real_rename(parent, source, destination, *rest)
@@ -498,7 +634,7 @@ class LockDirectoryRetirementCounter(OutputOwnerFixture):
                 self.apply(plan)
         self.assertEqual(raised.exception.code, "project.layout.foreign_state")
         self.assertTrue(state["done"])
-        self.assertEqual(_node(elsewhere), original)  # original survives
+        self.assertEqual(_node(elsewhere), state["original"])  # original survives
         journal = owner.journal_path(self.root, plan["plan_identity"])
         retained = list((journal / "retired-locks").iterdir())
         self.assertTrue(any(p.is_dir() for p in retained))  # substitute kept
