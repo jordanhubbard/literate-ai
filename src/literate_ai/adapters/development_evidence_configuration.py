@@ -35,14 +35,16 @@ from literate_ai.contracts._validation import contract_fields, string_value
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.contracts.worker_telemetry_authorization import WorkerTelemetryScope
 from literate_ai.projects import PinnedInputClosure
-from literate_ai.security.evidence.ed25519 import Ed25519EvidenceSigner
 from literate_ai.security.evidence.records import DerivationRun, EvidenceLocator
 from literate_ai.security.evidence.trust import EvidenceRevocations, EvidenceTrustPolicy
 
 from .development_evidence_key import (
     DEVELOPMENT_EVIDENCE_PURPOSE,
+    DEVELOPMENT_KEY_REPOSITORY_PREFIX,
+    DEVELOPMENT_KEY_STORE_ID,
     MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES,
     DevelopmentEvidenceKeyError,
+    PurposeBoundDevelopmentSigner,
     parse_development_evidence_key,
 )
 from .private_inputs import PrivateInputUnsafeError, private_input_guard
@@ -59,6 +61,12 @@ DEVELOPMENT_EVIDENCE_ROLES = ("consumer", "producer")
 _MAXIMUM_CONFIGURATION_BYTES = 64 * 1024
 _MAXIMUM_DOCUMENT_BYTES = 1024 * 1024
 _MAXIMUM_TELEMETRY_SCOPES = 64
+# The key owner binds its signer to the same literals (S4d item 4).
+if (
+    DEVELOPMENT_EVIDENCE_STORE_ID != DEVELOPMENT_KEY_STORE_ID
+    or DEVELOPMENT_EVIDENCE_REPOSITORY_PREFIX != DEVELOPMENT_KEY_REPOSITORY_PREFIX
+):  # pragma: no cover - a reviewed-constant mismatch is a programming error
+    raise RuntimeError("development key scope constants disagree")
 
 
 class DevelopmentEvidenceConfigurationError(ValueError):
@@ -127,7 +135,8 @@ class HeldDevelopmentEvidenceConfiguration:
     policy: EvidenceTrustPolicy
     revocations: EvidenceRevocations
     configuration_identity: ContentIdentity
-    signer: Ed25519EvidenceSigner | None = field(repr=False)
+    # The producer's purpose-bound signer for exactly this scope (S4d item 4).
+    signer: PurposeBoundDevelopmentSigner | None = field(repr=False)
     # True only when the held key file is a validated purpose document whose
     # public key is the trusted signer's (see development_evidence_key).
     key_purpose_validated: bool
@@ -408,7 +417,16 @@ def load_development_evidence_configuration(
         )
         if key.public_key != rule.public_key:
             _refuse("private_key_untrusted")
-        signer = key.signer() if role == "producer" else None
+        signer = (
+            key.signer(
+                repository=repository,
+                workflow=workflow,
+                target=target,
+                store_id=DEVELOPMENT_EVIDENCE_STORE_ID,
+            )
+            if role == "producer"
+            else None
+        )
         held = HeldDevelopmentEvidenceConfiguration(
             role,
             project_id,
