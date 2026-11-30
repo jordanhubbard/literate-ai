@@ -177,6 +177,9 @@ _PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 _TERMINAL_SUCCESS = "success"
 RECEIPT_EVIDENCE_COLLECTOR_SCHEMA = "literate-ai/receipt-evidence-collector@1"
 RECEIPT_EVIDENCE_COLLECTOR = "receipt-evidence-collector.json"
+# The reviewed Make variable and the runner flag that start at test one with no
+# progress, receipt or known-failure annotation reuse.
+_FRESH_INVOCATIONS = ("PYTHON_TEST_RELEASE_EVIDENCE=1", "--release-evidence")
 _MAX_ENTRY_BYTES = 16 * 1024 * 1024
 _MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 
@@ -206,6 +209,11 @@ class ReceiptEvidenceStepRequirement:
         _portable(self.step, "step")
         if not isinstance(self.invocation, str) or not self.invocation:
             _error("receipt_evidence.manifest_invalid", "step invocation required")
+        if not any(token in self.invocation for token in _FRESH_INVOCATIONS):
+            _error(
+                "receipt_evidence.manifest_invalid",
+                "a reviewed step must select the runner's fresh release mode",
+            )
         if not isinstance(self.suite, str) or not self.suite:
             _error("receipt_evidence.manifest_invalid", "step suite required")
         if not isinstance(self.pin_identity, ContentIdentity) or (
@@ -465,6 +473,21 @@ def _report_counts(
         _error(
             "receipt_evidence.report_not_passing",
             "a report must execute and pass actual cases without known failures",
+        )
+    # A repair or resumed report (release_evidence false) can count reused passes
+    # as executed; only the fresh release mode attests actual cases ran now.
+    if report.release_evidence is not True:
+        _error(
+            "receipt_evidence.report_not_fresh",
+            "only a fresh release-evidence report can back a platform run",
+        )
+    if (
+        summary.executed != summary.passed
+        or summary.selected != summary.passed + summary.skipped
+    ):
+        _error(
+            "receipt_evidence.report_not_fresh",
+            "every selected case must be freshly executed and passed or skipped",
         )
     # Skips are preserved as counts and never counted as passes.
     return {

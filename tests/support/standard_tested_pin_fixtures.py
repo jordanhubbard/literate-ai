@@ -330,7 +330,8 @@ def required_jobs(shape=REQUIRED_JOB_STEPS):
                     tuple(
                         ReceiptEvidenceStepRequirement(
                             step,
-                            f"make python-check PYTHON_TEST_PATTERN={job}/{step}",
+                            "make python-check PYTHON_TEST_RELEASE_EVIDENCE=1 "
+                            f"PYTHON_TEST_PATTERN={job}/{step}",
                             "python-unittest",
                             step_pin(job, step),
                         )
@@ -348,7 +349,14 @@ REQUIRED_JOBS = required_jobs()
 
 
 def unittest_report(
-    passed=3, *, skipped=0, failed=0, known=0, suite="python-unittest", pin=None
+    passed=3,
+    *,
+    skipped=0,
+    failed=0,
+    known=0,
+    suite="python-unittest",
+    pin=None,
+    fresh=True,
 ):
     """A real KnownTestFailureReport document as run_checkpointed_unittests writes."""
 
@@ -384,7 +392,7 @@ def unittest_report(
         suite,
         pin or canonical_identity("g-report-pin"),
         None,
-        False,
+        fresh and not known,
         KnownTestFailureSummary(total, passed + failed, passed, failed, known, skipped),
         tuple(outcomes),
     )

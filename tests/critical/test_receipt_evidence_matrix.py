@@ -435,6 +435,110 @@ class ClosedManifestTests(unittest.TestCase):
                         ),
                     )
 
+    def test_repair_or_resumed_report_is_not_fresh(self):
+        _, requirement = self.first()
+        step = requirement.steps[0]
+        self.refuse(
+            "receipt_evidence.report_not_fresh",
+            jobs=self.rebuilt(
+                reports=step_reports(
+                    requirement,
+                    **{
+                        step.step: unittest_report(
+                            3, pin=step.pin_identity, fresh=False
+                        )
+                    },
+                )
+            ),
+        )
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            replace(step, invocation="make python-check PYTHON_TEST_PATTERN=x")
+        self.assertEqual(caught.exception.code, "receipt_evidence.manifest_invalid")
+
+    def test_real_runner_fresh_report_is_accepted_and_repair_report_refused(self):
+        """The actual checkpointing runner produces both report kinds."""
+        import io
+        import tempfile
+
+        from literate_ai.application.pinned_test_dispatch import suite_fallback_pin
+        from literate_ai.test_checkpointing import run_unittest_suite
+
+        pin = suite_fallback_pin("g-fresh-owner", ())
+
+        class _Cases(unittest.TestCase):
+            def test_one(self):
+                self.assertTrue(True)
+
+            def test_two(self):
+                self.assertEqual(1 + 1, 2)
+
+        def report(fresh):
+            with tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                path = directory / "report.json"
+                status = run_unittest_suite(
+                    unittest.defaultTestLoader.loadTestsFromTestCase(_Cases),
+                    state_path=directory / "state.json",
+                    stream=io.StringIO(),
+                    pin=pin,
+                    project_root=directory,
+                    release_evidence=fresh,
+                    report_path=path,
+                )
+                self.assertEqual(status, 0)
+                return path.read_bytes()
+
+        _, base = self.first()
+        requirement = replace(
+            base,
+            steps=tuple(
+                replace(step, pin_identity=pin.identity) for step in base.steps
+            ),
+        )
+        manifest = evidence_manifest(
+            required=(
+                ("linux", (requirement, *REQUIRED_JOBS[0][1][1:])),
+                *REQUIRED_JOBS[1:],
+            )
+        )
+
+        # Distinct steps run distinct fresh selections, so their bytes differ.
+        def reports(fresh):
+            return {
+                step.step: report(fresh)
+                if index == 0
+                else _another_fresh(pin, fresh=fresh)
+                for index, step in enumerate(requirement.steps)
+            }
+
+        def jobs(step_reports_by_name):
+            job = evidence_job(
+                "linux",
+                requirement,
+                101,
+                manifest=manifest,
+                reports=step_reports_by_name,
+            )
+            return (job, *evidence_jobs(manifest=manifest)[1:])
+
+        self.assertEqual(len(requirement.steps), 2)
+        _verify(
+            signed_chain(
+                self.candidate,
+                self.binding,
+                manifest=manifest,
+                jobs=jobs(reports(True)),
+            )
+        )
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(
+                self.candidate,
+                self.binding,
+                manifest=manifest,
+                jobs=jobs(reports(False)),
+            )
+        self.assertEqual(caught.exception.code, "receipt_evidence.report_not_fresh")
+
     def test_skips_are_retained_but_never_counted_as_passes(self):
         _, requirement = self.first()
         step = requirement.steps[0]
@@ -458,6 +562,31 @@ class ClosedManifestTests(unittest.TestCase):
         self.assertIn(b'"skipped":5', environments[0])
         self.assertIn(b'"passed":2', environments[0])
         self.assertIn(b"python-check", environments[0])
+
+
+def _another_fresh(pin, *, fresh=True):
+    import io
+    import tempfile
+
+    from literate_ai.test_checkpointing import run_unittest_suite
+
+    class _Other(unittest.TestCase):
+        def test_three(self):
+            self.assertIn(3, (1, 2, 3))
+
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        path = directory / "report.json"
+        run_unittest_suite(
+            unittest.defaultTestLoader.loadTestsFromTestCase(_Other),
+            state_path=directory / "state.json",
+            stream=io.StringIO(),
+            pin=pin,
+            project_root=directory,
+            release_evidence=fresh,
+            report_path=path,
+        )
+        return path.read_bytes()
 
 
 def _rewrite(archive, transform):
