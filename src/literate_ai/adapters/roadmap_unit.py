@@ -1180,7 +1180,9 @@ def run_bound_roadmap_unit(
     ``MediationAuthority`` held by this call until its outermost ``finally``
     (``_BoundState.close`` retires it before anything it holds is released),
     and every child shares the call's one deadline and clock. Only the final
-    child's live witness is checked; nothing is closed and no residual changes.
+    child's live witness is checked. The mediated subject closes only the S1
+    residuals of ``MEDIATED_SUBJECT_CLOSURES``; ``kernel-provided-inputs`` is
+    added, so the result stays Unknown.
     The unmediated runner stays the parity oracle.
     """
 
@@ -2493,7 +2495,8 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
         from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
         from literate_ai.contracts import native_mediation as mediation_policy
 
-        # Mediation adds its own open residual; it closes none.
+        # Mediation adds its own open residual; the mediated subject's own
+        # residual list already omits MEDIATED_SUBJECT_CLOSURES.
         residuals |= set(mediation_policy.OPEN_RESIDUALS)
         mediation_section = {
             "policy": subject.mediation.policy,

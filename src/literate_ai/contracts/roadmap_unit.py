@@ -220,8 +220,10 @@ CLOSED_BY_CONTRACT: frozenset[str] = frozenset()
 BOUND_NOT_CLAIMED = (
     "every bound result is Unknown: the residual gate is open and publication "
     "is disabled (no keys, signing, trust, store, index, Bound or SKIP)",
-    "transient loader activity between the ready and result snapshots and "
-    "native reads of files that are never mapped are not observed",
+    "in an unmediated run, transient loader activity between the ready and "
+    "result snapshots and native reads of files that are never mapped are not "
+    "observed; a mediated run closes those S1 residuals only through "
+    "MEDIATED_SUBJECT_CLOSURES and keeps kernel-provided-inputs open",
     "the supported-runtime entry and the loader inputs of section 2.3 are not "
     "bound (S4b); the runtime's executable images are observed per run",
     "stdlib modules are served from the runtime's stdlib directory only; "
@@ -1068,7 +1070,11 @@ RUNTIME_SUBJECT_RESIDUALS = (
     "transient-loader-activity-between-snapshots",
     "unmapped-native-file-reads",
 )
-# CLOSED_BY_CONTRACT is defined once, above.
+# CLOSED_BY_CONTRACT is defined once, above. REQUIRED_OPEN_RESIDUALS stay
+# required for the UNMEDIATED subject and in the S4c production gate; a
+# mediated subject closes them (contracts/native_mediation
+# MEDIATED_SUBJECT_CLOSURES). Any change to the production gate belongs to its
+# owner (development_evidence NATIVE_RESIDUALS_PENDING_REVIEW).
 REQUIRED_OPEN_RESIDUALS = (
     "transient-loader-activity-between-snapshots",
     "unmapped-native-file-reads",

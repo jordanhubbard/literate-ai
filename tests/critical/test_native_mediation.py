@@ -198,6 +198,43 @@ class FilterTests(unittest.TestCase):
         rwx_high = (0, 4096, 0xFFFFFFFF00000003, 0x22, 3, 0)
         self.assertEqual(m.evaluate_filter(self.program, 222, rwx_high), NOTIFY)
 
+    def test_only_content_deterministic_advice_is_kernel_allowed(self) -> None:
+        """D54: MADV_FREE and every unreviewed advice reach the supervisor."""
+
+        allowed = {nr for nr, _name in policy.MADVISE_KERNEL_ADVICE}
+        self.assertNotIn(policy.MADV_FREE, allowed)
+        self.assertNotIn(233, {nr for nr, _name in policy.KERNEL_ALLOW})
+        for advice in range(0, 130):
+            arguments = (0x10000, 4096, advice, 0, 0, 0)
+            with self.subTest(advice=advice):
+                self.assertEqual(
+                    m.evaluate_filter(self.program, 233, arguments),
+                    ALLOW if advice in allowed else NOTIFY,
+                )
+        high = (0x10000, 4096, (1 << 32) | 4, 0, 0, 0)
+        self.assertEqual(m.evaluate_filter(self.program, 233, high), NOTIFY)
+
+    def test_only_non_pi_futex_operations_are_kernel_allowed(self) -> None:
+        """The PI family writes the real host TID into the word: notified."""
+
+        self.assertNotIn(98, {nr for nr, _name in policy.KERNEL_ALLOW})
+        allowed = {nr for nr, _name in policy.FUTEX_KERNEL_COMMANDS}
+        refused = {nr for nr, _name in policy.FUTEX_REFUSED_COMMANDS}
+        self.assertEqual(allowed & refused, set())
+        for command in range(0, 16):
+            for flags in (0, 128, 256, 384):
+                arguments = (0x10000, command | flags, 0, 0, 0, 0)
+                with self.subTest(command=command, flags=flags):
+                    self.assertEqual(
+                        m.evaluate_filter(self.program, 98, arguments),
+                        ALLOW if command in allowed else NOTIFY,
+                    )
+        for operation in (134, 135, 136, 139, 140, 141, 6, 7):
+            self.assertEqual(
+                m.evaluate_filter(self.program, 98, (0, operation, 0, 0, 0, 0)),
+                NOTIFY,
+            )
+
     def test_foreign_abi_is_killed(self) -> None:
         for arch in (0, 0xC000003E, 0x40000003, 0x40000028, 0x800000B7, 0xFFFFFFFF):
             for number in (0, 56, 63, 222, 0xFFFFFFFF):
@@ -207,9 +244,13 @@ class FilterTests(unittest.TestCase):
                     )
 
     def test_instruction_pointer_is_irrelevant(self) -> None:
+        # A read of descriptor 3 (descriptor 0 is STDIN_DELIVERY, notified).
         for ip in (0, 1, 0xFFFFFFFFFFFFFFFF):
             self.assertEqual(
-                m.evaluate_filter(self.program, 63, instruction_pointer=ip), ALLOW
+                m.evaluate_filter(
+                    self.program, 63, (3, 0, 0, 0, 0, 0), instruction_pointer=ip
+                ),
+                ALLOW,
             )
 
     def test_interpreter_refuses_unknown_instructions(self) -> None:
@@ -1474,9 +1515,12 @@ class S4d2PolicyTests(unittest.TestCase):
         self.assertNotIn("AT_RANDOM", bound)
         self.assertEqual(len(m._SYSINFO_ANSWER), 112)
         self.assertIn("kernel-provided-inputs", policy.OPEN_RESIDUALS)
-        # Every former unbound input is bound or ends the run; the residual
-        # decision stays with review (OPEN_RESIDUALS unchanged).
-        self.assertEqual(policy.UNBOUND_KERNEL_INPUTS, ())
+        # Every former unbound input is bound or ends the run except the
+        # enumerated kernel allocation failures (D48), which keep the residual
+        # open.
+        self.assertTrue(policy.UNBOUND_KERNEL_INPUTS)
+        for item in policy.UNBOUND_KERNEL_INPUTS:
+            self.assertTrue(item.startswith("kernel allocation failure: "), item)
         self.assertTrue(all(len(item) == 3 for item in policy.KERNEL_SEMANTICS))
 
     def test_namespace_specs_cannot_claim_virtual_keys(self) -> None:
@@ -2500,6 +2544,252 @@ PyMODINIT_FUNC PyInit_litai_native_handler(void) {
         self.assertIn(f"external-signal:{int(signal.SIGWINCH)}:0", run.refusals)
         self.assertTrue(run.unknown)
 
+    def test_reads_and_data_mappings_see_only_the_sealed_bound_bytes(self) -> None:
+        """S1 residuals unmapped-native-file-reads and non-executable-data-
+        mappings: a file read or mapped without PROT_EXEC is the sealed copy
+        bound into the namespace identity, whatever the host file becomes."""
+
+        directory = tempfile.mkdtemp(prefix="litai-med-data-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        data = os.path.join(directory, "data.bin")
+        Path(data).write_bytes(b"bound-bytes\n")
+        code = (
+            "import mmap, os\n"
+            f"fd = os.open({data!r}, os.O_RDONLY)\n"
+            "print(os.read(fd, 64), os.pread(fd, 5, 6))\n"
+            "m = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)\n"
+            "print(m[:])\n"
+        )
+        with self.namespace(code) as namespace:
+            identity = namespace.identity
+            # The host file changes after binding; the child never sees it.
+            Path(data).write_bytes(b"HOST-CHANGED\n")
+            run = m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+            )
+        self.assertEqual(run.refusals, (), run.refusals)
+        self.assertEqual(run.stdout, b"b'bound-bytes\\n' b'bytes'\nb'bound-bytes\\n'\n")
+        self.assertEqual(run.namespace_identity, identity)
+        # An unlisted file is refused, never read from the host.
+        unlisted = os.path.join(directory, "unlisted.bin")
+        Path(unlisted).write_bytes(b"x")
+        with self.namespace(code) as namespace:
+            refused = m.run_mediated(
+                namespace,
+                executable=self.runtime,
+                arguments=["-S", "-c", code.replace(data, unlisted)],
+                environment=_ENVIRONMENT,
+                deadline=time.monotonic() + 60,
+                stage_python=sys.executable,
+            )
+        self.assertIn(f"unlisted-path:{unlisted}", refused.refusals)
+
+    def test_transient_executable_mapping_is_in_the_history(self) -> None:
+        """S1 residual transient-loader-activity-between-snapshots: an image
+        mapped executable and unmapped again between snapshots is recorded by
+        the CHECKED mmap, not lost between maps snapshots."""
+
+        import sysconfig
+
+        image = os.path.join(
+            os.path.dirname(os.path.realpath(os.__file__)),
+            "lib-dynload",
+            "_bisect" + sysconfig.get_config_var("EXT_SUFFIX"),
+        )
+        if not os.path.isfile(image):
+            self.skipTest("no _bisect extension image on this runtime")
+        image = os.path.realpath(image)
+        code = (
+            "import mmap, os, sys\n"
+            f"fd = os.open({image!r}, os.O_RDONLY)\n"
+            "m = mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE,\n"
+            "              prot=mmap.PROT_READ | mmap.PROT_EXEC)\n"
+            "m.close(); os.close(fd)\n"
+            "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+            "sys.stdin.buffer.readline()\n"
+            "sys.stdout.write('result:0\\n'); sys.stdout.flush()\n"
+            "sys.stdin.buffer.readline()\n"
+        )
+        with m.MediationAuthority(self.namespace(code)) as authority:
+            child = self.launch(authority.namespace, code, authority=authority)
+            self.assertEqual(child.read_line(64), b"ready")
+            executable, _data = child.current_mappings()
+            # Gone from the snapshot, present in the history.
+            self.assertNotIn(image, executable)
+            self.assertIn(image, child.executable_images)
+            child.write_frame("payload", b"x\n")
+            self.assertEqual(child.read_line(64), b"result:0")
+            child.write_frame("release", b"\n")
+            child.close_stdin()
+            run, _witness = child.finish(projection="p")
+        self.assertEqual(run.refusals, (), run.refusals)
+        self.assertIn(image, run.executable_images)
+
+    def test_madvise_free_is_a_no_op_and_unreviewed_advice_refuses(self) -> None:
+        """D54: an actual sealed native image (the lib-dynload mmap module)
+        issues the advice in the mediated child. MADV_FREE is answered as a
+        no-op success, so the bytes always read back; MADV_DONTNEED stays a
+        kernel call (zeros, deterministic); unreviewed advice is Unknown."""
+
+        def advise(advice: str) -> str:
+            return (
+                "import mmap\n"
+                "m = mmap.mmap(-1, 1 << 16, flags=mmap.MAP_PRIVATE)\n"
+                "m.write(b'\\xab' * (1 << 16))\n"
+                f"m.madvise({advice})\n"
+                "print(m[:4].hex(), m[-4:].hex())\n"
+            )
+
+        free = self._run(advise("mmap.MADV_FREE"))
+        self.assertEqual(free.refusals, (), free.refusals)
+        self.assertEqual(free.stdout, b"abababab abababab\n")
+        answers = {(name, answer): count for name, answer, count in free.counts}
+        self.assertEqual(answers.get(("madvise", "emulated")), 1, free.counts)
+        dontneed = self._run(advise("mmap.MADV_DONTNEED"))
+        self.assertEqual(dontneed.refusals, (), dontneed.refusals)
+        self.assertEqual(dontneed.stdout, b"00000000 00000000\n")
+        self.assertNotIn("madvise", {name for name, _a, _c in dontneed.counts})
+        for advice in (9, 12, 21, 25):
+            with self.subTest(advice=advice):
+                run = self._run(advise(str(advice)))
+                self.assertIn(f"madvise-advice:{advice:#x}", run.refusals)
+                self.assertTrue(run.unknown)
+
+    _NATIVE_KERNEL = r"""
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <stdint.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static PyObject *py_futex(PyObject *self, PyObject *args) {
+    int operation;
+    static uint32_t word;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "i", &operation)) return 0;
+    word = 0;
+    errno = 0;
+    long result = syscall(SYS_futex, &word, operation, 1, 0, 0, 0);
+    return Py_BuildValue("lik", result, errno, (unsigned long)word);
+}
+/* kind 0: private anonymous; 1: unmapped; 2: file-backed private;
+   3: length overflow; 4: shared anonymous. */
+static PyObject *py_free(PyObject *self, PyObject *args) {
+    int kind;
+    const char *path = 0;
+    long page = sysconf(_SC_PAGESIZE);
+    (void)self;
+    if (!PyArg_ParseTuple(args, "i|s", &kind, &path)) return 0;
+    int flags = kind == 4 ? MAP_SHARED | MAP_ANONYMOUS : MAP_PRIVATE | MAP_ANONYMOUS;
+    int fd = -1;
+    if (kind == 2) {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        flags = MAP_PRIVATE;
+    }
+    unsigned char *area = mmap(0, 2 * page, PROT_READ | PROT_WRITE, flags, fd, 0);
+    if (area == MAP_FAILED) return Py_BuildValue("lii", -1L, errno, -1);
+    if (kind != 2) area[0] = area[page] = 0xab;
+    if (kind == 1) munmap(area, 2 * page);
+    size_t length = kind == 3 ? SIZE_MAX - (size_t)page : 2 * (size_t)page;
+    errno = 0;
+    long result = madvise(area, length, MADV_FREE);
+    int error = errno;
+    int byte = kind == 1 ? -1 : area[0];
+    return Py_BuildValue("lii", result, error, byte);
+}
+static PyMethodDef methods[] = {
+    {"futex", py_futex, METH_VARARGS, ""},
+    {"free", py_free, METH_VARARGS, ""},
+    {0}};
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT, "litai_native_kernel", 0, -1, methods};
+PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
+    return PyModule_Create(&module);
+}
+"""
+
+    def _native_kernel_library(self) -> str:
+        """A sealed native extension issuing the raw calls; its directory."""
+
+        import subprocess
+        import sysconfig
+
+        compiler = shutil.which("cc")
+        include = sysconfig.get_path("include")
+        if compiler is None or not os.path.exists(os.path.join(include, "Python.h")):
+            self.skipTest("no C compiler or headers for the native-kernel fixture")
+        directory = tempfile.mkdtemp(prefix="litai-native-kernel-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        source = os.path.join(directory, "kernel.c")
+        suffix = sysconfig.get_config_var("EXT_SUFFIX")
+        library = os.path.join(directory, "litai_native_kernel" + suffix)
+        with open(source, "w", encoding="ascii") as stream:
+            stream.write(self._NATIVE_KERNEL)
+        subprocess.run(
+            [compiler, "-shared", "-fPIC", "-O1", "-I", include, "-o", library, source],
+            check=True,
+            timeout=120,
+        )
+        return directory
+
+    def _native_call(self, library: str, call: str) -> m.MediatedRun:
+        code = (
+            f"import sys\nsys.path.insert(0, {library!r})\n"
+            f"import litai_native_kernel as k\nprint({call})\n"
+        )
+        return self._run(code)
+
+    def test_native_futex_pi_is_refused(self) -> None:
+        """A sealed native extension's raw FUTEX_LOCK_PI_PRIVATE would have
+        the kernel write the real host TID into its word; it is refused.
+        A non-PI wake still reaches the kernel."""
+
+        library = self._native_kernel_library()
+        wake = self._native_call(library, "k.futex(129)")
+        self.assertEqual(wake.refusals, (), wake.refusals)
+        self.assertEqual(wake.stdout, b"(0, 0, 0)\n")
+        for operation in (134, 135, 136, 141):
+            with self.subTest(operation=operation):
+                run = self._native_call(library, f"k.futex({operation})")
+                self.assertIn(f"futex-operation:{operation:#x}", run.refusals)
+                self.assertTrue(run.unknown)
+                # The word never holds a host thread id.
+                self.assertTrue(run.stdout.endswith(b", 0)\n"), run.stdout)
+
+    def test_native_madvise_free_shapes(self) -> None:
+        """MADV_FREE is a no-op success only on a wholly private anonymous
+        range; unmapped, file-backed, shared and overflowing ranges refuse."""
+
+        library = self._native_kernel_library()
+        anonymous = self._native_call(library, "k.free(0)")
+        self.assertEqual(anonymous.refusals, (), anonymous.refusals)
+        self.assertEqual(anonymous.stdout, b"(0, 0, 171)\n")
+        directory = tempfile.mkdtemp(prefix="litai-native-free-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        data = os.path.join(directory, "data.bin")
+        Path(data).write_bytes(b"\0" * 65536)
+        for kind, call in (
+            ("unmapped", "k.free(1)"),
+            ("file-backed", f"k.free(2, {data!r})"),
+            ("overflow", "k.free(3)"),
+            ("shared", "k.free(4)"),
+        ):
+            with self.subTest(kind=kind):
+                run = self._native_call(library, call)
+                self.assertTrue(
+                    any(r.startswith("madvise-free-shape") for r in run.refusals),
+                    (run.refusals, run.stdout),
+                )
+                self.assertTrue(run.unknown)
+
     def test_removing_the_exec_stop_or_a_binding_refuses(self) -> None:
         code = "print(1)\n"
         untraced = m._STAGE.replace(
@@ -2712,6 +3002,46 @@ class ExecStopUnitTests(unittest.TestCase):
             ],
         )
         self.assertEqual(supervisor.clock_reads, 3)
+
+    def test_a_failed_child_memory_answer_is_a_sticky_unknown(self) -> None:
+        """D48: process_vm_writev/readv can fail for a valid pointer under host
+        memory pressure. The supervisor's answer is then Unknown, never a
+        plain EFAULT result the child could act on."""
+
+        import errno as errnos
+
+        class _Process:
+            pid = 1
+
+        def failing(*_args):
+            raise OSError(errnos.ENOMEM, "pressure")
+
+        cases = (
+            ("getrandom", lambda s: s.h_getrandom(1, 7, [0x100, 16, 0])),
+            ("sysinfo", lambda s: s.h_sysinfo(1, 7, [0x100])),
+            ("clock", lambda s: s.h_clock(1, 7, [1, 0x100], 113)),
+        )
+        for name, call in cases:
+            supervisor = m._Supervisor(
+                namespace=None,
+                process=_Process(),
+                pidfd=-1,
+                listener=-1,
+                exec_memfd=-1,
+                deadline=time.monotonic() + 30,
+                discover=False,
+                pipes={},
+            )
+            with (
+                self.subTest(answer=name),
+                patch.object(supervisor, "valid", return_value=True),
+                patch.object(m, "_write_memory", failing),
+                self.assertRaises(m._Emulated) as answer,
+            ):
+                call(supervisor)
+            self.assertEqual(answer.exception.value, -errnos.EFAULT)
+            self.assertTrue(supervisor.fatal)
+            self.assertIn("child-memory-fault", supervisor.refusals)
 
     def test_counter_scan_finds_only_aligned_counter_reads(self) -> None:
         cntvct = struct.pack("<I", 0xD53BE042)  # mrs x2, cntvct_el0

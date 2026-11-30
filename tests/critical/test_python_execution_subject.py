@@ -660,6 +660,111 @@ class ExecutionSubjectUnitTests(unittest.TestCase):
         )
 
 
+class MediatedSubjectResidualTests(unittest.TestCase):
+    """S4d item 2: which S1 residuals a mediated subject closes, and when."""
+
+    CLOSED = {
+        "bytecode-cache-unobserved",
+        "mapped-image-temporal",
+        "non-executable-data-mappings",
+        "transient-loader-activity-between-snapshots",
+        "unmapped-native-file-reads",
+    }
+
+    def subject(self, *, data=(), bytecode="namespace-excluded", mediated=True):
+        mediation = (
+            python_builder_module.PythonMediation(
+                policy="p",
+                namespace="n",
+                launch="l",
+                kernel_inputs="k",
+                loader="/ld",
+                images=(("/ld", "sha256:" + "0" * 64, 1),),
+                history=("/ld",),
+                data=data,
+            )
+            if mediated
+            else None
+        )
+        return python_builder_module.PythonExecutionSubject(
+            toolchain_identity="t",
+            flags=("-S",),
+            environment_identity="e",
+            native_images=(),
+            data_mappings=(),
+            startup_modules=(),
+            import_system_modules=(),
+            interpreter_configuration=(),
+            runtime_facts=(),
+            bytecode_cache=bytecode,
+            mediation=mediation,
+        )
+
+    def test_a_mediated_subject_closes_exactly_the_policy_table(self) -> None:
+        from literate_ai.contracts import native_mediation as policy
+
+        self.assertEqual(
+            {name for name, _mechanism in policy.MEDIATED_SUBJECT_CLOSURES},
+            self.CLOSED,
+        )
+        subject = self.subject()
+        self.assertEqual(set(subject.residuals) & self.CLOSED, set())
+        self.assertFalse(subject.complete)
+
+    def test_closure_needs_mediation_no_data_mapping_and_the_exclusion(self) -> None:
+        unmediated = self.subject(bytecode="unobserved", mediated=False)
+        self.assertLessEqual(self.CLOSED, set(unmediated.residuals))
+        mapped = self.subject(data=("/etc/x",))
+        self.assertIn("non-executable-data-mappings", mapped.residuals)
+        self.assertIn("unmapped-native-file-reads", mapped.residuals)
+        unobserved = self.subject(bytecode="unobserved")
+        self.assertIn("bytecode-cache-unobserved", unobserved.residuals)
+        with self.assertRaises(ValueError):
+            self.subject(mediated=False)
+
+    def test_a_bytecode_cache_key_or_member_is_unknown(self) -> None:
+        exclusion = python_builder_module._mediated_bytecode_exclusion
+
+        class Entry:
+            def __init__(self, readable):
+                self.is_file = readable
+
+        class Namespace:
+            def __init__(self, *keys, readable=True):
+                self.entries = {key: Entry(readable) for key in keys}
+
+        class Archive:
+            members = (("encodings/__init__.py", "sha256:" + "0" * 64),)
+
+        self.assertEqual(
+            exclusion(Namespace("/usr/lib/python3/os.py", "/lib"), Archive()),
+            "namespace-excluded",
+        )
+        # A bound absence (getpath's landmark probe) or a directory holds no
+        # bytecode bytes.
+        self.assertEqual(
+            exclusion(
+                Namespace("/usr/lib/os.pyc", "/a/__pycache__", readable=False),
+                Archive(),
+            ),
+            "namespace-excluded",
+        )
+        for key in (
+            "/usr/lib/python3/__pycache__",
+            "/usr/lib/python3/__pycache__/os.cpython-315.pyc",
+            "/srv/module.pyc",
+            "/srv/module.pyo",
+        ):
+            with self.subTest(key=key), self.assertRaises(BuildError):
+                exclusion(Namespace(key), Archive())
+
+        class Compiled:
+            members = (("encodings/__pycache__/x.pyc", "sha256:" + "0" * 64),)
+
+        with self.assertRaises(BuildError):
+            exclusion(Namespace("/lib"), Compiled())
+
+
 class RunningSharedRuntimeLibraryBoundTests(unittest.TestCase):
     """The no-child maps reader stays inside the caller's metadata budget.
 
