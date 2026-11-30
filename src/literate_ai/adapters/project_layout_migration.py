@@ -1027,11 +1027,21 @@ def _known_locks(root: Path, framework: Path) -> tuple[Path, ...]:
     )
 
 
+_ALL_LEVELS = ("L2", "L3", "L4")
+
+
 def _hold_framework_locks(
-    held: ExitStack, root: Path, framework: Path, descriptors: dict | None = None
+    held: ExitStack,
+    root: Path,
+    framework: Path,
+    descriptors: dict | None = None,
+    levels: tuple = _ALL_LEVELS,
 ) -> None:
-    """Hold this owner's lock coordinates; record each held descriptor (for
-    read-only security reads through the holder, never a second open)."""
+    """Hold this owner's lock coordinates at ``levels``; record each held
+    descriptor (for read-only security reads through the holder, never a
+    second open). S7: a caller holding several coordinate sets acquires them
+    LEVEL BY LEVEL (both L2, then L3s, then L4s; design §8.3)."""
+    from literate_ai._lock_order import acquiring
     from literate_ai.adapters.lifecycle_lock import (
         held_lifecycle_descriptor,
         hold_lifecycle_lock_coordinate,
@@ -1039,18 +1049,20 @@ def _hold_framework_locks(
 
     descriptors = {} if descriptors is None else descriptors
     lifecycle, *others = _known_locks(root, framework)
-    require_safe_directory(lifecycle.parent, allow_missing=True)
-    # The lifecycle coordinate is held as a live original owner, so the
-    # migration's own nested Component writes can borrow it.
-    owner = held.enter_context(
-        hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
-    )
-    descriptors[lifecycle] = held_lifecycle_descriptor(owner)
-    from literate_ai._lock_order import acquiring
+    if "L2" in levels:
+        require_safe_directory(lifecycle.parent, allow_missing=True)
+        # The lifecycle coordinate is held as a live original owner, so the
+        # migration's own nested Component writes can borrow it.
+        owner = held.enter_context(
+            hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
+        )
+        descriptors[lifecycle] = held_lifecycle_descriptor(owner)
 
     # S7: ``_known_locks`` order is L2, producer records (L3), manifest (L4).
     *producers, manifest = others
     for path in others:
+        if ("L4" if path is manifest else "L3") not in levels:
+            continue
         require_safe_directory(path.parent, allow_missing=True)
         held.enter_context(acquiring("L4" if path is manifest else "L3", path))
         held.enter_context(
@@ -1086,12 +1098,19 @@ class _Reservation:
         held: ExitStack,
         framework: Path,
         descriptors: dict | None = None,
+        levels: tuple = _ALL_LEVELS,
     ) -> None:
         self._root, self._held, self._framework = root, held, framework
         self.descriptors = {} if descriptors is None else descriptors
         self._stack = ExitStack()
         held.enter_context(self._stack)
-        _hold_framework_locks(self._stack, root, framework, self.descriptors)
+        _hold_framework_locks(self._stack, root, framework, self.descriptors, levels)
+
+    def hold(self, levels: tuple) -> None:
+        """Acquire this reservation's remaining coordinates at ``levels``."""
+        _hold_framework_locks(
+            self._stack, self._root, self._framework, self.descriptors, levels
+        )
 
     def _rebase(self, source: Path, target: Path) -> None:
         for path in [p for p in self.descriptors if p.is_relative_to(source)]:
@@ -1159,8 +1178,13 @@ def _reserve(root: Path, future: Path):
     )
     with ExitStack() as held:
         descriptors: dict = {}
-        _hold_framework_locks(held, root, root, descriptors)
-        reservation = _Reservation(root, held, future, descriptors)
+        # S7 (§8.3): L2-legacy then L2-future, then both L3 sets, then both
+        # L4 manifest locks; never a lower level after a higher one.
+        _hold_framework_locks(held, root, root, descriptors, ("L2",))
+        reservation = _Reservation(root, held, future, descriptors, ("L2",))
+        for level in ("L3", "L4"):
+            _hold_framework_locks(held, root, root, descriptors, (level,))
+            reservation.hold((level,))
         reservation.created_root = created_root
         yield reservation
 
