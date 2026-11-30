@@ -44,6 +44,8 @@ class MintedRunner:
     """What the coordinator minted one runner for; written by the coordinator."""
 
     repository: str
+    # The API-issued id of the runner the JIT endpoint created, and its name.
+    runner_id: str
     runner_name: str
     run_id: str
     run_attempt: str
@@ -112,21 +114,45 @@ def admit_assigned_job(
     jobs = reader._paged(
         f"/actions/runs/{minted.run_id}/attempts/{minted.run_attempt}/jobs", "jobs"
     )
-    assigned = [job for job in jobs if job.get("runner_name") == minted.runner_name]
-    if len(assigned) != 1:
-        _error("runner.job_mismatch", "this runner is not assigned exactly one job")
-    (job,) = assigned
+    # The current assignment: this exact runner id (a name can be reissued or
+    # remembered on a finished job), in progress, in the minted attempt.
+    on_runner = [
+        job
+        for job in jobs
+        if str(job.get("runner_id")) == minted.runner_id
+        or job.get("runner_name") == minted.runner_name
+    ]
+    current = [
+        job
+        for job in on_runner
+        if str(job.get("runner_id")) == minted.runner_id
+        and job.get("runner_name") == minted.runner_name
+        and job.get("status") == "in_progress"
+        and job.get("conclusion") is None
+        and str(job.get("run_attempt")) == minted.run_attempt
+    ]
+    if len(on_runner) != 1 or len(current) != 1:
+        _error(
+            "runner.job_mismatch",
+            "this runner does not hold exactly one current in-progress job",
+        )
+    (job,) = current
     if (
         job.get("name") != minted.job_name
         or str(job.get("run_id")) != minted.run_id
         or job.get("head_sha") != minted.head_sha
+        or not str(job.get("id", "")).isdecimal()
     ):
         _error("runner.job_mismatch", "the assigned job is not the minted job")
     return job
 
 
-def main(arguments=None) -> int:
-    """The job-started hook: admit or refuse before any job step runs."""
+def main(arguments=None, *, api: str = API, tls_context=None) -> int:
+    """The job-started hook: admit or refuse before any job step runs.
+
+    The host installs it as ``ACTIONS_RUNNER_HOOK_JOB_STARTED`` running
+    ``python -m literate_ai.adapters.release_runner_admission --minted <record>``.
+    """
 
     import argparse
     import sys
@@ -137,7 +163,7 @@ def main(arguments=None) -> int:
     try:
         with open(args.minted, encoding="utf-8") as stream:
             minted = MintedRunner.from_dict(json.load(stream))
-        job = admit_assigned_job(minted)
+        job = admit_assigned_job(minted, api=api, tls_context=tls_context)
     except (OSError, ValueError) as exc:
         print(f"release-runner admission refused: {exc}", file=sys.stderr)
         return 1
@@ -146,3 +172,7 @@ def main(arguments=None) -> int:
 
 
 __all__ = ["MINTED_SCHEMA", "MintedRunner", "admit_assigned_job", "main"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
