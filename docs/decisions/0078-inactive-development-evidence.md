@@ -31,8 +31,13 @@ unit, both inactive:
   root is opt-in and purpose-scoped. Absent, disabled or not naming the project
   means fresh. Nothing is created or activated. Inputs pass the shared
   private-input guard and are held as exact bytes. The one signer is scoped to
-  this consumer contract and runtime target and must differ from every declared
-  worker-telemetry key and every release receipt signer.
+  this consumer contract and runtime target and must differ from every release
+  receipt signer. The release-evidence owner captures the release placement,
+  policy and trust bytes, or their absences, and that closure is held too.
+  Telemetry isolation is narrower: no host inventory of worker-telemetry
+  configurations exists, so only the declared telemetry scopes are refused and
+  held. An undeclared telemetry configuration reusing the key is a stated
+  residual.
 - **Producer.** It signs one `DerivationRun` (subject R, inputs B, M and S,
   journal J) and a locator for each object, with `retained_until` as the
   producer's signed promise. It verifies the complete retained graph over a
@@ -48,6 +53,9 @@ unit, both inactive:
   Expected failures become `PinDispatchError`; programming errors propagate.
   Each decision uses fresh, empty markers and clears progress on a miss, so a
   miss always runs the whole unit. Generic resume semantics are unchanged.
+- **One operation deadline.** A decision and its fresh fallback share one
+  monotonic deadline and start time; the policy may only tighten it. Once it
+  has expired no unit, probe or signing starts, and the result is Unknown.
 - **Pure recheck.** `recheck_retained_evidence_graph` requires the exact checked
   plan, references, claims and policy, and reruns the shared run, edge and
   retention rules over held bytes with no I/O or callbacks. A state that rolls

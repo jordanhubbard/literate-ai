@@ -168,6 +168,23 @@ class DevelopmentEvidenceDeadline:
         return remaining
 
 
+def _operation_deadline(
+    deadline: DevelopmentEvidenceDeadline | None, monotonic: Callable[[], float]
+) -> DevelopmentEvidenceDeadline:
+    """Reuse the enclosing operation's deadline; create one only at the outermost.
+
+    A shared deadline keeps its original start and expiry for every later phase,
+    so a fallback can never restart the one-operation budget.
+    """
+    if deadline is None:
+        return DevelopmentEvidenceDeadline(
+            DEFAULT_UNIT_TIMEOUT_SECONDS, clock=monotonic
+        )
+    if type(deadline) is not DevelopmentEvidenceDeadline:
+        raise TypeError("deadline must be a DevelopmentEvidenceDeadline")
+    return deadline
+
+
 @dataclass(frozen=True, slots=True)
 class BoundUnitDocuments:
     """S4a output: the exact deterministic documents of one bound PASS.
@@ -580,6 +597,7 @@ def produce_development_evidence(
         ..., HeldDevelopmentEvidenceConfiguration | None
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
 ) -> DevelopmentEvidenceProduction:
     """Run the bound unit fresh and, only with an empty residual gate, publish it."""
     if _ACTIVE.get():
@@ -591,12 +609,13 @@ def produce_development_evidence(
         observation = None
         documents = None
         try:
-            deadline = DevelopmentEvidenceDeadline(
-                DEFAULT_UNIT_TIMEOUT_SECONDS, clock=monotonic
-            )
+            deadline = _operation_deadline(deadline, monotonic)
+            # An expired operation starts no unit, probe or signing.
+            deadline.remaining()
             _require_quiescent()
             stack.enter_context(project_observation_pass())
             started_at = _now(clock)
+            deadline.remaining()
             observation = run_unit(deadline)
             documents = _require_documents(observation.documents)
             if _residuals(residual_gate, documents):
@@ -712,7 +731,7 @@ class _ConsumptionSession:
         observe: BoundUnitObserver,
         configuration_path: Path | None,
         clock: Callable[[], float],
-        monotonic: Callable[[], float],
+        deadline: DevelopmentEvidenceDeadline,
         load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
         residual_gate: ResidualGate,
     ):
@@ -725,9 +744,7 @@ class _ConsumptionSession:
         self._clock = clock
         self._load_configuration = load_configuration
         self._residual_gate = residual_gate
-        self._deadline = DevelopmentEvidenceDeadline(
-            DEFAULT_UNIT_TIMEOUT_SECONDS, clock=monotonic
-        )
+        self._deadline = deadline
         self._checked = None
         self.trusted = False
         self.observation: BoundUnitObservation | None = None
@@ -735,6 +752,7 @@ class _ConsumptionSession:
 
     def open(self) -> Pin:
         """Collect the bound runtime observation, then derive the pin from it."""
+        self._deadline.remaining()
         _require_quiescent()
         self._stack.enter_context(project_observation_pass())
         self.observation = self._observe(self._deadline)
@@ -899,6 +917,7 @@ def decide_development_evidence(
         ..., HeldDevelopmentEvidenceConfiguration | None
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
 ) -> DevelopmentEvidenceDecision:
     """Consult the dispatcher once, through one session and fresh markers."""
     if _ACTIVE.get():
@@ -907,6 +926,7 @@ def decide_development_evidence(
         )
     with _exclusive(), ExitStack() as stack:
         markers = _fresh_marker_store()
+        deadline = _operation_deadline(deadline, monotonic)
         session = _ConsumptionSession(
             stack=stack,
             markers=markers,
@@ -915,7 +935,7 @@ def decide_development_evidence(
             observe=observe,
             configuration_path=configuration_path,
             clock=clock,
-            monotonic=monotonic,
+            deadline=deadline,
             load_configuration=load_configuration,
             residual_gate=residual_gate,
         )
@@ -968,8 +988,14 @@ def run_or_reuse_roadmap_unit(
         ..., HeldDevelopmentEvidenceConfiguration | None
     ] = load_development_evidence_configuration,
     residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
 ) -> DevelopmentEvidenceRun:
-    """SKIP only on current trusted evidence; otherwise actually run the unit."""
+    """SKIP only on current trusted evidence; otherwise actually run the unit.
+
+    The decision and the fresh fallback share one operation deadline with one
+    start time: once it has expired the fallback starts no unit and is Unknown.
+    """
+    deadline = _operation_deadline(deadline, monotonic)
     decision = decide_development_evidence(
         project_id=project_id,
         project_root=project_root,
@@ -979,6 +1005,7 @@ def run_or_reuse_roadmap_unit(
         monotonic=monotonic,
         load_configuration=load_configuration,
         residual_gate=residual_gate,
+        deadline=deadline,
     )
     if decision.action is DispatchAction.SKIP:
         return DevelopmentEvidenceRun(decision, None)
@@ -994,6 +1021,7 @@ def run_or_reuse_roadmap_unit(
             revision=revision,
             load_configuration=load_configuration,
             residual_gate=residual_gate,
+            deadline=deadline,
         ),
     )
 

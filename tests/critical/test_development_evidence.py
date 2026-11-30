@@ -444,10 +444,14 @@ class ClockAndDeadlineTests(DevelopmentEvidenceTestCase):
 
     def test_monotonic_deadline_expiry_is_unknown_and_run(self):
         self.current_revocations()
-        ticks = iter((0.0, 0.0, 0.0, 500.0))
+        # The unit runs within budget; the budget expires before publication.
+        ticks = iter((0.0, 0.0, 0.0, 0.0, 500.0))
         production = self.produce(monotonic=lambda: next(ticks, 500.0))
         self.assertNotPublished(production, "development_evidence.deadline_expired")
+        self.assertEqual(self.doubles.runs, 1)
+        self.assertEqual(production.result, "pass")
         self.assertPublished(self.produce())
+        self.assertEqual(self.doubles.runs, 2)
         ticks = iter((0.0, 0.0, 0.0))
         self.assertRuns(self.decide(monotonic=lambda: next(ticks, 500.0)))
 
@@ -464,6 +468,68 @@ class ClockAndDeadlineTests(DevelopmentEvidenceTestCase):
         ticks = iter((0.0, 0.0, 0.0, 0.0, 6.0))
         production = self.produce(monotonic=lambda: next(ticks, 6.0))
         self.assertNotPublished(production, "development_evidence.deadline_expired")
+
+
+class OperationDeadlineTests(DevelopmentEvidenceTestCase):
+    """One operation deadline spans the decision and the fresh fallback."""
+
+    def test_outer_expiry_during_the_decision_starts_no_fresh_unit(self):
+        # Codex witness (codex-operation-deadline-e8c028cc8.json): the observer
+        # consumes the budget to 121; the fallback must not restart it.
+        now = [0.0]
+        self.doubles.hooks["observe"] = lambda: now.__setitem__(0, 121.0)
+        run = self.run_or_reuse(monotonic=lambda: now[0])
+        self.assertIs(run.decision.action, DispatchAction.RUN)
+        self.assertEqual(run.decision.reason, "development_evidence.deadline_expired")
+        self.assertEqual(self.doubles.runs, 0)
+        self.assertNotPublished(run.production, "development_evidence.deadline_expired")
+        self.assertIsNone(run.production.result)
+
+    def test_real_monotonic_domain_expiry_and_control(self):
+        self.doubles.hooks["observe"] = lambda: time.sleep(0.3)
+        expired = self.run_or_reuse(
+            deadline=owner.DevelopmentEvidenceDeadline(0.2, clock=time.monotonic)
+        )
+        self.assertEqual(self.doubles.runs, 0)
+        self.assertNotPublished(
+            expired.production, "development_evidence.deadline_expired"
+        )
+        control = self.run_or_reuse(
+            deadline=owner.DevelopmentEvidenceDeadline(60, clock=time.monotonic)
+        )
+        self.assertEqual(self.doubles.runs, 1)
+        self.assertPublished(control.production)
+
+    def test_decision_and_fallback_share_one_deadline_and_start(self):
+        seen = []
+        observe, run_unit = self.doubles.observe, self.doubles.run_unit
+        self.doubles.observe = lambda deadline: (
+            seen.append(deadline) or observe(deadline)
+        )
+        self.doubles.run_unit = lambda deadline: (
+            seen.append(deadline) or run_unit(deadline)
+        )
+        deadline = owner.DevelopmentEvidenceDeadline(60, clock=time.monotonic)
+        expiry = deadline.monotonic
+        run = self.run_or_reuse(
+            observe=self.doubles.observe,
+            run_unit=self.doubles.run_unit,
+            deadline=deadline,
+        )
+        self.assertTrue(run.production.published)
+        self.assertEqual(len(seen), 2)
+        self.assertIs(seen[0], deadline)
+        self.assertIs(seen[1], deadline)
+        self.assertLessEqual(deadline.monotonic, expiry)
+
+    def test_standalone_entry_points_create_their_own_deadline(self):
+        # Construction, entry and pre-run checks, and the unit's own check.
+        ticks = iter((0.0, 0.0, 0.0, 0.0))
+        production = self.produce(monotonic=lambda: next(ticks, 121.0))
+        self.assertNotPublished(production, "development_evidence.deadline_expired")
+        self.assertEqual(self.doubles.runs, 1)
+        with self.assertRaises(TypeError):
+            self.produce(deadline=120)
 
 
 class ProducerOrderingTests(DevelopmentEvidenceTestCase):
@@ -873,7 +939,7 @@ class ExceptionTranslationTests(DevelopmentEvidenceTestCase):
             observe=self.doubles.observe,
             configuration_path=self.inputs.path,
             clock=time.time,
-            monotonic=time.monotonic,
+            deadline=owner.DevelopmentEvidenceDeadline(120),
             load_configuration=owner.load_development_evidence_configuration,
             residual_gate=_TEST_GATE,
         )
