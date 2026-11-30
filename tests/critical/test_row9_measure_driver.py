@@ -7,6 +7,7 @@ driver's refusals. The driver lives in ``scripts/`` (outside ``src/``).
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -236,11 +237,15 @@ class RunExecutionTests(_FixtureRepository):
     stub orchestrator. No real gate, release or CI dispatch."""
 
     CELLS = ("cell-a", "cell-b")
+    # A closed, non-secret approved pair; the fixture's own test selection.
+    APPROVED = {"coding_cli": "opencode", "model": "row9-provider/row9-model"}
 
     def setUp(self) -> None:
         super().setUp()
         self.scratch = Path(tempfile.mkdtemp(prefix="litai-row9-scratch-"))
         self.addCleanup(shutil.rmtree, self.scratch, True)
+        # Runs first (LIFO): the read-only release config roots stay removable.
+        self.addCleanup(self.writable, self.scratch)
         self.addCleanup(
             lambda: subprocess.run(
                 ("git", "-C", str(self.repo), "worktree", "prune"), check=False
@@ -248,6 +253,22 @@ class RunExecutionTests(_FixtureRepository):
         )
         self.out = self.scratch / "out"
         self.plan_document = self.bound_plan(self.commands())
+
+    @staticmethod
+    def writable(root: Path) -> None:
+        for directory, _, _ in os.walk(root):
+            with contextlib.suppress(OSError):
+                os.chmod(directory, 0o700)
+
+    def remove_fresh(self) -> None:
+        """Remove a fresh-release tree and its read-only config root."""
+
+        config = self.scratch / "config-fresh-release"
+        if config.exists():
+            self.writable(config)
+            shutil.rmtree(config)
+        shutil.rmtree(self.scratch / "tree-fresh", ignore_errors=True)
+        subprocess.run(("git", "-C", str(self.repo), "worktree", "prune"), check=True)
 
     def bound_plan(self, commands) -> dict:
         """A plan whose ``plan_identity`` binds its cells AND its commands."""
@@ -305,6 +326,8 @@ class RunExecutionTests(_FixtureRepository):
             treatment_builder=self.builder,
         )
         values.update(changes)
+        if role == "fresh-release":
+            values.setdefault("release_live_selection", self.APPROVED)
         return driver.run_role(**values)
 
     def test_a_local_role_runs_owned_commands_into_one_ledger(self) -> None:
@@ -450,6 +473,99 @@ class RunExecutionTests(_FixtureRepository):
             else:
                 runs.append(record)
         return {"nodes": list(nodes.values()), "runs": runs}
+
+    def _await_gone(self, pid: int, seconds: float = 10.0) -> bool:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _term_ignoring(self, marker: Path, *, leader: str) -> list[str]:
+        """A leader whose same-group descendant ignores SIGTERM."""
+
+        descendant = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "time.sleep(600)"
+        )
+        return [
+            sys.executable,
+            "-c",
+            "import subprocess, sys, time\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
+            "time.sleep(0.3)\n"
+            f"open({str(marker)!r}, 'w').write(str(child.pid))\n" + leader,
+        ]
+
+    def test_the_whole_group_is_cleaned_after_the_leader_is_reaped(self) -> None:
+        """Codex's counterexample: the leader takes SIGTERM and is reaped, but
+        a same-group descendant ignoring SIGTERM must still be killed and the
+        group verified empty."""
+
+        for name, leader, timeout, timed_out, exit_code in (
+            ("deadline", "time.sleep(600)\n", 2.0, True, -15),
+            ("leader-exited", "raise SystemExit(0)\n", 30.0, False, 0),
+        ):
+            with self.subTest(name):
+                marker = self.scratch / f"{name}.pid"
+                started = time.monotonic()
+                try:
+                    outcome = driver.run_owned(
+                        self._term_ignoring(marker, leader=leader),
+                        cwd=self.scratch,
+                        environment=dict(os.environ),
+                        timeout_seconds=timeout,
+                        log=self.scratch / "logs" / f"{name}.log",
+                    )
+                    survivor = int(marker.read_text())
+                    gone = self._await_gone(survivor, 1.0)
+                finally:
+                    if marker.is_file():  # never leak it, whatever happened
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(int(marker.read_text()), 9)
+                self.assertTrue(gone, "a TERM-ignoring descendant survived")
+                self.assertEqual(outcome["timed_out"], timed_out)
+                self.assertEqual(outcome["exit"], exit_code)  # the leader's real end
+                self.assertEqual(
+                    outcome["group_cleanup"],
+                    {"signals": ["SIGTERM", "SIGKILL"], "group_empty": True},
+                )
+                # The deadline is kept: cleanup adds at most the bounded grace.
+                self.assertLess(
+                    time.monotonic() - started, timeout + 3 * driver.KILL_GRACE_SECONDS
+                )
+        quiet = driver.run_owned(
+            [sys.executable, "-c", "pass"],
+            cwd=self.scratch,
+            environment=dict(os.environ),
+            timeout_seconds=30,
+            log=self.scratch / "logs" / "quiet.log",
+        )
+        self.assertEqual(
+            quiet,
+            {
+                "exit": 0,
+                "timed_out": False,
+                "group_cleanup": {"signals": [], "group_empty": True},
+            },
+        )
+
+    def test_a_surviving_group_makes_the_role_incomplete(self) -> None:
+        stuck = {"signals": ["SIGTERM", "SIGKILL"], "group_empty": False}
+        original = driver.run_owned
+
+        def survives(*args, **kwargs):
+            return {**original(*args, **kwargs), "group_cleanup": stuck}
+
+        with patch.object(driver, "run_owned", survives):
+            report = self.role("baseline")
+        self.assertEqual(report["completeness"]["status"], "INCOMPLETE")
+        self.assertIn(
+            "process_group_survived:cell-a", report["completeness"]["reasons"]
+        )
 
     def test_an_expired_budget_refuses_before_any_spawn(self) -> None:
         marker = self.scratch / "spawned"
@@ -669,6 +785,111 @@ class RunExecutionTests(_FixtureRepository):
             any(r.startswith("gate_field_missing:ci:a:") for r in partial["reasons"])
         )
 
+    def _selection_probe(self) -> list[str]:
+        """A child that asks the REAL owner resolver, exactly as
+        ``_remote_live_gate_overlay`` does, what it selects."""
+
+        probe = self.scratch / "stub" / "row9_selection_release.py"
+        probe.parent.mkdir(exist_ok=True)
+        probe.write_text(
+            "import json, os\nfrom pathlib import Path\n"
+            "from literate_ai.adapters.live_test_selection import (\n"
+            "    try_resolve_live_test_selection)\n"
+            "def qualify(project, *, output, observer=None):\n"
+            "    selection = try_resolve_live_test_selection(\n"
+            "        project_root=Path(project), ignore_environment_pins=True,\n"
+            "        require_opencode=True)\n"
+            "    snapshot = Path(os.environ['LITAI_TEST_CONFIG'])\n"
+            "    Path(output).mkdir(parents=True, exist_ok=True)\n"
+            "    (Path(output) / 'selection.json').write_text(json.dumps({\n"
+            "        'selected': None if selection is None else\n"
+            "            [selection.coding_cli, selection.model],\n"
+            "        'snapshot': json.loads(snapshot.read_text()),\n"
+            "        'pins': [k for k in ('CODING_CLI', 'LITAI_LIVE_MODEL')\n"
+            "                 if k in os.environ]}))\n"
+        )
+        return [str(probe.parent), str(REPOSITORY / "src")]
+
+    def test_the_approved_selection_resolves_under_isolation(self) -> None:
+        """Positive control with the REAL resolver: the approved pair is what
+        the isolated release child selects; ambient pins and every other
+        operator key (development reuse, secrets) stay out."""
+
+        operator = self.scratch / "operator-test.json"
+        operator.write_text(
+            json.dumps(
+                {**self.APPROVED, "development_reuse": True, "api_key": "secret"}
+            )
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "LITAI_TEST_CONFIG": str(operator),
+                "CODING_CLI": "claude",
+                "LITAI_LIVE_MODEL": "ambient-model",
+            },
+        ):
+            approved = driver.operator_live_selection(self.repo)
+            self.assertEqual(approved, self.APPROVED)
+            report = self.role(
+                "fresh-release",
+                commands=(),
+                release_entry="row9_selection_release:qualify",
+                release_pythonpath=self._selection_probe(),
+                release_live_selection=approved,
+            )
+        seen = json.loads((self.out / "release-output" / "selection.json").read_text())
+        self.assertEqual(
+            seen,
+            {
+                "selected": [self.APPROVED["coding_cli"], self.APPROVED["model"]],
+                "snapshot": self.APPROVED,
+                "pins": [],
+            },
+        )
+        visibility = report["release_visibility"]
+        self.assertEqual(visibility["resolved_selection"], self.APPROVED)
+        snapshot = Path(visibility["live_selection"]["snapshot"])
+        self.assertEqual(json.loads(snapshot.read_text()), self.APPROVED)
+        self.assertEqual(
+            visibility["live_selection"]["identity"], driver._file_digest(snapshot)
+        )
+        self.assertNotIn("secret", snapshot.read_text())
+
+    def test_no_approved_selection_is_unconfigured_and_refused(self) -> None:
+        """Missing control: without the snapshot the REAL resolver under
+        isolation is unconfigured, so nothing is spawned."""
+
+        isolated = driver._base_environment(
+            {
+                "LITAI_CONFIG_DIR": str(self.scratch / "empty-config"),
+                "LITAI_STATE_DIR": str(self.scratch / "empty-state"),
+            }
+        )
+        self.assertIsNone(
+            driver._owner_selection(environment=isolated, project_root=self.repo)
+        )
+        for code, selection in (
+            ("release_selection_unconfigured", None),
+            ("release_selection_invalid", {"coding_cli": "claude", "model": "m"}),
+            ("release_selection_invalid", {**self.APPROVED, "token": "x"}),
+        ):
+            with self.subTest(code=code):
+                self.remove_fresh()
+                with self.assertRaises(driver.DriverRefusal) as refused:
+                    self.role(
+                        "fresh-release",
+                        commands=(),
+                        release_entry="row9_selection_release:qualify",
+                        release_pythonpath=self._selection_probe(),
+                        release_live_selection=selection,
+                    )
+                self.assertEqual(refused.exception.code, code)
+                self.assertFalse((self.out / "release-output").exists())
+                self.assertFalse(
+                    list(self.scratch.glob("obj-fresh-release-*/**/*.ndjson"))
+                )
+
     def test_fresh_release_sees_only_a_read_only_worker_snapshot(self) -> None:
         catalog = self.scratch / "operator-workers.json"
         catalog.write_text('{"workers": []}')
@@ -693,7 +914,6 @@ class RunExecutionTests(_FixtureRepository):
             "        'path0': os.environ['PATH'].split(os.pathsep)[0],\n"
             "        'evidence': 'development-evidence.json' in os.listdir(config)}))\n"
         )
-        self.addCleanup(lambda: (self.scratch / "config-fresh-release").chmod(0o700))
         report = self.role(
             "fresh-release",
             commands=(),
@@ -732,9 +952,7 @@ class RunExecutionTests(_FixtureRepository):
         self.assertIn(
             "gate_unavailable:worker:unit", unavailable["completeness"]["reasons"]
         )
-        shutil.rmtree(self.scratch / "tree-fresh")
-        subprocess.run(("git", "-C", str(self.repo), "worktree", "prune"), check=True)
-        shutil.rmtree(self.scratch / "config-fresh-release")
+        self.remove_fresh()
         hung = self.release("hang", budget_seconds=3.0)
         self.assertTrue(hung["budget_exceeded"])
         self.assertEqual(hung["completeness"]["status"], "INCOMPLETE")

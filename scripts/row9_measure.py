@@ -809,19 +809,68 @@ def _base_environment(extra: Mapping[str, str]) -> dict[str, str]:
     return environment
 
 
-def _kill_and_reap(process: subprocess.Popen) -> None:
-    """SIGTERM the whole group, SIGKILL after a grace, and reap the leader."""
+def _group_alive(pgid: int) -> bool:
+    """Whether any process (zombies included) is still in the owned group."""
 
-    for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _await_group_exit(pgid: int, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while _group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _clean_group(process: subprocess.Popen) -> dict[str, object]:
+    """End the WHOLE owned process group, leader or no leader (plan §5).
+
+    The group id is the leader's pid (``start_new_session``). Whether or not the
+    leader has already exited and been reaped, every remaining member gets
+    SIGTERM, a bounded grace, then the repository's canonical tree kill
+    (``adapters._processes.terminate_process_tree``: SIGKILL to the group).
+    The leader is reaped, and the group is verified empty with
+    ``killpg(pgid, 0)`` -> ESRCH. This is cleanup after the deadline, never
+    extra budget; the leader's observed exit is not changed.
+    """
+
+    from literate_ai.adapters._processes import terminate_process_tree
+
+    pgid = process.pid
+    signals: list[str] = []
+    if process.returncode is not None and not _group_alive(pgid):
+        return {"signals": signals, "group_empty": True}
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+        signals.append("SIGTERM")
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + KILL_GRACE_SECONDS
+    if process.returncode is None:
         try:
-            os.killpg(process.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            process.wait(timeout=grace)
-            return
+            process.wait(timeout=KILL_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
-            continue
+            pass
+    if not _await_group_exit(pgid, max(0.0, deadline - time.monotonic())):
+        terminate_process_tree(process, platform_name="posix")
+        signals.append("SIGKILL")
+    if process.returncode is None:
+        try:
+            process.wait(timeout=KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+    return {
+        "signals": signals,
+        "group_empty": _await_group_exit(pgid, KILL_GRACE_SECONDS),
+    }
 
 
 def run_owned(
@@ -834,12 +883,14 @@ def run_owned(
 ) -> dict[str, object]:
     """One owned process group: its real exit, or a kill at the deadline.
 
-    An expired budget is refused BEFORE anything is spawned. On expiry the
-    whole group gets SIGTERM, then SIGKILL after a grace, and is reaped. Any
-    interruption while waiting (``KeyboardInterrupt``, ``SystemExit``, an
-    error) kills and reaps the group the same way before it propagates, and
-    the log handle is always released, so no owned child outlives the driver.
-    The observed exit (code or negative signal) is recorded as is.
+    An expired budget is refused BEFORE anything is spawned. After the leader
+    ends, by itself or at the deadline, the WHOLE group is cleaned up
+    (``_clean_group``): a descendant that ignores SIGTERM or outlives its
+    leader is killed and the group verified empty. Any interruption while
+    waiting (``KeyboardInterrupt``, ``SystemExit``, an error) cleans up the same
+    way before it propagates, and the log handle is always released, so no
+    owned child outlives the driver. The leader's observed exit (code or
+    negative signal) is recorded as is, with the cleanup in ``group_cleanup``.
     """
 
     if not timeout_seconds > 0:
@@ -847,6 +898,7 @@ def run_owned(
     log.parent.mkdir(parents=True, exist_ok=True)
     handle = log.open("wb")
     process = None
+    cleaned = False
     try:
         process = subprocess.Popen(
             list(argv),
@@ -858,15 +910,23 @@ def run_owned(
             start_new_session=True,
         )
         try:
-            code = process.wait(timeout=timeout_seconds)
-            return {"exit": code, "timed_out": False}
+            process.wait(timeout=timeout_seconds)
+            timed_out = False
         except subprocess.TimeoutExpired:
-            _kill_and_reap(process)
-            return {"exit": process.returncode, "timed_out": True}
+            timed_out = True
+        # The leader's end before any cleanup signal: a normal exit keeps its
+        # code; at the deadline the cleanup's signal ends it.
+        cleanup = _clean_group(process)
+        cleaned = True
+        return {
+            "exit": process.returncode,
+            "timed_out": timed_out,
+            "group_cleanup": cleanup,
+        }
     finally:
         try:
-            if process is not None and process.returncode is None:
-                _kill_and_reap(process)
+            if process is not None and not cleaned:
+                _clean_group(process)
         finally:
             handle.close()
 
@@ -1030,24 +1090,62 @@ def _open_run(tree: Path, obj_dir: Path):
     return run
 
 
+_LIVE_SELECTION_KEYS = ("coding_cli", "model")
+
+
+def _owner_selection(**arguments) -> dict[str, str] | None:
+    """The live-test pair exactly as the release owner resolves it
+    (``_remote_live_gate_overlay``: environment pins ignored, opencode
+    required); only the two values are kept."""
+
+    from literate_ai.adapters.live_test_selection import (
+        try_resolve_live_test_selection,
+    )
+
+    selection = try_resolve_live_test_selection(
+        ignore_environment_pins=True, require_opencode=True, **arguments
+    )
+    if selection is None:
+        return None
+    return {"coding_cli": selection.coding_cli, "model": selection.model}
+
+
+def operator_live_selection(repo: Path) -> dict[str, str] | None:
+    """The approved selection, read-only, from the operator's own context."""
+
+    return _owner_selection(project_root=repo)
+
+
 def release_visibility(
     root: Path,
     *,
     worker_config: Path | None,
     cli_directories: Sequence[Path] = (),
+    live_selection: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """Scoped, read-only worker and CLI visibility for fresh-release (plan §4).
+    """Scoped, read-only worker, CLI and selection visibility (plan §4).
 
-    The release child keeps its own empty config root; the ONLY operator input
-    it sees is the reviewed worker catalog, copied into that root as a
-    read-only snapshot (``LITAI_WORKER_CONFIG``) with its digest recorded, and
-    the named CLI directories placed first on ``PATH``. The config root is
-    then made read-only. Nothing else of the operator configuration (and never
-    a development-evidence configuration) is read, pointed at or changed.
+    The release child keeps its own empty config root. The ONLY operator
+    inputs it sees are:
+
+    * the reviewed worker catalog, as a read-only snapshot
+      (``LITAI_WORKER_CONFIG``, the owner's override) with its digest;
+    * the approved live-test selection, as a closed, non-secret
+      ``{"coding_cli", "model"}`` snapshot through the owner's existing
+      ``LITAI_TEST_CONFIG`` override, with its digest. No other key (so no
+      development reuse) and no credential is copied;
+    * the named CLI directories, first on ``PATH``.
+
+    The config root is then made read-only. Nothing else of the operator
+    configuration is read, pointed at or changed.
     """
 
     environment: dict[str, str] = {}
-    record: dict[str, object] = {"worker_config": None, "cli_directories": []}
+    record: dict[str, object] = {
+        "worker_config": None,
+        "live_selection": None,
+        "cli_directories": [],
+    }
     if worker_config is not None:
         source = Path(worker_config)
         if not source.is_file():
@@ -1058,6 +1156,28 @@ def release_visibility(
         environment["LITAI_WORKER_CONFIG"] = str(snapshot)
         record["worker_config"] = {
             "source": str(source),
+            "snapshot": str(snapshot),
+            "identity": _file_digest(snapshot),
+        }
+    if live_selection is not None:
+        if set(live_selection) != set(_LIVE_SELECTION_KEYS) or not all(
+            isinstance(live_selection[key], str) and live_selection[key].strip()
+            for key in _LIVE_SELECTION_KEYS
+        ):
+            raise DriverRefusal(
+                "release_selection_invalid", "exactly coding_cli and model"
+            )
+        snapshot = root / "test-selection.json"
+        snapshot.write_text(
+            json.dumps(
+                {key: live_selection[key] for key in _LIVE_SELECTION_KEYS},
+                sort_keys=True,
+            )
+        )
+        snapshot.chmod(0o400)
+        environment["LITAI_TEST_CONFIG"] = str(snapshot)
+        record["live_selection"] = {
+            **{key: live_selection[key] for key in _LIVE_SELECTION_KEYS},
             "snapshot": str(snapshot),
             "identity": _file_digest(snapshot),
         }
@@ -1091,6 +1211,7 @@ def run_role(
     release_pythonpath: Sequence[str] = (),
     release_worker_config: Path | None = None,
     release_cli_directories: Sequence[Path] = (),
+    release_live_selection: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Execute one role and assemble its report (plan §§1-5, 8)."""
 
@@ -1125,6 +1246,7 @@ def run_role(
             roots["config_root"],
             worker_config=release_worker_config,
             cli_directories=release_cli_directories,
+            live_selection=release_live_selection,
         )
     obj_dir.mkdir(mode=0o700)
     environment = _base_environment(
@@ -1136,6 +1258,26 @@ def run_role(
             **(visibility["environment"] if visibility else {}),
         }
     )
+    if visibility is not None:
+        # The REAL owner resolver, in the child's own isolated environment,
+        # must select exactly the approved pair. Without one the release
+        # owner would refuse (release.live_selection_unavailable), so the
+        # role is refused before anything is spawned.
+        try:
+            resolved = _owner_selection(environment=environment, project_root=tree)
+        except Exception as exc:  # the owner's own refusal, recorded
+            raise DriverRefusal("release_selection_invalid", str(exc)[:200]) from exc
+        expected = visibility["record"]["live_selection"]
+        if resolved is None:
+            raise DriverRefusal(
+                "release_selection_unconfigured",
+                "no approved coding CLI/model resolves under isolation",
+            )
+        if expected is None or any(
+            resolved[key] != expected[key] for key in _LIVE_SELECTION_KEYS
+        ):
+            raise DriverRefusal("release_selection_mismatch", str(resolved))
+        visibility["record"]["resolved_selection"] = resolved
     started_at = _now()
     run = _open_run(tree, obj_dir)
     log, recording = _interventions()
@@ -1233,6 +1375,17 @@ def run_role(
                 "reasons": [*status["reasons"], "budget_exceeded"],
             }
         ci_jobs = jobs
+    survivors = [
+        f"process_group_survived:{item['cell']}"
+        for item in exits
+        if not (item.get("group_cleanup") or {}).get("group_empty", True)
+    ]
+    if survivors:
+        status = {
+            **status,
+            "status": "INCOMPLETE",
+            "reasons": [*status["reasons"], *survivors],
+        }
     measurement = (
         measure_run(
             role,
@@ -1513,6 +1666,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="fresh-release: the reviewed worker catalog, snapshotted read-only",
     )
     run_parser.add_argument(
+        "--release-coding-cli",
+        help="fresh-release: the approved live-test coding CLI (with --release-model)",
+    )
+    run_parser.add_argument(
+        "--release-model",
+        help="fresh-release: the approved live-test model (with --release-coding-cli)",
+    )
+    run_parser.add_argument(
         "--release-cli-dir",
         type=Path,
         action="append",
@@ -1553,6 +1714,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                     import importlib
 
                     builder = getattr(importlib.import_module(module), name)
+                selection = None
+                if args.role == "fresh-release":
+                    explicit = (args.release_coding_cli, args.release_model)
+                    if (explicit[0] is None) != (explicit[1] is None):
+                        raise DriverRefusal(
+                            "release_selection_invalid",
+                            "give both --release-coding-cli and --release-model",
+                        )
+                    selection = (
+                        {"coding_cli": explicit[0], "model": explicit[1]}
+                        if explicit[0] is not None
+                        else operator_live_selection(args.repo.resolve())
+                    )
                 report = run_role(
                     repo=args.repo.resolve(),
                     plan=plan,
@@ -1572,6 +1746,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     release_entry=args.release_entry,
                     release_worker_config=args.release_worker_config,
                     release_cli_directories=args.release_cli_dir,
+                    release_live_selection=selection,
                 )
             except DriverRefusal as refusal:
                 _write(
