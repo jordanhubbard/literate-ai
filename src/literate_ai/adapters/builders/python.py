@@ -726,6 +726,8 @@ class PythonToolchain:
         startup_archive: SealedStartupArchive | None = None,
         direct_runtime: bool = False,
         result_limit_bytes: int = DEFAULT_OBSERVED_RESULT_LIMIT_BYTES,
+        mediation: object | None = None,
+        mediation_deadline: object | None = None,
     ) -> ObservedPythonExecution | PythonExecutionSubjectUnsupported:
         """Run ``code`` in ONE child and observe that same child twice.
 
@@ -739,6 +741,13 @@ class PythonToolchain:
 
         The result is an observation, never coverage: the subject stays
         incomplete, and a host without ``/proc`` is Unsupported (Unknown).
+
+        With ``mediation`` (a live ``MediationAuthority`` whose namespace holds
+        the runtime, the owned working directory and the sealed archive) and
+        ``mediation_deadline`` (the caller's ONE ``MediationDeadline``) the SAME
+        child runs under native-input mediation; see ``_observe_mediated_child``.
+        ``deadline_seconds`` can then only tighten that deadline. The unmediated
+        path is unchanged.
         """
 
         if not isinstance(code, str) or not code:
@@ -751,6 +760,23 @@ class PythonToolchain:
             raise ValueError("Observed execution result limit must be positive")
         if type(deadline_seconds) not in (int, float):
             raise ValueError("Observed execution deadline must be a number")
+        if (mediation is None) != (mediation_deadline is None):
+            raise ValueError("Mediation needs its authority and its one deadline")
+        if mediation is not None:
+            return _observe_mediated_child(
+                self,
+                flags,
+                environment,
+                _EXECUTION_SUBJECT_REPORT + code,
+                payload,
+                authority=mediation,
+                deadline=mediation_deadline,
+                deadline_seconds=deadline_seconds,
+                startup_archive=startup_archive,
+                direct_runtime=direct_runtime,
+                result_prefix=result_prefix,
+                result_limit=result_limit_bytes,
+            )
         subject, exchanged = _observe_child(
             self,
             flags,
@@ -1694,6 +1720,29 @@ def _require_startup_archive(
 
 
 @dataclass(frozen=True, slots=True)
+class PythonMediation:
+    """The semantic projection of one mediated child (S4d-2b).
+
+    Identities of the reviewed policy, the bound namespace, the launch (stdin
+    as an exchange; frames are bound in the witness transcript) and the bound
+    kernel inputs; the running loader and every executable image as namespace
+    keys with their sealed digests and sizes (several ranges of one image are
+    one key); the image history (every key ever mapped executable); and data
+    mappings by key. Physical descriptors, memfd inodes and addresses are
+    custody only and never appear here.
+    """
+
+    policy: str
+    namespace: str
+    launch: str
+    kernel_inputs: str
+    loader: str
+    images: tuple[tuple[str, str, int], ...]
+    history: tuple[str, ...]
+    data: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PythonExecutionSubjectUnsupported:
     """This host cannot observe the subject; a consumer treats it as Unknown."""
 
@@ -1727,6 +1776,7 @@ class PythonExecutionSubject:
     runtime_facts: tuple[tuple[str, str], ...]
     bytecode_cache: str
     startup_archive: PythonStartupArchive | None = None
+    mediation: PythonMediation | None = None
     residuals: tuple[str, ...] = field(init=False)
     observation_identity: str = field(init=False)
 
@@ -1766,6 +1816,8 @@ class PythonExecutionSubject:
         # their existing identity.
         if self.startup_archive is not None:
             sections += (("startup-archive", self.startup_archive),)
+        if self.mediation is not None:
+            sections += (("mediation", self.mediation),)
         return sections
 
     def require_matches(self, expected: PythonExecutionSubject) -> None:
@@ -1780,6 +1832,12 @@ class PythonExecutionSubject:
             raise BuildError(
                 _SUBJECT_CHANGED,
                 "Python execution subject startup-archive differ from the expected "
+                "observation",
+            )
+        if (self.mediation is None) != (expected.mediation is None):
+            raise BuildError(
+                _SUBJECT_CHANGED,
+                "Python execution subject mediation differ from the expected "
                 "observation",
             )
         for (name, current), (_name, original) in zip(
@@ -2203,6 +2261,10 @@ class ObservedPythonExecution:
     subject: PythonExecutionSubject
     result: bytes
     journal: tuple[bytes, bytes]
+    # A mediated observation's live witness (``MediationWitness``), issued for
+    # ``subject.observation_identity`` under the caller's authority. It is
+    # evidence only for that authority's ``verify``; it closes nothing.
+    mediation_witness: object = None
 
 
 def _observe_child(
@@ -2526,6 +2588,256 @@ def _runtime_facts(
         values["path"] = values.get("path", "").replace(
             inside, repr(_STARTUP_ARCHIVE_PLACEHOLDER)
         )
+    return tuple(sorted(values.items()))
+
+
+def _observe_mediated_child(
+    toolchain: PythonToolchain,
+    flags: Sequence[str],
+    environment: Mapping[str, str],
+    code: str,
+    payload: bytes,
+    *,
+    authority: object,
+    deadline: object,
+    deadline_seconds: float,
+    startup_archive: SealedStartupArchive | None,
+    direct_runtime: bool,
+    result_prefix: bytes,
+    result_limit: int,
+) -> ObservedPythonExecution:
+    """The mediated counterpart of ``_observe_child`` for ONE exchange (S4d-2b).
+
+    The same child is launched through the sealed loader under the authority's
+    bound namespace and driven through logical frames under the caller's ONE
+    deadline (``deadline_seconds`` can only tighten it). At ready, before the
+    payload, and again at result: ``/proc/<pid>/exe`` must be the sealed loader,
+    every executable mapping a sealed namespace image (several ranges of one
+    image are one key) within the supervisor's executable history, the runtime
+    image keyed by ``toolchain.runtime_executable`` with ``runtime_digest`` and
+    the ``libpython`` images equal to ``shared_runtime_libraries``, and the
+    mappings unchanged. Startup modules must come from the sealed archive at
+    its virtual key through ``zipimporter``. Interpreter configuration comes
+    from bound namespace facts. The subject is built before release; the
+    witness is issued for its observation identity only for a clean finish
+    whose image history is still the one projected. Anything else is
+    ``builder.python_execution_subject_unknown`` or ``..._changed``. The subject
+    keeps every residual: mediation closes nothing here.
+    """
+
+    from literate_ai.adapters import native_mediation as mediation
+    from literate_ai.contracts import native_mediation as mediation_policy
+
+    selected = _execution_subject_flags(flags)
+    if not isinstance(environment, Mapping) or any(
+        not isinstance(key, str) or not isinstance(value, str)
+        for key, value in environment.items()
+    ):
+        raise ValueError("Python execution subject environment must map strings")
+    if type(authority) is not mediation.MediationAuthority:
+        raise TypeError("mediation must be a MediationAuthority")
+    if type(deadline) is not mediation.MediationDeadline:
+        raise TypeError("mediation deadline must be a MediationDeadline")
+    if not direct_runtime:
+        raise BuildError(_SUBJECT_UNKNOWN, "Mediation runs the runtime directly")
+    if startup_archive is None or type(startup_archive) is not SealedStartupArchive:
+        raise BuildError(_SUBJECT_UNKNOWN, "Mediation needs the sealed archive")
+    configured = dict(environment)
+    if _STARTUP_ARCHIVE_VARIABLE in configured:
+        raise ValueError(
+            "Python execution subject environment cannot set PYTHONPATH "
+            "beside a startup archive"
+        )
+    if _pycache_prefix(selected) is not None:
+        raise BuildError(_SUBJECT_UNKNOWN, "Mediation binds no bytecode cache prefix")
+    if deadline_seconds <= 0:
+        raise BuildError(_SUBJECT_UNKNOWN, "Observation deadline already expired")
+    deadline.tighten(deadline.now() + deadline_seconds)
+    key = mediation_policy.STARTUP_ARCHIVE_KEY
+    try:
+        namespace = authority.namespace
+        held = namespace.entries.get(key)
+        if (
+            held is None
+            or held.kind != "held-archive"
+            or (held.digest, held.size, held.members)
+            != (startup_archive.digest, startup_archive.size, startup_archive.members)
+        ):
+            raise BuildError(_SUBJECT_UNKNOWN, "Namespace holds another archive")
+        _require_startup_archive(startup_archive)
+    except mediation.MediationUnknown as exc:
+        raise BuildError(_SUBJECT_UNKNOWN, f"Mediation refused: {exc.reason}") from exc
+    child_environment = dict(configured)
+    child_environment[_STARTUP_ARCHIVE_VARIABLE] = key
+    configured[_STARTUP_ARCHIVE_VARIABLE] = _STARTUP_ARCHIVE_PLACEHOLDER
+    child = mediation.MediatedChild.launch(
+        namespace,
+        executable=toolchain.runtime_executable,
+        arguments=[*selected, "-c", code],
+        environment=child_environment,
+        deadline=deadline,
+        stage_python=toolchain.runtime_executable,
+        stdin=None,
+        exchange=True,
+        authority=authority,
+    )
+    if isinstance(child, mediation.MediatedRun):
+        raise BuildError(
+            _SUBJECT_UNKNOWN,
+            "Mediated child did not start: " + ",".join(child.refusals),
+        )
+    try:
+        ready = child.read_line(_SUBJECT_REPORT_LIMIT_BYTES)
+        report = _parse_subject_report(ready)
+        if report["executable"] != toolchain.runtime_executable:
+            raise BuildError(_SUBJECT_UNKNOWN, "Mediated child reports another runtime")
+        child.require_running_loader()
+        executable, data = child.current_mappings()
+        history = set(child.executable_images)
+        if child.loader_key not in executable or not set(executable) <= history:
+            raise BuildError(_SUBJECT_UNKNOWN, "Mediated mappings outside the history")
+        images = tuple(
+            (name, namespace.entries[name].digest, namespace.entries[name].size)
+            for name in executable
+        )
+        _require_mediated_runtime(toolchain, images)
+        archived = []
+        import_system = []
+        for name, origin, loader, _cached in report["modules"]:
+            if loader in _IMPORT_SYSTEM_LOADERS:
+                import_system.append((name, loader))
+                continue
+            if name == "__main__" and origin is None:
+                continue
+            member = (
+                origin.removeprefix(key + "/")
+                if isinstance(origin, str) and origin.startswith(key + "/")
+                else None
+            )
+            if loader != _STARTUP_ARCHIVE_LOADER or member not in dict(
+                startup_archive.members
+            ):
+                raise BuildError(
+                    _SUBJECT_UNKNOWN,
+                    f"Startup module {name} is not from the sealed startup archive",
+                )
+            archived.append((name, member))
+        configuration = _mediated_configuration(namespace, report["executable"])
+        child.write_frame("payload", payload)
+        result = child.read_line(result_limit)
+        if not result.startswith(result_prefix):
+            raise BuildError(
+                _SUBJECT_UNKNOWN, "Observed child result is not recognized"
+            )
+        child.require_running_loader()
+        if child.current_mappings() != (executable, data):
+            raise BuildError(_SUBJECT_CHANGED, "Observed child mappings changed")
+        history = tuple(sorted(child.executable_images))
+        subject = PythonExecutionSubject(
+            toolchain_identity=toolchain.identity,
+            flags=selected,
+            environment_identity=_subject_identity(
+                (("environment", tuple(sorted(configured.items()))),)
+            ),
+            native_images=(),
+            data_mappings=(),
+            startup_modules=(),
+            import_system_modules=tuple(import_system),
+            interpreter_configuration=configuration,
+            runtime_facts=_mediated_runtime_facts(report["facts"]),
+            bytecode_cache="unobserved",
+            startup_archive=PythonStartupArchive(
+                digest=startup_archive.digest,
+                size=startup_archive.size,
+                members=startup_archive.members,
+                modules=tuple(archived),
+            ),
+            mediation=PythonMediation(
+                policy=mediation.mediation_policy_identity(),
+                namespace=namespace.identity,
+                launch=child.launch_identity,
+                kernel_inputs=child.kernel_inputs_identity or "",
+                loader=child.loader_key,
+                images=images,
+                history=history,
+                data=data,
+            ),
+        )
+        if data:
+            raise BuildError(_SUBJECT_UNKNOWN, "Mediated child maps data files")
+        child.write_frame("release", b"\n")
+        child.close_stdin()
+        run, witness = child.finish(projection=subject.observation_identity)
+    except mediation.MediationUnknown as exc:
+        raise BuildError(
+            _SUBJECT_UNKNOWN,
+            f"Mediation refused: {exc.reason}; " + ",".join(child.refusals),
+        ) from exc
+    finally:
+        child.close()
+    if run.refusals or witness is None:
+        raise BuildError(
+            _SUBJECT_UNKNOWN, "Mediated child refused: " + ",".join(run.refusals)
+        )
+    if tuple(sorted(run.executable_images)) != history:
+        raise BuildError(_SUBJECT_UNKNOWN, "Mediated image history changed at exit")
+    return ObservedPythonExecution(
+        subject,
+        result.removeprefix(result_prefix),
+        (ready, result),
+        mediation_witness=witness,
+    )
+
+
+def _require_mediated_runtime(
+    toolchain: PythonToolchain, images: Sequence[tuple[str, str, int]]
+) -> None:
+    by_key = {name: digest for name, digest, _size in images}
+    if by_key.get(toolchain.runtime_executable) != toolchain.runtime_digest:
+        raise BuildError(
+            _SUBJECT_CHANGED, "Probe child runtime differs from the toolchain"
+        )
+    shared = tuple(
+        (name, digest)
+        for name, digest, _size in images
+        if Path(name).name.startswith("libpython")
+    )
+    if shared != toolchain.shared_runtime_libraries:
+        raise BuildError(
+            _SUBJECT_CHANGED,
+            "Probe child shared runtime library differs from the toolchain",
+        )
+
+
+def _mediated_configuration(
+    namespace, executable: str
+) -> tuple[PythonInterpreterConfiguration, ...]:
+    """``pyvenv.cfg`` candidates from bound namespace facts only."""
+
+    if not executable or not os.path.isabs(executable):
+        raise BuildError(_SUBJECT_UNKNOWN, "Probe child executable is not absolute")
+    invocation = Path(executable)
+    recorded = []
+    for candidate in (invocation.parent, invocation.parent.parent):
+        path = str(candidate / "pyvenv.cfg")
+        entry = namespace.entries.get(path)
+        if entry is None or entry.kind != "absent":
+            # A present configuration is not part of the reviewed shape.
+            raise BuildError(
+                _SUBJECT_UNKNOWN, f"Interpreter configuration is unbound: {path}"
+            )
+        recorded.append(PythonInterpreterConfiguration(path, None))
+    return tuple(recorded)
+
+
+def _mediated_runtime_facts(facts: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    from literate_ai.contracts import native_mediation as mediation_policy
+
+    values = dict(facts)
+    inside = repr(mediation_policy.STARTUP_ARCHIVE_KEY)
+    values["path"] = values.get("path", "").replace(
+        inside, repr(_STARTUP_ARCHIVE_PLACEHOLDER)
+    )
     return tuple(sorted(values.items()))
 
 

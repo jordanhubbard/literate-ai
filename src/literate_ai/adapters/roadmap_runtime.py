@@ -529,3 +529,105 @@ def observe_runtime_inputs(
     else:
         reason = "bound_not_in_scope"
     return unknown(reason, binding_identity=identity, native_fold_identity=fold)
+
+
+# --- Mediated namespace of the bound unit (TEST-CACHE-001 S4d-2b) -------------
+
+
+def runtime_namespace_specs(runtime: SupportedRuntime):
+    """The reviewed mediation namespace specs of ``runtime``'s bound child.
+
+    Every S4b loader input keeps its binding (``pin`` -> sealed file,
+    ``pin_absent`` and shadows -> bound absence, ``held`` -> the reviewed kind),
+    ``unbound_reads`` become the policy's reviewed synthetic absences, and the
+    reviewed mediated additions are appended. A runtime without a reviewed
+    mediated shape, a held input without a reviewed kind, an unreviewed
+    synthetic answer or a duplicate key raises ``RuntimeInputsUnknown``.
+    """
+
+    from literate_ai.adapters.native_mediation import NamespaceSpec
+    from literate_ai.contracts import native_mediation as mediation_policy
+    from literate_ai.contracts.roadmap_unit import mediated_runtime_namespace
+
+    shape = mediated_runtime_namespace(runtime)
+    if shape is None:
+        raise RuntimeInputsUnknown("mediated_namespace_unlisted")
+    held = dict(shape.held_kinds)
+    if len(held) != len(shape.held_kinds):
+        raise RuntimeInputsUnknown("mediated_namespace_duplicate")
+    specs: dict[str, NamespaceSpec] = {}
+
+    def add(path: str, kind: str) -> None:
+        if path in specs:
+            raise RuntimeInputsUnknown(f"mediated_namespace_duplicate:{path}")
+        specs[path] = NamespaceSpec(path, kind)
+
+    for item in runtime_loader_inputs(runtime):
+        if item.binding == LOADER_INPUT_PIN:
+            add(item.path, "file")
+        elif item.binding == LOADER_INPUT_PIN_ABSENT:
+            add(item.path, "absent")
+        elif item.path in held:
+            kind = held.pop(item.path)
+            if (kind == "directory") != item.directory:
+                raise RuntimeInputsUnknown(f"mediated_held_kind:{item.path}")
+            add(item.path, kind)
+        else:
+            raise RuntimeInputsUnknown(f"mediated_held_kind:{item.path}")
+    if held:
+        raise RuntimeInputsUnknown(f"mediated_held_kind:{sorted(held)[0]}")
+    synthetic = {path for path, kind, _target in mediation_policy.SYNTHETIC_ANSWERS}
+    for path in runtime.unbound_reads:
+        if path not in synthetic:
+            raise RuntimeInputsUnknown(f"mediated_unbound_read:{path}")
+        add(path, "synthetic-absent")
+    for path, kind in shape.additions:
+        add(path, kind)
+    return tuple(specs[path] for path in sorted(specs))
+
+
+def mediated_namespace_identity(runtime: SupportedRuntime) -> str:
+    """The reviewed mediated shape of ``runtime`` (S4b entry plus additions)."""
+
+    from literate_ai.contracts.roadmap_unit import (
+        mediated_runtime_namespace,
+        mediated_runtime_namespace_document,
+    )
+
+    shape = mediated_runtime_namespace(runtime)
+    if shape is None:
+        raise RuntimeInputsUnknown("mediated_namespace_unlisted")
+    return canonical_identity(mediated_runtime_namespace_document(runtime, shape)).uri
+
+
+def require_runtime_namespace(runtime: SupportedRuntime, namespace) -> None:
+    """Post-bind: every approved digest holds for the bound sealed copies.
+
+    The runtime executable, each shared runtime library and every ``pin`` input
+    must be bound as a sealed copy whose digest is the approved one, and every
+    reviewed link must resolve within the namespace to a bound image or file.
+    """
+
+    approved = {runtime.runtime_executable: ("image", runtime.runtime_digest)}
+    for path, digest in runtime.shared_runtime_libraries:
+        approved[path] = ("image", digest)
+    for item in runtime_loader_inputs(runtime):
+        if item.binding == LOADER_INPUT_PIN:
+            approved[item.path] = ("file", item.digest)
+    for path, (kind, digest) in sorted(approved.items()):
+        entry = namespace.entries.get(path)
+        if entry is None or entry.kind != kind or entry.digest != digest:
+            raise RuntimeInputsUnknown(f"mediated_input_unapproved:{path}")
+    for key, entry in sorted(namespace.entries.items()):
+        if not entry.is_link:
+            continue
+        current = entry
+        for _depth in range(8):
+            target = current.target or ""
+            if not target.startswith("/"):
+                target = current.path.rsplit("/", 1)[0] + "/" + target
+            current = namespace.entries.get(os.path.normpath(target))
+            if current is None or not current.is_link:
+                break
+        if current is None or current.kind not in {"image", "file"}:
+            raise RuntimeInputsUnknown(f"mediated_link_unbound:{key}")
