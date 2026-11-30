@@ -3315,11 +3315,13 @@ def documentation_reference_files(project: LoadedProject) -> tuple[Path, ...]:
     """Return the Markdown documents a reference owner must inspect.
 
     This is the documentation owner's own walk, scoped to the documents that
-    can carry references: non-Markdown product assets are skipped by name,
-    without being opened, stat'ed or charged to the owner's entry, file or
-    byte bounds. Directories and Markdown documents keep every existing
-    bound and safety rule (no links, regular files, portable paths); no cap
-    changes.
+    can carry references: non-Markdown product assets are streamed past by
+    name, never opened, read or followed, and not charged to the owner's
+    entry, file or byte bounds. ``DirEntry.is_dir`` may still stat an entry
+    where the directory type is unavailable; the guarantee is bounded memory
+    and no asset content access, not zero metadata I/O. Directories and
+    Markdown documents keep every existing bound and safety rule (no links,
+    regular files, portable paths); no cap changes.
     """
 
     configured_roots, resolved_roots = _documentation_roots(project)
@@ -3344,20 +3346,22 @@ def _documentation_file_walk(
         if not markdown_only:
             yield from directory.rglob("*")
             return
+        # Stream each directory: irrelevant assets are dropped as they are
+        # scanned, so memory holds only the directory/Markdown frontier,
+        # which the caller charges to the owner's existing bounds. The final
+        # result is sorted at the returned-path boundary.
         pending = [directory]
         while pending:
             current = pending.pop()
             with os.scandir(current) as scanned:
-                children = sorted(scanned, key=lambda entry: entry.name)
-            for entry in children:
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append(Path(entry.path))
-                    yield Path(entry.path)
-                elif entry.name.casefold().endswith(".md"):
-                    yield Path(entry.path)
-                elif entry.is_symlink():
-                    # A linked product asset is never followed or read.
-                    continue
+                for entry in scanned:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                        yield Path(entry.path)
+                    elif entry.name.casefold().endswith(".md"):
+                        yield Path(entry.path)
+                    # Any other entry (including a linked asset) is never
+                    # opened, read or followed.
 
     paths: set[Path] = set()
     entries = 0
