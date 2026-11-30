@@ -21,6 +21,7 @@ from literate_ai.application.current_evidence import prepare_current_evidence
 from literate_ai.application.evidence_resolution import ConfiguredEvidenceResolver
 from literate_ai.application.sample_conformance_binding import (
     authoritative_report_identity,
+    require_sample_conformance_binding,
     require_signed_sample_conformance,
     sample_conformance_binding,
     sample_test_subject_identity,
@@ -53,6 +54,7 @@ from tests.support.sample_conformance_fixtures import (
     PLAN,
     REQUEST,
     RUNNER,
+    VARIANTS,
     StandardRootExpectation,
     _id,
     _root_plan,
@@ -241,13 +243,15 @@ class SampleConformanceChainTests(unittest.TestCase):
                     )
         return issued
 
-    def expected(self, roots=None):
-        return expectation(
+    def expected(self, roots=None, **changes):
+        values = dict(
             authenticated=roots or self.genuine,
             root_context=self.context,
             project_revision_identity=self.revision,
             receipt_policy=CONFORMANCE_POLICY,
         )
+        values.update(changes)
+        return expectation(**values)
 
     def conformance(self, value, expected, edit=None):
         """The driver-owner step: receipt naming its binding, then handoff v2."""
@@ -379,6 +383,85 @@ class SampleConformanceChainTests(unittest.TestCase):
                 with self.assertRaises(StandardTestedPinBindingError) as caught:
                     require_signed_sample_conformance(prepared, self.expected())
                 self.assertEqual(caught.exception.code, code)
+
+    def _refuse(self, prepared, code, expected):
+        with self.assertRaises(StandardTestedPinBindingError) as caught:
+            require_signed_sample_conformance(prepared, expected)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_same_cardinality_revision_lock_and_sample_substitutions_refuse(self):
+        prepared, _, _ = self.conformance(report(), self.expected())
+        foreign_revision = copy.deepcopy(LOCKS)
+        lock, revisions = foreign_revision["billing"][0]
+        foreign_revision["billing"] = ((lock, (revisions[0], _id("foreign"))),)
+        foreign_lock = copy.deepcopy(LOCKS)
+        foreign_lock["native-cli"] = ((_id("lock", "foreign"), (_id("native"),)),)
+        foreign_sample = copy.deepcopy(LOCKS)
+        foreign_sample["other-sample"] = foreign_sample.pop("billing")
+        variants = dict(VARIANTS, **{"other-sample": ("python-bazel",)})
+        for name, expected in (
+            ("revision", self.expected(locks=foreign_revision)),
+            ("lock", self.expected(locks=foreign_lock)),
+            ("sample", self.expected(locks=foreign_sample, variants=variants)),
+        ):
+            with self.subTest(substitution=name):
+                self._refuse(prepared, "conformance.not_member", expected)
+
+    def test_outer_and_root_plan_substitutions_refuse(self):
+        prepared, _, _ = self.conformance(report(), self.expected())
+        self._refuse(
+            prepared,
+            "conformance.binding_mismatch",
+            self.expected(plan_identity=_id("another-conformance-plan")),
+        )
+        target = next(iter(self.genuine))
+
+        def foreign_plan(sample, lock, authenticated=None):
+            context = self.context(sample, lock, authenticated)
+            if (sample, "python-bazel", lock.uri) == target:
+                return dataclasses.replace(
+                    context, plan_identity=_id("foreign-root-plan")
+                )
+            return context
+
+        self._refuse(
+            prepared,
+            "conformance.plan_mismatch",
+            self.expected(root_context=foreign_plan),
+        )
+
+    def test_variant_substitution_refuses(self):
+        prepared, _, _ = self.conformance(report(), self.expected())
+        self._refuse(
+            prepared,
+            "conformance.not_member",
+            self.expected(variants=dict(VARIANTS, **{"native-cli": ("c-bazel",)})),
+        )
+        changed = report()
+        changed["samples"][1]["executions"][0]["variant_id"] = "rust-cargo"
+        with self.assertRaises(StandardTestedPinBindingError) as caught:
+            self.conformance(changed, self.expected())
+        self.assertEqual(caught.exception.code, "conformance.not_member")
+
+    def test_project_revision_and_canonical_report_are_required(self):
+        prepared, binding, handoff = self.conformance(report(), self.expected())
+        self._refuse(
+            prepared, "conformance.project_mismatch", self.expected(project_id="other")
+        )
+        self._refuse(
+            prepared,
+            "conformance.revision_mismatch",
+            self.expected(project_revision_identity=_id("other-revision")),
+        )
+        with self.assertRaises(StandardTestedPinBindingError) as caught:
+            require_sample_conformance_binding(
+                handoff.candidate.receipt,
+                binding,
+                handoff.report + b" ",
+                handoff.root_bindings,
+                self.expected(),
+            )
+        self.assertEqual(caught.exception.code, "conformance.report_invalid")
 
     def test_failed_and_duplicated_members_refuse_at_production(self):
         for name, mutate, code in (
