@@ -338,17 +338,34 @@ def _directory_node(path: Path) -> list[int]:
     return list(directory_node(path))
 
 
+def _explicit_mode(write: dict) -> int | None:
+    """A write's EXPLICIT post-image mode (catalog files: the repository
+    owner's 0o644/0o755 rule), or None: the pre-image's mode is kept, and a
+    new file is private (0o600), as the unjournaled owners do."""
+    if "mode" not in write or write["mode"] is None:
+        return None
+    mode = write["mode"]
+    if type(mode) is not int or mode & ~0o777 or write["after"] is None:
+        _fail("invalid", f"an explicit mode needs a post-image: {write['path']}")
+    return mode
+
+
 def effect_rows(writes: list[dict]) -> list[dict]:
-    """The closed, bindable effect set of a write list (bytes identities)."""
-    return [
-        {
+    """The closed, bindable effect set of a write list (bytes identities and
+    every explicit post-image mode)."""
+    rows = []
+    for write in writes:
+        row = {
             "path": write["path"],
             "before": None if write["before"] is None else _sha(write["before"]),
             "after": None if write["after"] is None else _sha(write["after"]),
-            "proof": "content",
+            "proof": write.get("proof", "content"),
         }
-        for write in writes
-    ]
+        mode = _explicit_mode(write)
+        if mode is not None:
+            row["mode"] = mode
+        rows.append(row)
+    return rows
 
 
 @dataclass
@@ -392,6 +409,8 @@ class ContentJournal:
             )
         if not writes:
             return {"journal": None, "entries": 0}
+        if len({write["path"] for write in writes}) != len(writes):
+            _fail("invalid", "a content journal names one path once")
         if len(writes) > _MAX_ENTRIES:
             _fail("invalid", "content journal exceeds its entry bound")
         self.directory = journal_path(root, self.identity)
@@ -477,7 +496,11 @@ class ContentJournal:
                     )
             after = None
             if write["after"] is not None:
-                mode = stat.S_IMODE(before["node"][2]) if before is not None else 0o600
+                mode = _explicit_mode(write)
+                if mode is None:
+                    mode = (
+                        stat.S_IMODE(before["node"][2]) if before is not None else 0o600
+                    )
                 after = {"identity": _sha(write["after"]), "mode": mode}
             entries.append(
                 {
@@ -521,7 +544,9 @@ class ContentJournal:
         }
 
         def build(node, security):
-            return _record_bytes({**value, "self": {"node": node, "security": security}})
+            return _record_bytes(
+                {**value, "self": {"node": node, "security": security}}
+            )
 
         _create(stage / "intent.json", build, mode=0o600)
         content, _ = _read_bounded(stage / "intent.json")
@@ -734,7 +759,12 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
     digest = intent["digest"]
     if os.path.lexists(journal / "rolled-back"):
         _marker(journal, "rolled-back", identity, digest)
-        return {"complete": True, "status": "rolled-back", "foreign": [], "restored": []}
+        return {
+            "complete": True,
+            "status": "rolled-back",
+            "foreign": [],
+            "restored": [],
+        }
     areas = intent["areas"]
     made = {}
     for position, directory in enumerate(intent["directories"]):
@@ -792,7 +822,9 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
         held = journal / "before" / str(index)
         if before is None:
             if live is not None:
-                foreign.append({"path": path, "reason": "foreign node at a created path"})
+                foreign.append(
+                    {"path": path, "reason": "foreign node at a created path"}
+                )
             else:
                 restored.append(path)
             continue
@@ -805,7 +837,9 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
             foreign.append({"path": path, "reason": "foreign node at the target"})
             continue
         # The pre-image moves back ONLY while it is exactly the journaled one.
-        if not _exact_file(held, before["node"], before["identity"], before["security"]):
+        if not _exact_file(
+            held, before["node"], before["identity"], before["security"]
+        ):
             foreign.append(
                 {"path": path, "reason": "journaled pre-image changed or left"}
             )
@@ -817,7 +851,9 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
             expected_source_parent=tuple(areas["before"]),
             expected_destination_parent=parent,
         )
-        if not _exact_file(target, before["node"], before["identity"], before["security"]):
+        if not _exact_file(
+            target, before["node"], before["identity"], before["security"]
+        ):
             foreign.append({"path": path, "reason": "pre-image changed while restored"})
             continue
         restored.append(path)
@@ -831,7 +867,10 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
         if os.path.lexists(held):
             if _directory_node(held) != made[position]:
                 foreign.append(
-                    {"path": directory["path"], "reason": "journaled directory replaced"}
+                    {
+                        "path": directory["path"],
+                        "reason": "journaled directory replaced",
+                    }
                 )
             continue  # never published
         try:
@@ -840,7 +879,10 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
             node = None
         if node != made[position] or any(path.iterdir()):
             foreign.append(
-                {"path": directory["path"], "reason": "created directory not owned/empty"}
+                {
+                    "path": directory["path"],
+                    "reason": "created directory not owned/empty",
+                }
             )
             retained.append(directory["path"])
             continue

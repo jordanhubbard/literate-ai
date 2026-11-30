@@ -495,8 +495,9 @@ def _updated_imports(
     planned: PlannedRepositoryLineageUpdate,
     *,
     excluded_paths: frozenset[str] = frozenset(),
+    observation=None,
 ) -> CatalogImportsFile:
-    current = _required_imports(root)
+    current = _required_imports(root, observation)
     planned_imports = catalog_imports_for_plan(planned.catalogs)
     kept = tuple(
         imported
@@ -552,6 +553,56 @@ def _updated_imports(
         ),
         planned_imports.decisions,
     )
+
+
+def requested_follow_revision(
+    parent, provider, *, follow_ref=None, unpin=False, allow_major=False
+) -> str:
+    """The ONE parent-selector derivation of the public ``--follow-ref``,
+    ``--unpin`` and ``--allow-major`` flags (shared by the composite update
+    front door and the layout content owner). Typed refusals keep their
+    public codes and messages."""
+    from literate_ai.application.repository_parent_follow import (
+        is_exact_git_object_id,
+        next_release_line,
+    )
+    from literate_ai.contracts import RepositoryParentReference
+
+    selected = sum(bool(item) for item in (follow_ref, unpin, allow_major))
+    if selected == 0:
+        return parent.requested_revision
+    if selected > 1:
+        raise RepositoryUpdateError(
+            "cli.usage",
+            "use only one of --follow-ref, --unpin, or --allow-major",
+        )
+    if unpin:
+        if not is_exact_git_object_id(parent.requested_revision):
+            raise RepositoryUpdateError(
+                "repository_update.parent_not_pinned",
+                "parent requested_revision is already a moving selector; "
+                "use --follow-ref to change it",
+            )
+        return "HEAD"
+    if follow_ref:
+        try:
+            return RepositoryParentReference(
+                parent.repository_url, str(follow_ref)
+            ).requested_revision
+        except ValueError as exc:
+            raise RepositoryUpdateError(
+                "repository_lineage.source_invalid",
+                "follow-ref is not a safe Git revision selector",
+            ) from exc
+    heads = provider.list_remote_heads(parent.repository_url)
+    chosen = next_release_line(parent.requested_revision, heads)
+    if chosen is None:
+        raise RepositoryUpdateError(
+            "repository_update.no_newer_release_line",
+            "no newer release/X.Y.x line is available; already at the moving tip "
+            "or no release branches were advertised",
+        )
+    return chosen
 
 
 def composite_protected_paths(
@@ -701,7 +752,9 @@ class FilesystemRepositoryUpdateAdapter:
         from .project_updates import _local_bytes
         from .update_merge import UpdateBases, enrich_merge, recover_bases
 
-        bases = UpdateBases(project.root) if observation is None else observation.bases()
+        bases = (
+            UpdateBases(project.root) if observation is None else observation.bases()
+        )
         baseline = _previous_inherited_files(project.root, previous, observation)
         baseline.update(bases.identities("catalog"))
         upstream = _prospective_files(catalogs)
@@ -1121,6 +1174,7 @@ __all__ = [
     "FilesystemRepositoryUpdateAdapter",
     "composite_protected_paths",
     "planned_lineage_authority",
+    "requested_follow_revision",
     "PlannedRepositoryLineageUpdate",
     "RepositoryUpdateError",
 ]

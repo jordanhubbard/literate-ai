@@ -12,9 +12,14 @@ work-item recording) are joined to that real owner here, before any write:
 - resolutions are parsed from the exact bound bytes by the owner's own review
   loader against the planned files, and the overlap/unknown-path validation is
   the owner's (``apply_project_update``);
-- a project with repository parents (the composite inherited-catalog path) is
-  not owner-planned against a predecessor yet: typed blocker, never a partial
-  or template-only content plan.
+- a project with repository parents is planned as the COMPOSITE content
+  (``project_layout_composite_content``): the follow-ref / unpin / allow-major
+  parent-selector change through the reparent owner (modeled, never staged
+  ahead), the inherited-catalog plan, the one take-upstream / keep-local /
+  overlap validation, and the complete framework plan over the prospective
+  catalog; ONE journaled write list (catalog files with their modes,
+  imports.json, the lineage pair, the framework files and the one merged
+  checkpoint).
 
 The prospective plan is marked prospective (the mutator refuses it). Its
 identity binds the whole public plan, the choices and the selected effects.
@@ -59,23 +64,34 @@ _PARENT_CHOICES = (
     "record_work_items",
 )
 _INPUTS: ContextVar = ContextVar("literate_ai_content_inputs", default=None)
+_PROVIDER: ContextVar = ContextVar("literate_ai_content_provider", default=None)
 
 
 @contextmanager
-def content_inputs(choices: dict, resolutions: bytes | None = None):
+def content_inputs(choices: dict, resolutions: bytes | None = None, *, provider=None):
     """Hand the front door's reviewed content inputs to the content step.
 
     ``choices`` is exactly ``project_layout_update.content_decisions(...)``;
     ``resolutions`` the resolutions file's bytes, read ONCE by the front door.
     The step re-derives the bytes identity and requires it to equal the bound
-    choice; nothing here is trusted beyond that equality."""
+    choice; nothing here is trusted beyond that equality. ``provider`` is the
+    front door's repository fetch provider (its deadline policy); it only
+    fetches parent snapshots whose identities the plans bind."""
     if resolutions is not None and type(resolutions) is not bytes:
         raise TypeError("resolution inputs must be the reviewed bytes")
     token = _INPUTS.set((dict(choices), resolutions))
+    fetch = _PROVIDER.set(provider)
     try:
         yield
     finally:
+        _PROVIDER.reset(fetch)
         _INPUTS.reset(token)
+
+
+def _provider():
+    from literate_ai.adapters.repository_updates import _provider as default
+
+    return _PROVIDER.get() or default()
 
 
 def _inputs(bound: dict | None = None) -> tuple[dict, bytes | None]:
@@ -144,9 +160,34 @@ def _validator(root: Path):
         FilesystemProjectValidationAdapter,
     )
 
+    # No source-intelligence synchronization: that would write outside the
+    # journaled effect set (the provider's side-effect-free check runs).
     return FilesystemProjectValidationAdapter().validate(
-        root, require_authority_review=False, include_test_receipt=False
+        root,
+        require_authority_review=False,
+        include_test_receipt=False,
+        synchronize_source_intelligence=False,
     )
+
+
+def _composite_identity(composite, choices: dict, effects) -> str:
+    return canonical_identity(
+        {
+            "owner": OWNER,
+            "composite": composite.record(),
+            "choices": choices,
+            "effects": list(effects),
+        }
+    ).uri
+
+
+def _live_parents(root: Path) -> bool:
+    from literate_ai.adapters.repository_lineage import (
+        FilesystemRepositoryLineageStore,
+    )
+
+    recorded = FilesystemRepositoryLineageStore(root).load_optional()
+    return bool(recorded and recorded[0].parents)
 
 
 def _parents(root: Path, observation) -> bool:
@@ -169,18 +210,19 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
         name = OWNER
         successor = True
 
-        def _adapter(self, observation=None):
+        def _origin(self):
             from literate_ai.adapters.project_initialization import (
                 discover_installed_initialization_origin,
             )
+
+            return origin_provider or discover_installed_initialization_origin
+
+        def _adapter(self, observation=None):
             from literate_ai.adapters.project_updates import (
                 FilesystemProjectUpdateAdapter,
             )
 
-            options = {
-                "origin_provider": origin_provider
-                or discover_installed_initialization_origin
-            }
+            options = {"origin_provider": self._origin()}
             if observation is not None:
                 options["_observation"] = observation
             return FilesystemProjectUpdateAdapter(**options)
@@ -192,16 +234,26 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             )
 
         def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
+            from literate_ai.adapters.catalog_import import CatalogImportError
+            from literate_ai.adapters.project_layout_composite_content import (
+                plan_composite_content,
+            )
             from literate_ai.adapters.project_layout_content_observation import (
                 PredecessorUpdateObservation,
             )
             from literate_ai.adapters.project_layout_predecessor import (
                 mark_prospective,
             )
+            from literate_ai.adapters.project_reparenting import (
+                RepositoryReparentError,
+            )
+            from literate_ai.adapters.project_update_journal import effect_rows
             from literate_ai.adapters.project_updates import ProjectUpdateError
             from literate_ai.adapters.repository_lineage import (
+                GitRepositoryLineageError,
                 RepositoryLineageStoreError,
             )
+            from literate_ai.adapters.repository_updates import RepositoryUpdateError
             from literate_ai.adapters.update_merge import parse_resolutions
             from literate_ai.projects import ProjectError
 
@@ -223,12 +275,24 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             try:
                 observation = PredecessorUpdateObservation(previous)
                 if _parents(Path(root), observation):
-                    identity, blockers = _blocked(
-                        "project.layout.content_owner_pending",
-                        "inherited-catalog content is not owner-planned against a "
-                        "layout predecessor yet",
+                    composite = plan_composite_content(
+                        Path(root),
+                        choices,
+                        raw,
+                        provider=_provider(),
+                        origin_provider=self._origin(),
+                        observation=observation,
                     )
-                    return StepPlan(self.name, identity, (), False, blockers)
+                    effects = tuple(effect_rows(list(composite.writes)))
+                    observation.close()
+                    return StepPlan(
+                        self.name,
+                        _composite_identity(composite, choices, effects),
+                        effects,
+                        True,
+                        (),
+                        composite,
+                    )
                 refused = [key for key in _PARENT_CHOICES if choices[key]]
                 if refused:
                     identity, blockers = _blocked(
@@ -239,15 +303,17 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     return StepPlan(self.name, identity, (), False, blockers)
                 plan = self._adapter(observation).plan(Path(root))
                 resolutions = {} if raw is None else parse_resolutions(raw, plan.files)
-                effects = _effects(
-                    plan, root, choices, resolutions, observation
-                )
+                effects = _effects(plan, root, choices, resolutions, observation)
                 observation.close()
             except (
                 ProjectUpdateError,
                 ProjectError,
                 ProjectLayoutPlanError,
                 RepositoryLineageStoreError,
+                RepositoryUpdateError,
+                RepositoryReparentError,
+                GitRepositoryLineageError,
+                CatalogImportError,
             ) as exc:
                 identity, blockers = _blocked(
                     exc.code, getattr(exc, "message", None) or str(exc)
@@ -272,19 +338,21 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 _require_custody,
             )
             from literate_ai.adapters.project_updates import ProjectUpdateError
+            from literate_ai.adapters.project_validation import ProjectValidationError
             from literate_ai.adapters.update_merge import parse_resolutions
 
             root = Path(root)
             choices, raw = _inputs(plan.get("content_decisions") or None)
             try:
                 _require_custody(root)
+                if _live_parents(root):
+                    return self._apply_composite(root, bound, choices, raw)
                 live = self._adapter().plan(root)
                 resolutions = {} if raw is None else parse_resolutions(raw, live.files)
                 effects = _effects(live, root, choices, resolutions)
-                if (
-                    _identity(live, choices, effects) != bound["plan_identity"]
-                    or list(effects) != list(bound["effects"])
-                ):
+                if _identity(live, choices, effects) != bound["plan_identity"] or list(
+                    effects
+                ) != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
                         "closure_changed",
                         "the content owner's fresh native plan differs from the "
@@ -303,11 +371,103 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         after_phase=after_phase,
                     ),
                 )
-            except ProjectUpdateError as exc:
+            except (ProjectUpdateError, ProjectValidationError) as exc:
                 raise ProjectLayoutPlanError(
                     "content_refused", f"{exc.code}: {exc.message}"
                 ) from exc
             return applied.to_dict()
+
+        def _apply_composite(self, root: Path, bound: dict, choices, raw) -> dict:
+            """The composite content's NATIVE re-plan (predecessors published),
+            exact identity and effect equality with the bound plan, the owners'
+            pre-write checks, then ONE journaled apply under the lineage
+            writer's lock, with the composite validator (no side writes)."""
+            from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
+            from literate_ai.adapters.catalog_import import CatalogImportError
+            from literate_ai.adapters.project_layout_composite_content import (
+                composite_validator,
+                plan_composite_content,
+            )
+            from literate_ai.adapters.project_reparenting import (
+                RepositoryReparentError,
+            )
+            from literate_ai.adapters.project_update_compatibility import (
+                require_selected_skill_closure,
+            )
+            from literate_ai.adapters.project_update_journal import (
+                ContentJournal,
+                effect_rows,
+            )
+            from literate_ai.adapters.project_updates import ProjectUpdateError
+            from literate_ai.adapters.project_validation import ProjectValidationError
+            from literate_ai.adapters.repository_lineage import (
+                GitRepositoryLineageError,
+                RepositoryLineageStoreError,
+                _lineage_writer_lock_path,
+            )
+            from literate_ai.adapters.repository_updates import RepositoryUpdateError
+            from literate_ai.adapters.roadmap_dependencies import (
+                require_project_roadmap_acyclic,
+            )
+            from literate_ai.application.roadmap_dependencies import (
+                RoadmapDependencyError,
+            )
+
+            try:
+                composite = plan_composite_content(
+                    root,
+                    choices,
+                    raw,
+                    provider=_provider(),
+                    origin_provider=self._origin(),
+                )
+                effects = effect_rows(list(composite.writes))
+                if _composite_identity(composite, choices, effects) != bound[
+                    "plan_identity"
+                ] or effects != list(bound["effects"]):
+                    raise ProjectLayoutPlanError(
+                        "closure_changed",
+                        "the composite content's fresh native plan differs from "
+                        "the bound prospective plan",
+                    )
+                # The owners' pre-write checks over the one prospective tree
+                # (catalog and framework writes together, as the sequential
+                # composite sees them after its catalog stage).
+                require_selected_skill_closure(root, composite.write_content)
+                try:
+                    require_project_roadmap_acyclic(root, composite.write_content)
+                except RoadmapDependencyError as exc:
+                    raise ProjectUpdateError(exc.code, exc.message) from exc
+                with exclusive_cache_lock(_lineage_writer_lock_path(root)):
+                    journal = ContentJournal(
+                        root,
+                        bound["plan_identity"],
+                        expected=list(bound["effects"]),
+                        after_phase=after_phase,
+                    ).apply(
+                        list(composite.writes),
+                        validator=validator or composite_validator,
+                    )
+            except (
+                ProjectUpdateError,
+                ProjectValidationError,
+                RepositoryUpdateError,
+                RepositoryReparentError,
+                RepositoryLineageStoreError,
+                GitRepositoryLineageError,
+                CatalogImportError,
+                CacheLockError,
+            ) as exc:
+                raise ProjectLayoutPlanError(
+                    "content_refused",
+                    f"{getattr(exc, 'code', 'cache_lock')}: "
+                    f"{getattr(exc, 'message', None) or exc}",
+                ) from exc
+            return {
+                **composite.record(),
+                "applied": [write["path"] for write in composite.writes],
+                "journal": journal,
+            }
 
         def applied(self, root: Path, plan_identity: str) -> bool:
             from literate_ai.adapters.project_update_journal import (

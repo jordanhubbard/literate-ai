@@ -604,8 +604,13 @@ def planned_content_writes(
     adopt_added: bool = False,
     resolutions: dict | None = None,
     observation=None,
+    _bases=None,
 ) -> list[dict]:
     """Every write a journaled apply of ``plan`` performs, read-only.
+
+    ``_bases``: the composite (parent) content owner's update bases, already
+    advanced by the inherited-catalog stage over the SAME original checkpoint
+    bytes; the framework advance is merged into that one checkpoint write.
 
     The same owner rules as ``apply_project_update``: the selected subset,
     each pre-image's bytes, each post-image's derived bytes (upstream, clean
@@ -640,7 +645,9 @@ def planned_content_writes(
             "the content journal serves the generated profile only",
         )
     try:
-        project = load_project(root) if observation is None else observation.project(root)
+        project = (
+            load_project(root) if observation is None else observation.project(root)
+        )
     except ProjectError as error:
         raise ProjectUpdateError(error.code, str(error)) from error
     if project is None or project.definition.identity != plan.project_identity:
@@ -655,7 +662,10 @@ def planned_content_writes(
         observation=observation,
         **({"placement": placement} if placement is not None else {}),
     )
-    bases = UpdateBases(root) if observation is None else observation.bases()
+    if _bases is not None:
+        bases = _bases
+    else:
+        bases = UpdateBases(root) if observation is None else observation.bases()
     if (
         plan.update_bases_identity is not None
         and _identity(bases.original or b"") != plan.update_bases_identity

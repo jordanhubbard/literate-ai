@@ -106,8 +106,6 @@ from literate_ai.application.project_update_work_items import (
 from literate_ai.application.project_updates import ProjectUpdateService
 from literate_ai.application.repository_lineage import resolve_repository_lineage
 from literate_ai.application.repository_parent_follow import (
-    is_exact_git_object_id,
-    next_release_line,
     parent_selector_kind,
 )
 from literate_ai.contracts import (
@@ -540,44 +538,18 @@ def _parent_selector_reports(lineage) -> list[dict[str, object]]:
 def _requested_follow_revision(
     args, parent, provider: GitRepositorySnapshotProvider
 ) -> str:
-    follow_ref = getattr(args, "follow_ref", None)
-    unpin = bool(getattr(args, "unpin", False))
-    allow_major = bool(getattr(args, "allow_major", False))
-    selected = sum(bool(item) for item in (follow_ref, unpin, allow_major))
-    if selected == 0:
-        return parent.requested_revision
-    if selected > 1:
-        raise CliFailure(
-            "cli.usage",
-            "use only one of --follow-ref, --unpin, or --allow-major",
+    from literate_ai.adapters.repository_updates import requested_follow_revision
+
+    try:
+        return requested_follow_revision(
+            parent,
+            provider,
+            follow_ref=getattr(args, "follow_ref", None),
+            unpin=bool(getattr(args, "unpin", False)),
+            allow_major=bool(getattr(args, "allow_major", False)),
         )
-    if unpin:
-        if not is_exact_git_object_id(parent.requested_revision):
-            raise CliFailure(
-                "repository_update.parent_not_pinned",
-                "parent requested_revision is already a moving selector; "
-                "use --follow-ref to change it",
-            )
-        return "HEAD"
-    if follow_ref:
-        try:
-            return RepositoryParentReference(
-                parent.repository_url, str(follow_ref)
-            ).requested_revision
-        except ValueError as exc:
-            raise CliFailure(
-                "repository_lineage.source_invalid",
-                "follow-ref is not a safe Git revision selector",
-            ) from exc
-    heads = provider.list_remote_heads(parent.repository_url)
-    chosen = next_release_line(parent.requested_revision, heads)
-    if chosen is None:
-        raise CliFailure(
-            "repository_update.no_newer_release_line",
-            "no newer release/X.Y.x line is available; already at the moving tip "
-            "or no release branches were advertised",
-        )
-    return chosen
+    except RepositoryUpdateError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
 
 
 def _attach_update_conflict_evidence(
@@ -874,6 +846,7 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             raise CliFailure(
                 "project.layout.update_option_unsupported",
                 "a project that still needs containment does not accept "
+                + ", ".join(unbound)
                 + ": the combined containment update does not bind it yet",
             )
         choices = content()
@@ -886,7 +859,11 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             raise CliFailure(
                 "repository_update.resolutions_unreadable", str(exc)
             ) from exc
-        with content_inputs(choices, raw):
+        # The repository fetch provider (its deadline policy) for the
+        # composite content of a project with parents; it fetches only parent
+        # snapshots whose identities the plans bind.
+        provider = _repository_fetch_provider(args)
+        with content_inputs(choices, raw, provider=provider):
             plan = composer.plan_update_layout(
                 state.root, decisions, state=state, content=choices
             )
@@ -921,7 +898,7 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "project.layout.acknowledgement_required",
                 "containing the project requires --acknowledge and --expect-plan",
             )
-        with content_inputs(choices, raw):
+        with content_inputs(choices, raw, provider=provider):
             return composer.apply_update_layout(
                 state.root, expected, decisions, content=choices
             )
