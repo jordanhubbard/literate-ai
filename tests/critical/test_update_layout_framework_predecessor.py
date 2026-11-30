@@ -1,7 +1,9 @@
 """S6: the framework owner after (and planned against) the metadata owner.
 
-PROJECT-LAYOUT-001. The legacy 1.3.1 root fixture is initialized by a fixed
-test origin (``https://example.test/literate-ai.git``). The framework resource
+PROJECT-LAYOUT-001. Fixture: CURRENT-source ``LEGACY_ROOT_FIXTURE`` real
+owner round-trips, NOT the published 1.3.1 fixtures
+(``tests.support.legacy_131_projects``), whose provenance is never rewritten.
+The current-source fixture is initialized by a fixed placeholder test origin (``https://example.test/literate-ai.git``). The framework resource
 owner compares the initializing origin with the RUNNING initializer's origin
 (``_read_current_origin``) and refuses a different distribution. The framework
 suites model exactly that boundary; these journeys do the same, and the
