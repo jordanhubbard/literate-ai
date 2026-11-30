@@ -212,12 +212,14 @@ class RuntimeInputBinding:
         *,
         path_root: Path | None = None,
         deadline: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         from literate_ai.projects import PinnedInputClosure
 
         self.runtime = runtime
         self._path_root = path_root
         self._deadline = deadline
+        self._clock = clock
         self.closure = PinnedInputClosure(
             maximum_files=_MAXIMUM_RUNTIME_FILES,
             maximum_file_bytes=_MAXIMUM_RUNTIME_FILE_BYTES,
@@ -249,6 +251,8 @@ class RuntimeInputBinding:
                     item.digest,
                     f"{group}_unapproved:{item.module}",
                 )
+        # The budget must still hold once every input is bound.
+        self._require_live()
 
     def _bind_input(self, item: RuntimeLoaderInput) -> None:
         label = f"runtime-{item.role}:{item.path}"
@@ -352,7 +356,7 @@ class RuntimeInputBinding:
     def _require_live(self) -> None:
         if self._closed:
             raise RuntimeInputsUnknown("runtime_binding_closed")
-        if self._deadline is not None and time.monotonic() >= self._deadline:
+        if self._deadline is not None and self._clock() >= self._deadline:
             raise RuntimeInputsUnknown("deadline_expired")
 
     # -- recheck ---------------------------------------------------------------
@@ -393,6 +397,8 @@ class RuntimeInputBinding:
         for path, resolved in self._resolutions.items():
             if os.path.realpath(_mapped(path, self._path_root)) != resolved:
                 raise RuntimeInputsUnknown(f"loader_boundary_changed:{path}")
+        # Owned checks consume budget: success needs a live deadline after ALL.
+        self._require_live()
 
     @property
     def identity(self) -> str:
@@ -426,17 +432,23 @@ def bind_runtime_inputs(
     *,
     path_root: Path | None = None,
     deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RuntimeInputBinding:
     """Bind every listed input of ``runtime``; raises ``RuntimeInputsUnknown``.
 
     ``path_root`` places every contract path below another root, for controls
     that must never touch the host's real ``/etc`` or runtime. The caller owns
-    the returned binding and must ``close`` it.
+    the returned binding and must ``close`` it. ``deadline`` is a value of
+    ``clock`` (monotonic); it is checked before each input, after all of them,
+    at this return boundary and after every ``require_unchanged`` recheck.
     """
 
-    binding = RuntimeInputBinding(runtime, path_root=path_root, deadline=deadline)
+    binding = RuntimeInputBinding(
+        runtime, path_root=path_root, deadline=deadline, clock=clock
+    )
     try:
         binding.bind()
+        binding._require_live()
     except BaseException:
         binding.close()
         raise
@@ -451,6 +463,7 @@ def observe_runtime_inputs(
     runtimes: Sequence[SupportedRuntime] = SUPPORTED_RUNTIMES,
     path_root: Path | None = None,
     deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
     system: str | None = None,
     machine: str | None = None,
 ) -> RuntimeInputsObservation:
@@ -497,7 +510,9 @@ def observe_runtime_inputs(
         if reason is not None:
             return unknown(reason)
     try:
-        binding = bind_runtime_inputs(runtime, path_root=path_root, deadline=deadline)
+        binding = bind_runtime_inputs(
+            runtime, path_root=path_root, deadline=deadline, clock=clock
+        )
     except RuntimeInputsUnknown as exc:
         return unknown(exc.reason, native_fold_identity=fold)
     try:

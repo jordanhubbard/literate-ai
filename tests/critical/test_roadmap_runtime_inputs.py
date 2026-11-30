@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +38,7 @@ from literate_ai.contracts.roadmap_unit import (
     SupportedRuntime,
     open_residuals,
     runtime_loader_inputs,
+    runtime_stdlib_files,
     supported_runtime_document,
     supported_runtime_identity,
 )
@@ -488,6 +491,78 @@ class RuntimeInputControls(unittest.TestCase):
                 self.observe(subject=subject).reason,
                 "interpreter_configuration_unlisted",
             )
+
+    def test_deadline_passing_during_the_final_checks_is_unknown(self):
+        # The clock is a real monotonic one until the LAST directory-ancestry
+        # check has run, then past the deadline: success must not be returned.
+        late = []
+        deadline = time.monotonic() + 600.0
+
+        def clock():
+            return deadline + 1.0 if late else time.monotonic()
+
+        binding = bind_runtime_inputs(
+            self.runtime, path_root=self.tree.root, deadline=deadline, clock=clock
+        )
+        self.addCleanup(binding.close)
+        binding.require_unchanged()
+        label, close = binding._directories[-1]
+
+        def close_then_expire():
+            close()
+            late.append(True)
+
+        binding._directories[-1] = (label, close_then_expire)
+        with self.assertRaises(RuntimeInputsUnknown) as raised:
+            binding.require_unchanged()
+        self.assertEqual(raised.exception.reason, "deadline_expired")
+
+    def test_deadline_passing_at_the_end_of_binding_is_unknown(self):
+        # One liveness check per input, then one after all inputs and one at
+        # the bind-return boundary; expire the clock at each of the last two.
+        checks = len(runtime_loader_inputs(self.runtime)) + len(
+            runtime_stdlib_files(self.runtime)
+        )
+        deadline = time.monotonic() + 600.0
+        for allowed in (checks, checks + 1):
+            with self.subTest(allowed=allowed):
+                calls = itertools.count(1)
+
+                def clock(calls=calls, allowed=allowed):
+                    if next(calls) > allowed:
+                        return deadline + 1.0
+                    return time.monotonic()
+
+                with self.assertRaises(RuntimeInputsUnknown) as raised:
+                    bind_runtime_inputs(
+                        self.runtime,
+                        path_root=self.tree.root,
+                        deadline=deadline,
+                        clock=clock,
+                    )
+                self.assertEqual(raised.exception.reason, "deadline_expired")
+        calls = itertools.count(1)
+        binding = bind_runtime_inputs(
+            self.runtime,
+            path_root=self.tree.root,
+            deadline=deadline,
+            clock=lambda: deadline + 1.0 if next(calls) > checks + 2 else 0.0,
+        )
+        binding.close()
+
+    def test_deadline_passing_during_observation_rechecks_is_unknown(self):
+        # Every bind check passes; the clock expires on the recheck's first read.
+        checks = len(runtime_loader_inputs(self.runtime)) + len(
+            runtime_stdlib_files(self.runtime)
+        )
+        deadline = time.monotonic() + 600.0
+        calls = itertools.count(1)
+        observation = self.observe(
+            deadline=deadline,
+            clock=lambda: deadline + 1.0 if next(calls) > checks + 2 else 0.0,
+        )
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertIsNone(observation.binding_identity)
 
     def test_deadline_expired_is_unknown(self):
         self.assertEqual(self.observe(deadline=0.0).reason, "deadline_expired")
