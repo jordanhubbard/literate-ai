@@ -161,9 +161,11 @@ def _source_node(root: Path, path: str):
     charge = _CAPTURE_CHARGE.get()
     if charge is not None:
         charge(Path(root), path)  # charged BEFORE the read
+    from literate_ai._filesystem import UnsafeFilesystemPathError
+
     try:
         return directory_node(Path(root) / path)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, UnsafeFilesystemPathError) as exc:
         raise ProjectLayoutPlanError(
             "capture_changed", f"Component source namespace is not live: {path}"
         ) from exc

@@ -205,9 +205,10 @@ class ProspectiveProducerWriteTests(unittest.TestCase):
                 context=SimpleNamespace(),
                 current=lambda: None,
             )
-            prepared = mark_prospective(
-                SimpleNamespace(component_root=root / "c"), previous
-            )
+            class _Prepared:  # weak-referenceable stand-in preparation
+                component_root = root / "c"
+
+            prepared = mark_prospective(_Prepared(), previous)
             with self.assertRaises(ProjectLayoutPlanError) as caught:
                 operations.operate_component_lock(
                     prepared,
