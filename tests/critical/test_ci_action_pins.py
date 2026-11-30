@@ -1113,12 +1113,61 @@ class CiActionPinTests(unittest.TestCase):
                 owners.append(matches[0]["name"])
             self.assertEqual(len(set(owners)), len(representatives))
 
+    def test_macos_catalog_and_project_layout_families_have_dedicated_owners(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        cells = workflow["jobs"]["macos-qualification"]["strategy"]["matrix"]["include"]
+        modules = []
+        for path in (ROOT / "tests").rglob("test*.py"):
+            directory = path.parent
+            while directory != ROOT / "tests":
+                if not (directory / "__init__.py").is_file():
+                    break
+                directory = directory.parent
+            else:
+                modules.append(path.name)
+        families = ("test_catalog_*.py", "test_project_layout_*.py")
+        for version in ("3.11", "3.14"):
+            base = [
+                cell
+                for cell in cells
+                if cell["python"] == version and cell.get("gates") != "tests"
+            ]
+            self.assertEqual(len(base), 1, version)
+            family_owners = []
+            for family in families:
+                members = [name for name in modules if fnmatchcase(name, family)]
+                self.assertTrue(members, f"empty {family}")
+                owners = set()
+                for name in members:
+                    matches = [
+                        cell
+                        for cell in cells
+                        if cell["python"] == version
+                        and any(
+                            fnmatchcase(name, pattern)
+                            for pattern in cell["test_patterns"].split()
+                        )
+                    ]
+                    with self.subTest(version=version, module=name):
+                        self.assertEqual(len(matches), 1)
+                        self.assertEqual(matches[0].get("gates"), "tests")
+                        self.assertNotIn("worker_timeout", matches[0])
+                    owners.update(cell["name"] for cell in matches)
+                # Each family is owned whole by one tests-only cell.
+                self.assertEqual(len(owners), 1, (version, family, owners))
+                family_owners.extend(owners)
+            self.assertEqual(len(set(family_owners)), len(families), version)
+            self.assertNotIn(base[0]["name"], family_owners)
+
     def test_macos_base_check_names_and_finite_failure_boundaries_remain(self):
         workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["macos-qualification"]
         cells = job["strategy"]["matrix"]["include"]
         names = [cell["name"] for cell in cells]
         self.assertEqual(len(names), len(set(names)))
+        # Artifact names derive from (python, group); each cell needs its own.
+        identities = [(cell["python"], cell["group"]) for cell in cells]
+        self.assertEqual(len(identities), len(set(identities)))
         for group in range(1, 5):
             self.assertIn(f"macos-latest / Python 3.11 ({group} of 4)", names)
         self.assertIn("macos-latest / Python 3.14 (smoke)", names)
