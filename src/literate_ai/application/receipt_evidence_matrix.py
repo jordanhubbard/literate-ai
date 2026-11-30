@@ -30,7 +30,7 @@ from literate_ai.contracts.identity import (
 from literate_ai.contracts.known_test_failures import KnownTestFailureReport
 from literate_ai.contracts.testing import (
     PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND,
-    TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+    TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE,
     ProjectTestReceiptFinalizedCandidate,
     ProjectTestReceiptPolicy,
     TestedPinBinding,
@@ -1061,6 +1061,7 @@ def prepare_receipt_evidence_matrix(
     binding: TestedPinBinding | None = None,
     root_candidates: tuple[ProjectTestReceiptFinalizedCandidate, ...] = (),
     root_bindings: tuple[TestedPinBinding, ...] = (),
+    conformance_handoff: bytes | None = None,
 ) -> PreparedReceiptEvidence:
     """Build and sign the complete receipt-root graph and its retention claims.
 
@@ -1095,7 +1096,7 @@ def prepare_receipt_evidence_matrix(
             require_tested_pin_binding(
                 receipt,
                 binding,
-                subject_correspondence=TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+                subject_correspondence=binding.subject_correspondence,
                 aggregate_receipt_identity=receipt.subject_identity,
             )
         except ValueError as exc:
@@ -1133,6 +1134,33 @@ def prepare_receipt_evidence_matrix(
         inputs.append(
             ("tested-pin-binding", add(canonical_json_bytes(binding.to_dict())))
         )
+    conformance = (
+        binding is not None
+        and binding.subject_correspondence
+        == TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE
+    )
+    if (conformance_handoff is not None) != conformance:
+        _error(
+            "receipt_evidence.binding_mismatch",
+            "the conformance handoff accompanies exactly a conformance binding",
+        )
+    if conformance_handoff is not None:
+        from .tested_pin_binding_handoff import SampleConformanceHandoff
+
+        try:
+            handoff = SampleConformanceHandoff.from_bytes(
+                conformance_handoff, candidate
+            )
+        except ValueError as exc:
+            raise ReceiptEvidenceError(
+                "receipt_evidence.binding_mismatch", str(exc)
+            ) from exc
+        if handoff.binding != binding:
+            _error(
+                "receipt_evidence.binding_mismatch",
+                "the conformance handoff carries another binding",
+            )
+        inputs.append(("conformance-handoff", add(conformance_handoff)))
     ordered_roots = sorted(
         zip(root_candidates, root_bindings, strict=True),
         key=lambda item: item[0].identity.uri,

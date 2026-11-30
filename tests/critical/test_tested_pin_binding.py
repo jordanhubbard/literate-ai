@@ -522,7 +522,9 @@ class TestedPinBindingReceiptTests(unittest.TestCase):
     def test_receipt_subject_is_bound_by_a_scoped_correspondence(self) -> None:
         self.assertEqual(
             TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES,
-            frozenset({"pin", "standard-aggregate-receipt"}),
+            frozenset(
+                {"pin", "standard-aggregate-receipt", "sample-conformance-subject"}
+            ),
         )
         roadmap = _binding()
         roadmap_receipt = _receipt(roadmap)
