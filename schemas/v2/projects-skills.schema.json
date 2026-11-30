@@ -117,6 +117,14 @@
             "catalog_total_bytes": {"type": "integer", "minimum": 2097152, "maximum": 4294967296}
           }
         },
+        "documentation_limits": {
+          "type": "object", "additionalProperties": false,
+          "required": ["schema", "total_bytes"],
+          "properties": {
+            "schema": {"const": "literate-ai/project-documentation-limits@1"},
+            "total_bytes": {"type": "integer", "minimum": 2097152, "maximum": 1073741824}
+          }
+        },
         "project_id": {"$ref": "urn:literate-ai:schema:v2:project-skill-contracts#/$defs/text"},
         "version": {"$ref": "urn:literate-ai:schema:v2:project-skill-contracts#/$defs/semver"},
         "profile": {"const": "canonical"},

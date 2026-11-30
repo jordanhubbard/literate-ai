@@ -4,6 +4,10 @@ Large retained-tree projects may explicitly declare versioned
 [`scale_limits`](../architecture/large-retained-catalogs.md) in the current project
 manifest. Ordinary projects retain the default catalog and pinned-input limits.
 Downstream whole-tree qualification of these limits is deferred to 1.5.0.
+A project whose reviewed documentation media exceed the 64 MiB default aggregate
+may declare a finite
+[`documentation_limits`](../architecture/large-retained-catalogs.md#explicit-documentation-byte-budget)
+budget of at most 1 GiB; every other documentation bound still applies.
 
 ## Current CLI scope
 
