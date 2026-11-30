@@ -766,9 +766,10 @@ class ConsumerSubjectBindingTests(_SignedFixture):
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
 
     def test_every_established_field_is_refused_when_falsified(self) -> None:
-        def drop_residual(document):
+        def closed_present(document):
+            # The mediated policy closes this residual: S must omit it.
             for name in ("residuals", "open_residuals"):
-                document[name].remove("unmapped-native-file-reads")
+                document[name] = sorted({*document[name], "unmapped-native-file-reads"})
 
         def extra_stdlib(document):
             document["modules"].append(["zzzz", "served-stdlib", "zzzz.py"])
@@ -794,7 +795,7 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             ]
 
         cases = {
-            "subject_residuals:dropped": drop_residual,
+            "subject_residuals:closed-present": closed_present,
             "subject_residuals:open": lambda d: d["open_residuals"].remove(
                 "kernel-provided-inputs"
             ),
@@ -812,7 +813,7 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             "subject_shape:extra": lambda d: d.update(extra=1),
         }
         expected = {
-            "subject_residuals:dropped": "subject_residuals",
+            "subject_residuals:closed-present": "subject_residuals",
             "subject_residuals:open": "subject_residuals",
             "subject_runtime": "subject_runtime",
             "subject_runtime:flags": "subject_runtime",
@@ -838,6 +839,159 @@ class ConsumerSubjectBindingTests(_SignedFixture):
                 )
                 # The falsified evidence itself is otherwise complete and signed.
                 self.assertTrue(production.published)
+
+
+class MediatedNativeGateTests(_SignedFixture):
+    """D61: the native residuals leave the production gate only per subject.
+
+    Only for a mediated S with a matching reviewed closure; every other open
+    residual (kernel-provided-inputs, consumer-subject-not-observed) stays,
+    so the production gates still MISS.
+    """
+
+    NATIVE = frozenset(
+        {"transient-loader-activity-between-snapshots", "unmapped-native-file-reads"}
+    )
+    OTHERS = frozenset({"kernel-provided-inputs", selection.CONSUMER_SUBJECT_RESIDUAL})
+
+    def consumer_documents(self):
+        seen = []
+
+        def gate(documents):
+            seen.append(documents)
+            return frozenset()
+
+        decision = decide_development_evidence(
+            observe=self.observer(), **self.common(residual_gate=gate)
+        )
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        return seen[-1]
+
+    def test_consumer_closure_removes_exactly_the_native_residuals(self) -> None:
+        from literate_ai.adapters import development_evidence as owner
+
+        production = self.produce()
+        documents = self.consumer_documents()
+        closure = documents.mediated_subject
+        self.assertIsNotNone(closure)
+        self.assertEqual(closure.issuer, "consumer-rebuild")
+        gate = production_residual_gate(documents)
+        self.assertFalse(gate & self.NATIVE)
+        self.assertEqual(gate, documents.open_residuals)
+        self.assertTrue(self.OTHERS <= gate)
+        # The production gate still MISSes.
+        decision = decide_development_evidence(
+            observe=self.observer(),
+            **self.common(
+                residual_gate=production_residual_gate,
+                key_purpose_gate=owner.production_key_purpose_gate,
+            ),
+        )
+        self.assertIs(decision.action, DispatchAction.RUN)
+        # Were ONLY the other residuals closed, the production native gate
+        # would no longer force RUN for this mediated subject.
+        decision = decide_development_evidence(
+            observe=self.observer(),
+            **self.common(
+                residual_gate=lambda d: production_residual_gate(d) - self.OTHERS,
+                key_purpose_gate=owner.production_key_purpose_gate,
+            ),
+        )
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        # The producer's own documents carry no closure: natives stay.
+        self.assertIsNone(production.documents.mediated_subject)
+        self.assertTrue(self.NATIVE <= production_residual_gate(production.documents))
+
+    def test_a_mismatched_closure_keeps_every_native_residual(self) -> None:
+        from dataclasses import replace
+
+        from literate_ai.adapters import development_evidence as owner
+
+        self.produce()
+        documents = self.consumer_documents()
+        closure = documents.mediated_subject
+        invalid = owner.MEDIATED_CLOSURE_INVALID_RESIDUAL
+        cases = {
+            "projection": replace(closure, projection="sha256:" + "0" * 64),
+            "policy": replace(closure, policy="sha256:" + "0" * 64),
+            "subject": replace(closure, subject="sha256:" + "0" * 64),
+            "closed": replace(
+                closure, closed=closure.closed | {"kernel-provided-inputs"}
+            ),
+            "issuer": replace(closure, issuer="anyone"),
+            "untyped": object(),
+        }
+        for name, changed in cases.items():
+            with self.subTest(case=name):
+                gate = production_residual_gate(
+                    replace(documents, mediated_subject=changed)
+                )
+                self.assertTrue(self.NATIVE | {invalid} <= gate)
+        # Policy drift after issuance: the gate re-derives the CURRENT policy.
+        with mock.patch.object(
+            mediation, "mediation_policy_identity", return_value="sha256:" + "1" * 64
+        ):
+            self.assertIn(invalid, production_residual_gate(documents))
+        with self.assertRaises(TypeError):
+            owner.MediatedSubjectClosure(
+                "consumer-rebuild", "s", "p", "q", frozenset(), object()
+            )
+
+    def test_closure_is_refused_for_unmediated_or_unwitnessed_subjects(self) -> None:
+        from dataclasses import replace
+
+        from literate_ai.adapters import development_evidence as owner
+        from literate_ai.contracts.identity import canonical_json_bytes
+
+        production = self.produce()
+        documents = production.documents
+        subject = json.loads(documents.subject_bytes)
+        unmediated = replace(
+            documents,
+            subject_bytes=canonical_json_bytes(
+                {key: value for key, value in subject.items() if key != "mediation"}
+            ),
+        )
+        with self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+            owner.issue_consumer_subject_closure(
+                unmediated, projection=subject["mediation"]["projection"]
+            )
+        self.assertEqual(
+            raised.exception.code,
+            "development_evidence.mediated_closure:not_mediated",
+        )
+        with self.assertRaises(DevelopmentEvidenceUnknown):
+            owner.issue_consumer_subject_closure(
+                documents, projection="sha256:" + "0" * 64
+            )
+        # Producer: the authority must verify the live witness for exactly S's
+        # subject observation (LABELLED authority stub; the real authority is
+        # the bridge's, which does not yet call this: coordination.md).
+        calls = []
+
+        class Authority:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def verify(self, witness, observation):
+                calls.append((witness, observation))
+                return self.answer
+
+        for answer in (False, None, 1):
+            with self.subTest(answer=answer):
+                with self.assertRaises(DevelopmentEvidenceUnknown):
+                    owner.issue_witnessed_subject_closure(
+                        documents, authority=Authority(answer), witness="w"
+                    )
+        witnessed = owner.issue_witnessed_subject_closure(
+            documents, authority=Authority(True), witness="w"
+        )
+        self.assertEqual(calls[-1], ("w", subject["subject_observation"]))
+        self.assertEqual(witnessed.mediated_subject.issuer, "producer-witness")
+        self.assertFalse(production_residual_gate(witnessed) & self.NATIVE)
+        self.assertTrue(
+            {"kernel-provided-inputs"} <= production_residual_gate(witnessed)
+        )
 
 
 class PreflightTripwireTests(_SignedFixture):
