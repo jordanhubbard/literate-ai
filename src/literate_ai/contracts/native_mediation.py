@@ -11,6 +11,9 @@ Groups:
 
 - ``KERNEL_ALLOW``: the filter returns ALLOW in the kernel. Register-only calls,
   or calls on descriptors and memory the child already holds; none names a file.
+  A kernel-allowed call in ``KERNEL_RESULT_CHECKED`` is returned as
+  ``SECCOMP_RET_TRACE`` instead: the kernel still performs it, and the owner
+  (the child's persistent tracer) checks its result at the syscall-exit stop.
 - ``KERNEL_ALLOW_IF``: ALLOW only when every argument condition holds; otherwise
   the call goes to the supervisor, which refuses it (sticky Unknown), except
   the reviewed answers named with the call (``MADVISE_EMULATED_ADVICE``) and
@@ -685,28 +688,95 @@ CLOCK_STEP_NS = 1_000
 CLOCK_RESOLUTION_NS = 1
 
 # Kernel inputs that are NOT bound; each keeps kernel-provided-inputs open.
-# Kernel allocation failure inside calls the KERNEL answers (D48), by the
-# exact allowed calls and allocation sites. Each failure is returned to the
-# child as a result the supervisor never sees, so a clean run may depend on
-# host memory pressure or a memory-cgroup limit. Not in this list: calls the
-# supervisor answers (their child-memory access failing is a sticky Unknown,
-# KERNEL_SEMANTICS "supervisor-child-memory"), and page faults outside a call
-# (an allocation that cannot be met there is an OOM kill, never a clean run).
-UNBOUND_KERNEL_INPUTS: tuple[str, ...] = (
-    "kernel allocation failure: VMA, anon_vma and page-table allocations in "
-    "brk, mmap (including the CHECKED executable form after its continue), "
-    "munmap and mprotect/pkey_mprotect/mremap/madvise splits can return "
-    "ENOMEM or EAGAIN after the bound admission test",
-    "kernel allocation failure: a fault-in of a child page during a user "
-    "copy in read, readv, pread64, preadv, write, writev, futex, "
-    "rt_sigaction, rt_sigprocmask, sigaltstack or ioctl that cannot be "
-    "allocated returns EFAULT or a short count, not an OOM kill",
-    "kernel allocation failure: pipe buffer pages for stdout and stderr "
-    "writes (pipe_write returns ENOMEM when nothing was written)",
-    "kernel allocation failure: descriptor-table growth in dup, dup3 and "
-    "fcntl F_DUPFD/F_DUPFD_CLOEXEC, and table unsharing in close_range, can "
-    "return ENOMEM",
+# Kernel allocation failure inside calls the KERNEL answers (D48). Every
+# kernel-allowed call that allocates or copies to or from child memory is in
+# KERNEL_RESULT_CHECKED: the filter returns SECCOMP_RET_TRACE for it, the
+# owner takes the PTRACE_EVENT_SECCOMP stop, resumes to that call's
+# syscall-exit stop and reads its result with PTRACE_GET_SYSCALL_INFO. A
+# result in the rule's failure set (KERNEL_RESULT_FAILURES), a kernel restart
+# code, a brk that did not move the break as asked, a short write, or a short
+# read that does not end exactly at the sealed file's end is a sticky Unknown.
+# So a VMA, anon_vma or page-table allocation failure in the memory-map
+# calls, an EFAULT or short count from a user copy that could not fault a page
+# in, a pipe-buffer failure on a stdout or stderr write, and descriptor-table
+# growth failure all end the run Unknown, never a clean result.
+# The calls the supervisor CONTINUES are checked before the child's next call
+# is served (CONTINUED_RESULT_CHECKS). Calls left plain ALLOW (close, exit,
+# exit_group, set_robust_list, rt_sigreturn and the uid/gid queries) neither
+# allocate nor copy a result the child acts on. A page fault outside a call
+# that cannot be met is an OOM kill, never a clean run. Nothing is left
+# unbound here; the residual decision stays with review (OPEN_RESIDUALS).
+SECCOMP_TRACE_PROTOCOL = "ret-trace-event-seccomp-then-syscall-exit@1"
+KERNEL_RESULT_CHECKED: tuple[tuple[int, str, str], ...] = (
+    (23, "dup", "fd"),
+    (24, "dup3", "fd"),
+    (25, "fcntl", "fd"),
+    (29, "ioctl", "copy"),
+    (63, "read", "read"),
+    (64, "write", "write"),
+    (65, "readv", "readv"),
+    (66, "writev", "writev"),
+    (67, "pread64", "pread"),
+    (69, "preadv", "preadv"),
+    (98, "futex", "futex"),
+    (132, "sigaltstack", "copy"),
+    (134, "rt_sigaction", "copy"),
+    (135, "rt_sigprocmask", "copy"),
+    (214, "brk", "brk"),
+    (215, "munmap", "mm"),
+    (216, "mremap", "mm"),
+    (222, "mmap", "mm"),
+    (226, "mprotect", "mm"),
+    (233, "madvise", "mm"),
+    (288, "pkey_mprotect", "mm"),
+    (436, "close_range", "fd"),
 )
+# Error results that may come from host memory state, by rule. futex EAGAIN
+# (the word changed) and ETIMEDOUT are the call's own semantics, not failures.
+KERNEL_RESULT_FAILURES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("brk", ()),
+    ("copy", ("EFAULT", "ENOMEM", "EINTR")),
+    ("fd", ("ENOMEM", "EINTR")),
+    ("futex", ("EFAULT", "ENOMEM", "EINTR")),
+    ("mm", ("ENOMEM", "EAGAIN", "EFAULT", "EINTR")),
+    ("pread", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("preadv", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("read", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("readv", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("write", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+    ("writev", ("EFAULT", "ENOMEM", "EAGAIN", "EINTR")),
+)
+# Kernel restart codes (ERESTARTSYS .. ERESTART_RESTARTBLOCK) at an exit stop
+# mean a signal interrupted the call: Unknown under every rule.
+KERNEL_RESTART_CODES = (512, 513, 514, 516)
+KERNEL_RESULT_SHAPES = (
+    "brk(addr != 0) must return addr",
+    "write and writev must return the whole requested count",
+    "read, readv, pread64 and preadv may return less than requested only "
+    "when the call ends exactly at the end of a sealed regular file",
+)
+# Calls the supervisor continues after its check, and how each continued
+# result is checked before the child's next call is served.
+CONTINUED_RESULT_CHECKS: tuple[tuple[str, str], ...] = (
+    (
+        "mmap",
+        "executable mmap: at the next event the maps hold a new executable row "
+        "of the same sealed image covering the requested offset and length "
+        "(at the requested address for MAP_FIXED); at finish an unchecked one "
+        "is Unknown",
+    ),
+    (
+        "read/readv of stdin",
+        "the stdin pipe is empty before the next delivery, before end of file "
+        "and at finish; a read of a replaced descriptor 0 is refused",
+    ),
+    (
+        "lseek and fcntl queries",
+        "no allocation and no copy to child memory; nothing to check",
+    ),
+)
+MAX_TRACED_RESULTS = 2_000_000
+UNBOUND_KERNEL_INPUTS: tuple[str, ...] = ()
 
 # The exact kernel behaviour each binding relies on (named, not a blanket
 # trust of the kernel), with the control that exercises it.
@@ -739,6 +809,15 @@ KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
         "a USER_NOTIF wait under WAIT_KILLABLE_RECV is not interrupted by a "
         "non-fatal signal once received",
         "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV in the filter flags",
+    ),
+    (
+        "kernel-results",
+        "SECCOMP_RET_TRACE with PTRACE_O_TRACESECCOMP stops the child at "
+        "PTRACE_EVENT_SECCOMP before the call; resuming with PTRACE_SYSCALL "
+        "stops it at that call's syscall-exit stop, where "
+        "PTRACE_GET_SYSCALL_INFO gives the result the child will see",
+        "test_a_kernel_result_failure_is_unknown; "
+        "test_kernel_results_are_checked_in_a_real_child",
     ),
     (
         "supervisor-child-memory",
@@ -829,7 +908,7 @@ REQUIRED_KERNEL_FEATURES = (
     "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
     "kernel.yama.ptrace_scope == 1",
     "on the owned child: PTRACE_TRACEME, PTRACE_SETOPTIONS (TRACEEXEC, "
-    "TRACESYSGOOD, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
+    "TRACESYSGOOD, TRACESECCOMP, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
     "PTRACE_GETEVENTMSG, PTRACE_GETREGSET/SETREGSET NT_PRSTATUS, PTRACE_DETACH",
     "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
 )
@@ -847,9 +926,10 @@ NOT_CLAIMED = (
     "no counter-reading instruction in any executable image) are enforced "
     "policy facts; stdin reaches the child only as read-shaped deliveries and "
     "every signal from outside the child makes the run Unknown "
-    "(KERNEL_SEMANTICS); MADV_FREE is a no-op and a failed supervisor access "
-    "to child memory is Unknown; but UNBOUND_KERNEL_INPUTS (kernel allocation "
-    "failure inside calls the kernel answers) is passed through",
+    "(KERNEL_SEMANTICS); MADV_FREE is a no-op, a failed supervisor access "
+    "to child memory is Unknown, and every kernel-answered call that can fail "
+    "on host memory state has its result checked (KERNEL_RESULT_CHECKED, "
+    "CONTINUED_RESULT_CHECKS); the residual itself stays open for review",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -987,6 +1067,15 @@ def native_mediation_policy_document() -> dict[str, object]:
         },
         "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "kernel_results": {
+            "protocol": SECCOMP_TRACE_PROTOCOL,
+            "checked": [list(item) for item in KERNEL_RESULT_CHECKED],
+            "failures": [[rule, list(names)] for rule, names in KERNEL_RESULT_FAILURES],
+            "restart_codes": list(KERNEL_RESTART_CODES),
+            "shapes": list(KERNEL_RESULT_SHAPES),
+            "continued": [list(item) for item in CONTINUED_RESULT_CHECKS],
+            "bound": MAX_TRACED_RESULTS,
+        },
         "kernel_semantics": [list(item) for item in KERNEL_SEMANTICS],
         "bound_kernel_inputs": {
             "process_ids": [list(item) for item in EMULATED_PROCESS_IDS],

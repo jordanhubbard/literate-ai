@@ -127,6 +127,7 @@ BPF_RET_K = 0x06
 SECCOMP_RET_KILL_PROCESS = 0x80000000
 SECCOMP_RET_USER_NOTIF = 0x7FC00000
 SECCOMP_RET_ALLOW = 0x7FFF0000
+SECCOMP_RET_TRACE = 0x7FF00000
 _NR_OFFSET = 0
 _ARCH_OFFSET = 4
 
@@ -226,10 +227,13 @@ def mediation_filter_program() -> tuple[tuple[int, int, int, int], ...]:
     """The seccomp program for the reviewed aarch64 tables.
 
     Foreign ABI: KILL_PROCESS. ``KERNEL_ALLOW``: ALLOW. ``KERNEL_ALLOW_IF``:
-    ALLOW when every condition holds, else USER_NOTIF. Everything else:
-    USER_NOTIF, where the supervisor answers or refuses.
+    ALLOW when every condition holds, else USER_NOTIF. A call that would be
+    allowed and is in ``KERNEL_RESULT_CHECKED`` is TRACE instead (the owner
+    checks its result). Everything else: USER_NOTIF, where the supervisor
+    answers or refuses.
     """
 
+    checked = {number for number, _name, _rule in policy.KERNEL_RESULT_CHECKED}
     asm = _Assembler()
     asm.load(_ARCH_OFFSET)
     asm.jump(BPF_JMP_JEQ_K, policy.AUDIT_ARCH_AARCH64, "native", None)
@@ -237,10 +241,13 @@ def mediation_filter_program() -> tuple[tuple[int, int, int, int], ...]:
     asm.label("native")
     asm.load(_NR_OFFSET)
     for number, _name in policy.KERNEL_ALLOW:
-        asm.jump(BPF_JMP_JEQ_K, number, "allow", None)
+        target = "trace" if number in checked else "allow"
+        asm.jump(BPF_JMP_JEQ_K, number, target, None)
     asm.always("conditional")
     asm.label("allow")
     asm.ret(SECCOMP_RET_ALLOW)
+    asm.label("trace")
+    asm.ret(SECCOMP_RET_TRACE)
     asm.label("conditional")
     for number, _name, conditions in policy.KERNEL_ALLOW_IF:
         following = asm.fresh("next")
@@ -249,7 +256,7 @@ def mediation_filter_program() -> tuple[tuple[int, int, int, int], ...]:
         asm.jump(BPF_JMP_JEQ_K, number, None, following)
         for condition in conditions:
             _emit_condition(asm, condition, refuse)
-        asm.ret(SECCOMP_RET_ALLOW)
+        asm.ret(SECCOMP_RET_TRACE if number in checked else SECCOMP_RET_ALLOW)
         asm.label(refuse)
         asm.ret(SECCOMP_RET_USER_NOTIF)
         asm.label(following)
@@ -816,6 +823,58 @@ class _TracedPopen(subprocess.Popen):
                 raise subprocess.TimeoutExpired(self.args, timeout)
             time.sleep(0.001)
         return self.returncode
+
+
+class _StopWaker:
+    """Wakes the owner's poll loop when the traced child stops or exits.
+
+    A ptrace stop raises no descriptor event, and every result-checked call
+    (KERNEL_RESULT_CHECKED) stops the child twice. One helper thread blocks in
+    ``waitid(WNOWAIT)`` (the status stays for the owner, which alone reaps and
+    resumes) and writes one byte to a pipe the poll loop watches; it then
+    waits until the owner has consumed that status (``acknowledge``). It
+    never calls ptrace, never reaps and never touches the namespace.
+    """
+
+    def __init__(self, pid: int) -> None:
+        self._pid = pid
+        self.reader, self._writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        self._ack = threading.Event()
+        self._closed = False
+        self._thread = threading.Thread(
+            target=self._run, name="litai-mediation-stops", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self) -> None:
+        options = os.WEXITED | os.WSTOPPED | os.WNOWAIT | _WALL
+        while not self._closed:
+            try:
+                os.waitid(os.P_PID, self._pid, options)
+            except ChildProcessError:
+                return
+            except OSError:
+                return
+            with contextlib.suppress(OSError):
+                os.write(self._writer, b".")
+            self._ack.wait()
+            self._ack.clear()
+
+    def acknowledge(self) -> None:
+        with contextlib.suppress(OSError):
+            while os.read(self.reader, 64):
+                pass
+        self._ack.set()
+
+    def close(self) -> None:
+        """After the child is reaped: the helper's next wait ends it."""
+
+        self._closed = True
+        self._ack.set()
+        self._thread.join(_REAP_SECONDS)
+        if not self._thread.is_alive():
+            _close_quietly(self.reader)
+            _close_quietly(self._writer)
 
 
 def _reap(process) -> None:
@@ -1790,6 +1849,14 @@ class _Supervisor:
     exec_done: bool = False
     state_checked: bool = False
     fatal: bool = False
+    # KERNEL_RESULT_CHECKED: the call taken at its seccomp-event stop, whose
+    # exit stop is next; how many were checked; stage stops before exec.
+    traced: tuple[int, list[int], int | None] | None = None
+    traced_results: int = 0
+    pre_exec_stops: int = 0
+    # The last CONTINUED executable mmap, checked at the next event:
+    # (image key, offset, length, address, fixed, executable rows before).
+    pending_map: tuple | None = None
 
     # -- bookkeeping -------------------------------------------------------
 
@@ -2253,8 +2320,9 @@ class _Supervisor:
         """A read or readv of descriptor 0: served by STDIN_DELIVERY."""
 
         if not self.stdin_is_pipe(pid):
-            # Descriptor 0 now names another (namespace) file: a plain read.
-            return "continue read not-stdin"
+            # Descriptor 0 now names another file: a continued read's result
+            # would go unchecked (CONTINUED_RESULT_CHECKS), so it is refused.
+            raise _Refusal(errno.EBADF, "stdin-replaced")
         if number == 63:
             requested = args[2]
         else:
@@ -2275,6 +2343,20 @@ class _Supervisor:
         self.stdin_waiting = (identifier, requested)
         self.serve_stdin()
         return "deferred"
+
+    def stdin_drained(self) -> bool:
+        """Every byte queued for a continued stdin read was consumed."""
+
+        writer = self.process.stdin
+        if writer is None or writer.closed:
+            return True
+        try:
+            queued = struct.unpack(
+                "<i", fcntl.ioctl(writer.fileno(), _FIONREAD, bytes(4))
+            )[0]
+        except OSError:
+            return False
+        return queued == 0
 
     def offer_stdin(self, data: bytes) -> None:
         self.stdin_frames.append(data)
@@ -2333,6 +2415,9 @@ class _Supervisor:
             self.record("read", "stdin", str(len(chunk)))
         elif self.stdin_closed:
             if not writer.closed:
+                if not self.stdin_drained():
+                    self.refuse("stdin-not-drained", fatal=True)
+                    return
                 writer.close()
             self.record("read", "stdin", "eof")
         else:
@@ -2444,6 +2529,18 @@ class _Supervisor:
             os.close(duplicate)
         if entry.path not in self.executable_images:
             self.executable_images.append(entry.path)
+        try:
+            before = frozenset(row for row in _executable_layout(pid) if "x" in row[2])
+        except OSError as exc:
+            raise _Refusal(errno.EACCES, "executable-mapping-maps") from exc
+        self.pending_map = (
+            entry.memfd_key,
+            args[5],
+            args[1],
+            args[0],
+            bool(flags & (policy.MAP_FIXED | policy.MAP_FIXED_NOREPLACE)),
+            before,
+        )
         return f"continue image {entry.path}"
 
     def h_madvise(self, pid: int, args: list[int]) -> str:
@@ -2560,6 +2657,8 @@ class _Supervisor:
             self.refuse("pre-exec-syscall", name, fatal=True)
             self.respond(identifier, -errno.ENOSYS)
             return
+        if self.exec_done:
+            self.verify_continued(pid)
         if self.exec_done and not self.state_checked:
             self.state_checked = True
             try:
@@ -2672,6 +2771,9 @@ class _Supervisor:
 
         deadline = self.deadline
         status = _wait_traced(self.process, deadline, self.listener)
+        while os.WIFSTOPPED(status) and status >> 8 == _SECCOMP_STOP:
+            self.pre_exec_stop(pid)
+            status = _wait_traced(self.process, deadline, self.listener)
         if not os.WIFSTOPPED(status) or status >> 8 != (
             signal.SIGTRAP | _PTRACE_EVENT_EXEC << 8
         ):
@@ -2785,8 +2887,15 @@ class _Supervisor:
         pid = self.process.pid
         signo = os.WSTOPSIG(status)
         if self.exec_stop is None:
+            if status >> 8 == _SECCOMP_STOP and not self.exec_done:
+                self.pre_exec_stop(pid)
+                return
             self.refuse("exec-stop-unexpected-stop", str(signo), fatal=True)
             return
+        if status >> 8 == _SECCOMP_STOP or signo == signal.SIGTRAP | 0x80:
+            self.on_result_stop(pid, status)
+            return
+        self.verify_continued(pid)
         try:
             info = ctypes.create_string_buffer(128)
             _ptrace(_PTRACE_GETSIGINFO, pid, 0, ctypes.addressof(info))
@@ -2805,6 +2914,190 @@ class _Supervisor:
             delivered = signo
         with contextlib.suppress(OSError):
             _ptrace(_PTRACE_CONT, pid, 0, delivered)
+
+    def pre_exec_stop(self, pid: int) -> None:
+        """A seccomp-event stop of the stage before its exec: continue it.
+
+        The stage's memory is replaced at exec, so its own calls' results are
+        never inputs of the child; the number of such stops is bounded.
+        """
+
+        self.pre_exec_stops += 1
+        if self.pre_exec_stops > _MAX_PRE_EXEC_TRACE_STOPS:
+            self.refuse("pre-exec-trace-bound", fatal=True)
+            return
+        with contextlib.suppress(OSError):
+            _ptrace(_PTRACE_CONT, pid, 0, 0)
+
+    def on_result_stop(self, pid: int, status: int) -> None:
+        """KERNEL_RESULT_CHECKED: the entry (seccomp event) and exit stops.
+
+        At the PTRACE_EVENT_SECCOMP stop the call and its arguments are taken
+        and the child is resumed to that call's syscall-exit stop; there the
+        result the child will see is checked (``check_result``) before the
+        child continues. Any other ordering is Unknown.
+        """
+
+        buffer = ctypes.create_string_buffer(88)
+        try:
+            _ptrace(_PTRACE_GET_SYSCALL_INFO, pid, 88, ctypes.addressof(buffer))
+        except OSError:
+            return  # the child is already gone (a kill in flight)
+        op, arch = struct.unpack_from("<B3xI", buffer.raw, 0)
+        if arch != policy.AUDIT_ARCH_AARCH64:
+            self.refuse("kernel-result-stop", "arch", fatal=True)
+            return
+        if status >> 8 == _SECCOMP_STOP:
+            if op != _SYSCALL_SECCOMP or self.traced is not None:
+                self.refuse("kernel-result-stop", "entry", fatal=True)
+                return
+            self.verify_continued(pid)
+            number, *arguments = struct.unpack_from("<Q6Q", buffer.raw, 24)
+            # The requested size of a vectored call is taken HERE, before the
+            # call runs: readv/preadv may overwrite their own iovec array.
+            requested = None
+            if _RESULT_RULES.get(number) in {"readv", "preadv", "writev"}:
+                try:
+                    requested = self.iovec_total(pid, arguments[1], arguments[2])
+                except MediationUnknown:
+                    requested = -1
+                if requested < 0:
+                    self.refuse("kernel-result-iovec", str(number), fatal=True)
+            self.traced = (number, arguments, requested)
+            self.traced_results += 1
+            if self.traced_results > policy.MAX_TRACED_RESULTS:
+                self.refuse("kernel-result-bound", fatal=True)
+            with contextlib.suppress(OSError):
+                _ptrace(_PTRACE_SYSCALL, pid, 0, 0)
+            return
+        if op != _SYSCALL_EXIT or self.traced is None:
+            self.refuse("kernel-result-stop", "exit", fatal=True)
+            return
+        number, arguments, requested = self.traced
+        self.traced = None
+        value, _is_error = struct.unpack_from("<qB", buffer.raw, 24)
+        try:
+            self.check_result(pid, number, arguments, value, requested)
+        except MediationUnknown as exc:
+            self.refuse(exc.reason, fatal=True)
+        with contextlib.suppress(OSError):
+            _ptrace(_PTRACE_CONT, pid, 0, 0)
+
+    def check_result(
+        self,
+        pid: int,
+        number: int,
+        arguments: list[int],
+        value: int,
+        requested: int | None = None,
+    ) -> None:
+        """The result of one KERNEL_RESULT_CHECKED call (child stopped).
+
+        ``requested`` is the vectored calls' total, taken at the entry stop
+        (never re-read after the call, which may have overwritten it).
+        """
+
+        rule = _RESULT_RULES.get(number)
+        name = policy.syscall_name(number) or f"nr{number}"
+        if rule is None:
+            raise MediationUnknown(f"kernel-result-unexpected:{name}")
+        key = (name, "checked")
+        self.counts[key] = self.counts.get(key, 0) + 1
+        if -value in policy.KERNEL_RESTART_CODES:
+            raise MediationUnknown(f"kernel-result:{name}:restart")
+        if value < 0 and -value in _RESULT_FAILURES[rule]:
+            raise MediationUnknown(f"kernel-result:{name}:{errno.errorcode[-value]}")
+        if rule == "brk":
+            if arguments[0] and value != arguments[0]:
+                raise MediationUnknown("kernel-result:brk:unmoved")
+            return
+        if value < 0 or rule not in {
+            "read",
+            "readv",
+            "pread",
+            "preadv",
+            "write",
+            "writev",
+        }:
+            return
+        if rule in {"read", "pread", "write"}:
+            requested = arguments[2]
+        elif requested is None or requested < 0:
+            raise MediationUnknown(f"kernel-result:{name}:iovec")
+        if value == requested:
+            return
+        if value > requested or rule in {"write", "writev"}:
+            raise MediationUnknown(f"kernel-result:{name}:short")
+        # A short read is the file's end, or a failed copy: only the first is
+        # allowed, and only for a sealed regular file of the namespace.
+        size, position = self.sealed_extent(pid, _int32(arguments[0]))
+        end = arguments[3] + value if rule in {"pread", "preadv"} else position
+        if end != size:
+            raise MediationUnknown(f"kernel-result:{name}:short")
+
+    def iovec_total(self, pid: int, address: int, count: int) -> int:
+        """Total length of a child iovec array; -1 above the segment bound."""
+
+        if count > policy.MAX_READV_SEGMENTS:
+            return -1
+        try:
+            raw = _read_memory(pid, address, 16 * count) if count else b""
+        except OSError as exc:
+            self.refuse("child-memory-fault", fatal=True)
+            raise MediationUnknown("child-memory-fault") from exc
+        return sum(
+            struct.unpack_from("<QQ", raw, 16 * index)[1] for index in range(count)
+        )
+
+    def sealed_extent(self, pid: int, descriptor: int) -> tuple[int, int]:
+        """(sealed size, file position) of a namespace file the child holds."""
+
+        try:
+            duplicate = _pidfd_getfd(self.pidfd, descriptor)
+        except OSError as exc:
+            raise MediationUnknown("kernel-result-descriptor") from exc
+        try:
+            facts = os.fstat(duplicate)
+            entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
+            if entry is None or not entry.is_file:
+                raise MediationUnknown("kernel-result-descriptor")
+            position = os.lseek(duplicate, 0, os.SEEK_CUR)
+        finally:
+            os.close(duplicate)
+        return entry.size, position
+
+    def verify_continued(self, pid: int) -> None:
+        """Check the result of the last CONTINUED executable mmap, if any.
+
+        Called at the child's next event (a notification or a stop), before
+        that event is served: the maps must hold a new executable row of the
+        same sealed image covering the requested range (CONTINUED_RESULT_CHECKS).
+        """
+
+        pending, self.pending_map = self.pending_map, None
+        if pending is None:
+            return
+        key, offset, length, address, fixed, before = pending
+        try:
+            after = _executable_layout(pid)
+        except (OSError, MediationUnknown):
+            self.refuse("continued-result:mmap:unreadable", fatal=True)
+            return
+        page = os.sysconf("SC_PAGE_SIZE")
+        length = (length + page - 1) // page * page
+        for row in after:
+            start, end, perms, row_offset, device, inode, _label = row
+            if row in before or "x" not in perms or (device, inode) != key:
+                continue
+            first = row_offset + ((address - start) if fixed else 0)
+            if fixed and not start <= address < end:
+                continue
+            if fixed and first != offset:
+                continue
+            base = start + (offset - row_offset)
+            if row_offset <= offset and base >= start and base + length <= end:
+                return
+        self.refuse("continued-result:mmap", f"{offset:#x}", fatal=True)
 
     def check_inherited_state(self, pid: int) -> None:
         """At the first post-exec notification: what the child inherited."""
@@ -2924,7 +3217,19 @@ _PTRACE_GETREGSET = 0x4204
 _PTRACE_SETREGSET = 0x4205
 _PTRACE_GET_SYSCALL_INFO = 0x420E
 # TRACESYSGOOD | TRACEEXEC | EXITKILL
-_PTRACE_OPTIONS = 0x1 | 0x10 | 0x100000
+# TRACESYSGOOD | TRACEEXEC | TRACESECCOMP | EXITKILL
+_PTRACE_OPTIONS = 0x1 | 0x10 | 0x80 | 0x100000
+_PTRACE_EVENT_SECCOMP = 7
+_SYSCALL_SECCOMP = 3
+_SECCOMP_STOP = signal.SIGTRAP | _PTRACE_EVENT_SECCOMP << 8
+# Seccomp-event stops the stage may take between installing its filter and
+# its exec (its interpreter's own calls; its memory is discarded at exec).
+_MAX_PRE_EXEC_TRACE_STOPS = 64
+_RESULT_RULES = {number: rule for number, _name, rule in policy.KERNEL_RESULT_CHECKED}
+_RESULT_FAILURES = {
+    rule: frozenset(getattr(errno, name) for name in names)
+    for rule, names in policy.KERNEL_RESULT_FAILURES
+}
 _PTRACE_EVENT_EXEC = 4
 _SYSCALL_ENTRY, _SYSCALL_EXIT = 1, 2
 _NT_PRSTATUS = 1
@@ -3064,6 +3369,11 @@ def _syscall_stop(process, deadline, listener: int = -1) -> tuple[int, ...]:
     pid = process.pid
     _ptrace(_PTRACE_SYSCALL, pid, 0, 0)
     status = _wait_traced(process, deadline, listener)
+    if os.WIFSTOPPED(status) and status >> 8 == _SECCOMP_STOP:
+        # An injected result-checked call (KERNEL_RESULT_CHECKED) stops once
+        # more between its entry and exit; its exit is classified here.
+        _ptrace(_PTRACE_SYSCALL, pid, 0, 0)
+        status = _wait_traced(process, deadline, listener)
     if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTRAP | 0x80:
         raise MediationUnknown("exec-stop-unexpected-stop")
     buffer = ctypes.create_string_buffer(88)
@@ -3803,6 +4113,7 @@ class MediatedChild:
         child._eof = False
         child._streams: dict[int, tuple[bytearray, int, str]] = {}
         child._listening = False
+        child._waker = None
         child._finished = False
         child._early: list[str] = []
         try:
@@ -3859,6 +4170,8 @@ class MediatedChild:
         )
         process.on_stop = self._supervisor.on_stop
         self._poller = select.poll()
+        self._waker = _StopWaker(process.pid)
+        self._poller.register(self._waker.reader, select.POLLIN)
         self._streams = {
             process.stdout.fileno(): (
                 self._stdout,
@@ -4007,6 +4320,7 @@ class MediatedChild:
             # A signal-delivery stop produces no descriptor event: look at the
             # child's wait status at least every _STOP_POLL_MS.
             timeout = min(max(int(remaining * 1000), 1), _STOP_POLL_MS)
+            woken = False
             for descriptor, event in self._poller.poll(timeout):
                 if supervisor.fatal:
                     break
@@ -4014,7 +4328,11 @@ class MediatedChild:
                     self._on_listener(event)
                 elif descriptor in self._streams:
                     self._on_readable(descriptor)
+                elif self._waker is not None and descriptor == self._waker.reader:
+                    woken = True
             self._process.poll()
+            if woken:
+                self._waker.acknowledge()
         self._deadline.require("serve")
 
     def _on_listener(self, event: int) -> None:
@@ -4245,8 +4563,15 @@ class MediatedChild:
             body_failed = True
             raise
         finally:
+            stdin_drained = supervisor.stdin_drained()
             self._retire(preserve=body_failed)
         refusals = list(supervisor.refusals) + refusals
+        if supervisor.pending_map is not None:
+            refusals.append("continued-result:mmap:unchecked")
+        if supervisor.traced is not None and returncode == 0:
+            refusals.append("kernel-result:unchecked")
+        if not stdin_drained:
+            refusals.append("stdin-not-drained")
         if not supervisor.exec_done:
             refusals.append("bootstrap-exec-missing")
         elif not supervisor.state_checked:
@@ -4329,17 +4654,22 @@ class MediatedChild:
             supervisor.directories = []
         process, ownership = self._process, self._ownership
         descriptors = (self._pidfd, self._listener, *sources)
+        waker, self._waker = self._waker, None
         self._ownership = None
         self._pidfd = self._listener = -1
         self._listening = False
         self._streams = {}
-        _retire_launch(
-            process,
-            ownership,
-            descriptors,
-            self._terminate,
-            preserve=preserve,
-        )
+        try:
+            _retire_launch(
+                process,
+                ownership,
+                descriptors,
+                self._terminate,
+                preserve=preserve,
+            )
+        finally:
+            if waker is not None:
+                waker.close()
 
     def close(self) -> None:
         """Abandon an unfinished child (no witness). Foreign callers touch nothing."""
