@@ -36,6 +36,30 @@ _ENVIRONMENT = {
 }
 _DIGEST = "sha256:" + "0" * 64
 _REAP_BOUND_SECONDS = getattr(python_builder_module, "_SUBJECT_REAP_SECONDS", 5.0)
+# Startup modules every supported runtime loads, by private-stdlib source path.
+_REQUIRED_STARTUP_MODULES = {
+    "encodings": "encodings/__init__.py",
+    "encodings.aliases": "encodings/aliases.py",
+    "encodings.utf_8": "encodings/utf_8.py",
+}
+# Every other startup module must be accounted for here:
+# name -> (private-stdlib source path, Python versions, reason).
+_ACCOUNTED_STARTUP_EXTRAS = {
+    "linecache": (
+        "linecache.py",
+        ((3, 13), (3, 14)),
+        "the probe runs under -c, whose source is registered with linecache "
+        "(observed on 3.13.15 and 3.14.7; not loaded on 3.11, 3.12 or 3.15)",
+    ),
+}
+
+
+def _accounted_startup_extras() -> dict[str, str]:
+    return {
+        name: path
+        for name, (path, versions, _reason) in _ACCOUNTED_STARTUP_EXTRAS.items()
+        if sys.version_info[:2] in versions
+    }
 
 
 def _alive(pid: int) -> bool:
@@ -337,13 +361,83 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         self.assertIn(
             str(self.runtime.library), [image.path for image in subject.native_images]
         )
-        self.assertEqual(
-            [module.name for module in subject.startup_modules],
-            ["encodings", "encodings.aliases", "encodings.utf_8"],
-        )
+        self._assert_startup_inventory(subject)
         self.assertEqual(subject.bytecode_cache, "empty-prefix")
         self.assertFalse(subject.complete)
         self._subject(toolchain).require_matches(subject)
+
+    def _assert_startup_inventory(self, subject, accounted=None) -> None:
+        """Require every startup module to be required or accounted, privately.
+
+        The required modules must all be present; any other module must be an
+        accounted extra for this Python version. Each origin must be the exact
+        private-runtime path. Failures print the full observed inventory.
+        """
+
+        accounted = _accounted_startup_extras() if accounted is None else accounted
+        expected = {**_REQUIRED_STARTUP_MODULES, **accounted}
+        observed = [(module.name, module.origin) for module in subject.startup_modules]
+        inventory = (
+            f"accounted extras for {sys.version_info[:2]}: {sorted(accounted)}\n"
+            "observed startup modules:\n"
+            + "\n".join(
+                f"  {module.name} origin={module.origin} digest={module.file.digest}"
+                for module in subject.startup_modules
+            )
+        )
+        names = [name for name, _origin in observed]
+        self.assertEqual(
+            len(names), len(set(names)), "duplicate startup modules\n" + inventory
+        )
+        missing = sorted(set(_REQUIRED_STARTUP_MODULES) - set(names))
+        self.assertEqual(
+            missing, [], f"required startup modules missing: {missing}\n{inventory}"
+        )
+        unaccounted = sorted(set(names) - set(expected))
+        self.assertEqual(
+            unaccounted,
+            [],
+            f"unaccounted startup modules: {unaccounted}\n{inventory}",
+        )
+        for name, origin in observed:
+            self.assertEqual(
+                origin,
+                str(self.runtime.stdlib / expected[name]),
+                f"startup module {name} origin is not its private path\n{inventory}",
+            )
+
+    def test_unaccounted_startup_module_fails_the_inventory(self) -> None:
+        """Control: a real extra startup module fails until it is accounted."""
+
+        extra = "zz_litai_unaccounted_startup"
+        (self.runtime.stdlib / f"{extra}.py").write_bytes(b"VALUE = 1\n")
+        utf_8 = self.runtime.utf_8
+        utf_8.write_bytes(utf_8.read_bytes() + f"\nimport {extra}\n".encode())
+        subject = self._subject(self._toolchain())
+        self.assertIn(extra, [module.name for module in subject.startup_modules])
+
+        with self.assertRaises(self.failureException) as failure:
+            self._assert_startup_inventory(subject)
+        message = str(failure.exception)
+        self.assertIn(f"unaccounted startup modules: ['{extra}']", message)
+        for module in subject.startup_modules:
+            self.assertIn(
+                f"{module.name} origin={module.origin} digest={module.file.digest}",
+                message,
+            )
+        # Accounted at the wrong path, it still fails on its origin.
+        with self.assertRaises(self.failureException) as failure:
+            self._assert_startup_inventory(
+                subject, {**_accounted_startup_extras(), extra: "elsewhere.py"}
+            )
+        self.assertIn(
+            f"startup module {extra} origin is not its private path",
+            str(failure.exception),
+        )
+        # Accounted at its exact private path, the same observation passes.
+        self._assert_startup_inventory(
+            subject, {**_accounted_startup_extras(), extra: f"{extra}.py"}
+        )
 
     def test_require_unchanged_detects_libpython_rename_replacement(self) -> None:
         toolchain = self._toolchain()
@@ -437,7 +531,7 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         """The ``encodings.utf_8`` record, selected by name and private origin.
 
         Startup modules are ordered by name, so its position is not stable: on
-        Python 3.14 ``-c`` also loads ``linecache``, which sorts after it.
+        Python 3.13 and 3.14 ``-c`` also loads ``linecache``, which sorts after it.
         """
 
         records = [
