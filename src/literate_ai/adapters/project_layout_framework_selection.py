@@ -184,6 +184,22 @@ class FrameworkAuthoritySelection:
     recorded_wrapper_source: object | None = None
 
 
+def _held_lease_coordinate(root, observations):
+    from literate_ai.adapters.project_layout_lease import held_layout_lock_custody
+
+    custody = held_layout_lock_custody(root)
+    if custody is None:
+        return None
+    path, node = custody
+    row = observations.get(path)
+    if row is None:
+        return None
+    stamp = row.get("stamp")
+    if row.get("kind") != "file" or stamp is None or tuple(stamp[:2]) != node:
+        _fail("layout lease lock coordinate is not the held lease node")
+    return path
+
+
 def _plain_observation(contents, observations):
     if type(contents) is not dict or type(observations) is not dict:
         _fail("original bounded plain captured data required")
@@ -615,9 +631,18 @@ def select_existing_framework_authority(
                 }
             )
 
+    # The ONE excluded root member: the CURRENT layout lease's own lock file
+    # (exists only while L1 is held, no-Git), excluded only when its exact
+    # custody is proved (held descriptor node == observed node). It is
+    # coordination, never a reference subject; projection identities are
+    # never dropped.
+    lease_lock = _held_lease_coordinate(context.root, observations)
+
     def reference_coordinates():
         coordinates = {
-            path: path for path in contents if path not in coordination_paths
+            path: path
+            for path in contents
+            if path not in coordination_paths and path != lease_lock
         }
         for logical, destination in destinations.items():
             if destination != logical and destination == proofs[logical].source_path:

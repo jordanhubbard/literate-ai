@@ -161,6 +161,26 @@ def require_layout_lease(lease, root):
         raise ProjectLayoutLeaseError("original layout lock descriptor changed")
 
 
+def held_layout_lock_custody(root):
+    """The CURRENT genuine lease's lock coordinate relative to ``root`` and
+    its HELD descriptor's native node ``(dev, ino)``, or None.
+
+    Exact custody: ``require_layout_lease`` binds the lock path to the held
+    descriptor (identity, type, single link) first; a lock outside ``root``
+    (the Git administration directory) is never a root member."""
+    lease = current_layout_lease(root)
+    if lease is None:
+        return None
+    state = _LIVE[id(lease)][1]
+    try:
+        relative = state.lock_path.relative_to(Path(root))
+    except ValueError:
+        return None
+    opened = os.fstat(state.descriptor)
+    require_layout_lease(lease, root)
+    return relative.as_posix(), (opened.st_dev, opened.st_ino)
+
+
 def current_layout_lease(root):
     """Return only a genuine still-active original FD owner for this same root."""
     for lease in reversed(_CURRENT.get()):
