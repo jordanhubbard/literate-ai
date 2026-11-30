@@ -189,7 +189,12 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   admission helper yet.
   - A typed `TestedPinBinding` document (`contracts/testing.py`) and an optional
     `tested-pin-binding` receipt evidence kind now exist. The binding names the
-    consumer contract, pin kind, coordinate and ordered plan, project revision,
+    consumer contract and the exact receipt subject it covers, with a typed
+    subject correspondence that the consumer must state: `pin` (the subject is
+    the tested pin, as for the roadmap unit) or `standard-aggregate-receipt`
+    (the subject is the Standard aggregate receipt, which the consumer
+    recomputes). There is no global subject rule. The binding also names the
+    pin kind, coordinate and ordered plan, project revision,
     every participant pin with its lock, the policy, runner, request and command
     identities, and the artifact and resolved-SBOM sets. Native-step coverage
     can only be `unknown`. Receipts without the evidence stay valid. No policy
