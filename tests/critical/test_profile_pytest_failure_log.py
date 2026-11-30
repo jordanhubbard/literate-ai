@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -19,6 +20,7 @@ import textwrap
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "profile_pytest.py"
@@ -306,6 +308,32 @@ class ProfilePytestFailureLogTests(unittest.TestCase):
             [record["nodeid"] for record in failures],
             [f"t::case_{index}" for index in range(len(failures))],
         )
+
+    def test_unavailable_path_with_closed_stderr_still_runs_pytest(self) -> None:
+        owner = _load_owner()
+        blocker = self.root / "regular-file"
+        blocker.write_text("not a directory", encoding="utf-8")
+        closed = io.StringIO()
+        closed.close()
+        import pytest
+
+        with (
+            mock.patch.object(pytest, "main", return_value=3) as pytest_main,
+            mock.patch.object(owner.sys, "stderr", closed),
+        ):
+            exit_code = owner.main(
+                [
+                    f"--failure-log={blocker / 'failures.ndjson'}",
+                    str(self.root / "profile.ndjson"),
+                    str(self.root / "report.json"),
+                    "--",
+                    "tests",
+                ]
+            )
+        self.assertEqual(exit_code, 3)
+        pytest_main.assert_called_once_with(["tests"])
+        report = json.loads((self.root / "report.json").read_text("utf-8"))
+        self.assertEqual(report["command_result"], {"exit_code": 3})
 
     def test_write_error_disables_log_without_raising(self) -> None:
         owner = _load_owner()

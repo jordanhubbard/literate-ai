@@ -237,9 +237,9 @@ def _open_failure_log(path: Path) -> TextIO | None:
         path.parent.mkdir(parents=True, exist_ok=True)
         return path.open("w", encoding="utf-8")
     except Exception as error:  # diagnostics must never mask pytest
-        sys.stderr.write(
+        _warn(
             f"profile_pytest: failure log unavailable at {path}: "
-            f"{type(error).__name__}: {error}\n"
+            f"{type(error).__name__}: {error}"
         )
         return None
 
