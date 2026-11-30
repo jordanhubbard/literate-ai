@@ -166,6 +166,16 @@ qualification are tracked by
 [PROJECT-LAYOUT-001](../roadmap/active-work.md#project-layout-001-contain-derived-project-literate-ai-files-under-litai)
 and [ADR 0071](../decisions/0071-derived-project-litai-directory.md).
 
+When the combined plan of a project with repository parents refreshes inherited
+catalog provenance, it binds one import provenance instant (`provenance_time`) into
+its `update_plan_identity`. Apply in a separate invocation with the plan's
+`apply_command`, which repeats every reviewed decision, `--expect-plan` and
+`--provenance-time` with the exact reviewed values. Omitting the instant is refused
+as `project.layout.provenance_time_required`; a different instant is `plan_stale`.
+Inside the containment update the source-intelligence provider is not invoked: a
+`required` project-maintenance policy is refused before any write, and a
+`preferred` one is listed for renewal by its owner.
+
 A contained project's manifest is `litai/literate.project.json`. Its declared
 catalogs, onboarding skill, framework documentation, locks and durable receipts
 belong to that same framework directory. Contained release output defaults use

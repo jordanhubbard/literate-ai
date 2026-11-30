@@ -713,6 +713,7 @@ _LAYOUT_FLAGS = (
     "recover",
     "declare_application",
     "rewrite_reference",
+    "provenance_time",
 )
 
 
@@ -722,6 +723,40 @@ _LAYOUT_UNBOUND_CONTENT_FLAGS = (
     ("allow_minor", "--allow-minor"),
     ("review_conflicts", "--review-conflicts"),
 )
+
+
+def _layout_apply_command(args, identity: str, stamp: str | None) -> str:
+    """The exact acknowledged apply invocation for a reviewed layout plan:
+    every bound decision and content choice repeated, the identity and, when
+    the plan binds one, the reviewed provenance instant."""
+    import shlex
+
+    words = ["litai", "update", str(args.path)]
+    for flag, name in (
+        ("--rewrite-reference", "rewrite_reference"),
+        ("--declare-application", "declare_application"),
+        ("--take-upstream", "take_upstream"),
+        ("--keep-local", "keep_local"),
+    ):
+        for value in getattr(args, name, None) or ():
+            words += [flag, str(value)]
+    for flag, name in (
+        ("--resolutions", "resolutions"),
+        ("--follow-ref", "follow_ref"),
+    ):
+        if getattr(args, name, None):
+            words += [flag, str(getattr(args, name))]
+    for flag, name in (
+        ("--adopt-added", "adopt_added"),
+        ("--unpin", "unpin"),
+        ("--allow-major", "allow_major"),
+    ):
+        if getattr(args, name, False):
+            words.append(flag)
+    words += ["--apply", "--acknowledge", "--expect-plan", identity]
+    if stamp is not None:
+        words += ["--provenance-time", stamp]
+    return shlex.join(words)
 
 
 def _update_layout_stage(args) -> dict[str, Any] | None:
@@ -863,7 +898,15 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
         # composite content of a project with parents; it fetches only parent
         # snapshots whose identities the plans bind.
         provider = _repository_fetch_provider(args)
-        with content_inputs(choices, raw, provider=provider):
+        # ONE import provenance instant per invocation (bound in the plan
+        # identity through the content owner's provenance row): the reviewed
+        # plan's instant when the operator repeats it, else now.
+        stamp = getattr(args, "provenance_time", None)
+        if stamp is None:
+            from datetime import UTC, datetime
+
+            stamp = datetime.now(UTC).isoformat()
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
             plan = composer.plan_update_layout(
                 state.root, decisions, state=state, content=choices
             )
@@ -871,9 +914,13 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             # A decision flag must name a listed blocker (cli precedent).
             listed = {row.get("path") for row in plan["blockers"]}
             if key == "rewrite_reference":
+                # Reference edits are the METADATA owner's rows (kind "edit",
+                # proof D); every owner's rows keep their own schema (content
+                # rows carry no kind), so only that owner's are read here.
                 listed |= {
                     effect["path"]
                     for row in plan["steps"]
+                    if row["owner"] == "metadata"
                     for effect in row["effects"]
                     if effect["kind"] == "edit"
                 }
@@ -891,6 +938,18 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             "writes": False,
             "exit_status": 0 if plan["applicable"] else 1,
         }
+        binds_instant = any(
+            effect.get("proof") == "provenance"
+            for row in plan["steps"]
+            if row["owner"] == "content"
+            for effect in row["effects"]
+        )
+        if binds_instant:
+            # The plan binds this instant; apply must repeat it exactly.
+            value["provenance_time"] = stamp
+        value["apply_command"] = _layout_apply_command(
+            args, plan["update_plan_identity"], stamp if binds_instant else None
+        )
         if not getattr(args, "apply", False):
             return value
         if not getattr(args, "acknowledge", False) or not expected:
@@ -898,7 +957,24 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "project.layout.acknowledgement_required",
                 "containing the project requires --acknowledge and --expect-plan",
             )
-        with content_inputs(choices, raw, provider=provider):
+        if binds_instant and getattr(args, "provenance_time", None) is None:
+            # Never a silent stale loop: a plan that binds a provenance
+            # instant cannot be reproduced without the reviewed one.
+            raise CliFailure(
+                "project.layout.provenance_time_required",
+                "this plan binds an import provenance instant; repeat the reviewed "
+                "plan's provenance_time with --provenance-time (the reviewed plan "
+                "output shows it and its apply_command)",
+            )
+        if binds_instant and plan["update_plan_identity"] != expected:
+            raise CliFailure(
+                "project.layout.plan_stale",
+                f"with --provenance-time {stamp} the plan identity is "
+                f"{plan['update_plan_identity']}, not the reviewed {expected}: the "
+                "instant differs from the reviewed plan's provenance_time, or the "
+                "inputs changed after review; plan again",
+            )
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
             return composer.apply_update_layout(
                 state.root, expected, decisions, content=choices
             )

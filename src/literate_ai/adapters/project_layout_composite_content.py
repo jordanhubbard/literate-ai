@@ -31,9 +31,10 @@ bytes). The journal's recovery is the composite's rollback.
 
 Side writes of the unjournaled composite are never left unaccounted:
 
-- validation runs with ``synchronize_source_intelligence=False`` (the
-  provider's side-effect-free ``check``); a required provider that is not
-  current fails validation and the journal rolls back (refused, typed);
+- validation never invokes the source-intelligence provider (strict
+  read-only authority: ``sync`` writes the index, ``check`` stages shadow
+  files and a cache lock under the project); a required policy is refused at
+  plan time, a preferred one is reported pending renewal by its owner;
 - ``migrate_retained_evidence`` would rewrite retained evidence outside the
   list; when the planned evidence could be migrated, the plan is refused
   (``project.layout.retained_evidence_unbound``) before any write;
@@ -384,6 +385,9 @@ def plan_composite_content(
 
     root = Path(root)
     if materialized_at is None:
+        # Only a caller with no reviewed instant (a direct owner call) gets
+        # "now"; the layout front door fixes ONE instant per invocation and
+        # the operator passes the reviewed plan's instant back for apply.
         materialized_at = datetime.now(UTC).isoformat()
     if choices["record_work_items"]:
         raise ProjectLayoutPlanError(
@@ -554,21 +558,27 @@ def plan_composite_content(
 
 
 def composite_validator(root: Path):
-    """The composite update's real validator, without the source-intelligence
-    synchronization side write (the provider's side-effect-free check)."""
+    """The composite update's real validator. The source-intelligence
+    provider is NOT invoked: it runs under the validation owner's strict
+    read-only authority (``sync`` writes the index; ``check`` stages shadow
+    files and a cache lock under the project). A required policy is refused
+    at plan time (``source_intelligence_gate``); a preferred one is reported
+    as pending renewal by its owner."""
     from .project_validation import validate_project
+    from .readonly_authority import strict_readonly_authority
 
     # include_test_receipt=True is the ORIGINAL composite validator's setting
     # (``cli/project.py:_update_project`` finalizer, v1.3.1 ``:892``: the
     # default). The no-parent content validator keeps False, as its original
     # (``_update_contained_root_project``) does. A receipt refusal here is
     # therefore parity, and it is typed (``project.test_receipt_invalid``).
-    return validate_project(
-        root,
-        require_authority_review=False,
-        include_test_receipt=True,
-        synchronize_source_intelligence=False,
-    )
+    with strict_readonly_authority():
+        return validate_project(
+            root,
+            require_authority_review=False,
+            include_test_receipt=True,
+            synchronize_source_intelligence=False,
+        )
 
 
 __all__ = [

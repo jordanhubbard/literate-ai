@@ -65,10 +65,41 @@ _PARENT_CHOICES = (
 )
 _INPUTS: ContextVar = ContextVar("literate_ai_content_inputs", default=None)
 _PROVIDER: ContextVar = ContextVar("literate_ai_content_provider", default=None)
+_PROVENANCE: ContextVar = ContextVar("literate_ai_content_provenance", default=None)
+
+
+def canonical_provenance_time(value: str) -> str:
+    """The reviewed import provenance time: a canonical ISO-8601 UTC instant
+    (``datetime.isoformat`` of an aware UTC value, exactly as the owner
+    stamps ``copied_at``). Anything else is refused, never normalized."""
+    from datetime import UTC, datetime
+
+    try:
+        parsed = datetime.fromisoformat(value) if type(value) is str else None
+    except ValueError:
+        parsed = None
+    if (
+        parsed is None
+        or parsed.tzinfo is None
+        or parsed.utcoffset() != UTC.utcoffset(None)
+        or parsed.astimezone(UTC).isoformat() != value
+    ):
+        raise ProjectLayoutPlanError(
+            "provenance_time_invalid",
+            "the provenance time must be the reviewed plan's canonical UTC "
+            "ISO-8601 instant",
+        )
+    return value
 
 
 @contextmanager
-def content_inputs(choices: dict, resolutions: bytes | None = None, *, provider=None):
+def content_inputs(
+    choices: dict,
+    resolutions: bytes | None = None,
+    *,
+    provider=None,
+    provenance_time: str | None = None,
+):
     """Hand the front door's reviewed content inputs to the content step.
 
     ``choices`` is exactly ``project_layout_update.content_decisions(...)``;
@@ -76,14 +107,24 @@ def content_inputs(choices: dict, resolutions: bytes | None = None, *, provider=
     The step re-derives the bytes identity and requires it to equal the bound
     choice; nothing here is trusted beyond that equality. ``provider`` is the
     front door's repository fetch provider (its deadline policy); it only
-    fetches parent snapshots whose identities the plans bind."""
+    fetches parent snapshots whose identities the plans bind.
+
+    ``provenance_time``: the ONE import provenance instant (``copied_at``) of
+    every plan made in this context (the front door fixes it once per
+    invocation, or takes the reviewed plan's value from the operator). It is
+    bound in the provenance effect row, so the update plan identity binds it:
+    a re-plan with any other instant is a different plan (``plan_stale``)."""
     if resolutions is not None and type(resolutions) is not bytes:
         raise TypeError("resolution inputs must be the reviewed bytes")
+    if provenance_time is not None:
+        canonical_provenance_time(provenance_time)
     token = _INPUTS.set((dict(choices), resolutions))
     fetch = _PROVIDER.set(provider)
+    stamp = _PROVENANCE.set(provenance_time)
     try:
         yield
     finally:
+        _PROVENANCE.reset(stamp)
         _PROVIDER.reset(fetch)
         _INPUTS.reset(token)
 
@@ -144,13 +185,14 @@ def _effects(plan, root, choices: dict, resolutions: dict, observation=None):
     )
 
 
-def _identity(plan, choices: dict, effects) -> str:
+def _identity(plan, choices: dict, effects, pending=()) -> str:
     return canonical_identity(
         {
             "owner": OWNER,
             "plan": plan.to_dict(),
             "choices": choices,
             "effects": list(effects),
+            "pending_qualification": list(pending),
         }
     ).uri
 
@@ -159,24 +201,77 @@ def _validator(root: Path):
     from literate_ai.adapters.project_validation import (
         FilesystemProjectValidationAdapter,
     )
+    from literate_ai.adapters.readonly_authority import strict_readonly_authority
 
-    # No source-intelligence synchronization: that would write outside the
-    # journaled effect set (the provider's side-effect-free check runs).
-    return FilesystemProjectValidationAdapter().validate(
-        root,
-        require_authority_review=False,
-        include_test_receipt=False,
-        synchronize_source_intelligence=False,
+    # include_test_receipt=False is the original no-parent validator's
+    # setting (``_update_contained_root_project``). The source-intelligence
+    # provider is NEVER invoked inside the envelope: ``sync`` writes the index
+    # and ``check`` stages shadow files and a cache lock under the project,
+    # both outside the journaled effect set (see ``source_intelligence_gate``).
+    with strict_readonly_authority():
+        return FilesystemProjectValidationAdapter().validate(
+            root,
+            require_authority_review=False,
+            include_test_receipt=False,
+            synchronize_source_intelligence=False,
+        )
+
+
+# The owner's real refresh command (``dispatch.py`` registers only ``sync``
+# and ``check``), run at the project root after the update.
+SOURCE_INTELLIGENCE_RENEWAL = "litai project source-intelligence sync"
+
+
+def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]:
+    """The content validator's source-intelligence decision for the PLANNED
+    project definition, made by the validation owner's own policy reading
+    (``mode_for(PROJECT_MAINTENANCE)``) before any write.
+
+    Inside the envelope the validator runs under the owner's strict read-only
+    authority: the provider is not invoked. The owner's own outcomes then are
+    ``required`` -> refusal (``project.source_intelligence_readonly_unsupported``)
+    and ``preferred`` -> ``unavailable``. A required policy is refused HERE, at
+    plan time, typed, instead of after the journal wrote and rolled back; a
+    preferred policy is reported as pending renewal by its owner.
+    Returns (blockers, pending)."""
+    from literate_ai.contracts.projects import (
+        SourceIntelligenceMode,
+        SourceIntelligenceStage,
     )
 
+    policy = definition.source_intelligence
+    mode = policy.mode_for(SourceIntelligenceStage.PROJECT_MAINTENANCE)
+    if mode is SourceIntelligenceMode.OFF or policy.provider_id == "none":
+        return (), None
+    if mode is SourceIntelligenceMode.REQUIRED:
+        _identity, blockers = _blocked(
+            "project.layout.source_intelligence_unbound",
+            "the project requires source intelligence for project maintenance; "
+            "inside the containment update its provider cannot run without "
+            "writes outside the bound effect set (sync writes the index; check "
+            "stages shadow files and a cache lock under the project), and the "
+            "index binding is pending renewal by its owner",
+        )
+        return blockers, None
+    return (), {
+        # The policy's contained coordinate (stable across the output owner's
+        # artifact_path rewrite, which the native re-plan's identity sees).
+        "path": "litai/literate.project.json",
+        "owner": "source intelligence",
+        "reason": "not invoked inside the containment update (read-only "
+        "authority); renewed by its owner afterwards",
+        "renewal_command": SOURCE_INTELLIGENCE_RENEWAL,
+    }
 
-def _composite_identity(composite, choices: dict, effects) -> str:
+
+def _composite_identity(composite, choices: dict, effects, pending=()) -> str:
     return canonical_identity(
         {
             "owner": OWNER,
             "composite": composite.record(),
             "choices": choices,
             "effects": list(effects),
+            "pending_qualification": list(pending),
         }
     ).uri
 
@@ -198,6 +293,97 @@ def _parents(root: Path, observation) -> bool:
 
     selection, _lineage = planned_lineage_authority(root, observation)
     return bool(selection.parents)
+
+
+def _live_pending(root: Path) -> tuple[dict, ...]:
+    """The pending renewal of the LIVE (native) policy, for the native
+    re-plan's identity (equal to the bound prospective one, or refused)."""
+    from literate_ai.projects import ProjectConfigurationStore
+
+    _refused, pending = source_intelligence_gate(
+        ProjectConfigurationStore(Path(root)).read().definition
+    )
+    return () if pending is None else (pending,)
+
+
+def _step_plan(StepPlan, *args, pending=()):
+    """The content StepPlan. Its pending-qualification rows are BOUND in the
+    plan identity here; the composer surfaces them in ``update_plan`` /
+    the public result through ``StepPlan.pending_qualification`` (core
+    composer channel, BATCH-PLAN content-4 spec C1) when that field exists."""
+    fields = getattr(StepPlan, "__dataclass_fields__", {})
+    if "pending_qualification" in fields:
+        return StepPlan(*args, pending_qualification=tuple(pending))
+    return StepPlan(*args)
+
+
+def issued_lineage_lock(root: Path, plan: dict, lock: Path) -> dict:
+    """The metadata owner's RECORDED custody of the lineage writer's lock
+    coordinate (``metadata_lock_declarations``: the canonical decoder of its
+    journal's lock-custody record, bound to project and plan). The coordinate
+    is the lineage writer's own (``_lineage_writer_lock_path``); the record,
+    not its name, grants it."""
+    from literate_ai.adapters.project_layout_framework_step import (
+        _metadata_admissions,
+    )
+    from literate_ai.adapters.project_layout_predecessor import (
+        metadata_lock_declarations,
+    )
+
+    identities = {
+        row.get("owner"): row.get("plan_identity")
+        for row in (plan or {}).get("steps", ())
+        if isinstance(row, dict)
+    }
+    if type(identities.get("metadata")) is not str:
+        raise ProjectLayoutPlanError(
+            "lineage_lock_unissued",
+            "the lineage writer's lock needs the bound metadata owner's custody",
+        )
+    journal = _metadata_admissions(Path(root), identities["metadata"])["lock_custody"]
+    relative = Path(lock).relative_to(Path(root)).as_posix()
+    row = metadata_lock_declarations(Path(root), journal).get(relative)
+    if row is None or row["node_kind"] != "file":
+        raise ProjectLayoutPlanError(
+            "lineage_lock_unissued",
+            "the lineage writer's lock coordinate is not in the metadata owner's "
+            "recorded lock custody",
+        )
+    return row
+
+
+def require_lineage_lock(lock: Path, issued: dict, descriptor: int | None = None):
+    """The live lock endpoint IS the issued node: (device, inode, mode) and
+    native security equal the record; with ``descriptor`` the witness is the
+    HELD handle (the metadata owner's own held-witness readers)."""
+    import stat as _stat
+
+    from literate_ai.adapters.project_layout_migration import (
+        _held_lock_security,
+        _held_witness,
+    )
+    from literate_ai._filesystem import stat_is_link_or_reparse
+
+    try:
+        node = (
+            Path(lock).lstat()
+            if descriptor is None
+            else _held_witness(Path(lock), descriptor)
+        )
+    except FileNotFoundError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", "the issued lineage writer lock is gone"
+        ) from exc
+    if (
+        stat_is_link_or_reparse(node)
+        or not _stat.S_ISREG(node.st_mode)
+        or [node.st_dev, node.st_ino, _stat.S_IMODE(node.st_mode)] != issued["node"]
+        or _held_lock_security(Path(lock), descriptor) != issued["security"]
+    ):
+        raise ProjectLayoutPlanError(
+            "foreign_state",
+            "the lineage writer lock is not the metadata owner's issued node",
+        )
 
 
 def content_step(*, origin_provider=None, validator=None, after_phase=None):
@@ -274,6 +460,18 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             choices, raw = _inputs()
             try:
                 observation = PredecessorUpdateObservation(previous)
+                # The validator's provider decision over the PLANNED policy
+                # (the predecessor's own manifest), before any write.
+                refused, pending = source_intelligence_gate(
+                    observation.project(Path(root)).definition
+                )
+                pending = () if pending is None else (pending,)
+                if refused:
+                    observation.close()
+                    identity = canonical_identity(
+                        {"owner": OWNER, "blockers": list(refused)}
+                    ).uri
+                    return StepPlan(self.name, identity, (), False, refused)
                 if _parents(Path(root), observation):
                     composite = plan_composite_content(
                         Path(root),
@@ -282,16 +480,19 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         provider=_provider(),
                         origin_provider=self._origin(),
                         observation=observation,
+                        materialized_at=_PROVENANCE.get(),
                     )
                     effects = tuple(effect_rows(list(composite.writes)))
                     observation.close()
-                    return StepPlan(
+                    return _step_plan(
+                        StepPlan,
                         self.name,
-                        _composite_identity(composite, choices, effects),
+                        _composite_identity(composite, choices, effects, pending),
                         effects,
                         True,
                         (),
                         composite,
+                        pending=pending,
                     )
                 refused = [key for key in _PARENT_CHOICES if choices[key]]
                 if refused:
@@ -320,13 +521,15 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
             mark_prospective(plan, previous)
-            return StepPlan(
+            return _step_plan(
+                StepPlan,
                 self.name,
-                _identity(plan, choices, effects),
+                _identity(plan, choices, effects, pending),
                 effects,
                 True,
                 (),
                 plan,
+                pending=pending,
             )
 
         def apply_bound(self, root: Path, bound: dict, decisions: dict, plan) -> dict:
@@ -346,11 +549,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             try:
                 _require_custody(root)
                 if _live_parents(root):
-                    return self._apply_composite(root, bound, choices, raw)
+                    return self._apply_composite(root, bound, choices, raw, plan)
                 live = self._adapter().plan(root)
                 resolutions = {} if raw is None else parse_resolutions(raw, live.files)
                 effects = _effects(live, root, choices, resolutions)
-                if _identity(live, choices, effects) != bound["plan_identity"] or list(
+                if _identity(
+                    live, choices, effects, _live_pending(root)
+                ) != bound["plan_identity"] or list(
                     effects
                 ) != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
@@ -377,7 +582,9 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 ) from exc
             return applied.to_dict()
 
-        def _apply_composite(self, root: Path, bound: dict, choices, raw) -> dict:
+        def _apply_composite(
+            self, root: Path, bound: dict, choices, raw, plan: dict
+        ) -> dict:
             """The composite content's NATIVE re-plan (predecessors published),
             exact identity and effect equality with the bound plan, the owners'
             pre-write checks, then ONE journaled apply under the lineage
@@ -429,7 +636,9 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     materialized_at=stamps[0] if len(stamps) == 1 else None,
                 )
                 effects = effect_rows(list(composite.writes))
-                if _composite_identity(composite, choices, effects) != bound[
+                if _composite_identity(
+                    composite, choices, effects, _live_pending(root)
+                ) != bound[
                     "plan_identity"
                 ] or effects != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
@@ -445,7 +654,19 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     require_project_roadmap_acyclic(root, composite.write_content)
                 except RoadmapDependencyError as exc:
                     raise ProjectUpdateError(exc.code, exc.message) from exc
-                with exclusive_cache_lock(_lineage_writer_lock_path(root)):
+                # The lineage writer's lock endpoint is the METADATA owner's
+                # issued L3 coordinate (its recorded lock custody), never
+                # created or replaced here: opened existing-only, the held
+                # descriptor and the named node equal that record before,
+                # while held, and after release.
+                lock = _lineage_writer_lock_path(root)
+                issued = issued_lineage_lock(root, plan, lock)
+                held: list[int] = []
+                require_lineage_lock(lock, issued)
+                with exclusive_cache_lock(
+                    lock, existing_only=True, on_locked=held.append
+                ):
+                    require_lineage_lock(lock, issued, held[0])
                     journal = ContentJournal(
                         root,
                         bound["plan_identity"],
@@ -455,6 +676,8 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         list(composite.writes),
                         validator=validator or composite_validator,
                     )
+                    require_lineage_lock(lock, issued, held[0])
+                require_lineage_lock(lock, issued)
             except (
                 ProjectUpdateError,
                 ProjectValidationError,
@@ -524,4 +747,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
     return ContentStep()
 
 
-__all__ = ["OWNER", "content_inputs", "content_step"]
+__all__ = [
+    "OWNER",
+    "SOURCE_INTELLIGENCE_RENEWAL",
+    "canonical_provenance_time",
+    "content_inputs",
+    "content_step",
+    "issued_lineage_lock",
+    "require_lineage_lock",
+    "source_intelligence_gate",
+]
