@@ -198,8 +198,8 @@ def require_original_native_sdk_inputs(
     The inputs must be the live producer-backed object this operation already
     acquired; nothing is rebuilt, reopened or reconstructed. The independently
     read current snapshot must still select exactly the built recipes for the
-    same Component lock and targets, and each recipe tool must still resolve to
-    the toolchain its build was planned with.
+    same Component lock and targets, and each recipe tool name must still
+    resolve to exactly the toolchain the original build bound to that name.
     """
 
     from literate_ai.adapters.native_sdk_generation import (
@@ -234,18 +234,23 @@ def require_original_native_sdk_inputs(
         ):
             raise ValueError("current SDK recipes differ from the original build")
         for build in built.values():
-            toolchains = []
-            for name in build.selection.recipe.tools:
+            names = build.selection.recipe.tools
+            original = inputs.build_tool_identities(build.selection.identity)
+            if tuple(original) != names or tuple(original.values()) != tuple(
+                build.resolution.build_plan.toolchains
+            ):
+                raise ValueError("original SDK tool bindings differ from its plan")
+            for name in names:
                 executable = shutil.which(name, path=environment.get("PATH", ""))
                 if executable is None:
                     raise ValueError(f"SDK build tool {name!r} is unavailable")
-                toolchains.append(
-                    LocalComponentToolBinding(
-                        str(Path(executable).resolve(strict=True))
-                    ).toolchain_identity
-                )
-            if set(toolchains) != set(build.resolution.build_plan.toolchains):
-                raise ValueError("current SDK tools differ from the original build")
+                current = LocalComponentToolBinding(
+                    str(Path(executable).resolve(strict=True))
+                ).toolchain_identity
+                if current != original[name]:
+                    raise ValueError(
+                        f"SDK build tool {name!r} differs from the original build"
+                    )
         inputs.require_unchanged()
     except (ValueError, OSError) as exc:
         raise GenerationPreparationError(

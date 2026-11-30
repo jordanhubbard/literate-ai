@@ -228,6 +228,21 @@ class NativeSdkConsumerInputs:
             if service.completed_result() != binding.build:
                 raise ValueError("SDK consumer input changed after binding")
 
+    def build_tool_identities(
+        self, selection_identity: ContentIdentity
+    ) -> dict[str, ContentIdentity]:
+        """The exact named tool bindings one original SDK build ran with."""
+        self.require_unchanged()
+        for service, binding in self._inputs:
+            if binding.build.selection.identity != selection_identity:
+                continue
+            builder = getattr(service, "builder", None)
+            tools = getattr(builder, "tools", None)
+            if not isinstance(tools, dict):
+                raise ValueError("SDK input has no original named tool bindings")
+            return {name: tool.toolchain_identity for name, tool in tools.items()}
+        raise ValueError("SDK input selection is absent from these inputs")
+
     def for_consumer(
         self,
         revision: ContentIdentity,
