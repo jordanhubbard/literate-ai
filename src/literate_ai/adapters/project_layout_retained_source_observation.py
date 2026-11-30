@@ -468,6 +468,19 @@ def _bind_original_retained_source(imported_originals):
             _fail("original retained observation pairing changed")
         if not resources.converted:
             _fail("actual converted project/source producer required")
+        # S6 predecessor mode: the resources' issued predecessor (the SAME
+        # one the observation carries). Producer records are read through
+        # its prospective view and the live root witness is its bound root
+        # node (its framework directory has no live binding yet).
+        predecessor = resources.predecessor
+        if predecessor is not observation.predecessor:
+            _fail("original retained observation pairing changed")
+        planned = {} if predecessor is None else {"predecessor": predecessor}
+        root_binding = (
+            tuple(context.directory_binding[0])
+            if predecessor is None
+            else tuple(predecessor.root_node)
+        )
         _invoke(require_current_framework_resources, resources)
         producer_paths = tuple(
             _invoke(context.framework_path, ".literate/" + name)
@@ -485,7 +498,7 @@ def _bind_original_retained_source(imported_originals):
             )
         ) + (snapshot.manifest_path.relative_to(snapshot.root).as_posix(),)
         nodes, contents = _invoke(
-            _capture, snapshot.root, selected_scopes=producer_paths
+            _capture, snapshot.root, selected_scopes=producer_paths, **planned
         )
         lift_path, _layout_path, inventory_path, *_ = producer_paths
         if lift_path not in contents or inventory_path not in contents:
@@ -551,7 +564,7 @@ def _bind_original_retained_source(imported_originals):
                     _invoke(
                         retained_metadata_absence,
                         snapshot.root,
-                        context.directory_binding[0][:3],
+                        root_binding[:3],
                         name,
                     ),
                 )
@@ -560,7 +573,9 @@ def _bind_original_retained_source(imported_originals):
 
         absent = shadow_frontiers()
         all_paths = tuple(dict.fromkeys((*producer_paths, *converter_paths)))
-        nodes, contents = _invoke(_capture, snapshot.root, selected_scopes=all_paths)
+        nodes, contents = _invoke(
+            _capture, snapshot.root, selected_scopes=all_paths, **planned
+        )
         selected_first_nodes = {
             path: row
             for path, row in _invoke(_producer_namespace, nodes).items()
@@ -585,7 +600,7 @@ def _bind_original_retained_source(imported_originals):
         native = _invoke(root.lstat)
         if (
             not _invoke(stat.S_ISDIR, native.st_mode)
-            or native.st_dev != context.directory_binding[0][0]
+            or native.st_dev != root_binding[0]
         ):
             _fail("original retained source root is not local/direct")
         expected_root = (
@@ -623,7 +638,7 @@ def _bind_original_retained_source(imported_originals):
         def current():
             _invoke(require_current_framework_resources, resources)
             now_nodes, now_contents = _invoke(
-                _capture, snapshot.root, selected_scopes=all_paths
+                _capture, snapshot.root, selected_scopes=all_paths, **planned
             )
             if (
                 _invoke(_producer_namespace, now_nodes) != metadata_nodes
@@ -638,11 +653,12 @@ def _bind_original_retained_source(imported_originals):
             ):
                 _fail("original retained source namespace/payload changed")
             _invoke(require_current_framework_resources, resources)
+            # Only LIVE native facts close; planned rows have no node.
             _invoke(
                 _close_bound_source_nodes,
                 snapshot.root,
-                context.directory_binding[0],
-                nodes,
+                root_binding,
+                {path: row for path, row in nodes.items() if "planned" not in row},
                 metadata_directories=True,
             )
             _invoke(_close_bound_source_nodes, root, expected_root, source_nodes)

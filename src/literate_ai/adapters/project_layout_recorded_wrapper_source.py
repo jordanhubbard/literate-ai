@@ -389,13 +389,26 @@ def _bind_original_source():
         )
         return projection, proxy(addresses), proxy(observations)
 
+    def root_binding(context, resources):
+        # S6 predecessor mode: the framework directory is a CREATED
+        # coordinate (no live binding); the live root witness is the
+        # resources' issued predecessor's bound root node.
+        if resources.predecessor is None:
+            return tuple(context.directory_binding[0])
+        return tuple(resources.predecessor.root_node)
+
     def close_native(values):
-        snapshot, context, _resources, retained = values[:4]
+        snapshot, context, resources, retained = values[:4]
+        # Only LIVE native facts close; planned rows have no node.
         invoke(
             close_nodes,
             snapshot.root,
-            context.directory_binding[0],
-            retained.record_observations,
+            root_binding(context, resources),
+            {
+                path: row
+                for path, row in retained.record_observations.items()
+                if "planned" not in row
+            },
             metadata_directories=True,
         )
         invoke(close_nodes, values[7], values[8], retained.nodes)
@@ -451,7 +464,7 @@ def _bind_original_source():
         native = invoke(lstat, retained_source.root)
         if (
             not stat.S_ISDIR(native.st_mode)
-            or native.st_dev != context.directory_binding[0][0]
+            or native.st_dev != root_binding(context, resources)[0]
         ):
             fail(
                 "original retained source root is not a "

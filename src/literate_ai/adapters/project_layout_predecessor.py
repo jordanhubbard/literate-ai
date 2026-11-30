@@ -95,6 +95,18 @@ def _admissions():
     registry: dict[int, tuple] = {}
     prospective: dict[int, tuple] = {}
 
+    def issued_for(snapshot, context):
+        """The ISSUED predecessor whose OWN snapshot/context these are."""
+        for record in list(registry.values()):
+            value = record[0]()
+            if (
+                value is not None
+                and object.__getattribute__(value, "snapshot") is snapshot
+                and object.__getattribute__(value, "context") is context
+            ):
+                return require(value)
+        _fail("no issued predecessor owns this snapshot/context")
+
     def require(value):
         record = registry.get(id(value))
         if (
@@ -146,12 +158,16 @@ def _admissions():
                 "after the predecessor is published",
             )
 
-    return register, require, mark, refuse
+    return register, require, mark, refuse, issued_for
 
 
-_register, require_original_predecessor, mark_prospective, refuse_prospective = (
-    _admissions()
-)
+(
+    _register,
+    require_original_predecessor,
+    mark_prospective,
+    refuse_prospective,
+    predecessor_for,
+) = _admissions()
 
 
 def _freeze(value):

@@ -649,3 +649,61 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ConvertedPredecessorStepSevenTests(unittest.TestCase):
+    """Step-7 sites on a CURRENT-source converted legacy-root fixture.
+
+    Fixture: the CURRENT e2e ``_LegacyMigrationInitializationAdapter`` with a
+    placeholder origin modelled as the running origin. NOT published 1.3.1,
+    NOT native-platform qualification.
+
+    PARTIAL (logged OPEN): retained source and the recorded wrapper now plan
+    in predecessor mode (P's bound root node, planned producer reads, only
+    live rows close), and the Component namespace witness comes from the
+    ISSUED predecessor owning the exact snapshot/context. The Component
+    transition then still refuses, typed, before any write: its catalog is
+    loaded from the LIVE legacy project, whose definition differs from the
+    planned one (``framework_directory``, ``test_receipt``). Pinned so the
+    open join cannot silently pass or change.
+    """
+
+    def setUp(self):
+        from tests.e2e import test_retained_harness_receipts as converted
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "converted"
+        converted._legacy_project(self.root)
+        converted._adapter().initialize(
+            self.root,
+            flavor_selectors=converted._selectors(self.root),
+            source_intelligence_provider="none",
+            convert=True,
+        )
+        commit(self.root)
+        self.origin = converted._origin()
+
+    def test_component_transition_refuses_typed_in_predecessor_mode(self):
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            observe_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+
+        value, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        self.assertTrue(plan["applicable"])
+        with patch.object(resources, "_read_current_origin", return_value=self.origin):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                observe_existing_framework_authority(
+                    observe_project_layout(self.root, predecessor=value)
+                )
+        self.assertEqual(
+            (raised.exception.code, raised.exception.message),
+            (
+                "project.layout.component_transition_unavailable",
+                "original Component/project/physical namespace differs",
+            ),
+        )

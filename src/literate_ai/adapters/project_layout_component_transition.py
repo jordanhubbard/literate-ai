@@ -188,16 +188,35 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
     if (
         context.root != snapshot.root
         or context.framework_root != snapshot.root / "litai"
-        or context.directory_binding is None
         or snapshot.directory_binding != context.directory_binding
     ):
         _fail("original project directory witnesses unavailable")
+    predecessor = None
+    if context.directory_binding is None:
+        # S6 predecessor mode: only the ISSUED predecessor that owns this
+        # exact snapshot/context supplies the witnesses: its bound live root
+        # node, and its planned (not yet existing) framework directory.
+        from literate_ai.adapters.project_layout_predecessor import (
+            planned_directory_token,
+            predecessor_for,
+        )
+
+        try:
+            predecessor = predecessor_for(snapshot, context)
+            planned_directory_token(predecessor, "litai")
+        except ProjectLayoutPlanError as exc:
+            raise ProjectLayoutPlanError(
+                "component_transition_unavailable",
+                "original project directory witnesses unavailable",
+            ) from exc
+        root_witness = tuple(predecessor.root_node[:3])
+    else:
+        root_witness = tuple(context.directory_binding[0][:3])
     require_safe_directory(snapshot.root)
     named = snapshot.root.lstat()
     if (
         stat_is_link_or_reparse(named)
-        or (named.st_dev, named.st_ino, named.st_mode)
-        != context.directory_binding[0][:3]
+        or (named.st_dev, named.st_ino, named.st_mode) != root_witness
     ):
         _fail("original project root changed before Component selection")
     current = snapshot.root
@@ -215,6 +234,11 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
             _fail("original Component ancestor changed before reader entry")
     # The implicit project authority is another original directory, not a new
     # root adopted from the candidate or the contents of a replaced manifest.
+    if predecessor is not None:
+        # Planned: it must still be absent (its creation is the predecessor's).
+        if os.path.lexists(context.framework_root):
+            _fail("planned framework root exists before Component selection")
+        return
     require_safe_directory(context.framework_root)
     named = context.framework_root.lstat()
     if (
