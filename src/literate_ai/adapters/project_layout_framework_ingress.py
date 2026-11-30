@@ -66,6 +66,7 @@ from literate_ai.adapters.project_layout_planning import (
 )
 from literate_ai.adapters.project_layout_predecessor import (
     admit_metadata_coordination,
+    admit_metadata_owner_locks,
     mark_prospective,
 )
 from literate_ai.adapters.project_layout_recorded_component_capture import (
@@ -163,6 +164,7 @@ def _bind_original_ingress(imported_originals):
     ]
     _producer_namespace = imported_originals["_producer_namespace"]
     admit_metadata_coordination = imported_originals["admit_metadata_coordination"]
+    admit_metadata_owner_locks = imported_originals["admit_metadata_owner_locks"]
     mark_prospective = imported_originals["mark_prospective"]
     prospective_framework_source_scope = imported_originals[
         "prospective_framework_source_scope"
@@ -732,8 +734,15 @@ def _bind_original_ingress(imported_originals):
         creation_owners=(),
         approved_references=(),
         metadata_journal=None,
+        lock_custody=None,
     ):
         """Use SAME observed snapshot/context and fresh original inputs throughout.
+
+        ``lock_custody`` (F3): the metadata step's APPLIED journal directory.
+        Only then may the source walk drop that owner's ROOT-location lock
+        files, as admitted through the canonical custody decoder and live
+        native checks (``admit_metadata_owner_locks``), re-proved at every
+        capture; never by name.
 
         ``metadata_journal``: the metadata step's plan identity from the active
         composite update. Only then may the source walk skip that owner's
@@ -759,8 +768,12 @@ def _bind_original_ingress(imported_originals):
             _fail("original project observation required")
         # S6: the observation's issued predecessor (its own snapshot/context).
         predecessor = _invoke(require_observation_predecessor, observation)
-        if predecessor is not None and metadata_journal is not None:
+        if predecessor is not None and (
+            metadata_journal is not None or lock_custody is not None
+        ):
             _fail("a prospective observation has no applied metadata journal")
+        if lock_custody is not None:
+            lock_custody = _invoke(Path, lock_custody)
         if resources is None:
             resources = _invoke(observe_original_framework_resources, observation)
         _invoke(require_original_framework_resources, resources)
@@ -919,6 +932,21 @@ def _bind_original_ingress(imported_originals):
                             for prefix in admission[0]
                         )
                     ]:
+                        nodes.pop(path)
+                        contents.pop(path, None)
+                if lock_custody is not None:
+                    # The owner's custody-recorded root lock files leave the
+                    # source view only through its decoder (re-run at every
+                    # capture); anything else stays and is classified.
+                    for path in _invoke(
+                        admit_metadata_owner_locks,
+                        snapshot.root,
+                        lock_custody,
+                        nodes,
+                        unobserved=tuple(
+                            row["path"] for row in held if row["source"] is False
+                        ),
+                    ):
                         nodes.pop(path)
                         contents.pop(path, None)
                 return (
@@ -1336,7 +1364,7 @@ def _bind_original_ingress(imported_originals):
             raise
 
     def read_existing_framework_authority(
-        start, *, approved_references=(), metadata_journal=None
+        start, *, approved_references=(), metadata_journal=None, lock_custody=None
     ):
         """Original finite header discovery; never call the old whole-tree planner."""
         _check()
@@ -1396,6 +1424,7 @@ def _bind_original_ingress(imported_originals):
                 if metadata_journal is not None
                 else {}
             ),
+            **({"lock_custody": lock_custody} if lock_custody is not None else {}),
         )
 
     reference_functions = [
@@ -1461,6 +1490,7 @@ def _bind_original_ingress(imported_originals):
             "bisect_left",
             "_producer_namespace",
             "admit_metadata_coordination",
+            "admit_metadata_owner_locks",
             "mark_prospective",
             "prospective_framework_source_scope",
             "require_observation_predecessor",
@@ -1563,6 +1593,7 @@ def _bind_original_ingress(imported_originals):
                 "bisect_left",
                 "_producer_namespace",
                 "admit_metadata_coordination",
+                "admit_metadata_owner_locks",
                 "mark_prospective",
                 "prospective_framework_source_scope",
                 "require_observation_predecessor",
@@ -1694,6 +1725,7 @@ globals().update(
                     "bisect_left",
                     "_producer_namespace",
                     "admit_metadata_coordination",
+                    "admit_metadata_owner_locks",
                     "mark_prospective",
                     "prospective_framework_source_scope",
                     "require_observation_predecessor",
@@ -1751,6 +1783,7 @@ globals().update(
                     bisect_left,
                     _producer_namespace,
                     admit_metadata_coordination,
+                    admit_metadata_owner_locks,
                     mark_prospective,
                     prospective_framework_source_scope,
                     require_observation_predecessor,

@@ -1068,11 +1068,31 @@ class _Reservation:
                 _fail("recovery_conflict", "framework lock changed during handoff")
 
 
+def _root_lock_candidates(root: Path) -> tuple[str, ...]:
+    """The owner's ROOT-location lock coordinates and their parents."""
+    coordinates = set()
+    for lock in _known_locks(root, root):
+        coordinates.add(lock.relative_to(root).as_posix())
+        parent = lock.parent
+        while parent != root:
+            coordinates.add(parent.relative_to(root).as_posix())
+            parent = parent.parent
+    return tuple(sorted(coordinates))
+
+
 @contextmanager
 def _reserve(root: Path, future: Path):
+    # F3: which ROOT-location lock coordinates this reservation itself
+    # creates (absent before acquisition). Only those enter the journal's
+    # custody record; a pre-existing coordinate is never claimed.
+    created_root = tuple(
+        path for path in _root_lock_candidates(root) if not os.path.lexists(root / path)
+    )
     with ExitStack() as held:
         _hold_framework_locks(held, root, root)
-        yield _Reservation(root, held, future)
+        reservation = _Reservation(root, held, future)
+        reservation.created_root = created_root
+        yield reservation
 
 
 def _held_lock_names(root: Path, framework: Path, base: Path) -> frozenset[str]:
@@ -1419,13 +1439,28 @@ def lock_custody_coordinates(root: Path, plan: dict) -> frozenset[str]:
         while parent != root / "litai" and parent not in created:
             coordinates.add(parent.relative_to(root).as_posix())
             parent = parent.parent
+    # F3: the same owner's ROOT-location lock coordinates (held by its
+    # reservation at the old root), with their lock-only parents: never a
+    # directory that holds a moved source (``.literate``).
+    sources = {
+        parent.as_posix()
+        for path in plan["move"]
+        for parent in Path(path).parents
+        if parent != Path(".")
+    }
+    for relative in _root_lock_candidates(root):
+        if relative not in sources:
+            coordinates.add(relative)
     return frozenset(coordinates)
 
 
-def _lock_custody(root: Path, plan: dict) -> dict:
+def _lock_custody(root: Path, plan: dict, created_root: tuple = ()) -> dict:
     """Native custody of this owner's held lock files and their lock-only
     parents (directories the placement itself creates are declared, and
-    validated, as created directories instead), bound to project and plan."""
+    validated, as created directories instead), bound to project and plan.
+
+    ROOT-location coordinates (F3) are recorded only when this owner's own
+    reservation created them (``created_root``)."""
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity,
     )
@@ -1434,6 +1469,8 @@ def _lock_custody(root: Path, plan: dict) -> dict:
     for relative in sorted(lock_custody_coordinates(root, plan)):
         path = root / relative
         if not os.path.lexists(path):
+            continue
+        if not relative.startswith("litai/") and relative not in created_root:
             continue
         node = path.lstat()
         rows[relative] = {
@@ -1763,7 +1800,10 @@ def _apply_legacy_layout_migration(
                 # successors exempt them only by that proof (never by name).
                 _write(
                     journal / LOCK_CUSTODY,
-                    canonical_json_bytes(_lock_custody(root, plan)) + b"\n",
+                    canonical_json_bytes(
+                        _lock_custody(root, plan, reservation.created_root)
+                    )
+                    + b"\n",
                 )
                 _write(journal / "completed", b"placement complete\n")
                 _flush(journal)

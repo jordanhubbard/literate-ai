@@ -940,7 +940,9 @@ def observe_project_layout(
 
         if context.framework_root == root:
             _fail("foreign_state", "owner lock custody needs the contained layout")
-        owner_locks = admit_metadata_owner_locks(root, Path(lock_custody), observed)
+        owner_locks = admit_metadata_owner_locks(
+            root, Path(lock_custody), observed, within=prefix or None
+        )
 
     def block(path: str, owner: str, reason: str) -> None:
         item = {"path": path, "owner": owner, "reason": reason}
@@ -1300,7 +1302,10 @@ def observe_project_layout(
     ):
         _fail("capture_changed", "containment inputs changed during planning")
     if lock_custody is not None and (
-        admit_metadata_owner_locks(root, Path(lock_custody), closing) != owner_locks
+        admit_metadata_owner_locks(
+            root, Path(lock_custody), closing, within=prefix or None
+        )
+        != owner_locks
     ):
         _fail("capture_changed", "owner lock custody changed during planning")
     result = {

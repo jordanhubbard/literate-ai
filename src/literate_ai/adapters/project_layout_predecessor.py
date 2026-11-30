@@ -787,7 +787,14 @@ def metadata_lock_declarations(root: Path, journal: Path) -> dict:
     return declared
 
 
-def admit_metadata_owner_locks(root: Path, journal: Path, observed: dict) -> tuple:
+def admit_metadata_owner_locks(
+    root: Path,
+    journal: Path,
+    observed: dict,
+    *,
+    within: str | None = None,
+    unobserved: tuple = (),
+) -> tuple:
     """The metadata owner's FINITE lock coordinates a later observation admits.
 
     F1 (Codex decision a). Admission goes ONLY through the canonical decoder
@@ -802,11 +809,26 @@ def admit_metadata_owner_locks(root: Path, journal: Path, observed: dict) -> tup
     unknown entry inside a lock directory, is NOT admitted and keeps the
     observer's ordinary classification (it blocks).
 
+    ``within`` / ``unobserved`` name the caller's OWN capture scope: a
+    contained observation captures only ``litai/`` (``within``); a source
+    walk holds its unopened output prefixes (``unobserved``). A declared
+    coordinate outside that scope is not this capture's to admit; every one
+    inside it is checked exactly as above (F3: the ROOT-location lock
+    coordinates the owner's reservation created).
+
     Returns the sorted admitted coordinates present live.
     """
+    if (within is not None and type(within) is not str) or type(
+        unobserved
+    ) is not tuple:
+        _fail("lock custody capture scope must be plain prefixes")
     declared = metadata_lock_declarations(root, journal)
     admitted = []
     for path, decision in sorted(declared.items()):
+        if (within is not None and not path.startswith(within)) or any(
+            path == prefix or path.startswith(prefix + "/") for prefix in unobserved
+        ):
+            continue
         row = observed.get(path)
         if row is None:
             if os.path.lexists(Path(root) / path):

@@ -36,6 +36,10 @@ from tests.support.fixtures_test_repository_initialization_e2e import (
 )
 
 _REFERENCE = "docs/user/project-layout.md"
+_ROOT_LOCKS = {
+    ".literate.project.json.write.lock",
+    ".literate/conversion-authority.lock",
+}
 
 
 @contextmanager
@@ -434,7 +438,7 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
         self.assertEqual(census(self.root), before)  # planning wrote nothing
         return value, plan, public, selection
 
-    def applied_native(self, plan, *, git):
+    def applied_native(self, plan, *, git, custody=True):
         from literate_ai.adapters.project_layout_migration import (
             _load_journal,
             apply_legacy_layout_migration,
@@ -465,10 +469,13 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
                 },
             )
             options["metadata_journal"] = plan["plan_identity"]
+        journal, intent = _load_journal(coordination, plan["plan_identity"])
+        if custody:
+            # F3: the owner's journal-issued custody of its root lock files.
+            options["lock_custody"] = journal
         with modeled_origin():
             public, selection = read_existing_framework_authority(self.root, **options)
         self.addCleanup(close_observed_framework_selection, selection)
-        journal, intent = _load_journal(coordination, plan["plan_identity"])
         return public, selection, journal, intent
 
     def test_prospective_selection_never_applies(self):
@@ -552,95 +559,86 @@ class FrameworkPlanAgainstPredecessorTests(LegacyFixture):
             )
 
     def roundtrip(self, *, git):
-        """Planned == native-after-real-metadata-apply, but declared effects."""
-        from literate_ai.contracts import canonical_identity
+        """Planned == native after the REAL metadata apply: ACTION/PROJECTION
+        equality under journal-declared root-lock admission (F3).
 
+        SCOPE (Codex): this is NOT full step-10 normalized-closure
+        verification. It ignores ``inventory_identity`` and ``plan_identity``;
+        the real P_fw/normalizer must account for every header and identity
+        under the declared effects and must not inherit this ignore."""
         if git:
             commit(self.root)
         value, plan, planned, planned_selection = self.plan()
         self.assertTrue(planned["applicable"])
         live, live_selection, journal, intent = self.applied_native(plan, git=git)
         self.assertTrue(live["applicable"])
-        # (1) The framework directory: planned token vs the journal-declared
-        # created node (``future_node``), same planned mode.
+        # The ONLY declared normalization: the framework directory the
+        # metadata journal declares CREATED (``future_node``) is the planned
+        # token with the planned mode.
         token = planned["framework_node"]
         self.assertEqual(token["planned"], value.identity)
         self.assertEqual(list(live["framework_node"][:2]), intent["future_node"][:2])
         self.assertEqual(token["mode"], live["framework_node"][2] & 0o7777)
-        self.assertEqual(planned["root_node"], live["root_node"])
-        # (2) OPEN FINDING (logged, not acceptance): the live coordinate map
-        # additionally names ONLY the metadata owner's LEGACY-coordinate lock
-        # residue at the root. Each is the legacy twin of a custody-declared
-        # ``litai/`` lock, but the journal's custody record does not declare
-        # the legacy coordinates themselves, so no consumer may admit them yet
-        # (never by name). Pinned exactly so any other difference fails.
+        normalized = {**live, "framework_node": token}
+        # Root lock residue: admitted ONLY through the journal-issued custody
+        # (both root lock coordinates are declared, never by name).
         locks = set(predecessor.metadata_lock_declarations(self.root, journal))
-        planned_map = dict(planned_selection.coordinate_map)
-        live_map = dict(live_selection.coordinate_map)
-        extra = set(live_map) - set(planned_map)
+        self.assertLessEqual(_ROOT_LOCKS, locks)
+        # Exact coordinate map and every action row, projection identities
+        # included; the plan/inventory identities derive from different
+        # observers' input headers (prospective observation vs native header).
         self.assertEqual(
-            extra,
-            {
-                ".literate.project.json.write.lock",
-                ".literate/conversion-authority.lock",
-            },
+            dict(live_selection.coordinate_map), dict(planned_selection.coordinate_map)
         )
-        self.assertLessEqual({"litai/" + path for path in extra}, locks)
-        self.assertFalse(extra & locks)
-        self.assertEqual({k: live_map[k] for k in planned_map}, planned_map)
-        # (3) Every action row is equal but its projection identity. DIAGNOSTIC
-        # ONLY (not normalized-closure acceptance): the file/definition
-        # projection identities recompute exactly from the live rows over the
-        # planned coordinate map, i.e. they differ only through the OPEN lock
-        # residue of (2). Acceptance needs journal-issued custody for those
-        # legacy coordinates and a fresh native plan equal under declared
-        # normalization only.
-        for group in _ACTIONS:
-            self.assertEqual(set(planned[group]), set(live[group]), group)
-            for path, row in live[group].items():
-                expected = planned[group][path]
-                self.assertEqual(
-                    {k: v for k, v in row.items() if k != "projection_identity"},
-                    {k: v for k, v in expected.items() if k != "projection_identity"},
-                )
-                if "projection_identity" not in row or row["projection"] not in {
-                    "current-project-definition",
-                    "original-bytes",
-                    "legacy-delegate",
-                    "finite-template",
-                }:
-                    continue
-                if row["projection"] == "current-project-definition":
-                    recomputed = canonical_identity(
-                        {
-                            "domain": "existing-framework-definition-projection-v1",
-                            "from": row["from"],
-                            "to": row["to"],
-                            "resources": live["resource_selection_identity"],
-                            "coordinates": planned_map,
-                        }
-                    ).uri
-                    self.assertEqual(recomputed, expected["projection_identity"])
-                    continue
-                recomputed = canonical_identity(
-                    {
-                        "domain": "existing-framework-file-projection-v1",
-                        "source": path,
-                        "destination": row.get("destination", path),
-                        "from": row["from"],
-                        "to": row["to"],
-                        "source_proof": row["source_proof"],
-                        "coordinates": planned_map,
-                        "projection": row["projection"],
-                    }
-                ).uri
-                self.assertEqual(recomputed, expected["projection_identity"], path)
-        # (4) Nothing else differs (identities derive from the above).
-        ignored = {"framework_node", "inventory_identity", "plan_identity", *_ACTIONS}
+        ignored = {"inventory_identity", "plan_identity"}
         self.assertEqual(
+            {k: v for k, v in normalized.items() if k not in ignored},
             {k: v for k, v in planned.items() if k not in ignored},
-            {k: v for k, v in live.items() if k not in ignored},
         )
+
+    def test_root_lock_residue_without_custody_is_never_admitted(self):
+        commit(self.root)
+        _value, plan, planned, planned_selection = self.plan()
+        live, live_selection, _journal, _intent = self.applied_native(
+            plan, git=True, custody=False
+        )
+        self.assertEqual(
+            set(live_selection.coordinate_map) - set(planned_selection.coordinate_map),
+            _ROOT_LOCKS,
+        )
+
+    def test_substituted_root_lock_refuses(self):
+        commit(self.root)
+        _value, plan, _planned, _selection = self.plan()
+        from literate_ai.adapters.project_layout_migration import (
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        journal, _intent = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        lock = self.root / ".literate.project.json.write.lock"
+        content = lock.read_bytes()
+        lock.unlink()
+        lock.write_bytes(content)
+        with modeled_origin():
+            self.assertEqual(
+                self.code(
+                    lambda: read_existing_framework_authority(
+                        self.root, lock_custody=journal
+                    )
+                ),
+                "project.layout.foreign_state",
+            )
 
     def test_planned_equals_applied_without_git(self):
         self.roundtrip(git=False)
