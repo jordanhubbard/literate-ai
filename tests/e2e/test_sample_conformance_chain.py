@@ -93,7 +93,7 @@ class _Staging:
         return self.objects[reference.identity]
 
 
-def _project(root: Path, policy) -> ContentIdentity:
+def _project(root: Path, policy, *, standard=False) -> ContentIdentity:
     status, result = invoke("init", str(root), "--flavor", "python")
     if status:
         raise AssertionError(result)
@@ -101,6 +101,13 @@ def _project(root: Path, policy) -> ContentIdentity:
     manifest = json.loads(path.read_text())
     manifest["project_id"] = "literate-ai"
     manifest["test_receipt_policy"] = policy.to_dict()
+    if standard:
+        # A Standard root project binds the Standard lifecycle and its policy.
+        from literate_ai.contracts.projects import StandardProjectLifecycleDriver
+
+        manifest["lifecycle_driver"] = StandardProjectLifecycleDriver(
+            _id("framework-distribution"), LIFECYCLE_POLICY
+        ).to_dict()
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     refresh_authority_review(root)
     return validated_project_authority_identity(
@@ -165,9 +172,9 @@ class SampleConformanceChainTests(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         base = Path(cls.temporary.name).resolve()
         cls.root_project = base / "roots"
-        cls.root_authority = _project(cls.root_project, ROOT_POLICY)
+        cls.root_authority = _project(cls.root_project, ROOT_POLICY, standard=True)
         cls.project = base / "conformance"
-        cls.authority = _project(cls.project, CONFORMANCE_POLICY)
+        cls.authority = _project(cls.project, CONFORMANCE_POLICY, standard=True)
         cls.locks = tuple(
             sorted(
                 (lock for value in LOCKS.values() for lock, _ in value),
@@ -195,6 +202,15 @@ class SampleConformanceChainTests(unittest.TestCase):
     @classmethod
     def issue_roots(cls, value):
         """Sign and issue every Standard root's own receipt from ``value``."""
+
+        return {
+            key: _issue(cls.root_project, cls.root_authority, candidate, binding)
+            for key, (candidate, binding) in cls.root_receipts(value).items()
+        }
+
+    @classmethod
+    def root_receipts(cls, value, authority=None):
+        """Every Standard root's own finalized candidate and binding."""
 
         issued = {}
         for sample in value["samples"]:
@@ -272,9 +288,7 @@ class SampleConformanceChainTests(unittest.TestCase):
                         context.lifecycle_command_identity,
                     )
                     key = (sample["sample_id"], standard["variant_id"], lock.uri)
-                    issued[key] = _issue(
-                        cls.root_project, cls.root_authority, candidate, binding
-                    )
+                    issued[key] = (candidate, binding)
         return issued
 
     def expected(self, roots=None, **changes):

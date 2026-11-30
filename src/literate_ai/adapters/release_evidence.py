@@ -35,8 +35,14 @@ def validate_release_evidence_policy(value):
         "bundle_store",
         "stores",
     }
-    if not isinstance(value, dict) or set(value) != required:
+    if not isinstance(value, dict) or not required <= set(value) <= (
+        required | {"conformance"}
+    ):
         raise ValueError("release evidence policy fields invalid")
+    if "conformance" in value:
+        from .release_conformance import validate_conformance_owners
+
+        validate_conformance_owners(value["conformance"])
     for key in ("plan_path", "policy_path", "revocations_path", "bundle_store"):
         canonical_relative_posix_path(value[key], label=key)
     for key in ("plan_identity", "policy_identity"):
