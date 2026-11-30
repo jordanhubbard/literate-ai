@@ -1,0 +1,1134 @@
+"""INACTIVE development-evidence producer and consumer for the bound roadmap unit.
+
+This owner signs, stores, publishes and consumes same-operator development
+evidence for exactly one consumer: the bound roadmap semantic unit (S4a). It is
+built inactive. Publication and SKIP happen only when the residual gate is
+empty, and the production gate always contains the native residuals that remain
+open until a separately reviewed mechanism closes them (S4d), so in production
+every decision is a fresh RUN and nothing is signed, written or published. A
+second, independent gate requires a held, validated purpose-bound key document
+(same-operator assumption; not proof of key origin) and names
+``development-key-purpose-isolation-unproven`` otherwise, so closing the native
+residuals alone cannot enable reuse with an unvalidated key. No production code
+passes another native gate; tests inject both gates explicitly.
+See ADR 0078.
+
+Producer order: entry guard and deadline; open the project observation pass; run
+the bound unit and build its documents once; refuse while residuals are open;
+read the revision and the held configuration; sign the run and every locator;
+verify the complete retained graph over a staging store; leave the pass; final
+local checks A with a pure recheck; commit the CAS objects; stage and fsync the
+index entry; read back; repeat the owned local checks; then sample the clock,
+recheck trust and retention over held bytes, check the deadline and perform the
+single owned index rename. Nothing effectful follows that rename.
+
+Consumer order: the session collects the bound runtime observation and derives
+the pin from it before dispatch; ``lookup`` performs every effectful read,
+second runtime check and graph verification; ``require_current`` leaves the
+pass, repeats the owned local checks, recomputes the binding, samples the clock,
+rechecks over held bytes and checks the deadline, and only then returns. Each
+decision uses fresh, empty markers and clears progress on every miss, so a miss
+always runs the complete unit. The host wall clock is trusted across processes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import shutil
+import time
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from literate_ai._atomic_publication import _scoped_atomic_writer
+from literate_ai.application.evidence_resolution import ConfiguredEvidenceResolver
+from literate_ai.application.evidence_verification import (
+    recheck_retained_evidence_graph,
+    verify_retained_evidence_graph,
+)
+from literate_ai.application.pinned_test_dispatch import (
+    DispatchAction,
+    MemoryMarkerStore,
+    Pin,
+    PinDispatchError,
+    PinDispatchService,
+    PinKind,
+    PinMarker,
+    ScheduledPin,
+    pin_plan_identity,
+    tested_pin_binding_identity,
+)
+from literate_ai.contracts.blobs import BlobRef
+from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
+from literate_ai.contracts.testing import (
+    TESTED_PIN_BINDING_SUBJECT_PIN,
+    ProjectTestReceipt,
+    TestedPinBinding,
+    require_tested_pin_binding,
+)
+from literate_ai.projects import (
+    _MANIFEST_DECLARATION_METADATA,
+    _PROJECT_OBSERVATION_PASS,
+    ProjectError,
+    project_observation_pass,
+)
+from literate_ai.security.evidence.checks import EvidenceTrustError
+from literate_ai.security.evidence.dsse import DsseEnvelope, DsseError
+from literate_ai.security.evidence.graph import (
+    EvidenceRunRequirement,
+    EvidenceVerificationState,
+)
+from literate_ai.security.evidence.records import (
+    DSSE_MEDIA_TYPE,
+    DerivationRun,
+    EvidenceArtifact,
+    EvidenceLocator,
+    EvidenceRunContext,
+)
+from literate_ai.security.evidence.retention import SignedEvidenceRetention
+from literate_ai.security.evidence.statements import (
+    STATEMENT_MEDIA_TYPE,
+    EvidenceStatement,
+    EvidenceStatementError,
+)
+from literate_ai.security.evidence.storage import (
+    EvidenceNotFoundError,
+    EvidenceStorageError,
+    verify_evidence_bytes,
+)
+from literate_ai.security.evidence.trust import RunEvidenceExpectation
+
+from .bounded_role_observation import current_role_observation
+from .builders._process import run_bounded_process
+from .builders.python import BuildError
+from .development_evidence_configuration import (
+    DevelopmentEvidenceConfigurationError,
+    HeldDevelopmentEvidenceConfiguration,
+    load_development_evidence_configuration,
+)
+from .development_evidence_store import (
+    DOCUMENT_MEDIA_TYPE,
+    DevelopmentEvidenceIndexEntry,
+    StagedIndexEntry,
+    commit_evidence_objects,
+    read_back_evidence_objects,
+    read_index_entry,
+)
+from .evidence_storage import FileSystemEvidenceStore
+from .roadmap_unit import DEFAULT_UNIT_TIMEOUT_SECONDS
+
+UNIT_COORDINATE = "roadmap-dependencies"
+UNIT_PIPELINE = (UNIT_COORDINATE,)
+# Open until a reviewed native-input argument or same-execution mediation closes
+# them (S4d). While this set is nonempty the production gate is never empty.
+NATIVE_RESIDUALS_PENDING_REVIEW = frozenset(
+    {
+        "transient-loader-activity-between-snapshots",
+        "unmapped-native-file-reads",
+    }
+)
+_REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+_ACTIVE: ContextVar[bool] = ContextVar("development_evidence_active", default=False)
+_TRANSLATED_BUILD_CODES = (
+    "builder.held_file",
+    "builder.python_execution_subject",
+    "builder.python_toolchain_changed",
+    "development_evidence.",
+)
+
+
+class DevelopmentEvidenceUnknown(Exception):
+    """This development path cannot decide; the caller runs fresh."""
+
+    def __init__(self, code: str):
+        self.code = "development_evidence." + code
+        super().__init__(self.code)
+
+
+class DevelopmentEvidenceDeadline:
+    """One monotonic deadline for a whole operation, never extended.
+
+    Bounded native owners receive ``remaining()`` and ``monotonic``. Arbitrary
+    in-process work is checked before and after; it is not interruptible.
+    """
+
+    def __init__(self, seconds: float, *, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._start = clock()
+        self.monotonic = self._start + seconds
+
+    def tighten(self, seconds: float) -> None:
+        self.monotonic = min(self.monotonic, self._start + seconds)
+
+    def remaining(self) -> float:
+        remaining = self.monotonic - self._clock()
+        if remaining <= 0:
+            raise DevelopmentEvidenceUnknown("deadline_expired")
+        return remaining
+
+
+def _operation_deadline(
+    deadline: DevelopmentEvidenceDeadline | None, monotonic: Callable[[], float]
+) -> DevelopmentEvidenceDeadline:
+    """Reuse the enclosing operation's deadline; create one only at the outermost.
+
+    A shared deadline keeps its original start and expiry for every later phase,
+    so a fallback can never restart the one-operation budget.
+    """
+    if deadline is None:
+        return DevelopmentEvidenceDeadline(
+            DEFAULT_UNIT_TIMEOUT_SECONDS, clock=monotonic
+        )
+    if type(deadline) is not DevelopmentEvidenceDeadline:
+        raise TypeError("deadline must be a DevelopmentEvidenceDeadline")
+    return deadline
+
+
+@dataclass(frozen=True, slots=True)
+class BoundUnitDocuments:
+    """S4a output: the exact deterministic documents of one bound PASS.
+
+    R is the receipt, B the tested-pin binding, M the closure manifests, S the
+    semantic runtime subject and J the diagnostic journal (producer only). The
+    pin folds every semantic dependency, including S; ``open_residuals`` is the
+    S4a/S4b residual set still open for this observation.
+    """
+
+    pin: Pin
+    receipt: ProjectTestReceipt
+    binding: TestedPinBinding
+    receipt_bytes: bytes
+    binding_bytes: bytes
+    manifests_bytes: bytes
+    subject_bytes: bytes
+    journal_bytes: bytes | None
+    consumer_contract: ContentIdentity
+    target: ContentIdentity
+    open_residuals: frozenset[str]
+
+
+class BoundUnitObservation(Protocol):
+    """S4a observation held for one operation inside the observation pass.
+
+    ``documents`` is ``None`` unless the unit passed. ``result`` is the fresh
+    outcome S4a reports to its caller. ``recheck_subject`` observes the current
+    runtime again (it may spawn) and must match. ``require_current`` repeats the
+    owned local closure, held image, seal, context and ContextVar checks with no
+    external callback, raising on any drift.
+    """
+
+    documents: BoundUnitDocuments | None
+    result: Any
+
+    def recheck_subject(self, *, deadline: DevelopmentEvidenceDeadline) -> None: ...
+
+    def require_current(self) -> None: ...
+
+
+BoundUnitObserver = Callable[[DevelopmentEvidenceDeadline], BoundUnitObservation]
+ResidualGate = Callable[[BoundUnitDocuments], frozenset[str]]
+
+
+def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
+    """The only production gate: observed residuals plus the unreviewed natives."""
+    return frozenset(documents.open_residuals) | NATIVE_RESIDUALS_PENDING_REVIEW
+
+
+# Purpose-key isolation is its own activation gate, independent of the native
+# residuals: a later S4d closure alone can never enable reuse. No closed
+# inventory of telemetry keys exists; separation instead comes from the closed
+# purpose-bound key document (development_evidence_key), under the trusted
+# same-operator assumption. Without a validated document this residual stays.
+KEY_PURPOSE_RESIDUALS_PENDING_REVIEW = frozenset(
+    {"development-key-purpose-isolation-unproven"}
+)
+KeyPurposeGate = Callable[[HeldDevelopmentEvidenceConfiguration], frozenset[str]]
+
+
+def production_key_purpose_gate(
+    configuration: HeldDevelopmentEvidenceConfiguration,
+) -> frozenset[str]:
+    """The only production key-purpose gate.
+
+    It is satisfied only by a held, validated purpose-bound key document whose
+    public key is the trusted signer's, under the stated same-operator
+    assumption: the document separates key files from every raw-key owner, but
+    its ``created_by`` field is a declaration, not proof of disjoint origin, and
+    a hand-wrapped seed is outside the model. The native gate stays separate.
+    """
+    if (
+        type(configuration) is HeldDevelopmentEvidenceConfiguration
+        and configuration.key_purpose_validated is True
+    ):
+        return frozenset()
+    return KEY_PURPOSE_RESIDUALS_PENDING_REVIEW
+
+
+def _key_purpose(
+    gate: KeyPurposeGate, configuration: HeldDevelopmentEvidenceConfiguration
+) -> None:
+    residuals = gate(configuration)
+    if type(residuals) is not frozenset or any(
+        type(item) is not str for item in residuals
+    ):
+        raise DevelopmentEvidenceUnknown("key_purpose_gate_invalid")
+    if residuals:
+        raise DevelopmentEvidenceUnknown("key_purpose_unproven")
+
+
+def _residuals(gate: ResidualGate, documents: BoundUnitDocuments) -> frozenset[str]:
+    residuals = gate(documents)
+    if type(residuals) is not frozenset or any(
+        type(item) is not str for item in residuals
+    ):
+        raise DevelopmentEvidenceUnknown("residual_gate_invalid")
+    return residuals
+
+
+@contextmanager
+def _exclusive():
+    """One non-reentrant scope shared by the producer and the consumer."""
+    if _ACTIVE.get():
+        raise DevelopmentEvidenceUnknown("reentrant")
+    token = _ACTIVE.set(True)
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
+
+
+def _require_quiescent(*, observation_pass: bool = False) -> None:
+    if (
+        (not observation_pass and _PROJECT_OBSERVATION_PASS.get() is not None)
+        or _MANIFEST_DECLARATION_METADATA.get() is not None
+        or _scoped_atomic_writer() is not None
+        or current_role_observation() is not None
+    ):
+        raise DevelopmentEvidenceUnknown("context_not_quiescent")
+
+
+def _now(clock: Callable[[], float]) -> int:
+    return int(clock())
+
+
+def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocuments:
+    if documents is None:
+        raise DevelopmentEvidenceUnknown("unit_not_passed")
+    if type(documents) is not BoundUnitDocuments:
+        raise DevelopmentEvidenceUnknown("documents_invalid")
+    pin = documents.pin
+    contract = documents.consumer_contract
+    if (
+        type(pin) is not Pin
+        or type(contract) is not ContentIdentity
+        or type(documents.target) is not ContentIdentity
+        or pin.kind is not PinKind.DOCUMENTATION_AUTHORITY
+        or pin.coordinate != UNIT_COORDINATE
+        or pin.pipeline != UNIT_PIPELINE
+        or pin.declared_inputs != UNIT_PIPELINE
+        or pin.own_identity != contract
+        or type(documents.receipt) is not ProjectTestReceipt
+        or type(documents.binding) is not TestedPinBinding
+        or documents.receipt.subject_identity != pin.identity
+        or documents.receipt_bytes != canonical_json_bytes(documents.receipt.to_dict())
+        or documents.binding_bytes != canonical_json_bytes(documents.binding.to_dict())
+        or documents.binding.pin_identity != pin.identity
+        or documents.binding.plan_identity != pin_plan_identity(pin)
+        or documents.binding.consumer_contract_identity != contract
+        or type(documents.manifests_bytes) is not bytes
+        or not documents.manifests_bytes
+        or type(documents.subject_bytes) is not bytes
+        or not documents.subject_bytes
+        or (
+            documents.journal_bytes is not None
+            and (
+                type(documents.journal_bytes) is not bytes
+                or not documents.journal_bytes
+            )
+        )
+        or type(documents.open_residuals) is not frozenset
+    ):
+        raise DevelopmentEvidenceUnknown("documents_invalid")
+    try:
+        require_tested_pin_binding(
+            documents.receipt,
+            documents.binding,
+            subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN,
+        )
+    except ValueError:
+        raise DevelopmentEvidenceUnknown("documents_invalid") from None
+    return documents
+
+
+def _document_ref(content: bytes) -> BlobRef:
+    return BlobRef(
+        hashlib.sha256(content).hexdigest(),
+        len(content),
+        media_type=DOCUMENT_MEDIA_TYPE,
+    )
+
+
+def _artifacts(documents: BoundUnitDocuments, journal: BlobRef):
+    return tuple(
+        sorted(
+            (
+                ("input/binding", _document_ref(documents.binding_bytes)),
+                ("input/manifests", _document_ref(documents.manifests_bytes)),
+                ("input/subject", _document_ref(documents.subject_bytes)),
+                ("journal", journal),
+                ("subject", _document_ref(documents.receipt_bytes)),
+            )
+        )
+    )
+
+
+def _requirements(
+    envelope: BlobRef,
+    documents: BoundUnitDocuments,
+    configuration: HeldDevelopmentEvidenceConfiguration,
+    *,
+    journal: BlobRef,
+    invocation_id: str,
+    revision: str,
+    started_at: int,
+    finished_at: int,
+) -> tuple[EvidenceRunRequirement, ...]:
+    expectation = RunEvidenceExpectation(
+        DerivationRun.SCHEMA,
+        _document_ref(documents.receipt_bytes),
+        invocation_id,
+        configuration.repository,
+        revision,
+        documents.consumer_contract,
+        documents.target,
+        started_at,
+        finished_at,
+        (),
+    )
+    return (
+        EvidenceRunRequirement(
+            envelope, expectation, (), _artifacts(documents, journal)
+        ),
+    )
+
+
+def _state(clock, configuration):
+    return EvidenceVerificationState(_now(clock), configuration.revocations)
+
+
+class _StagingStore:
+    """Observed staging availability of the prepared bytes; not retention."""
+
+    def __init__(self, objects: tuple[tuple[BlobRef, bytes], ...]):
+        self._objects = {reference.identity: content for reference, content in objects}
+
+    def get_bytes(self, reference: BlobRef) -> bytes:
+        try:
+            return self._objects[reference.identity]
+        except KeyError:
+            raise EvidenceNotFoundError() from None
+
+    def put_bytes(self, content: bytes, *, media_type: str) -> BlobRef:
+        raise EvidenceStorageError("evidence.storage.read-only")
+
+
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    root: BlobRef
+    requirements: tuple[EvidenceRunRequirement, ...]
+    claims: tuple[SignedEvidenceRetention, ...]
+    objects: tuple[tuple[BlobRef, bytes], ...]
+    entry: DevelopmentEvidenceIndexEntry
+
+
+def _prepare(
+    documents: BoundUnitDocuments,
+    configuration: HeldDevelopmentEvidenceConfiguration,
+    *,
+    revision: str,
+    started_at: int,
+    finished_at: int,
+    deadline: DevelopmentEvidenceDeadline,
+) -> _Prepared:
+    key = configuration.signer
+    if key is None or documents.journal_bytes is None:
+        raise DevelopmentEvidenceUnknown("producer_inputs_missing")
+
+    def sign(statement: EvidenceStatement) -> bytes:
+        # Checked before and after each signature. A signature already in
+        # progress is ordinary in-process work and is not interrupted.
+        deadline.remaining()
+        envelope = key.sign(STATEMENT_MEDIA_TYPE, statement.to_bytes()).to_bytes()
+        deadline.remaining()
+        return envelope
+
+    receipt, journal = (
+        _document_ref(documents.receipt_bytes),
+        _document_ref(documents.journal_bytes),
+    )
+    binding = _document_ref(documents.binding_bytes)
+    manifests = _document_ref(documents.manifests_bytes)
+    subject = _document_ref(documents.subject_bytes)
+    invocation_id = secrets.token_hex(16)
+    context = EvidenceRunContext(
+        invocation_id,
+        configuration.repository,
+        revision,
+        documents.consumer_contract,
+        documents.target,
+        started_at,
+        finished_at,
+    )
+    run = DerivationRun(
+        context,
+        receipt,
+        (
+            EvidenceArtifact("binding", binding),
+            EvidenceArtifact("manifests", manifests),
+            EvidenceArtifact("subject", subject),
+        ),
+        journal,
+        "passed",
+    )
+    envelope_bytes = sign(EvidenceStatement(run))
+    root = BlobRef(
+        hashlib.sha256(envelope_bytes).hexdigest(),
+        len(envelope_bytes),
+        media_type=DSSE_MEDIA_TYPE,
+    )
+    policy = configuration.policy
+    # A signed producer promise; a local put guarantees no future availability.
+    retained_until = (
+        finished_at + policy.maximum_run_age_seconds + policy.minimum_retention_seconds
+    )
+    documents_in_order = (
+        (receipt, documents.receipt_bytes),
+        (binding, documents.binding_bytes),
+        (manifests, documents.manifests_bytes),
+        (subject, documents.subject_bytes),
+        (journal, documents.journal_bytes),
+    )
+    claims = tuple(
+        SignedEvidenceRetention(
+            locator,
+            sign(EvidenceStatement(locator)),
+        )
+        for locator in (
+            EvidenceLocator(configuration.store_id, reference, retained_until)
+            for reference in (*(ref for ref, _ in documents_in_order), root)
+        )
+    )
+    claim_objects = tuple((claim.reference, claim.envelope) for claim in claims)
+    objects = (*documents_in_order, *claim_objects, (root, envelope_bytes))
+    entry = DevelopmentEvidenceIndexEntry(
+        root,
+        (
+            ("binding", binding),
+            ("journal", journal),
+            ("manifests", manifests),
+            ("observation", subject),
+            ("subject", receipt),
+        ),
+        tuple(sorted((ref for ref, _ in claim_objects), key=lambda ref: ref.identity)),
+        invocation_id,
+        revision,
+        started_at,
+        finished_at,
+    )
+    return _Prepared(
+        root,
+        _requirements(
+            root,
+            documents,
+            configuration,
+            journal=journal,
+            invocation_id=invocation_id,
+            revision=revision,
+            started_at=started_at,
+            finished_at=finished_at,
+        ),
+        claims,
+        objects,
+        entry,
+    )
+
+
+def git_revision(project_root: Path, deadline: DevelopmentEvidenceDeadline) -> str:
+    """The exact checked-out revision, through the bounded process owner."""
+    executable = shutil.which("git")
+    if executable is None:
+        raise DevelopmentEvidenceUnknown("revision_unavailable")
+    remaining = deadline.remaining()
+    result = run_bounded_process(
+        (executable, "-C", str(project_root), "rev-parse", "--verify", "HEAD"),
+        cwd=Path(project_root),
+        environment={
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "LC_ALL": "C",
+        },
+        timeout_seconds=remaining,
+        deadline_monotonic=deadline.monotonic,
+        stdout_limit_bytes=256,
+        stderr_limit_bytes=4096,
+        error_prefix="development_evidence.revision",
+        trace=False,
+    )
+    revision = result.stdout.decode("ascii", "replace").strip()
+    if result.returncode != 0 or not _REVISION.fullmatch(revision):
+        raise DevelopmentEvidenceUnknown("revision_unavailable")
+    return revision
+
+
+_EXPECTED_FAILURES = (
+    DevelopmentEvidenceUnknown,
+    DevelopmentEvidenceConfigurationError,
+    EvidenceTrustError,
+    EvidenceStorageError,
+    DsseError,
+    EvidenceStatementError,
+    ProjectError,
+    OSError,
+)
+
+
+def _expected(exc: BaseException) -> bool:
+    if isinstance(exc, _EXPECTED_FAILURES):
+        return True
+    return isinstance(exc, BuildError) and str(getattr(exc, "code", "")).startswith(
+        _TRANSLATED_BUILD_CODES
+    )
+
+
+def _code(exc: BaseException) -> str:
+    return str(getattr(exc, "code", type(exc).__name__))
+
+
+def _owned_local_checks(
+    observation: BoundUnitObservation,
+    configuration: HeldDevelopmentEvidenceConfiguration,
+    documents: BoundUnitDocuments,
+    residual_gate: ResidualGate,
+    key_purpose_gate: KeyPurposeGate,
+) -> None:
+    """Owned local re-observation only: no resolver, provider, probe or signer."""
+    observation.require_current()
+    configuration.require_unchanged()
+    _require_quiescent()
+    if _ACTIVE.get() is not True:
+        raise DevelopmentEvidenceUnknown("context_not_quiescent")
+    if _residuals(residual_gate, documents):
+        raise DevelopmentEvidenceUnknown("residual_open")
+    _key_purpose(key_purpose_gate, configuration)
+
+
+@dataclass(frozen=True, slots=True)
+class DevelopmentEvidenceProduction:
+    """The fresh run's S4a result and whether development evidence was published."""
+
+    published: bool
+    reason: str | None
+    result: Any
+    documents: BoundUnitDocuments | None
+    entry: DevelopmentEvidenceIndexEntry | None = None
+
+
+def produce_development_evidence(
+    *,
+    project_id: str,
+    project_root: Path,
+    run_unit: BoundUnitObserver,
+    configuration_path: Path | None = None,
+    clock: Callable[[], float] = time.time,
+    monotonic: Callable[[], float] = time.monotonic,
+    revision: Callable[[Path, DevelopmentEvidenceDeadline], str] = git_revision,
+    load_configuration: Callable[
+        ..., HeldDevelopmentEvidenceConfiguration | None
+    ] = load_development_evidence_configuration,
+    residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
+) -> DevelopmentEvidenceProduction:
+    """Run the bound unit fresh and, only with an empty residual gate, publish it."""
+    if _ACTIVE.get():
+        return DevelopmentEvidenceProduction(
+            False, "development_evidence.reentrant", None, None
+        )
+    with _exclusive():
+        stack = ExitStack()
+        observation = None
+        documents = None
+        try:
+            deadline = _operation_deadline(deadline, monotonic)
+            # An expired operation starts no unit, probe or signing.
+            deadline.remaining()
+            _require_quiescent()
+            stack.enter_context(project_observation_pass())
+            started_at = _now(clock)
+            deadline.remaining()
+            observation = run_unit(deadline)
+            documents = _require_documents(observation.documents)
+            if _residuals(residual_gate, documents):
+                raise DevelopmentEvidenceUnknown("residual_open")
+            selected_revision = revision(Path(project_root), deadline)
+            configuration = load_configuration(
+                role="producer",
+                project_id=project_id,
+                project_root=Path(project_root),
+                workflow=documents.consumer_contract,
+                target=documents.target,
+                path=configuration_path,
+            )
+            if configuration is None:
+                raise DevelopmentEvidenceUnknown("unconfigured")
+            _key_purpose(key_purpose_gate, configuration)
+            policy = configuration.policy
+            deadline.tighten(policy.maximum_run_duration_seconds)
+            deadline.remaining()
+            finished_at = _now(clock)
+            prepared = _prepare(
+                documents,
+                configuration,
+                revision=selected_revision,
+                started_at=started_at,
+                finished_at=finished_at,
+                deadline=deadline,
+            )
+            deadline.remaining()
+            checked = verify_retained_evidence_graph(
+                prepared.root,
+                requirements=prepared.requirements,
+                resolver=ConfiguredEvidenceResolver(
+                    {configuration.store_id: _StagingStore(prepared.objects)}
+                ),
+                retention=prepared.claims,
+                policy=policy,
+                current_state=lambda: _state(clock, configuration),
+            )
+            observation.require_current()
+            deadline.remaining()
+            stack.close()
+            # Final local checks A, before any write.
+            _owned_local_checks(
+                observation,
+                configuration,
+                documents,
+                residual_gate,
+                key_purpose_gate,
+            )
+            for reference, content in prepared.objects:
+                verify_evidence_bytes(reference, content)
+            checked = recheck_retained_evidence_graph(
+                checked,
+                requirements=prepared.requirements,
+                policy=policy,
+                state=_state(clock, configuration),
+            )
+            deadline.remaining()
+            store = commit_evidence_objects(configuration.store_root, prepared.objects)
+            plan = pin_plan_identity(documents.pin)
+            with StagedIndexEntry(
+                configuration.index_root,
+                documents.pin.identity,
+                plan,
+                prepared.entry.to_bytes(),
+            ) as staged:
+                # Every disk read, hash and closure check precedes the decision.
+                read_back_evidence_objects(store, prepared.objects)
+                staged.read_back()
+                _owned_local_checks(
+                    observation,
+                    configuration,
+                    documents,
+                    residual_gate,
+                    key_purpose_gate,
+                )
+                # After every callback and hash: the held entry directory must
+                # still be the one readers resolve through the same ancestors.
+                staged.require_discoverable()
+                # Final decision: one clock sample, pure held trust and retention,
+                # the deadline, then the single owned rename and nothing else.
+                recheck_retained_evidence_graph(
+                    checked,
+                    requirements=prepared.requirements,
+                    policy=policy,
+                    state=_state(clock, configuration),
+                )
+                deadline.remaining()
+                staged.publish()
+            return DevelopmentEvidenceProduction(
+                True, None, observation.result, documents, prepared.entry
+            )
+        except Exception as exc:
+            if not _expected(exc):
+                raise
+            return DevelopmentEvidenceProduction(
+                False,
+                _code(exc),
+                None if observation is None else observation.result,
+                documents,
+            )
+        finally:
+            try:
+                stack.close()
+            except Exception as exc:  # noqa: BLE001 - reported as not published
+                if not _expected(exc):
+                    raise
+
+
+def _locator_hint(envelope: bytes) -> EvidenceLocator:
+    """Untrusted routing hint parsed from detached bytes; verification signs it."""
+    predicate = EvidenceStatement.from_bytes(DsseEnvelope.from_bytes(envelope).payload)
+    if not isinstance(predicate.predicate, EvidenceLocator):
+        raise EvidenceTrustError("evidence.trust.predicate-mismatch")
+    return predicate.predicate
+
+
+class _ConsumptionSession:
+    """One ``TestedTagStore`` and ``TestedEvidenceTrust`` for one decision."""
+
+    def __init__(
+        self,
+        *,
+        stack: ExitStack,
+        markers: MemoryMarkerStore,
+        project_id: str,
+        project_root: Path,
+        observe: BoundUnitObserver,
+        configuration_path: Path | None,
+        clock: Callable[[], float],
+        deadline: DevelopmentEvidenceDeadline,
+        load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
+        residual_gate: ResidualGate,
+        key_purpose_gate: KeyPurposeGate,
+    ):
+        self._key_purpose_gate = key_purpose_gate
+        self._stack = stack
+        self._markers = markers
+        self._project_id = project_id
+        self._project_root = Path(project_root)
+        self._observe = observe
+        self._configuration_path = configuration_path
+        self._clock = clock
+        self._load_configuration = load_configuration
+        self._residual_gate = residual_gate
+        self._deadline = deadline
+        self._checked = None
+        self.trusted = False
+        self.observation: BoundUnitObservation | None = None
+        self.documents: BoundUnitDocuments | None = None
+
+    def open(self) -> Pin:
+        """Collect the bound runtime observation, then derive the pin from it."""
+        self._deadline.remaining()
+        _require_quiescent()
+        self._stack.enter_context(project_observation_pass())
+        self.observation = self._observe(self._deadline)
+        self.documents = _require_documents(self.observation.documents)
+        self._deadline.remaining()
+        return self.documents.pin
+
+    def dispatch_clock(self) -> datetime:
+        return datetime.fromtimestamp(self._clock(), UTC)
+
+    def _miss(self) -> None:
+        self._checked = None
+        self._markers.save(PinMarker(self.documents.pin.identity, ()))
+        return None
+
+    def lookup(
+        self, pin_identity: ContentIdentity, plan_identity: ContentIdentity
+    ) -> ProjectTestReceipt | None:
+        documents = self.documents
+        try:
+            if pin_identity != documents.pin.identity or plan_identity != (
+                pin_plan_identity(documents.pin)
+            ):
+                return self._miss()
+            if _residuals(self._residual_gate, documents):
+                return self._miss()
+            configuration = self._load_configuration(
+                role="consumer",
+                project_id=self._project_id,
+                project_root=self._project_root,
+                workflow=documents.consumer_contract,
+                target=documents.target,
+                path=self._configuration_path,
+            )
+            if configuration is None:
+                return self._miss()
+            _key_purpose(self._key_purpose_gate, configuration)
+            self._deadline.tighten(configuration.policy.maximum_run_duration_seconds)
+            self._deadline.remaining()
+            raw = read_index_entry(
+                configuration.index_root, pin_identity, plan_identity
+            )
+            if raw is None:
+                return self._miss()
+            entry = DevelopmentEvidenceIndexEntry.from_bytes(raw)
+            hinted = entry.object_map
+            if (
+                hinted["subject"] != _document_ref(documents.receipt_bytes)
+                or hinted["binding"] != _document_ref(documents.binding_bytes)
+                or hinted["manifests"] != _document_ref(documents.manifests_bytes)
+                or hinted["observation"] != _document_ref(documents.subject_bytes)
+            ):
+                return self._miss()
+            store = FileSystemEvidenceStore(configuration.store_root)
+            claims = []
+            for reference in entry.retention:
+                envelope = store.get_bytes(reference)
+                claims.append(
+                    SignedEvidenceRetention(_locator_hint(envelope), envelope)
+                )
+            requirements = _requirements(
+                entry.envelope,
+                documents,
+                configuration,
+                journal=hinted["journal"],
+                invocation_id=entry.invocation_id,
+                revision=entry.revision,
+                started_at=entry.started_at,
+                finished_at=entry.finished_at,
+            )
+            self._deadline.remaining()
+            # Second currentness check of the runtime; it must match, never rekey.
+            self.observation.recheck_subject(deadline=self._deadline)
+            self._deadline.remaining()
+            checked = verify_retained_evidence_graph(
+                entry.envelope,
+                requirements=requirements,
+                resolver=ConfiguredEvidenceResolver({configuration.store_id: store}),
+                retention=tuple(claims),
+                policy=configuration.policy,
+                current_state=lambda: _state(self._clock, configuration),
+            )
+            self._checked = (checked, requirements, configuration)
+            return documents.receipt
+        except Exception as exc:
+            if not _expected(exc):
+                raise
+            return self._miss()
+
+    def record(self, pin_identity, plan_identity, receipt) -> None:
+        raise PinDispatchError(
+            "pin_dispatch.record_refused",
+            "development evidence is published only by its producer",
+        )
+
+    def require_current(self, binding: ContentIdentity, *, at: datetime) -> None:
+        if not isinstance(at, datetime) or at.tzinfo is None:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_time_invalid",
+                "evidence currentness needs a timezone-aware time",
+            )
+        held, self._checked = self._checked, None
+        if held is None:
+            raise PinDispatchError(
+                "pin_dispatch.evidence_untrusted", "tested-pin evidence is not trusted"
+            )
+        checked, requirements, configuration = held
+        documents = self.documents
+        try:
+            self._stack.close()
+            _owned_local_checks(
+                self.observation,
+                configuration,
+                documents,
+                self._residual_gate,
+                self._key_purpose_gate,
+            )
+            if binding != tested_pin_binding_identity(
+                documents.receipt, pin_plan_identity(documents.pin)
+            ):
+                raise DevelopmentEvidenceUnknown("binding_mismatch")
+            # Final decision: one clock sample, held trust and retention, deadline.
+            recheck_retained_evidence_graph(
+                checked,
+                requirements=requirements,
+                policy=configuration.policy,
+                state=_state(self._clock, configuration),
+            )
+            self._deadline.remaining()
+        except Exception as exc:
+            if not _expected(exc):
+                raise
+            unavailable = isinstance(exc, (OSError, EvidenceStorageError)) or (
+                _code(exc) == "development_evidence.deadline_expired"
+            )
+            raise PinDispatchError(
+                "pin_dispatch.evidence_unavailable"
+                if unavailable
+                else "pin_dispatch.evidence_untrusted",
+                "tested-pin evidence is not current",
+            ) from exc
+        self.trusted = True
+
+
+# Patched only by tests that seed progress to prove a miss still runs fresh.
+_fresh_marker_store = MemoryMarkerStore
+
+
+@dataclass(frozen=True, slots=True)
+class DevelopmentEvidenceDecision:
+    """RUN unless current trusted evidence was consumed; never a partial resume."""
+
+    action: DispatchAction
+    scheduled: ScheduledPin | None
+    reason: str | None
+
+
+def decide_development_evidence(
+    *,
+    project_id: str,
+    project_root: Path,
+    observe: BoundUnitObserver,
+    configuration_path: Path | None = None,
+    clock: Callable[[], float] = time.time,
+    monotonic: Callable[[], float] = time.monotonic,
+    load_configuration: Callable[
+        ..., HeldDevelopmentEvidenceConfiguration | None
+    ] = load_development_evidence_configuration,
+    residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
+) -> DevelopmentEvidenceDecision:
+    """Consult the dispatcher once, through one session and fresh markers."""
+    if _ACTIVE.get():
+        return DevelopmentEvidenceDecision(
+            DispatchAction.RUN, None, "development_evidence.reentrant"
+        )
+    with _exclusive(), ExitStack() as stack:
+        markers = _fresh_marker_store()
+        deadline = _operation_deadline(deadline, monotonic)
+        session = _ConsumptionSession(
+            stack=stack,
+            markers=markers,
+            project_id=project_id,
+            project_root=project_root,
+            observe=observe,
+            configuration_path=configuration_path,
+            clock=clock,
+            deadline=deadline,
+            load_configuration=load_configuration,
+            residual_gate=residual_gate,
+            key_purpose_gate=key_purpose_gate,
+        )
+        try:
+            pin = session.open()
+        except Exception as exc:
+            if not _expected(exc):
+                raise
+            return DevelopmentEvidenceDecision(DispatchAction.RUN, None, _code(exc))
+        service = PinDispatchService(
+            markers=markers,
+            receipts=session,
+            trust=session,
+            clock=session.dispatch_clock,
+        )
+        (scheduled,) = service.evaluate((pin,))
+        if scheduled.action is DispatchAction.SKIP:
+            if not session.trusted or scheduled.receipt is not (
+                session.documents.receipt
+            ):
+                raise RuntimeError("development evidence skipped without trust")
+            return DevelopmentEvidenceDecision(DispatchAction.SKIP, scheduled, None)
+        if scheduled.action is not DispatchAction.RUN or scheduled.completed_steps:
+            # Never return an empty or partial remainder for this consumer.
+            return DevelopmentEvidenceDecision(
+                DispatchAction.RUN,
+                ScheduledPin(pin, DispatchAction.RUN, (), None),
+                "development_evidence.resume_refused",
+            )
+        return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
+
+
+@dataclass(frozen=True, slots=True)
+class DevelopmentEvidenceRun:
+    decision: DevelopmentEvidenceDecision
+    production: DevelopmentEvidenceProduction | None
+
+
+def run_or_reuse_roadmap_unit(
+    *,
+    project_id: str,
+    project_root: Path,
+    observe: BoundUnitObserver,
+    run_unit: BoundUnitObserver,
+    configuration_path: Path | None = None,
+    clock: Callable[[], float] = time.time,
+    monotonic: Callable[[], float] = time.monotonic,
+    revision: Callable[[Path, DevelopmentEvidenceDeadline], str] = git_revision,
+    load_configuration: Callable[
+        ..., HeldDevelopmentEvidenceConfiguration | None
+    ] = load_development_evidence_configuration,
+    residual_gate: ResidualGate = production_residual_gate,
+    deadline: DevelopmentEvidenceDeadline | None = None,
+    key_purpose_gate: KeyPurposeGate = production_key_purpose_gate,
+) -> DevelopmentEvidenceRun:
+    """SKIP only on current trusted evidence; otherwise actually run the unit.
+
+    The decision and the fresh fallback share one operation deadline with one
+    start time: once it has expired the fallback starts no unit and is Unknown.
+    """
+    deadline = _operation_deadline(deadline, monotonic)
+    decision = decide_development_evidence(
+        project_id=project_id,
+        project_root=project_root,
+        observe=observe,
+        configuration_path=configuration_path,
+        clock=clock,
+        monotonic=monotonic,
+        load_configuration=load_configuration,
+        residual_gate=residual_gate,
+        deadline=deadline,
+        key_purpose_gate=key_purpose_gate,
+    )
+    if decision.action is DispatchAction.SKIP:
+        return DevelopmentEvidenceRun(decision, None)
+    return DevelopmentEvidenceRun(
+        decision,
+        produce_development_evidence(
+            project_id=project_id,
+            project_root=project_root,
+            run_unit=run_unit,
+            configuration_path=configuration_path,
+            clock=clock,
+            monotonic=monotonic,
+            revision=revision,
+            load_configuration=load_configuration,
+            residual_gate=residual_gate,
+            deadline=deadline,
+            key_purpose_gate=key_purpose_gate,
+        ),
+    )
+
+
+__all__ = [
+    "KEY_PURPOSE_RESIDUALS_PENDING_REVIEW",
+    "NATIVE_RESIDUALS_PENDING_REVIEW",
+    "UNIT_COORDINATE",
+    "UNIT_PIPELINE",
+    "BoundUnitDocuments",
+    "BoundUnitObservation",
+    "BoundUnitObserver",
+    "DevelopmentEvidenceDeadline",
+    "DevelopmentEvidenceDecision",
+    "DevelopmentEvidenceProduction",
+    "DevelopmentEvidenceRun",
+    "DevelopmentEvidenceUnknown",
+    "KeyPurposeGate",
+    "ResidualGate",
+    "decide_development_evidence",
+    "git_revision",
+    "produce_development_evidence",
+    "production_key_purpose_gate",
+    "production_residual_gate",
+    "run_or_reuse_roadmap_unit",
+]
