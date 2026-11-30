@@ -725,13 +725,15 @@ _LAYOUT_UNBOUND_CONTENT_FLAGS = (
 )
 
 
-def _layout_apply_command(args, identity: str, stamp: str | None) -> str:
+def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
     """The exact acknowledged apply invocation for a reviewed layout plan:
     every bound decision and content choice repeated, the identity and, when
     the plan binds one, the reviewed provenance instant."""
     import shlex
 
-    words = ["litai", "update", str(args.path)]
+    # The DISCOVERED project root, so the command is the same from any
+    # directory the plan was requested from.
+    words = ["litai", "update", str(root)]
     for flag, name in (
         ("--rewrite-reference", "rewrite_reference"),
         ("--declare-application", "declare_application"),
@@ -948,7 +950,10 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             # The plan binds this instant; apply must repeat it exactly.
             value["provenance_time"] = stamp
         value["apply_command"] = _layout_apply_command(
-            args, plan["update_plan_identity"], stamp if binds_instant else None
+            args,
+            state.root,
+            plan["update_plan_identity"],
+            stamp if binds_instant else None,
         )
         if not getattr(args, "apply", False):
             return value

@@ -499,8 +499,12 @@ def _updated_imports(
     materialized_at: str | None = None,
 ) -> CatalogImportsFile:
     current = _required_imports(root, observation)
-    planned_imports = catalog_imports_for_plan(
-        planned.catalogs, materialized_at=materialized_at
+    # The native (unbound) path keeps the original call exactly; only a bound
+    # instant (the layout content plan) is passed through.
+    planned_imports = (
+        catalog_imports_for_plan(planned.catalogs)
+        if materialized_at is None
+        else catalog_imports_for_plan(planned.catalogs, materialized_at=materialized_at)
     )
     kept = tuple(
         imported

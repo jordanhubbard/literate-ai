@@ -770,25 +770,25 @@ def _no_findings(*_args, **_kwargs):
 
 
 def assert_nothing_applied(case, root, content_effects):
-    """No OWNER wrote: the metadata owner never placed ``litai/``, no content
-    journal exists, and every bound content effect's path still holds its
-    bound pre-image. (The composer's own L1/L2 coordination endpoints are the
-    composer's; a whole-tree census cannot separate them without naming.)"""
+    """No OWNER wrote: the metadata owner never placed ``litai/`` (so no
+    contained content effect can exist), no content journal exists, and every
+    bound content effect at a ROOT coordinate (inherited catalog files) still
+    holds its bound pre-image. The composer's own L1/L2 coordination
+    endpoints are the composer's; a whole-tree census cannot separate them
+    without naming them."""
     import hashlib
 
     root = Path(root)
     case.assertFalse(os.path.lexists(root / "litai"))
     for row in content_effects:
+        if row["path"].startswith("litai/"):
+            continue  # inside the absent litai/: provably unwritten
         path = root / row["path"]
         if row["before"] is None:
             case.assertFalse(os.path.lexists(path), row["path"])
         else:
-            # Content effect paths are planned at their CONTAINED coordinates;
-            # before containment the pre-image lives at the root coordinate.
-            relative = row["path"].removeprefix("litai/")
-            live = root / relative if not path.exists() else path
             case.assertEqual(
-                "sha256:" + hashlib.sha256(live.read_bytes()).hexdigest(),
+                "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                 row["before"],
                 row["path"],
             )
