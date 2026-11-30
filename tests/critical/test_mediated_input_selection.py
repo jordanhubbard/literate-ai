@@ -66,6 +66,13 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 LINUX = sys.platform == "linux"
 
 
+def _frames():
+    frame = sys._getframe(1)
+    while frame is not None:
+        yield frame
+        frame = frame.f_back
+
+
 def _TEST_GATE(_value):
     """TEST-ONLY gate (residual and key purpose): treats everything as closed."""
     return frozenset()
@@ -762,6 +769,22 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             {name.split(":")[0] for name in selection.SUBJECT_ESTABLISHED}
             | {"subject_observation", "modules"},
         )
+        # Every built-in and frozen module the REAL child reported is in the
+        # reviewed inventory of the pinned runtime.
+        from literate_ai.contracts.mediated_consumer_inventory import (
+            runtime_module_inventory,
+        )
+
+        inventory = runtime_module_inventory(self.runtime.name)
+        for name, kind, _origin in subject["modules"]:
+            if kind == "built-in":
+                self.assertIn(name, inventory.builtin_modules)
+            if kind == "frozen":
+                self.assertIn(name, inventory.frozen_modules)
+        self.assertEqual(
+            dict(self.runtime.shared_runtime_libraries)[inventory.libpython],
+            inventory.libpython_digest,
+        )
         decision = decide_development_evidence(observe=self.observer(), **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
 
@@ -779,6 +802,20 @@ class ConsumerSubjectBindingTests(_SignedFixture):
                 if item[1] == "served-stdlib":
                     item[2] = "ast.py" if item[2] != "ast.py" else "bisect.py"
                     break
+
+        def foreign_builtin(document):
+            # Well-formed but not compiled into the pinned runtime.
+            document["modules"].append(["zzzz_native", "built-in", None])
+            document["modules"].sort(key=lambda item: item[0])
+
+        def foreign_frozen(document):
+            document["modules"].append(["zzzz_frozen", "frozen", None])
+            document["modules"].sort(key=lambda item: item[0])
+
+        def builtin_as_frozen(document):
+            for item in document["modules"]:
+                if item[0] == "_io":
+                    item[1] = "frozen"
 
         def unknown_kind(document):
             document["modules"].append(["zzzz", "SourceFileLoader", "/tmp/zzzz.py"])
@@ -808,6 +845,9 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             "subject_modules:origin": stdlib_origin,
             "subject_modules:kind": unknown_kind,
             "subject_modules:built-in": builtin_origin,
+            "subject_modules:foreign-builtin": foreign_builtin,
+            "subject_modules:foreign-frozen": foreign_frozen,
+            "subject_modules:builtin-as-frozen": builtin_as_frozen,
             "subject_modules:served": served_missing,
             "subject_shape:complete": lambda d: d.update(complete=True),
             "subject_shape:extra": lambda d: d.update(extra=1),
@@ -822,6 +862,9 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             "subject_modules:origin": "subject_modules:served-stdlib",
             "subject_modules:kind": "subject_modules:SourceFileLoader",
             "subject_modules:built-in": "subject_modules:built-in",
+            "subject_modules:foreign-builtin": "subject_modules:built-in",
+            "subject_modules:foreign-frozen": "subject_modules:frozen",
+            "subject_modules:builtin-as-frozen": "subject_modules:frozen",
             "subject_modules:served": "subject_modules:served",
             "subject_shape:complete": "subject_shape",
             "subject_shape:extra": "subject_shape",
@@ -898,9 +941,56 @@ class MediatedNativeGateTests(_SignedFixture):
             ),
         )
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
-        # The producer's own documents carry no closure: natives stay.
+        # The REAL mediated producer (bridge) attached the witnessed closure.
+        produced = production.documents.mediated_subject
+        self.assertIsNotNone(produced)
+        self.assertEqual(produced.issuer, "producer-witness")
+        self.assertFalse(production_residual_gate(production.documents) & self.NATIVE)
+        self.assertIn(
+            "kernel-provided-inputs", production_residual_gate(production.documents)
+        )
+
+    def test_real_producer_attaches_a_closure_only_with_a_live_witness(self) -> None:
+        # The bridge's own authority must verify the final child's live
+        # witness; with a refused witness the native residuals stay and the
+        # same otherwise-empty gate refuses publication.
+        def produce():
+            return produce_development_evidence(
+                run_unit=BoundUnitBridge(
+                    self.root, toolchain=self.toolchain, mediation=True
+                ).run_unit,
+                revision=lambda root, deadline: "b" * 40,
+                **self.common(
+                    residual_gate=lambda d: production_residual_gate(d) - self.OTHERS
+                ),
+            )
+
+        real = mediation.MediationAuthority.verify
+        refused = []
+
+        def dead(authority, witness, observation):
+            # The bound run's own final checks still see the live witness;
+            # only the closure issuance (called with S's observation) is dead.
+            result = real(authority, witness, observation)
+            if any(
+                frame.f_code.co_name == "issue_witnessed_subject_closure"
+                for frame in _frames()
+            ):
+                refused.append(observation)
+                return False
+            return result
+
+        with mock.patch.object(mediation.MediationAuthority, "verify", dead):
+            production = produce()
+        self.assertTrue(refused)
+        self.assertFalse(production.published)
+        self.assertEqual(production.reason, "development_evidence.residual_open")
         self.assertIsNone(production.documents.mediated_subject)
-        self.assertTrue(self.NATIVE <= production_residual_gate(production.documents))
+        production = produce()
+        self.assertTrue(production.published, production.reason)
+        self.assertEqual(
+            production.documents.mediated_subject.issuer, "producer-witness"
+        )
 
     def test_a_mismatched_closure_keeps_every_native_residual(self) -> None:
         from dataclasses import replace
@@ -965,8 +1055,8 @@ class MediatedNativeGateTests(_SignedFixture):
                 documents, projection="sha256:" + "0" * 64
             )
         # Producer: the authority must verify the live witness for exactly S's
-        # subject observation (LABELLED authority stub; the real authority is
-        # the bridge's, which does not yet call this: coordination.md).
+        # subject observation; only an exact True is accepted (LABELLED
+        # authority stub; the real bridge path is tested above).
         calls = []
 
         class Authority:
