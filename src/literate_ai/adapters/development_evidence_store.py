@@ -42,6 +42,10 @@ from .evidence_storage import FileSystemEvidenceStore
 DEVELOPMENT_EVIDENCE_INDEX_SCHEMA = "literate-ai/development-evidence-index-entry@1"
 DOCUMENT_MEDIA_TYPE = "application/json"
 MAXIMUM_INDEX_ENTRY_BYTES = 64 * 1024
+# The zero-child consumer's selection hints (mediated_input_selection) live
+# beside the entries; the name is not a digest, so it never names a pin.
+SELECTION_HINT_DIRECTORY = "selection"
+MAXIMUM_SELECTION_HINT_BYTES = 4096
 _OBJECT_ROLES = ("binding", "journal", "manifests", "observation", "subject")
 _COMMIT_ACTIVE: ContextVar[bool] = ContextVar(
     "development_evidence_commit_active", default=False
@@ -292,11 +296,37 @@ class StagedIndexEntry:
         plan_identity: ContentIdentity,
         content: bytes,
     ):
+        self._stage(*_index_location(index_root, pin_identity, plan_identity), content)
+
+    @classmethod
+    def selection_hint(
+        cls, index_root: Path, key: ContentIdentity, content: bytes
+    ) -> StagedIndexEntry:
+        """Stage the untrusted selection hint ``<index_root>/selection/<K>.json``.
+
+        The same owner, private staging, read-back, discoverability check and
+        single rename as an index entry. A hint is a routing hint only: the
+        consumer still requires the index entry, every object and the complete
+        signed graph. Publishing replaces an older hint for the same key.
+        """
+        if type(key) is not ContentIdentity:
+            raise TypeError("a selection key is a content identity")
+        if not isinstance(content, bytes) or not 1 <= len(content) <= (
+            MAXIMUM_SELECTION_HINT_BYTES
+        ):
+            _refuse("selection-hint-invalid")
+        staged = cls.__new__(cls)
+        staged._stage(
+            Path(index_root) / SELECTION_HINT_DIRECTORY, key.digest + ".json", content
+        )
+        return staged
+
+    def _stage(self, directory: Path, name: str, content: bytes) -> None:
         if not isinstance(content, bytes) or not 1 <= len(content) <= (
             MAXIMUM_INDEX_ENTRY_BYTES
         ):
             _refuse("index-invalid")
-        directory, self._name = _index_location(index_root, pin_identity, plan_identity)
+        self._name = name
         self._content = content
         self._published = False
         self._temporary = f".staged-{secrets.token_hex(16)}.json"
@@ -411,6 +441,8 @@ __all__ = [
     "DEVELOPMENT_EVIDENCE_INDEX_SCHEMA",
     "DOCUMENT_MEDIA_TYPE",
     "MAXIMUM_INDEX_ENTRY_BYTES",
+    "MAXIMUM_SELECTION_HINT_BYTES",
+    "SELECTION_HINT_DIRECTORY",
     "DevelopmentEvidenceIndexEntry",
     "StagedIndexEntry",
     "commit_evidence_objects",
