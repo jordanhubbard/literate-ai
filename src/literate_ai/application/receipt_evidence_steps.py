@@ -111,10 +111,17 @@ def command_step_result(
     files: Mapping[str, bytes],
     *,
     step: str,
-    argv_tail: Sequence[str] | None = None,
+    argv: Sequence[str],
 ) -> dict[str, bytes]:
-    """E5: exactly one passed ``steps/<step>`` node with verified output bytes."""
+    """E5: exactly one passed ``steps/<step>`` node that ran exactly ``argv``.
 
+    ``argv`` is the reviewed invocation derived independently at the head (see
+    :func:`reviewed_step_invocation`), executable included; a matching tail with
+    another executable or another command refuses.
+    """
+
+    if not argv or any(not isinstance(item, str) or not item for item in argv):
+        _error("step.requirement_invalid", "a reviewed argv is required")
     value = _ledger(index)
     nodes = [node for node in value["nodes"] if node.get("path") == f"steps/{step}"]
     if len(value["nodes"]) != 1 or len(nodes) != 1:
@@ -123,23 +130,28 @@ def command_step_result(
     if node.get("operation") != "release.step":
         _error("step.node_mismatch", "node is not a release step")
     _passed(node)
-    if argv_tail is not None:
-        argv = (node.get("pins") or {}).get("argv")
-        if not isinstance(argv, list) or argv[1:] != list(argv_tail):
-            _error("step.invocation_mismatch", "step ran another command")
+    recorded = (node.get("pins") or {}).get("argv")
+    if not isinstance(recorded, list) or recorded != list(argv):
+        _error("step.invocation_mismatch", "step ran another command or tool")
     return _retained_outputs(node, files)
+
+
+WHEEL_SMOKE_TOOL = "scripts/wheel_smoke.py"
 
 
 def wheel_smoke_result(
     index: bytes,
     files: Mapping[str, bytes],
     *,
+    argv: Sequence[str],
     wheel_identity: str,
     step: str = "wheel-check",
 ) -> dict[str, object]:
-    """E3: the smoke script's own final JSON result for the exact wheel."""
+    """E3: the reviewed smoke script's own final JSON result for the exact wheel."""
 
-    outputs = command_step_result(index, files, step=step)
+    if len(argv) < 2 or argv[1] != WHEEL_SMOKE_TOOL:
+        _error("wheel.tool_mismatch", "the reviewed invocation is not the smoke tool")
+    outputs = command_step_result(index, files, step=step, argv=argv)
     lines = [line for line in outputs["stdout"].splitlines() if line.strip()]
     if not lines:
         _error("wheel.result_missing", "wheel smoke printed no result")
@@ -162,12 +174,22 @@ def wheel_smoke_result(
 
 
 def release_gate_result(
-    index: bytes, *, suite: str, gates: Sequence[str]
+    index: bytes,
+    *,
+    suite: str,
+    gates: Sequence[str],
+    pins: Mapping[str, str],
 ) -> tuple[str, ...]:
-    """E4: one passed gate node per reviewed gate, in the reviewed order."""
+    """E4: one passed gate node per reviewed gate, in order, at its current pin.
+
+    ``pins`` maps every reviewed gate to the pin the verifier resolves at the head
+    (see :func:`reviewed_gate_pins`); a node recording any other pin refuses.
+    """
 
     if not gates or len(set(gates)) != len(gates):
         _error("gate.requirement_invalid", "reviewed gates must be unique")
+    if set(pins) != set(gates):
+        _error("gate.requirement_invalid", "every reviewed gate needs its pin")
     value = _ledger(index)
     prefix = f"release/gate/{suite}/"
     nodes = [
@@ -183,19 +205,90 @@ def release_gate_result(
             "gate nodes are not exactly the reviewed gates in order",
         )
     for node in nodes:
+        gate = str(node["path"]).removeprefix(prefix)
         if node.get("operation") != "release.gate.checkpoint":
             _error("gate.set_mismatch", "node is not a gate checkpoint")
-        pins = node.get("pins") or {}
-        if pins.get("gate") != str(node["path"]).removeprefix(prefix) or not pins.get(
-            "pin"
-        ):
+        recorded = node.get("pins") or {}
+        if recorded.get("gate") != gate:
             _error("gate.set_mismatch", "gate node pins")
+        if recorded.get("pin") != pins[gate]:
+            _error("gate.pin_mismatch", "gate ran at another pin than the head's")
         _passed(node)
     return ran
 
 
+_STEP_LINE = re.compile(r"scripts/litai_step\.py --name (\S+) -- (.+)\Z")
+
+
+def reviewed_step_invocation(
+    root, target: str, make_arguments: Sequence[str] = ("PYTHON=python",)
+) -> tuple[str, tuple[str, ...]]:
+    """The ledger step name and exact argv the head's Makefile runs for ``target``.
+
+    Derived with ``make -n`` from the head checkout and the workflow's own make
+    arguments, in a clean environment, never from the evidence being checked.
+    """
+
+    import os
+    import shlex
+    import subprocess
+
+    environment = {
+        key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR") if key in os.environ
+    }
+    completed = subprocess.run(
+        ["make", "-n", "--no-print-directory", target, *make_arguments],
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        _error("step.requirement_invalid", f"make cannot plan {target}")
+    found = []
+    for line in completed.stdout.splitlines():
+        match = _STEP_LINE.search(line.strip())
+        if match is not None:
+            found.append((match.group(1), tuple(shlex.split(match.group(2)))))
+    if len(found) != 1:
+        _error("step.requirement_invalid", f"{target} is not exactly one step")
+    return found[0]
+
+
+def reviewed_release_gates(root) -> tuple[str, ...]:
+    """``RELEASE_GATES`` from the head's own Makefile."""
+
+    from pathlib import Path
+
+    for line in (Path(root) / "Makefile").read_text(encoding="utf-8").splitlines():
+        if line.startswith("RELEASE_GATES :="):
+            gates = tuple(line.split(":=", 1)[1].split())
+            if gates:
+                return gates
+    _error("gate.requirement_invalid", "the Makefile names no release gates")
+    return ()
+
+
+def reviewed_gate_pins(root, suite: str, gates: Sequence[str]) -> dict[str, str]:
+    """The pins the gate runner resolves for ``gates`` at the head checkout."""
+
+    from pathlib import Path
+
+    from literate_ai.test_checkpointing import _resolve_gate_pins
+
+    return {
+        gate: pin.identity.uri
+        for gate, pin in _resolve_gate_pins(Path(root), suite, gates).items()
+    }
+
+
 __all__ = [
     "LEDGER_SCHEMA",
+    "WHEEL_SMOKE_TOOL",
+    "reviewed_gate_pins",
+    "reviewed_release_gates",
+    "reviewed_step_invocation",
     "ReceiptEvidenceStepError",
     "command_step_result",
     "release_gate_result",
