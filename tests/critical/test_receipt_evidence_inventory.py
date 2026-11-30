@@ -13,6 +13,7 @@ import yaml
 
 from literate_ai.application.receipt_evidence_inventory import (
     E1_UNITTEST,
+    E2_JUNIT,
     E3_WHEEL,
     E4_RELEASE_GATE,
     UNBOUND,
@@ -180,6 +181,67 @@ class ReleaseInventoryTests(unittest.TestCase):
         )
         self.assertTrue(any(step.job == job for step in full))
         self.assertFalse(any(step.job == job for step in partial))
+
+    def _checks_step(self, workflow, name):
+        return next(
+            step
+            for step in workflow["jobs"]["checks"]["steps"]
+            if step.get("name") == name
+        )
+
+    def test_a_display_name_cannot_weaken_a_step(self):
+        workflow = copy.deepcopy(self.workflow)
+        step = self._checks_step(
+            workflow, "Qualify static and shared Bazel/Conan consumers"
+        )
+        step["name"] = "Install required tests"
+        renamed = {
+            (item.job, item.evidence, item.selector)
+            for item in self.steps(self.derive(workflow))
+            if item.step == "Install required tests"
+        }
+        self.assertTrue(renamed)
+        self.assertTrue(all(evidence == E2_JUNIT for _, evidence, _ in renamed))
+        # A provisioning-looking name on an unreviewed command stays unbound.
+        step = self._checks_step(workflow, "Install the framework")
+        step["run"] = "python scripts/anything_at_all.py"
+        unbound = [
+            item
+            for item in self.derive(workflow).unbound
+            if item.step == "Install the framework"
+        ]
+        self.assertTrue(unbound)
+
+    def test_unknown_actions_are_unbound_not_omitted(self):
+        workflow = copy.deepcopy(self.workflow)
+        steps = workflow["jobs"]["checks"]["steps"]
+        steps.insert(
+            0,
+            {
+                "name": "Native acceptance",
+                "uses": "vendor/native-acceptance@" + "a" * 40,
+            },
+        )
+        inventory = self.derive(workflow)
+        self.assertFalse(inventory.complete)
+        self.assertTrue(
+            any(
+                item.step == "Native acceptance"
+                and "unreviewed action" in item.selector
+                for item in inventory.unbound
+            )
+        )
+
+    def test_missing_required_job_or_platform_coverage_refuses(self):
+        workflow = copy.deepcopy(self.workflow)
+        del workflow["jobs"]["macos-qualification"]
+        with self.assertRaises(ReceiptEvidenceInventoryError) as caught:
+            self.derive(workflow)
+        self.assertEqual(caught.exception.code, "inventory.required_job_missing")
+        rows = [row for row in self.rows if not str(row["os"]).startswith("windows")]
+        with self.assertRaises(ReceiptEvidenceInventoryError) as caught:
+            self.derive(rows=rows)
+        self.assertEqual(caught.exception.code, "inventory.platform_uncovered")
 
     def test_conditions_are_evaluated_exactly_or_refused(self):
         context = {"matrix.task": "conformance", "matrix.gates": "tests"}

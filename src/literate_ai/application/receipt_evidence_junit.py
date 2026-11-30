@@ -72,10 +72,10 @@ def junit_requirement_from_step(
     )
     expected: tuple[tuple[str, int], ...] = ()
     if guard_run is not None:
-        match = re.search(r"expected\s*=\s*(\{[^}]*\})", guard_run)
-        if match is None:
+        matches = re.findall(r'\{[^{}]*"tests"\s*:\s*\d+[^{}]*\}', guard_run)
+        if len(matches) != 1:
             _error("junit.requirement_invalid", "guard names no exact expectation")
-        value = ast.literal_eval(match.group(1))
+        value = ast.literal_eval(matches[0])
         if not isinstance(value, dict) or any(
             not isinstance(k, str) or type(v) is not int for k, v in value.items()
         ):

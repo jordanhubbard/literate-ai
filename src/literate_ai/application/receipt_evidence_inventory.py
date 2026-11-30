@@ -34,31 +34,45 @@ EVIDENCE_TYPES = frozenset(
         UNBOUND,
     }
 )
-# Provisioning steps prepare a runner; they attest no acceptance and are listed,
-# never counted as evidence. Their failure still fails the job.
-_PROVISIONING = (
-    "Install ",
-    "Stage ",
-    "Preflight ",
-    "Expose ",
-    "Pin ",
-    "Create an isolated",
-    "Configure the ",
-    "Require native ",
-    "Detect, install",
-    "Verify pinned uv",
+# Reviewed setup actions; any other ``uses:`` is unbound, never omitted.
+_SUPPORT_ACTIONS = frozenset(
+    {
+        "actions/checkout",
+        "actions/setup-go",
+        "actions/setup-node",
+        "actions/setup-python",
+        "actions/upload-artifact",
+        "astral-sh/setup-uv",
+        "bazel-contrib/setup-bazel",
+        "erlef/setup-beam",
+        "ilammy/msvc-dev-cmd",
+    }
+)
+# Reviewed provisioning commands. A step is provisioning only if EVERY command
+# line is one of these; its display name never decides. Anything else that is not
+# typed evidence is unbound.
+_PROVISIONING_LINES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"python -m pip install( -e)? [^;&|`$]+",
+        r"python -m playwright install --with-deps chromium",
+        r"make (tools-install|skill-evaluator-install|documentation-tools-install"
+        r"( PYTHON=python)?)",
+        r"npm --prefix tools/(openspec|documentation) ci",
+        r"if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}",
+        r"python -m venv \.native-venv",
+        r'echo "[^"]*" >> "\$(GITHUB_PATH|GITHUB_ENV)"',
+        r"echo \"USE_BAZEL_VERSION=\$\(tr -d '\[:space:\]' < \.bazelversion\)\" "
+        r'>> "\$GITHUB_ENV"',
+        r'Add-Content -Path \$env:GITHUB_PATH -Value "[^"]*"',
+        r"python scripts/stage_elixir_(qualification_tools|hex)\.py --output \S+"
+        r"( \$\{\{ matrix\.hex_args \}\})?",
+    )
 )
 _UNKNOWN = object()
+# The workflow's own exact JUnit count literal, e.g. {"tests": 9, ...}.
+_GUARD_COUNTS = re.compile(r'\{[^{}]*"tests"\s*:\s*\d+[^{}]*\}')
 _PLATFORMS = {"ubuntu": "linux", "macos": "macos", "windows": "windows"}
-_SUPPORT_USES = (
-    "actions/checkout",
-    "actions/setup-",
-    "actions/upload-artifact",
-    "actions/download-artifact",
-    "astral-sh/setup-uv",
-    "bazel-contrib/setup-bazel",
-    "erlef/setup-beam",
-)
 
 
 class ReceiptEvidenceInventoryError(ValueError):
@@ -271,24 +285,34 @@ def _job_name(job: str, row: Mapping[str, object]) -> str:
     return "/".join(part for part in parts if part)
 
 
+def _command_lines(run: str) -> list[str]:
+    return [
+        line.strip()
+        for line in run.replace("\\\n", " ").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
 def _classify(
     step: Mapping[str, object], row: Mapping[str, object]
 ) -> list[tuple[str, str]]:
-    """Evidence type and selector for every requirement one step creates."""
+    """Evidence type and selector for every requirement one step creates.
+
+    Content decides, in this order: an action identity, typed test evidence,
+    the workflow's own JUnit guard, reviewed command results, reviewed
+    provisioning commands, and otherwise unbound. The step's name never decides.
+    """
 
     uses = str(step.get("uses") or "")
-    if uses.startswith(_SUPPORT_USES):
-        return []
     run = str(step.get("run") or "")
-    name = str(step.get("name") or uses)
+    name = str(step.get("name") or uses or "step")
+    if uses:
+        action = uses.split("@", 1)[0]
+        if action in _SUPPORT_ACTIONS and not run:
+            return [(SUPPORT, action)]
+        return [(UNBOUND, f"{name}: unreviewed action {action}")]
     if not run.strip():
-        return []
-    if name.startswith("Reject skipped or incomplete"):
-        # The workflow's own exact count/no-skip assertion over the preceding
-        # JUnit file; it is retained as that file's expectation.
-        return [(E2_GUARD, name)]
-    if name.startswith(_PROVISIONING):
-        return [(SUPPORT, name)]
+        return [(UNBOUND, f"{name}: empty step")]
     if "make python-check" in run or "make validate" in run:
         patterns = str(row.get("test_patterns") or "")
         if "${patterns[" in run or "TEST_PATTERNS" in run:
@@ -305,21 +329,31 @@ def _classify(
         if not files:
             return [(UNBOUND, f"{name}: pytest without --junitxml")]
         return [(E2_JUNIT, item) for item in files]
+    if "xml.etree.ElementTree" in run and _GUARD_COUNTS.search(run):
+        # The workflow's own exact count/no-skip assertion over a JUnit file; it
+        # is retained as that file's expectation.
+        return [(E2_GUARD, name)]
     if "wheel_smoke.py" in run or "make wheel-check" in run:
         return [(E3_WHEEL, name)]
     if "python -m unittest" in run:
         return [(UNBOUND, f"{name}: plain unittest writes no report")]
+    lines = _command_lines(run)
+    if lines and all(
+        any(pattern.fullmatch(line) for pattern in _PROVISIONING_LINES)
+        for line in lines
+    ):
+        return [(SUPPORT, name)]
     if any(
         marker in run
         for marker in (
-            "project validate",
+            "python -m literate_ai.cli project validate",
             "make repository-layout-check",
-            "make install",
+            "make install PYTHON=python",
             "make skills-check",
-            "compileall",
-            "ruff",
-            "openspec",
-            "documentation",
+            "python -m compileall",
+            "ruff check",
+            "openspec:check",
+            "documentation:check",
         )
     ):
         return [(E5_COMMAND, name)]
@@ -390,6 +424,17 @@ def derive_release_inventory(
                         selector,
                     )
                 )
+    if full_qualification and "macos" in cells and "macos-qualification" not in jobs:
+        _error(
+            "inventory.required_job_missing",
+            "full qualification requires the macOS qualification job",
+        )
+    for platform, steps in cells.items():
+        if not any(step.evidence in (E1_UNITTEST, E2_JUNIT) for step in steps):
+            _error(
+                "inventory.platform_uncovered",
+                f"required platform {platform} has no test evidence",
+            )
     for action in release_actions:
         for platform in release_platforms:
             argv = action.get("windows_argv") if platform == "windows" else None
