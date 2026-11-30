@@ -514,6 +514,21 @@ class SourcePreparationPredecessorTests(unittest.TestCase):
         class InspectionComplete(Exception):
             pass
 
+        # Keep the original policy and make role discovery's first compulsory
+        # reservation (2112 + 48 records per retained namespace node, derived
+        # from relative census names) exceed the entries both producers leave.
+        # Without these directories that margin was smaller than the records
+        # and metadata the producers spend in proportion to the fixture's
+        # absolute temporary path, so TMPDIR chose the refusing bound: long
+        # paths exhausted shared metadata here, while CI's short /tmp workers
+        # reached role discovery's metadata quarter on the cached update bases
+        # ("role file exceeds its original read ceiling"). Directories are not
+        # producer file reads, and 224 stays inside the namespace capture's
+        # remaining file-count allowance.
+        bulk = self.source / "bulk"
+        bulk.mkdir()
+        for index in range(224):
+            (bulk / f"{index:04d}").mkdir()
         with (
             self.assertRaises(InspectionComplete),
             self.updated(adopt_added=True) as update,
@@ -525,9 +540,13 @@ class SourcePreparationPredecessorTests(unittest.TestCase):
                 self.assertEqual(usage.budget.maximum_entries, 65536)
                 with self.assertRaisesRegex(
                     ValueError, "shared catalog input allowance exhausted"
-                ):
+                ) as refused:
                     with self.prepare(framework_update=update, catalog_copy=catalog):
                         self.fail("unfunded combined original role discovery admitted")
+                self.assertIn(
+                    "entry records",
+                    " ".join(getattr(refused.exception, "__notes__", ())),
+                )
                 self.assertEqual(sorted(self.project.rglob("*")), before)
                 self.assertTrue((self.source / "app.py").is_file())
                 self.assertFalse(self.destination.exists())
@@ -537,6 +556,66 @@ class SourcePreparationPredecessorTests(unittest.TestCase):
                 catalog.require_current()
                 # No consuming source transaction follows this refusal. Exit
                 # both genuine producer lifetimes together while still live.
+                raise InspectionComplete()
+
+    def test_cached_role_file_above_a_later_read_ceiling_still_refuses(self):
+        # Control for the entry policy above: the shared ledger stays funded
+        # while role discovery's own allowance caps its read of the update
+        # bases below the size the framework predecessor cached under its
+        # 4 MiB file ceiling. The cached bytes never enlarge that later ceiling.
+        from literate_ai.adapters import retained_layout_source_roles as roles
+        from literate_ai.adapters.retained_scaffold_coordinates import (
+            retained_scaffold_path,
+        )
+        from literate_ai.adapters.update_merge import CHECKPOINT
+
+        class InspectionComplete(Exception):
+            pass
+
+        self.copy_metadata = 8 * 1024**3
+        remaining = roles._remaining
+        bases = retained_scaffold_path(self.project, CHECKPOINT)
+        capped = []
+
+        def cap(ledger):
+            budget, metadata = remaining(ledger)
+            size = bases.stat().st_size
+            # The predecessor holds the exact bytes, and the shared ledger
+            # still exceeds the quarter funded below: the cap never enlarges.
+            self.assertEqual(len(ledger.cache[bases].content), size)
+            self.assertGreater(metadata, 4 * 64 * size)
+            # Role discovery receives a quarter: exactly the cached bytes'
+            # 64x charge, before its earlier canonical reads are debited.
+            capped.append(size)
+            return budget, 4 * 64 * size
+
+        with (
+            self.assertRaises(InspectionComplete),
+            self.updated(
+                adopt_added=True, maximum_metadata_bytes=self.copy_metadata
+            ) as update,
+        ):
+            with self.copying(framework_update=update) as catalog:
+                catalog.apply(acknowledged_plan_identity=catalog.plan.identity)
+                before = sorted(self.project.rglob("*"))
+                usage = preparation._predecessor_usage(update, catalog)
+                with mock.patch.object(roles, "_remaining", cap):
+                    with self.assertRaisesRegex(
+                        ValueError, "role file exceeds its original read ceiling"
+                    ):
+                        with self.prepare(
+                            framework_update=update, catalog_copy=catalog
+                        ):
+                            self.fail("cached role file enlarged its read ceiling")
+                self.assertEqual(len(capped), 1)
+                self.assertGreater(capped[0], 0)
+                self.assertEqual(sorted(self.project.rglob("*")), before)
+                self.assertTrue((self.source / "app.py").is_file())
+                self.assertFalse(self.destination.exists())
+                self.assertFalse((self.project / "litai/layout.pending").exists())
+                self.assertEqual(preparation._predecessor_usage(update, catalog), usage)
+                update.require_current()
+                catalog.require_current()
                 raise InspectionComplete()
 
     def test_actual_joined_framework_and_catalog_usage_is_debited_once(self):
