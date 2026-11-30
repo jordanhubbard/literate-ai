@@ -198,15 +198,19 @@ def legacy_framework_scopes(
     return tuple(sorted(scopes)), opaque
 
 
-def _legacy_provenance(root: Path, definition) -> tuple[frozenset[str], str | None]:
+def _legacy_provenance(
+    root: Path, definition
+) -> tuple[frozenset[str], str | None, dict[str, dict[str, Any]]]:
     """Read the small producer closure first, to prune the scoped capture.
 
     Returns every coordinate with recorded framework provenance (baseline,
     update bases, imports) and the retained implementation directory from the
-    existing structural resolver. Only ``.literate`` is read here; the main
-    capture re-reads it and must observe identical bytes.
+    existing structural resolver. Only ``.literate`` is read here. The third
+    value is that read set's exact observation (bytes identity, mode and
+    native stamp); the caller binds the main capture to it before using the
+    projected scopes (see ``_require_pruning_inputs``).
     """
-    _, contents = _capture(root, selected_scopes=(".literate",))
+    observed, contents = _capture(root, selected_scopes=(".literate",))
     baseline = ProjectInitializationBaseline.from_dict(
         _json(contents, ".literate/initialization-baseline.json")
     )
@@ -227,7 +231,27 @@ def _legacy_provenance(root: Path, definition) -> tuple[frozenset[str], str | No
         ).implementation_directory
     for path in paths:
         canonical_relative_posix_path(path, label="recorded provenance")
-    return frozenset(paths), implementation
+    return frozenset(paths), implementation, observed
+
+
+def _require_pruning_inputs(initial: dict, observed: dict) -> None:
+    """Bind the main capture to the producer read set that pruned it.
+
+    Every ``.literate`` member must keep its exact kind, mode, native stamp
+    (device, inode, size, mtime, ctime, link count) and content identity,
+    and no member may appear or disappear. A producer replaced or rewritten
+    between the two reads refuses instead of consuming stale scopes.
+    """
+    current = {
+        path: row
+        for path, row in observed.items()
+        if path == ".literate" or path.startswith(".literate/")
+    }
+    if current != initial:
+        _fail(
+            "capture_changed",
+            "producer records changed between scope pruning and capture",
+        )
 
 
 class ProjectLayoutPlanError(ValueError):
@@ -575,7 +599,9 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
     if context.framework_root == root:
         # Scoped legacy observation (G3): framework locations only, with
         # bounded parent name censuses instead of a whole-root capture.
-        provenance, retained = _legacy_provenance(root, snapshot.definition)
+        provenance, retained, pruning_inputs = _legacy_provenance(
+            root, snapshot.definition
+        )
         legacy_scopes, legacy_opaque = legacy_framework_scopes(
             snapshot.definition,
             provenance=provenance,
@@ -601,6 +627,8 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         )
 
     observed, contents = capture()
+    if legacy_scopes is not None:
+        _require_pruning_inputs(pruning_inputs, observed)
     manifest = snapshot.manifest_path.relative_to(root).as_posix()
     if contents.get(manifest) != snapshot.content:
         _fail("capture_changed", "project authority changed during capture")

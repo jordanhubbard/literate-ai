@@ -71,7 +71,7 @@ from literate_ai.projects import (
     CONTAINED_SKILL_ROOT,
     PROJECT_FILENAME,
     ProjectConfigurationStore,
-    documentation_files,
+    documentation_reference_files,
     load_project,
     serialize_project_configuration,
 )
@@ -367,7 +367,9 @@ def _documentation_edits(
         canonical_relative_posix_path(path, label="reviewed reference")
     if len(approved) != len(requested):
         _fail("reference_authority", "duplicate reference approval")
-    for document in sorted({project.agent_skill, *documentation_files(project)}):
+    for document in sorted(
+        {project.agent_skill, *documentation_reference_files(project)}
+    ):
         if document.suffix.casefold() != ".md":
             continue
         path = document.relative_to(root).as_posix()

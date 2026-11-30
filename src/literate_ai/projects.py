@@ -3259,6 +3259,15 @@ def documentation_files(project: LoadedProject) -> tuple[Path, ...]:
     """Return every bounded regular file admitted by documentation roots."""
 
     maximum_total_bytes = documentation_total_byte_limit(project)
+    configured_roots, resolved_roots = _documentation_roots(project)
+    return _documentation_file_walk(
+        project, configured_roots, resolved_roots, maximum_total_bytes
+    )
+
+
+def _documentation_roots(project: LoadedProject):
+    """Resolve declared documentation roots with the owner's safety checks."""
+
     configured_roots = project.roots("documentation")
     resolved_roots: list[Path] = []
     for configured_root in configured_roots:
@@ -3299,12 +3308,62 @@ def documentation_files(project: LoadedProject) -> tuple[Path, ...]:
                 "declared documentation roots cannot overlap",
             )
         resolved_roots.append(root)
+    return configured_roots, resolved_roots
+
+
+def documentation_reference_files(project: LoadedProject) -> tuple[Path, ...]:
+    """Return the Markdown documents a reference owner must inspect.
+
+    This is the documentation owner's own walk, scoped to the documents that
+    can carry references: non-Markdown product assets are skipped by name,
+    without being opened, stat'ed or charged to the owner's entry, file or
+    byte bounds. Directories and Markdown documents keep every existing
+    bound and safety rule (no links, regular files, portable paths); no cap
+    changes.
+    """
+
+    configured_roots, resolved_roots = _documentation_roots(project)
+    return _documentation_file_walk(
+        project,
+        configured_roots,
+        resolved_roots,
+        documentation_total_byte_limit(project),
+        markdown_only=True,
+    )
+
+
+def _documentation_file_walk(
+    project: LoadedProject,
+    configured_roots,
+    resolved_roots,
+    maximum_total_bytes: int,
+    *,
+    markdown_only: bool = False,
+) -> tuple[Path, ...]:
+    def walk(directory: Path):
+        if not markdown_only:
+            yield from directory.rglob("*")
+            return
+        pending = [directory]
+        while pending:
+            current = pending.pop()
+            with os.scandir(current) as scanned:
+                children = sorted(scanned, key=lambda entry: entry.name)
+            for entry in children:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                    yield Path(entry.path)
+                elif entry.name.casefold().endswith(".md"):
+                    yield Path(entry.path)
+                elif entry.is_symlink():
+                    # A linked product asset is never followed or read.
+                    continue
 
     paths: set[Path] = set()
     entries = 0
     total_bytes = 0
     for configured_root, root in zip(configured_roots, resolved_roots, strict=True):
-        for configured in configured_root.rglob("*"):
+        for configured in walk(configured_root):
             entries += 1
             if entries > DEFAULT_MAXIMUM_DOCUMENTATION_ENTRIES:
                 raise ProjectError(

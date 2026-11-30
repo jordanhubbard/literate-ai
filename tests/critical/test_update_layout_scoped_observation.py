@@ -28,7 +28,6 @@ from literate_ai.contracts.testing import (
     ProjectTestReceiptPolicy,
 )
 from literate_ai.projects import (
-    ProjectError,
     load_project,
     serialize_project_configuration,
 )
@@ -119,14 +118,42 @@ class ScopedObservationTests(unittest.TestCase):
         self.assertIn("docs/user", inventory["parent_census"])
         self.assertIn(_REFERENCE, members)
         if os.name == "posix":
-            # The reference scan of application Markdown belongs to the
-            # documentation owner and keeps that owner's bounds: an
-            # over-bound documentation root refuses typed, never partially.
-            with self.assertRaises(ProjectError) as raised:
-                plan_legacy_layout_migration(
-                    root, (_REFERENCE,), place_forward_skills=False
-                )
-            self.assertEqual(raised.exception.code, "project.documentation_limit")
+            # The documentation owner's reference walk is scoped to Markdown:
+            # product assets are skipped by name, not charged to its bounds,
+            # so the one-update migration plan succeeds on this fixture.
+            plan = plan_legacy_layout_migration(
+                root, (_REFERENCE,), place_forward_skills=False
+            )
+            self.assertTrue(plan["applicable"])
+            self.assertNotIn("docs/user/product-manual.pdf", plan["move"])
+
+    def test_producer_change_between_pruning_and_capture_refuses(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_planning as planning
+
+        root = self.copy(self.generated)
+        commit_fixture(root)
+        original = planning._capture
+        calls = 0
+
+        def rewrite_after_pruning(directory, **scopes):
+            nonlocal calls
+            result = original(directory, **scopes)
+            calls += 1
+            if calls == 1:
+                # Same bytes, new native identity: consistency between the
+                # two reads cannot be inferred from the records' contents.
+                path = root / ".literate/update-bases.json"
+                content = path.read_bytes()
+                path.unlink()
+                path.write_bytes(content)
+            return result
+
+        with patch.object(planning, "_capture", side_effect=rewrite_after_pruning):
+            with self.assertRaises(planning.ProjectLayoutPlanError) as raised:
+                plan_project_layout(root)
+        self.assertEqual(raised.exception.code, "project.layout.capture_changed")
 
     def test_mixed_product_documents_within_owner_bounds_are_kept(self):
         root = self.copy(self.generated)
