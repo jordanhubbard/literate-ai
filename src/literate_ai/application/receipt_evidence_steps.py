@@ -220,13 +220,14 @@ def release_gate_result(
 _STEP_LINE = re.compile(r"scripts/litai_step\.py --name (\S+) -- (.+)\Z")
 
 
-def reviewed_step_invocation(
+def reviewed_step_invocations(
     root, target: str, make_arguments: Sequence[str] = ("PYTHON=python",)
-) -> tuple[str, tuple[str, ...]]:
-    """The ledger step name and exact argv the head's Makefile runs for ``target``.
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Every ``(ledger step, exact argv)`` the head's Makefile runs for ``target``.
 
-    Derived with ``make -n`` from the head checkout and the workflow's own make
-    arguments, in a clean environment, never from the evidence being checked.
+    Derived with ``make -n`` (which also plans recursive ``$(MAKE)`` lines) from the
+    head checkout and the workflow's own make arguments, in a clean environment,
+    never from the evidence being checked.
     """
 
     import os
@@ -251,6 +252,18 @@ def reviewed_step_invocation(
         match = _STEP_LINE.search(line.strip())
         if match is not None:
             found.append((match.group(1), tuple(shlex.split(match.group(2)))))
+    names = [name for name, _ in found]
+    if not found or len(set(names)) != len(names):
+        _error("step.requirement_invalid", f"{target} runs no unique steps")
+    return tuple(found)
+
+
+def reviewed_step_invocation(
+    root, target: str, make_arguments: Sequence[str] = ("PYTHON=python",)
+) -> tuple[str, tuple[str, ...]]:
+    """The single ledger step and exact argv the Makefile runs for ``target``."""
+
+    found = reviewed_step_invocations(root, target, make_arguments)
     if len(found) != 1:
         _error("step.requirement_invalid", f"{target} is not exactly one step")
     return found[0]
@@ -289,6 +302,7 @@ __all__ = [
     "reviewed_gate_pins",
     "reviewed_release_gates",
     "reviewed_step_invocation",
+    "reviewed_step_invocations",
     "ReceiptEvidenceStepError",
     "command_step_result",
     "release_gate_result",

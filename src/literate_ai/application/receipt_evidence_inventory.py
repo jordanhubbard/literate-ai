@@ -67,9 +67,17 @@ _PROVISIONING_LINES = tuple(
         r'Add-Content -Path \$env:GITHUB_PATH -Value "[^"]*"',
         r"python scripts/stage_elixir_(qualification_tools|hex)\.py --output \S+"
         r"( \$\{\{ matrix\.hex_args \}\})?",
-        # The receipt-evidence collector packages evidence; it is not evidence.
-        r"python scripts/receipt_evidence\.py collect( --[a-z-]+ "
-        r"(\"\$\{\{ matrix\.[a-z_]+ \}\}\"|[A-Za-z0-9_./-]+))+",
+        # The receipt-evidence collector and its discovery download package
+        # evidence; they are not evidence.
+        r"python scripts/receipt_evidence\.py collect --job "
+        r"(checks|macos-qualification) --row \"\$RECEIPT_EVIDENCE_ROW\" "
+        r"--discovery \"\$RECEIPT_EVIDENCE_DISCOVERY\" --obj-dir _build "
+        r"--out _build/receipt-evidence/job\.zip",
+        r'gh run download "\$\{\{ github\.run_id \}\}" '
+        r'--repo "\$\{\{ github\.repository \}\}" '
+        r'--name "receipt-evidence-discovery-[a-z]+-\$\{\{ '
+        r'(strategy\.job-index|matrix\.python) \}\}" '
+        r"--dir _build/receipt-evidence-discovery",
     )
 )
 _UNKNOWN = object()

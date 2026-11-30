@@ -18,7 +18,7 @@ import io
 import json
 import re
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from literate_ai.contracts.blobs import BlobRef
@@ -412,6 +412,93 @@ class ReceiptEvidenceJob:
     archive: bytes = field(repr=False)
 
 
+def receipt_evidence_collector_document(
+    manifest: ReceiptEvidenceManifest,
+    job: str,
+    e1: Sequence[tuple[str, str, bytes, bytes]],
+    typed: Sequence[tuple[str, str, Mapping[str, bytes]]] = (),
+) -> dict[str, object]:
+    """The collector document one job writes.
+
+    ``e1`` is ``(step, reviewed invocation, report, selection)`` per unittest step;
+    ``typed`` is ``(step, evidence, members)`` per E2-E5 step.
+    """
+
+    document: dict[str, object] = {
+        "schema": RECEIPT_EVIDENCE_COLLECTOR_SCHEMA,
+        "repository": manifest.repository,
+        "run_id": manifest.run_id,
+        "run_attempt": manifest.run_attempt,
+        "head_sha": manifest.head_sha,
+        "workflow_sha": manifest.workflow_sha,
+        "job": job,
+        "steps": {
+            step: {
+                "invocation": invocation,
+                "report": f"reports/{step}.json",
+                "sha256": hashlib.sha256(report).hexdigest(),
+                "selection": f"selections/{step}.json",
+                "selection_sha256": hashlib.sha256(selection).hexdigest(),
+            }
+            for step, invocation, report, selection in e1
+        },
+    }
+    if typed:
+        document["typed"] = {
+            step: {
+                "evidence": evidence,
+                "members": {
+                    name: hashlib.sha256(content).hexdigest()
+                    for name, content in sorted(members.items())
+                },
+            }
+            for step, evidence, members in typed
+        }
+    return document
+
+
+def receipt_evidence_collector_archive(
+    manifest: ReceiptEvidenceManifest,
+    job: str,
+    e1: Sequence[tuple[str, str, bytes, bytes]],
+    typed: Sequence[tuple[str, str, Mapping[str, bytes]]] = (),
+) -> bytes:
+    """The deterministic archive a collector step uploads for one job."""
+
+    stream = io.BytesIO()
+    stamp = (1980, 1, 1, 0, 0, 0)
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            zipfile.ZipInfo(RECEIPT_EVIDENCE_COLLECTOR, stamp),
+            canonical_json_bytes(
+                receipt_evidence_collector_document(manifest, job, e1, typed)
+            ),
+        )
+        for step, _, report, selection in e1:
+            archive.writestr(zipfile.ZipInfo(f"reports/{step}.json", stamp), report)
+            archive.writestr(
+                zipfile.ZipInfo(f"selections/{step}.json", stamp), selection
+            )
+        for step, _, members in typed:
+            for name, content in sorted(members.items()):
+                archive.writestr(
+                    zipfile.ZipInfo(f"typed/{step}/{name}", stamp), content
+                )
+    return stream.getvalue()
+
+
+def _requirement_shapes(requirement, reports, selections, typed):
+    e1 = [
+        (step.step, step.invocation, reports[step.step], selections[step.step])
+        for step in requirement.steps
+    ]
+    shaped = [
+        (step.step, step.evidence, (typed or {}).get(step.step, {}))
+        for step in requirement.typed
+    ]
+    return e1, shaped
+
+
 def _collector_document(
     manifest: ReceiptEvidenceManifest,
     requirement: ReceiptEvidenceJobRequirement,
@@ -419,40 +506,8 @@ def _collector_document(
     selections: Mapping[str, bytes],
     typed: Mapping[str, Mapping[str, bytes]] | None = None,
 ) -> dict[str, object]:
-    """The collector document a job writes beside its step reports."""
-
-    document = {
-        "schema": RECEIPT_EVIDENCE_COLLECTOR_SCHEMA,
-        "repository": manifest.repository,
-        "run_id": manifest.run_id,
-        "run_attempt": manifest.run_attempt,
-        "head_sha": manifest.head_sha,
-        "workflow_sha": manifest.workflow_sha,
-        "job": requirement.name,
-        "steps": {
-            step.step: {
-                "invocation": step.invocation,
-                "report": f"reports/{step.step}.json",
-                "sha256": hashlib.sha256(reports[step.step]).hexdigest(),
-                "selection": f"selections/{step.step}.json",
-                "selection_sha256": hashlib.sha256(selections[step.step]).hexdigest(),
-            }
-            for step in requirement.steps
-        },
-    }
-    if requirement.typed:
-        typed = typed or {}
-        document["typed"] = {
-            step.step: {
-                "evidence": step.evidence,
-                "members": {
-                    name: hashlib.sha256(content).hexdigest()
-                    for name, content in sorted(typed.get(step.step, {}).items())
-                },
-            }
-            for step in requirement.typed
-        }
-    return document
+    e1, shaped = _requirement_shapes(requirement, reports, selections, typed)
+    return receipt_evidence_collector_document(manifest, requirement.name, e1, shaped)
 
 
 def receipt_evidence_job_archive(
@@ -462,36 +517,10 @@ def receipt_evidence_job_archive(
     selections: Mapping[str, bytes],
     typed: Mapping[str, Mapping[str, bytes]] | None = None,
 ) -> bytes:
-    """The deterministic archive a collector step uploads for one job.
+    """The deterministic archive for one job from its requirement's steps."""
 
-    ``typed`` maps each E2-E5 step to its members (``index.json`` and
-    ``files/...`` for a ledger run, ``junit.xml`` for JUnit).
-    """
-
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(
-            zipfile.ZipInfo(RECEIPT_EVIDENCE_COLLECTOR, (1980, 1, 1, 0, 0, 0)),
-            canonical_json_bytes(
-                _collector_document(manifest, requirement, reports, selections, typed)
-            ),
-        )
-        for step in requirement.typed:
-            for name, content in sorted((typed or {}).get(step.step, {}).items()):
-                archive.writestr(
-                    zipfile.ZipInfo(f"typed/{step.step}/{name}", (1980, 1, 1, 0, 0, 0)),
-                    content,
-                )
-        for step in requirement.steps:
-            archive.writestr(
-                zipfile.ZipInfo(f"reports/{step.step}.json", (1980, 1, 1, 0, 0, 0)),
-                reports[step.step],
-            )
-            archive.writestr(
-                zipfile.ZipInfo(f"selections/{step.step}.json", (1980, 1, 1, 0, 0, 0)),
-                selections[step.step],
-            )
-    return stream.getvalue()
+    e1, shaped = _requirement_shapes(requirement, reports, selections, typed)
+    return receipt_evidence_collector_archive(manifest, requirement.name, e1, shaped)
 
 
 _SELECTION_FIELDS = frozenset(

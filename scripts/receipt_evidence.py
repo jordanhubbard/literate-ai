@@ -1,25 +1,26 @@
 """Receipt-evidence steps for the protected workflow (inactive).
 
-Subcommands:
+Subcommands, all planned by ``literate_ai.application.receipt_evidence_pipeline``
+from the head's own workflow, CI profile and release policy:
 
 ``required``
-    Print the release inventory derived from the head's own workflow, CI profile
-    and release policy (read-only; always available).
+    Print the inventory and, per required job, its planned steps or the reason it
+    cannot be bound to evidence yet (read-only; always available).
 ``discover``
-    In its own discovery job, write the runner's pre-execution selection for every
-    pattern of every macOS-qualification row of one Python version, read from the
-    workflow's include list (no matrix literal). Nothing executes a test.
-``discover-pytest``
-    In its own discovery job, write one pytest step's structured collection.
+    In the independent discovery job: write every E1 selection and E2 collection of
+    one job instance (``--job`` key and ``--row`` matrix JSON). Nothing executes.
 ``collect``
-    In the executing job, package one row's step reports and selections into the
-    deterministic collector archive the signer admits.
+    In the executing job: package that job's evidence, taking selections only from
+    the downloaded discovery artifact (``--discovery``).
+``collect-release-action``
+    Package one release action's gate run on one platform.
 ``sign``
-    Refuses: no reviewed signer is configured, so nothing is signed.
+    Admit every planned job from a run listing and its downloaded artifacts and sign
+    the matrix with the key in ``--key-file``.
 
 Every subcommand except ``required`` refuses unless ``LITAI_RECEIPT_EVIDENCE`` is
-``enabled``; the workflow sets it only from ``vars.LITAI_RECEIPT_EVIDENCE``, which
-is unset, so these steps do not run today.
+``enabled``. The workflow sets it only from ``vars.LITAI_RECEIPT_EVIDENCE``, which is
+unset, and no workflow job holds a signing key, so none of this runs today.
 """
 
 from __future__ import annotations
@@ -27,9 +28,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
-import subprocess
 import sys
+import types
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -37,10 +37,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-MACOS_JOB = "macos-qualification"
+RELEASE = ROOT / "literate.release.json"
 ENABLED = "LITAI_RECEIPT_EVIDENCE"
-START_DIRECTORY = "tests"
-SUITE = "python-unittest"
 
 
 class ReceiptEvidenceScriptError(RuntimeError):
@@ -54,209 +52,228 @@ def _require_enabled(environ: Mapping[str, str]) -> None:
         )
 
 
-def _workflow(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+def _workflow(path) -> dict:
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
 
-def macos_rows(workflow: Mapping[str, object], python: str) -> list[dict]:
-    """The workflow's own macOS-qualification rows for one Python version."""
-
-    include = (
-        workflow.get("jobs", {})
-        .get(MACOS_JOB, {})
-        .get("strategy", {})
-        .get("matrix", {})
-        .get("include")
-    )
-    if not isinstance(include, list) or not include:
-        raise ReceiptEvidenceScriptError("workflow has no macOS qualification rows")
-    rows = [dict(row) for row in include if str(row.get("python")) == python]
-    if not rows:
-        raise ReceiptEvidenceScriptError(f"no macOS rows for Python {python}")
-    groups = [row.get("group") for row in rows]
-    if len(set(groups)) != len(groups):
-        raise ReceiptEvidenceScriptError("macOS groups repeat for one Python")
-    return rows
+def _row(text: str) -> dict:
+    value = json.loads(text)
+    if not isinstance(value, dict):
+        raise ReceiptEvidenceScriptError("--row must be the job's matrix object")
+    return value
 
 
-def partition_steps(row: Mapping[str, object]) -> list[dict[str, str]]:
-    """One step per pattern, named, invoked and reported as the workflow runs it.
+def _coordinates(environ: Mapping[str, str]):
+    """The run coordinates a collector binds, from the runner's own environment."""
 
-    Index 0 writes the default report under ``OBJ_DIR``; later indexes write
-    ``_build/python-test-report-<index>.json`` exactly as the partition step does.
-    """
-
-    patterns = shlex.split(str(row.get("test_patterns") or ""))
-    if not patterns:
-        raise ReceiptEvidenceScriptError("row selects no test patterns")
-    group = row.get("group")
-    steps = []
-    for index, pattern in enumerate(patterns):
-        steps.append(
-            {
-                "step": f"g{group}-p{index}",
-                "pattern": pattern,
-                "invocation": (
-                    "make python-check PYTHON=python "
-                    f"PYTHON_TEST_PATTERN={pattern} PYTHON_TEST_RELEASE_EVIDENCE=1"
-                ),
-                "report": (
-                    "python-test-report.json"
-                    if index == 0
-                    else f"python-test-report-{index}.json"
-                ),
-            }
-        )
-    return steps
-
-
-def _selection_bytes(pattern: str) -> bytes:
-    from literate_ai.contracts.identity import canonical_json_bytes
-    from literate_ai.test_checkpointing import unittest_selection
-
-    return canonical_json_bytes(
-        unittest_selection(ROOT, start_directory=START_DIRECTORY, pattern=pattern)
-    )
-
-
-def discover(args, environ) -> int:
-    _require_enabled(environ)
-    out = Path(args.out)
-    (out / "selections").mkdir(parents=True, exist_ok=False)
-    written = []
-    for row in macos_rows(_workflow(Path(args.workflow)), args.python):
-        for step in partition_steps(row):
-            path = out / "selections" / f"{step['step']}.json"
-            path.write_bytes(_selection_bytes(step["pattern"]))
-            written.append(path.relative_to(out).as_posix())
-    print(json.dumps({"python": args.python, "selections": written}))
-    return 0
-
-
-def discover_pytest(args, environ) -> int:
-    _require_enabled(environ)
-    junit = Path(args.junit).name
-    out = Path(args.out) / "pytest-collections"
-    out.mkdir(parents=True, exist_ok=True)
-    record = out / f"{junit}.json"
-    if record.exists():
-        raise ReceiptEvidenceScriptError(f"collection for {junit} already written")
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "--collect-only",
-        "-q",
-        "-p",
-        "literate_ai.adapters.pytest_selection_plugin",
-        f"--receipt-selection-out={record}",
-        *args.pytest_args,
-    ]
-    status = subprocess.run(command, cwd=ROOT, check=False).returncode
-    from literate_ai.application.receipt_evidence_junit import (
-        selection_from_collection,
-    )
-
-    # A failed or partial collection refuses here, not later.
-    selection_from_collection(record.read_bytes())
-    return status
-
-
-def collect(args, environ) -> int:
-    _require_enabled(environ)
-    from literate_ai.application.receipt_evidence_matrix import (
-        ReceiptEvidenceJobRequirement,
-        ReceiptEvidenceManifest,
-        ReceiptEvidenceStepRequirement,
-        receipt_evidence_job_archive,
-    )
-    from literate_ai.contracts.identity import ContentIdentity
-
-    rows = [
-        row
-        for row in macos_rows(_workflow(Path(args.workflow)), args.python)
-        if str(row.get("group")) == args.group
-    ]
-    if len(rows) != 1:
-        raise ReceiptEvidenceScriptError("exactly one row must match the group")
-    reports: dict[str, bytes] = {}
-    selections: dict[str, bytes] = {}
-    requirements = []
-    for step in partition_steps(rows[0]):
-        report = (
-            Path(args.obj_dir) / step["report"]
-            if step["report"] == "python-test-report.json"
-            else ROOT / "_build" / step["report"]
-        )
-        reports[step["step"]] = report.read_bytes()
-        selection = _selection_bytes(step["pattern"])
-        selections[step["step"]] = selection
-        requirements.append(
-            ReceiptEvidenceStepRequirement(
-                step=step["step"],
-                invocation=step["invocation"],
-                suite=SUITE,
-                start_directory=START_DIRECTORY,
-                pattern=step["pattern"],
-                authority_identity=ContentIdentity.parse_uri(
-                    json.loads(selection)["authority"]
-                ),
-            )
-        )
-    requirement = ReceiptEvidenceJobRequirement(
-        name=args.job,
-        target=f"{MACOS_JOB}/{args.python}",
-        steps=tuple(sorted(requirements, key=lambda item: item.step)),
-    )
-    manifest = ReceiptEvidenceManifest(
-        repository=environ["GITHUB_REPOSITORY"],
+    return types.SimpleNamespace(
+        repository=f"{environ['GITHUB_SERVER_URL']}/{environ['GITHUB_REPOSITORY']}",
         run_id=environ["GITHUB_RUN_ID"],
         run_attempt=environ["GITHUB_RUN_ATTEMPT"],
         head_sha=environ["GITHUB_SHA"],
-        workflow_ref=environ["GITHUB_WORKFLOW_REF"],
         workflow_sha=environ["GITHUB_WORKFLOW_SHA"],
-        required_jobs=(("macos", (requirement,)),),
-        started_at=0,
-        finished_at=0,
     )
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(
-        receipt_evidence_job_archive(manifest, requirement, reports, selections)
-    )
-    print(json.dumps({"job": args.job, "steps": sorted(reports), "archive": str(out)}))
-    return 0
 
 
-def required(args, environ) -> int:
+def _selector():
     import importlib.util
-
-    from literate_ai.application.receipt_evidence_inventory import (
-        derive_release_inventory,
-    )
 
     spec = importlib.util.spec_from_file_location(
         "receipt_evidence_select_ci_profile", ROOT / "scripts" / "select_ci_profile.py"
     )
-    selector = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(selector)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def required(args, environ) -> int:
+    from literate_ai.application.receipt_evidence_inventory import (
+        derive_release_inventory,
+    )
+    from literate_ai.application.receipt_evidence_pipeline import (
+        ReceiptEvidencePipelineError,
+        job_instances,
+        plan_job,
+    )
+
+    workflow = _workflow(args.workflow)
     release = json.loads(Path(args.release).read_text(encoding="utf-8"))
+    rows = _selector().select_matrix("push", args.ref)["include"]
     inventory = derive_release_inventory(
-        _workflow(Path(args.workflow)),
-        selector.select_matrix("push", args.ref)["include"],
+        workflow,
+        rows,
         release_platforms=release["qualification"]["ci"]["platforms"],
         release_actions=release["qualification"]["actions"],
         full_qualification=True,
     )
-    print(json.dumps(inventory.to_dict(), indent=2, sort_keys=True))
-    return 0 if inventory.complete or not args.require_complete else 1
+    plan: dict[str, object] = {}
+    complete = inventory.complete
+    for job_key, row, spec in job_instances(workflow, rows, full_qualification=True):
+        try:
+            job = plan_job(job_key, row, spec, root=ROOT)
+            plan[job.name] = [step.to_dict() for step in job.steps]
+        except ReceiptEvidencePipelineError as exc:
+            complete = False
+            plan[f"{job_key}:{json.dumps(row, sort_keys=True)}"] = {
+                "refused": exc.code,
+                "reason": exc.message,
+            }
+    print(
+        json.dumps(
+            {"inventory": inventory.to_dict(), "plan": plan, "complete": complete},
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0 if complete or not args.require_complete else 1
+
+
+def discover(args, environ) -> int:
+    _require_enabled(environ)
+    from literate_ai.application.receipt_evidence_pipeline import (
+        discover_job,
+        planned_job,
+    )
+
+    workflow = _workflow(args.workflow)
+    out = Path(args.out)
+    if out.exists():
+        raise ReceiptEvidenceScriptError(f"{out} already exists")
+    if (args.row is None) == (args.python is None):
+        raise ReceiptEvidenceScriptError("give exactly one of --row or --python")
+    if args.row is not None:
+        targets = [(out, _row(args.row))]
+    else:
+        # One discovery job per macOS Python version covers every row of that
+        # version from the job's own include list, one g<group> directory each.
+        if args.job != "macos-qualification":
+            raise ReceiptEvidenceScriptError("--python applies to macOS rows only")
+        include = workflow["jobs"][args.job]["strategy"]["matrix"]["include"]
+        rows = [dict(row) for row in include if str(row["python"]) == args.python]
+        groups = [row["group"] for row in rows]
+        if not rows or len(set(groups)) != len(groups):
+            raise ReceiptEvidenceScriptError("macOS rows for this Python are invalid")
+        targets = [(out / f"g{row['group']}", row) for row in rows]
+    written = {}
+    for directory, row in targets:
+        planned = planned_job(workflow, args.job, row, root=ROOT)
+        written[planned.name] = discover_job(
+            planned, root=ROOT, out=directory, python=sys.executable
+        )
+    print(json.dumps({"written": written}))
+    return 0
+
+
+def collect(args, environ) -> int:
+    _require_enabled(environ)
+    from literate_ai.application.receipt_evidence_pipeline import (
+        collect_job,
+        planned_job,
+    )
+
+    planned = planned_job(_workflow(args.workflow), args.job, _row(args.row), root=ROOT)
+    archive = collect_job(
+        planned,
+        manifest=_coordinates(environ),
+        workspace=ROOT,
+        obj_dir=Path(args.obj_dir),
+        discovery=Path(args.discovery),
+    )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(archive)
+    print(json.dumps({"job": planned.name, "archive": str(out)}))
+    return 0
+
+
+def collect_release_action(args, environ) -> int:
+    _require_enabled(environ)
+    from literate_ai.application.receipt_evidence_pipeline import (
+        collect_job,
+        release_action_job,
+    )
+
+    planned = release_action_job(args.action, args.platform)
+    archive = collect_job(
+        planned,
+        manifest=_coordinates(environ),
+        workspace=ROOT,
+        obj_dir=Path(args.obj_dir),
+        discovery=Path(args.obj_dir),
+    )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(archive)
+    print(json.dumps({"job": planned.name, "archive": str(out)}))
+    return 0
 
 
 def sign(args, environ) -> int:
     _require_enabled(environ)
-    raise ReceiptEvidenceScriptError(
-        "receipt evidence signing is inactive: no reviewed signer is configured"
+    if not args.key_file:
+        raise ReceiptEvidenceScriptError("signing requires an explicit --key-file")
+    from literate_ai.adapters.project_validation import (
+        validated_project_authority_identity,
     )
+    from literate_ai.application.receipt_evidence_matrix import (
+        receipt_evidence_plan_bytes,
+    )
+    from literate_ai.application.receipt_evidence_pipeline import plan_run, sign_run
+    from literate_ai.contracts.testing import (
+        ProjectTestReceiptFinalizedCandidate,
+        TestedPinBinding,
+    )
+    from literate_ai.projects import load_project
+    from literate_ai.security.evidence import Ed25519EvidenceSigner
+
+    key = Path(args.key_file).read_bytes()
+    listing = json.loads(Path(args.listing).read_text(encoding="utf-8"))
+    release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    planned = plan_run(
+        _workflow(WORKFLOW),
+        _selector().select_matrix("push", str(listing["ref"]))["include"],
+        release_platforms=release["qualification"]["ci"]["platforms"],
+        release_actions=release["qualification"]["actions"],
+        full_qualification=True,
+        root=ROOT,
+    )
+    project = load_project(ROOT)
+    prepared = sign_run(
+        root=ROOT,
+        listing=listing,
+        artifacts=Path(args.artifacts),
+        planned=planned,
+        candidate=ProjectTestReceiptFinalizedCandidate.from_dict(
+            json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+        ),
+        binding=(
+            TestedPinBinding.from_dict(
+                json.loads(Path(args.binding).read_text(encoding="utf-8"))
+            )
+            if args.binding
+            else None
+        ),
+        project_authority=validated_project_authority_identity(
+            ROOT, synchronize_source_intelligence=False
+        ),
+        receipt_policy=project.definition.test_receipt_policy,
+        signer=Ed25519EvidenceSigner(key),
+        store_id=args.store_id,
+        retained_until=args.retained_until,
+    )
+    write_prepared(prepared, Path(args.out), receipt_evidence_plan_bytes(prepared))
+    print(json.dumps({"out": args.out, "objects": len(prepared.objects)}))
+    return 0
+
+
+def write_prepared(prepared, out: Path, plan: bytes) -> None:
+    """Write the signed objects (content-addressed) and the verification plan."""
+
+    (out / "objects").mkdir(parents=True, exist_ok=False)
+    for reference, content in prepared.objects:
+        name = reference.identity.split(":", 1)[-1]
+        (out / "objects" / name).write_bytes(content)
+    (out / "plan.json").write_bytes(plan)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -264,29 +281,38 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     item = commands.add_parser("required")
     item.add_argument("--workflow", default=str(WORKFLOW))
-    item.add_argument("--release", default=str(ROOT / "literate.release.json"))
+    item.add_argument("--release", default=str(RELEASE))
     item.add_argument("--ref", required=True)
     item.add_argument("--require-complete", action="store_true")
     item.set_defaults(handler=required)
-    item = commands.add_parser("discover")
-    item.add_argument("--workflow", default=str(WORKFLOW))
-    item.add_argument("--python", required=True)
-    item.add_argument("--out", required=True)
-    item.set_defaults(handler=discover)
-    item = commands.add_parser("discover-pytest")
-    item.add_argument("--junit", required=True)
-    item.add_argument("--out", required=True)
-    item.add_argument("pytest_args", nargs=argparse.REMAINDER)
-    item.set_defaults(handler=discover_pytest)
-    item = commands.add_parser("collect")
-    item.add_argument("--workflow", default=str(WORKFLOW))
-    item.add_argument("--python", required=True)
-    item.add_argument("--group", required=True)
-    item.add_argument("--job", required=True)
+    for name, handler in (("discover", discover), ("collect", collect)):
+        item = commands.add_parser(name)
+        item.add_argument("--workflow", default=str(WORKFLOW))
+        item.add_argument("--job", required=True)
+        item.add_argument("--row", required=name == "collect")
+        if name == "discover":
+            item.add_argument("--python")
+            item.add_argument("--out", required=True)
+        else:
+            item.add_argument("--discovery", required=True)
+            item.add_argument("--obj-dir", required=True)
+            item.add_argument("--out", required=True)
+        item.set_defaults(handler=handler)
+    item = commands.add_parser("collect-release-action")
+    item.add_argument("--action", required=True)
+    item.add_argument("--platform", required=True)
     item.add_argument("--obj-dir", required=True)
     item.add_argument("--out", required=True)
-    item.set_defaults(handler=collect)
+    item.set_defaults(handler=collect_release_action)
     item = commands.add_parser("sign")
+    item.add_argument("--listing", required=True)
+    item.add_argument("--artifacts", required=True)
+    item.add_argument("--candidate", required=True)
+    item.add_argument("--binding")
+    item.add_argument("--key-file")
+    item.add_argument("--store-id", default="receipt-evidence")
+    item.add_argument("--retained-until", type=int, required=True)
+    item.add_argument("--out", required=True)
     item.set_defaults(handler=sign)
     return root
 
