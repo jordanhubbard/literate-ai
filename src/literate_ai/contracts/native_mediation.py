@@ -110,13 +110,10 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (94, "exit_group"),
     (98, "futex"),
     (99, "set_robust_list"),
-    (113, "clock_gettime"),
-    (114, "clock_getres"),
     (132, "sigaltstack"),
     (134, "rt_sigaction"),
     (135, "rt_sigprocmask"),
     (139, "rt_sigreturn"),
-    (169, "gettimeofday"),
     (174, "getuid"),
     (175, "geteuid"),
     (176, "getgid"),
@@ -207,6 +204,12 @@ EMULATED: tuple[tuple[int, str], ...] = (
     (178, "gettid"),
     # A reviewed normalized struct sysinfo (NORMALIZED_SYSINFO): a policy fact.
     (179, "sysinfo"),
+    # Reviewed clocks (CLOCK_BASES, CLOCK_STEP_NS): the loader never learns of
+    # the vDSO (EXEC_STOP clears AT_SYSINFO_EHDR), so libc takes these syscall
+    # fallbacks, which the supervisor answers in call order (one task).
+    (113, "clock_gettime"),
+    (114, "clock_getres"),
+    (169, "gettimeofday"),
     # Queries only, of the reviewed RESOURCE_LIMITS the stage set; every other
     # resource, any change and any other process are refused.
     (261, "prlimit64"),
@@ -449,11 +452,14 @@ MEDIATED_PROJECTION_SCHEMA = "literate-ai/mediated-input-projection@1"
 # - the stage sets CHILD_PERSONALITY (ADDR_NO_RANDOMIZE: no stack, mmap, brk or
 #   vDSO randomization for the owned child only) and the inherited-state check
 #   requires exactly it;
-# - at the first post-exec notification, before the loader's security
-#   initialization, the 16 AT_RANDOM bytes are overwritten with AT_RANDOM_BYTES;
+# - at the owned child's exec stop (EXEC_STOP), before the loader's first
+#   instruction, the 16 AT_RANDOM bytes are overwritten with AT_RANDOM_BYTES;
 #   the loader's exported __stack_chk_guard and __pointer_chk_guard must then
 #   equal the values derived from them (AT_RANDOM_GUARD_SYMBOLS), or the run is
 #   Unknown;
+# - at the same stop the initial stack's AT_SYSINFO_EHDR entry is rewritten to
+#   AT_IGNORE, so the loader never uses the vDSO and every clock read is one of
+#   the EMULATED clock syscalls, answered from CLOCK_BASES and CLOCK_STEP_NS;
 # - the per-CPU MIDR_EL1 identification registers (CPU_IDENTITY_GLOB) are bound
 #   into the kernel-inputs identity.
 EMULATED_PROCESS_IDS: tuple[tuple[str, int], ...] = (
@@ -475,11 +481,49 @@ AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
 )
 CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
 
+# The owned child's pre-instruction exec stop (S4d-3, D36). The stage requests
+# PTRACE_TRACEME from the owner thread that spawned it, before the filter; the
+# continued bootstrap execveat then stops with SIGTRAP before the loader's first
+# instruction. At that stop the supervisor requires pc == AT_ENTRY, walks the
+# initial stack (argc, argv, envp, auxv) within the bounds below, rewrites each
+# EXEC_STOP_CLEARED_AUXV entry to (AT_IGNORE, 0), writes AT_RANDOM_BYTES, reads
+# both back, and detaches (PTRACE_DETACH, no signal) before the inherited-state
+# check, which then requires TracerPid 0. A missing stop, an untraced stage, a
+# foreign tracer, another stop signal or any failed step is Unknown; a host
+# without PTRACE_TRACEME is Unsupported.
+EXEC_STOP_PROTOCOL = "ptrace-traceme-exec-sigtrap@1"
+AT_IGNORE = 1
+EXEC_STOP_CLEARED_AUXV: tuple[tuple[int, str], ...] = ((33, "AT_SYSINFO_EHDR"),)
+EXEC_STOP_BOUND_AUXV: tuple[tuple[int, str], ...] = ((25, "AT_RANDOM"),)
+EXEC_STOP_MAX_STACK_PAGES = 64
+EXEC_STOP_MAX_ARGUMENTS = 4096
+EXEC_STOP_MAX_ENVIRONMENT = 8192
+EXEC_STOP_MAX_AUXV = 64
+
+# Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
+# of a run (every clock_gettime and gettimeofday, in call order, n from 1)
+# reports base + n * CLOCK_STEP_NS nanoseconds: monotonic, deterministic, and
+# never the host's time. clock_getres reports CLOCK_RESOLUTION_NS. Any other
+# clock id (including per-process and per-thread CPU clocks by pid) is refused.
+CLOCK_BASES: tuple[tuple[int, str, int], ...] = (
+    (0, "CLOCK_REALTIME", 946_684_800),
+    (1, "CLOCK_MONOTONIC", 1_000),
+    (2, "CLOCK_PROCESS_CPUTIME_ID", 0),
+    (3, "CLOCK_THREAD_CPUTIME_ID", 0),
+    (4, "CLOCK_MONOTONIC_RAW", 1_000),
+    (5, "CLOCK_REALTIME_COARSE", 946_684_800),
+    (6, "CLOCK_MONOTONIC_COARSE", 1_000),
+    (7, "CLOCK_BOOTTIME", 1_000),
+)
+CLOCK_STEP_NS = 1_000
+CLOCK_RESOLUTION_NS = 1
+
 # Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
 # proof that these are irrelevant; each keeps kernel-provided-inputs open.
 UNBOUND_KERNEL_INPUTS = (
-    "clocks: clock_gettime, gettimeofday and clock_getres through the vDSO, "
-    "which seccomp cannot see (the syscall forms are kernel-allowed too)",
+    "the still-mapped [vdso] reached without AT_SYSINFO_EHDR (for example at "
+    "its fixed ADDR_NO_RANDOMIZE address) and direct counter-register reads "
+    "(CNTVCT_EL0), which seccomp cannot see",
     "timing and scheduling (one task; no timing-dependent branch is proven)",
     "kernel-enforced failures (memory pressure, signals)",
 )
@@ -527,6 +571,8 @@ REQUIRED_KERNEL_FEATURES = (
     "close_range",
     "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
     "kernel.yama.ptrace_scope == 1",
+    "PTRACE_TRACEME with the exec SIGTRAP stop, PTRACE_GETREGSET NT_PRSTATUS "
+    "and PTRACE_DETACH on the owned child",
     "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
 )
 
@@ -536,9 +582,11 @@ NOT_CLAIMED = (
     "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
     "strings, the limits table and the CPU identification registers are bound "
     "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
-    "facts, process identifiers, getrandom, AT_RANDOM and the address layout "
-    "are enforced policy facts; but UNBOUND_KERNEL_INPUTS (clocks and the "
-    "vDSO, timing and scheduling, kernel-enforced failures) are passed through",
+    "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
+    "the libc clock syscalls (vDSO unadvertised at the exec stop) are enforced "
+    "policy facts; but UNBOUND_KERNEL_INPUTS (a vDSO or counter register "
+    "reached directly, timing and scheduling, kernel-enforced failures) are "
+    "passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -634,6 +682,23 @@ def native_mediation_policy_document() -> dict[str, object]:
                 ],
             ],
             "cpu_identity": CPU_IDENTITY_GLOB,
+            "exec_stop": {
+                "protocol": EXEC_STOP_PROTOCOL,
+                "at_ignore": AT_IGNORE,
+                "cleared_auxv": [list(item) for item in EXEC_STOP_CLEARED_AUXV],
+                "bound_auxv": [list(item) for item in EXEC_STOP_BOUND_AUXV],
+                "bounds": [
+                    EXEC_STOP_MAX_STACK_PAGES,
+                    EXEC_STOP_MAX_ARGUMENTS,
+                    EXEC_STOP_MAX_ENVIRONMENT,
+                    EXEC_STOP_MAX_AUXV,
+                ],
+            },
+            "clocks": {
+                "bases": [list(item) for item in CLOCK_BASES],
+                "step_ns": CLOCK_STEP_NS,
+                "resolution_ns": CLOCK_RESOLUTION_NS,
+            },
         },
         "stdin": {
             "modes": list(STDIN_MODES),

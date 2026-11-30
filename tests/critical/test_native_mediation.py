@@ -2180,10 +2180,7 @@ class S4d2MediatedTests(_Mediated):
             self.assertEqual(data, ())
             child.close()
 
-    def test_time_and_randomness_counterfactual_stays_unknown(self) -> None:
-        """Equal bound identities do NOT make clocks or randomness irrelevant."""
-
-        code = "import os, time\nprint(time.time_ns(), os.urandom(8).hex())\n"
+    def _clock_runs(self, code: str) -> list:
         runs = []
         for _ in range(2):
             with self.namespace(code) as namespace:
@@ -2197,7 +2194,22 @@ class S4d2MediatedTests(_Mediated):
                         stage_python=sys.executable,
                     )
                 )
-        first, second = runs
+        return runs
+
+    def test_clocks_are_the_reviewed_fallback_syscalls_after_the_exec_stop(
+        self,
+    ) -> None:
+        """D36: AT_SYSINFO_EHDR cleared at the exec stop, libc clock syscalls bound.
+
+        Equal identities still do NOT close kernel-provided-inputs (timing,
+        scheduling, kernel failures and a directly reached vDSO stay open).
+        """
+
+        code = (
+            "import os, time\n"
+            "print(time.time_ns(), time.monotonic_ns(), os.urandom(8).hex())\n"
+        )
+        first, second = self._clock_runs(code)
         self.assertEqual(first.refusals, (), first.refusals)
         for name in (
             "namespace_identity",
@@ -2206,10 +2218,69 @@ class S4d2MediatedTests(_Mediated):
             "kernel_inputs_identity",
         ):
             self.assertEqual(getattr(first, name), getattr(second, name))
-        self.assertNotEqual(first.stdout, second.stdout)
-        for run in runs:
+        # The actual fallback-syscall observations: every clock read reached
+        # the supervisor (the vDSO was never advertised to the loader).
+        answers = {(name, answer): count for name, answer, count in first.counts}
+        self.assertGreater(answers.get(("clock_gettime", "emulated"), 0), 0)
+        self.assertEqual(answers.get(("exec-stop", "bound")), 1)
+        self.assertEqual(first.stdout, second.stdout)
+        realtime, monotonic, _random = first.stdout.decode().split()
+        bases = {name: base for _nr, name, base in policy.CLOCK_BASES}
+        reads = answers[("clock_gettime", "emulated")]
+        for value, name in (
+            (int(realtime), "CLOCK_REALTIME"),
+            (int(monotonic), "CLOCK_MONOTONIC"),
+        ):
+            offset = value - bases[name] * 1_000_000_000
+            self.assertGreater(offset, 0)
+            self.assertLessEqual(offset, reads * policy.CLOCK_STEP_NS)
+            self.assertEqual(offset % policy.CLOCK_STEP_NS, 0)
+        for run in (first, second):
             self.assertTrue(run.unknown)
             self.assertIn("kernel-provided-inputs", run.open_residuals)
+        # Counterfactual: a different reviewed clock is a different policy
+        # identity AND a different observed time.
+        moved = tuple(
+            (nr, name, base + 1 if nr == 0 else base)
+            for nr, name, base in policy.CLOCK_BASES
+        )
+        with patch.object(policy, "CLOCK_BASES", moved):
+            third, _fourth = self._clock_runs(code)
+        self.assertEqual(third.refusals, (), third.refusals)
+        self.assertNotEqual(third.policy_identity, first.policy_identity)
+        self.assertNotEqual(third.stdout, first.stdout)
+
+    def test_removing_the_exec_stop_or_a_binding_refuses(self) -> None:
+        code = "print(1)\n"
+        untraced = m._STAGE.replace(
+            "if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:\n    os._exit(115)\n", ""
+        )
+        self.assertNotEqual(untraced, m._STAGE)
+        cases = (
+            ("exec-stop-untraced", patch.object(m, "_STAGE", untraced)),
+            (
+                "exec-stop-auxv-not-cleared",
+                patch.object(m, "_clear_auxv_entry", lambda pid, slot: None),
+            ),
+            (
+                "exec-stop-random-unbound",
+                patch.object(m, "_bind_at_random", lambda pid, pointer: None),
+            ),
+        )
+        for reason, removal in cases:
+            with self.subTest(reason=reason):
+                with self.namespace(code) as namespace, removal:
+                    run = m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                self.assertIn(reason, run.refusals)
+                self.assertTrue(run.unknown)
+                self.assertEqual(run.stdout, b"")
 
     # -- A6: enforceable bindings of former kernel inputs ------------------
 
@@ -2249,12 +2320,13 @@ class S4d2MediatedTests(_Mediated):
             child.read_line(64)
             child.verify_loader_guards()
             child.close()
-            # Without the overwrite the loader keeps the kernel's bytes.
-            with patch.object(m, "_overwrite_at_random", lambda pid, raw: None):
+            # Bytes other than the bound ones at the exec stop: the loader's
+            # guards derive from what was on the stack, so the check refuses.
+            with patch.object(m, "AT_RANDOM_BYTES", bytes(range(16))):
                 child = self.launch(authority.namespace, authority=authority)
                 child.read_line(64)
-                with self.assertRaises(m.MediationUnknown) as refused:
-                    child.verify_loader_guards()
+            with self.assertRaises(m.MediationUnknown) as refused:
+                child.verify_loader_guards()
             self.assertEqual(
                 refused.exception.reason, "guard-unbound:__stack_chk_guard"
             )
@@ -2276,7 +2348,103 @@ class S4d2MediatedTests(_Mediated):
             self.assertIsNotNone(m._elf_dynamic_symbol(read, symbol), symbol)
         self.assertIsNone(m._elf_dynamic_symbol(read, "no_such_symbol"))
         with self.assertRaises(m.MediationUnknown):
-            m._overwrite_at_random(os.getpid(), _auxv((6, 4096)))
+            m._bind_at_random(os.getpid(), 0)
+
+
+class ExecStopUnitTests(unittest.TestCase):
+    """The exec-stop stack walk, clock answers and Unsupported mapping (D36)."""
+
+    SP = 0x7FFF0000
+
+    def stack(self, argc=2, envc=3, auxv=((33, 0xF000), (25, 0x7FFF0F00), (9, 1))):
+        words = [argc, *range(1, argc + 1), 0, *range(1, envc + 1), 0]
+        for kind, value in auxv:
+            words += [kind, value]
+        words += [0, 0]
+        return struct.pack(f"<{len(words)}Q", *words)
+
+    def walk(self, data: bytes):
+        def read(pid, address, size):
+            offset = address - (self.SP & ~0xFFF)
+            page = bytes(self.SP - (self.SP & ~0xFFF)) + data
+            return (page + bytes(4096 * 4))[offset : offset + size]
+
+        with patch.object(m, "_read_memory", read):
+            return m._initial_auxv(1, self.SP)
+
+    def test_walk_finds_each_auxv_slot_after_argv_and_envp(self) -> None:
+        entries = self.walk(self.stack())
+        self.assertEqual([kind for _slot, kind, _value in entries], [33, 25, 9])
+        self.assertEqual(entries[0][0], self.SP + 8 * (1 + 2 + 1 + 3 + 1))
+        self.assertEqual(entries[1][0] - entries[0][0], 16)
+
+    def test_walk_bounds_and_shape_refuse(self) -> None:
+        for reason, data in (
+            (
+                "exec-stop-stack-bound",
+                self.stack(argc=policy.EXEC_STOP_MAX_ARGUMENTS + 1),
+            ),
+            (
+                "exec-stop-stack-bound",
+                self.stack(auxv=[(6, 4096)] * (policy.EXEC_STOP_MAX_AUXV + 1)),
+            ),
+            ("exec-stop-stack-shape", struct.pack("<4Q", 1, 7, 9, 0)),
+        ):
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(m.MediationUnknown) as e,
+            ):
+                self.walk(data)
+            self.assertEqual(e.exception.reason, reason)
+
+    def test_clock_answers_follow_the_reviewed_policy(self) -> None:
+        written = []
+
+        class _Process:
+            pid = 1
+
+        supervisor = m._Supervisor(
+            namespace=None,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=-1,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={},
+        )
+        with (
+            patch.object(supervisor, "valid", return_value=True),
+            patch.object(m, "_write_memory", lambda pid, a, d: written.append(d)),
+        ):
+            for args, number in (([1, 0x100], 113), ([0, 0x100], 113)):
+                with self.assertRaises(m._Emulated) as answer:
+                    supervisor.h_clock(1, 7, args, number)
+                self.assertEqual(answer.exception.value, 0)
+            with self.assertRaises(m._Emulated):
+                supervisor.h_clock(1, 7, [0x100, 0x200], 169)
+            with self.assertRaises(m._Emulated):
+                supervisor.h_clock(1, 7, [1, 0x100], 114)
+            with self.assertRaises(m._Refusal) as refused:
+                supervisor.h_clock(1, 7, [(-6) & 0xFFFFFFFF, 0x100], 113)
+        self.assertEqual(refused.exception.reason, "clock-refused")
+        step = policy.CLOCK_STEP_NS
+        self.assertEqual(
+            written,
+            [
+                struct.pack("<qq", 1_000, step),
+                struct.pack("<qq", 946_684_800, 2 * step),
+                bytes(8),
+                struct.pack("<qq", 946_684_800, 3 * step // 1_000),
+                struct.pack("<qq", 0, policy.CLOCK_RESOLUTION_NS),
+            ],
+        )
+        self.assertEqual(supervisor.clock_reads, 3)
+
+    def test_canary_without_traceme_is_unsupported(self) -> None:
+        with patch.object(m, "_CANARY", "import os\nos._exit(12)\n"):
+            reason = m._run_canary(sys.executable, time.monotonic() + 30)
+        self.assertEqual(reason, "ptrace-traceme")
 
 
 # ---------------------------------------------------------------------------
@@ -2346,6 +2514,7 @@ class InheritedStateTests(unittest.TestCase):
                 "SigBlk": "0000000000000000",
                 "SigIgn": "0000000000000000",
                 "Umask": "0022",
+                "TracerPid": "0",
             },
             "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
@@ -2355,6 +2524,9 @@ class InheritedStateTests(unittest.TestCase):
             "limits": _limits_text(),
             "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
         }
+        # What a taken exec stop records (bind_exec_stop).
+        self.supervisor.exec_stop = {"entry": 0x4000, "cleared": 1, "random": 0x1234}
+        self.supervisor.at_random_bound = True
 
     def check(self, **changes) -> dict:
         facts = {**self.good, **changes}
@@ -2393,10 +2565,8 @@ class InheritedStateTests(unittest.TestCase):
             patch.object(m.os, "stat", fake_stat),
             patch.object(m.os, "listdir", fake_listdir),
             patch.object(m, "_cpu_identity", return_value=["0x00000000410fd851"]),
-            patch.object(m, "_overwrite_at_random") as overwrite,
         ):
             self.supervisor.check_inherited_state(self.PID)
-        overwrite.assert_called_once_with(self.PID, facts["auxv"])
         return self.supervisor.kernel_facts
 
     def refused(self, reason: str, **changes) -> None:
@@ -2411,12 +2581,24 @@ class InheritedStateTests(unittest.TestCase):
         self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
         self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
 
+    def test_exec_stop_record_and_bound_pointer_are_required(self) -> None:
+        with self.subTest(case="no-exec-stop"):
+            self.supervisor.exec_stop = None
+            self.refused("exec-stop-missing")
+        self.supervisor.exec_stop = {"entry": 0x4000, "cleared": 1, "random": 0x1234}
+        with self.subTest(case="other-random-pointer"):
+            self.refused(
+                "inherited-auxv-random",
+                auxv=_auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x5678)),
+            )
+
     def test_every_status_check_refuses(self) -> None:
         for name, bad in (
             ("NoNewPrivs", "0"),
             ("Seccomp", "0"),
             ("Seccomp_filters", "2"),
             ("Threads", "2"),
+            ("TracerPid", str(os.getpid())),
         ):
             with self.subTest(field=name):
                 status = {**self.good["status"], name: bad}

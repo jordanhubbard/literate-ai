@@ -41,6 +41,7 @@ import platform
 import re
 import secrets
 import select
+import signal
 import stat
 import struct
 import subprocess
@@ -514,6 +515,8 @@ class P(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 fp = P(len(prog) // 8, ctypes.addressof(buf))
 os.closerange(3, 65536)
+if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:
+    os._exit(12)
 if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
     os._exit(10)
 listener = sc(L(277), L(1), L(int(sys.argv[2])), ctypes.byref(fp))
@@ -658,7 +661,9 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         pidfd = os.pidfd_open(process.pid)
         listener = _acquire_listener(process, pidfd, 3, deadline)
         if listener < 0:
-            return "canary-listener"
+            # The canary requests PTRACE_TRACEME first, as the stage does: a
+            # host without it cannot take the exec stop and is Unsupported.
+            return "ptrace-traceme" if process.poll() == 12 else "canary-listener"
         notice = _receive(listener, deadline)
         if notice is None:
             return "canary-receive"
@@ -1624,6 +1629,10 @@ a281, a3, aempty = L(281), L(3), L(0x1000)
 fpref = ctypes.byref(fp)
 if sc(L(436), L(4), L(0xFFFFFFFF), L(0)) != 0:
     os._exit(119)
+# The owner thread that spawned this stage becomes its tracer: the continued
+# bootstrap execveat stops (SIGTRAP) before the loader's first instruction.
+if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:
+    os._exit(115)
 if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
     os._exit(118)
 # Nothing between installing the filter and exec: a failed install never execs.
@@ -1709,6 +1718,11 @@ class _Supervisor:
     # Bytes of the reviewed getrandom stream already served (call order).
     random_offset: int = 0
     at_random_bound: bool = False
+    # The exec-stop record (D36): set only after the stop was taken, the
+    # auxv cleared and bound, read back, and the child detached.
+    exec_stop: dict[str, int] | None = None
+    # Answered clock reads (call order; one task).
+    clock_reads: int = 0
     notifications: int = 0
     exec_done: bool = False
     state_checked: bool = False
@@ -2134,6 +2148,51 @@ class _Supervisor:
         self.write_answer(pid, identifier, args[0], _SYSINFO_ANSWER)
         return "sysinfo"
 
+    def h_clock(self, pid: int, identifier: int, args: list[int], number: int) -> str:
+        """Reviewed clocks (CLOCK_BASES): base + n * CLOCK_STEP_NS, in call order."""
+
+        if number == 169:
+            # gettimeofday: CLOCK_REALTIME in microseconds; a zero timezone.
+            base = dict((nr, b) for nr, _name, b in policy.CLOCK_BASES)[0]
+        else:
+            clock = _int32(args[0])
+            bases = {nr: b for nr, _name, b in policy.CLOCK_BASES}
+            if clock not in bases:
+                raise _Refusal(errno.EINVAL, "clock-refused", str(clock))
+            base = bases[clock]
+            if number == 114:
+                if not args[1]:
+                    raise _Emulated(0)
+                self.write_answer(
+                    pid,
+                    identifier,
+                    args[1],
+                    struct.pack("<qq", 0, policy.CLOCK_RESOLUTION_NS),
+                )
+        self.clock_reads += 1
+        now = base * 1_000_000_000 + self.clock_reads * policy.CLOCK_STEP_NS
+        seconds, nanoseconds = divmod(now, 1_000_000_000)
+        if number == 113:
+            self.write_answer(
+                pid, identifier, args[1], struct.pack("<qq", seconds, nanoseconds)
+            )
+        if args[1]:
+            if not self.valid(identifier):
+                raise _Emulated(-errno.ESRCH)
+            try:
+                _write_memory(pid, args[1], bytes(8))
+            except OSError as exc:
+                raise _Emulated(-errno.EFAULT) from exc
+        if not args[0]:
+            raise _Emulated(0)
+        self.write_answer(
+            pid,
+            identifier,
+            args[0],
+            struct.pack("<qq", seconds, nanoseconds // 1_000),
+        )
+        return "clock"  # pragma: no cover - write_answer always raises
+
     def h_prlimit(self, pid: int, identifier: int, args: list[int]) -> str:
         target, resource, new_limit, old_limit = (
             _int32(args[0]),
@@ -2200,8 +2259,12 @@ class _Supervisor:
             raise _Refusal(errno.EPERM, "bootstrap-exec-path")
         if not _same_file(pid, self.exec_memfd, _STAGE_EXEC_FD):
             raise _Refusal(errno.EPERM, "bootstrap-exec-image")
-        if _status_fields(pid).get("Threads") != "1":
+        status = _status_fields(pid)
+        if status.get("Threads") != "1":
             raise _Refusal(errno.EPERM, "bootstrap-not-single-task")
+        # The exec stop needs this owner thread as the stage's only tracer.
+        if status.get("TracerPid") != str(threading.get_native_id()):
+            raise _Refusal(errno.EPERM, "exec-stop-untraced")
         self.exec_done = True
         if self.loader_key and self.loader_key not in self.executable_images:
             self.executable_images.append(self.loader_key)
@@ -2267,6 +2330,11 @@ class _Supervisor:
             self.record(name, "continued", detail)
             if self.valid(identifier):
                 self.respond(identifier, 0, cont=True)
+            if detail == "continue bootstrap":
+                try:
+                    self.bind_exec_stop(pid)
+                except MediationUnknown as exc:
+                    self.refuse(exc.reason, fatal=True)
             return
         raise AssertionError(f"handler returned {detail!r}")  # pragma: no cover
 
@@ -2293,6 +2361,8 @@ class _Supervisor:
             return self.h_getrandom(pid, identifier, args)
         if number == 179:
             return self.h_sysinfo(pid, identifier, args)
+        if number in {113, 114, 169}:
+            return self.h_clock(pid, identifier, args, number)
         if number == 261:
             return self.h_prlimit(pid, identifier, args)
         if number == 222:
@@ -2308,15 +2378,69 @@ class _Supervisor:
 
     # -- inherited state ---------------------------------------------------
 
+    def bind_exec_stop(self, pid: int) -> None:
+        """At the continued bootstrap exec's stop, before any loader instruction.
+
+        Waits (bounded by the deadline) for the owned child's exec SIGTRAP stop,
+        requires pc == AT_ENTRY, rewrites every EXEC_STOP_CLEARED_AUXV entry of
+        the initial stack to (AT_IGNORE, 0), writes AT_RANDOM_BYTES at the
+        AT_RANDOM pointer, reads both back and detaches without a signal. A
+        notification, an exit or any other stop first is Unknown.
+        """
+
+        status = _wait_exec_stop(self.process, self.listener, self.deadline)
+        if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTRAP:
+            raise MediationUnknown("exec-stop-signal")
+        try:
+            loader = os.fstat(self.exec_memfd)
+            running = os.stat(f"/proc/{pid}/exe")
+            if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
+                raise MediationUnknown("exec-stop-image")
+            pc, sp = _stopped_registers(pid)
+            entries = _initial_auxv(pid, sp)
+        except OSError as exc:
+            raise MediationUnknown("exec-stop-unreadable") from exc
+        kinds = [kind for _slot, kind, _value in entries]
+        entry = [value for _slot, kind, value in entries if kind == 9]
+        if entry != [pc]:
+            raise MediationUnknown("exec-stop-not-at-entry")
+        cleared = []
+        for number, _name in policy.EXEC_STOP_CLEARED_AUXV:
+            slots = [slot for slot, kind, _value in entries if kind == number]
+            if len(slots) > 1:
+                raise MediationUnknown("exec-stop-auxv-duplicate")
+            cleared.extend(slots)
+        if kinds.count(25) != 1:
+            raise MediationUnknown("exec-stop-auxv-random")
+        pointer = next(value for _slot, kind, value in entries if kind == 25)
+        try:
+            for slot in cleared:
+                _clear_auxv_entry(pid, slot)
+            _bind_at_random(pid, pointer)
+            ignored = struct.pack("<QQ", policy.AT_IGNORE, 0)
+            if any(_read_memory(pid, slot, 16) != ignored for slot in cleared):
+                raise MediationUnknown("exec-stop-auxv-not-cleared")
+            if _read_memory(pid, pointer, 16) != AT_RANDOM_BYTES:
+                raise MediationUnknown("exec-stop-random-unbound")
+            _ptrace(_PTRACE_DETACH, pid, 0, 0)
+        except OSError as exc:
+            raise MediationUnknown("exec-stop-write") from exc
+        self.exec_stop = {"entry": pc, "cleared": len(cleared), "random": pointer}
+        self.at_random_bound = True
+        self.record("exec-stop", "bound", f"cleared={len(cleared)} random=1")
+
     def check_inherited_state(self, pid: int) -> None:
         """At the first post-exec notification: what the child inherited."""
 
+        if self.exec_stop is None:
+            raise MediationUnknown("exec-stop-missing")
         status = _status_fields(pid)
         for name, expected in (
             ("NoNewPrivs", "1"),
             ("Seccomp", "2"),
             ("Seccomp_filters", "1"),
             ("Threads", "1"),
+            ("TracerPid", "0"),
         ):
             if status.get(name) != expected:
                 raise MediationUnknown(f"inherited-{name}")
@@ -2363,10 +2487,17 @@ class _Supervisor:
                 raise MediationUnknown(f"inherited-limit:{resource}")
         raw_auxv = _proc_read(f"/proc/{pid}/auxv", 65536)
         auxv = _auxv_facts(pid, raw_auxv)
-        # Bind AT_RANDOM: overwrite the 16 bytes before the loader's security
-        # initialization; the loader guards are verified against them later.
-        _overwrite_at_random(pid, raw_auxv)
-        self.at_random_bound = True
+        # AT_RANDOM was bound and AT_SYSINFO_EHDR cleared at the exec stop, on
+        # the initial stack the loader reads; /proc/<pid>/auxv is the kernel's
+        # saved copy and still lists the kernel's values. The pointer must be
+        # the one bound there.
+        if [
+            value
+            for offset in range(0, len(raw_auxv) - 15, 16)
+            for kind, value in [struct.unpack_from("<QQ", raw_auxv, offset)]
+            if kind == 25
+        ] != [self.exec_stop["random"]]:
+            raise MediationUnknown("inherited-auxv-random")
         sysname, _node, release, version, machine = self.namespace.utsname
         self.kernel_facts = {
             "uname": [sysname, release, version, machine],
@@ -2392,23 +2523,112 @@ def _random_stream(offset: int, count: int) -> bytes:
     return blocks[start : start + count]
 
 
-def _overwrite_at_random(pid: int, raw: bytes) -> None:
-    """Write AT_RANDOM_BYTES over the child's 16 AT_RANDOM bytes; else Unknown."""
+_PTRACE_GETREGSET = 0x4204
+_PTRACE_DETACH = 17
+_NT_PRSTATUS = 1
+_WALL = 0x40000000
 
-    pointers = [
-        value
-        for offset in range(0, len(raw) - 15, 16)
-        for kind, value in [struct.unpack_from("<QQ", raw, offset)]
-        if kind == 25
-    ]
-    if len(pointers) != 1 or not pointers[0]:
-        raise MediationUnknown("inherited-auxv-random")
-    try:
-        _write_memory(pid, pointers[0], AT_RANDOM_BYTES)
-        if _read_memory(pid, pointers[0], 16) != AT_RANDOM_BYTES:
-            raise MediationUnknown("inherited-auxv-random")
-    except OSError as exc:
-        raise MediationUnknown("inherited-auxv-random") from exc
+
+def _ptrace(request: int, pid: int, address: int, data: int) -> int:
+    libc = _libc()
+    libc.ptrace.restype = ctypes.c_long
+    result = libc.ptrace(
+        ctypes.c_long(request),
+        ctypes.c_long(pid),
+        ctypes.c_void_p(address),
+        ctypes.c_void_p(data),
+    )
+    if result == -1:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return int(result)
+
+
+def _wait_exec_stop(process, listener: int, deadline) -> int:
+    """The owned child's next wait status, before any further notification.
+
+    A pending notification means the exec did not stop (no tracer): Unknown.
+    An exit is reaped here, so its status is handed to ``process``.
+    """
+
+    poller = select.poll()
+    poller.register(listener, select.POLLIN)
+    while True:
+        try:
+            waited, status = os.waitpid(process.pid, os.WNOHANG | _WALL)
+        except ChildProcessError as exc:
+            raise MediationUnknown("exec-stop-missing") from exc
+        if waited == process.pid:
+            if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+                process.returncode = os.waitstatus_to_exitcode(status)
+                raise MediationUnknown("exec-stop-missing")
+            return status
+        if poller.poll(0):
+            raise MediationUnknown("exec-stop-missing")
+        if _remaining(deadline) <= 0:
+            raise MediationUnknown("deadline:exec-stop")
+        time.sleep(0.0002)
+
+
+def _stopped_registers(pid: int) -> tuple[int, int]:
+    """(pc, sp) of the ptrace-stopped child (aarch64 user_pt_regs)."""
+
+    registers = (ctypes.c_uint64 * 34)()
+    vector = _IOVec(ctypes.addressof(registers), ctypes.sizeof(registers))
+    _ptrace(_PTRACE_GETREGSET, pid, _NT_PRSTATUS, ctypes.addressof(vector))
+    if vector.length != ctypes.sizeof(registers):
+        raise OSError(errno.EIO, "short register set")
+    return int(registers[32]), int(registers[31])
+
+
+def _initial_auxv(pid: int, sp: int) -> list[tuple[int, int, int]]:
+    """(slot address, type, value) of each auxv entry on the initial stack."""
+
+    pages: dict[int, bytes] = {}
+
+    def word(address: int) -> int:
+        page = address & ~0xFFF
+        if page not in pages:
+            if len(pages) >= policy.EXEC_STOP_MAX_STACK_PAGES:
+                raise MediationUnknown("exec-stop-stack-bound")
+            pages[page] = _read_memory(pid, page, 4096)
+        return struct.unpack_from("<Q", pages[page], address - page)[0]
+
+    argc = word(sp)
+    if argc > policy.EXEC_STOP_MAX_ARGUMENTS:
+        raise MediationUnknown("exec-stop-stack-bound")
+    cursor = sp + 8 + 8 * argc
+    if word(cursor) != 0:
+        raise MediationUnknown("exec-stop-stack-shape")
+    cursor += 8
+    for _index in range(policy.EXEC_STOP_MAX_ENVIRONMENT + 1):
+        cursor += 8
+        if word(cursor - 8) == 0:
+            break
+    else:
+        raise MediationUnknown("exec-stop-stack-bound")
+    entries = []
+    for _index in range(policy.EXEC_STOP_MAX_AUXV + 1):
+        kind, value = word(cursor), word(cursor + 8)
+        if kind == 0:
+            return entries
+        entries.append((cursor, kind, value))
+        cursor += 16
+    raise MediationUnknown("exec-stop-stack-bound")
+
+
+def _clear_auxv_entry(pid: int, slot: int) -> None:
+    """Rewrite one initial-stack auxv entry to (AT_IGNORE, 0)."""
+
+    _write_memory(pid, slot, struct.pack("<QQ", policy.AT_IGNORE, 0))
+
+
+def _bind_at_random(pid: int, pointer: int) -> None:
+    """Write AT_RANDOM_BYTES over the child's 16 AT_RANDOM bytes."""
+
+    if not pointer:
+        raise MediationUnknown("exec-stop-auxv-random")
+    _write_memory(pid, pointer, AT_RANDOM_BYTES)
 
 
 def _cpu_identity() -> list[str]:
@@ -3307,7 +3527,7 @@ class MediatedChild:
     def verify_loader_guards(self) -> None:
         """The loader's guards must derive from the bound AT_RANDOM bytes.
 
-        Proves the AT_RANDOM overwrite happened before the loader's security
+        Proves the exec-stop AT_RANDOM write happened before the loader's security
         initialization consumed the kernel's bytes: each exported guard in the
         sealed loader (``AT_RANDOM_GUARD_SYMBOLS``) is read from the child and
         compared with its value derived from ``AT_RANDOM_BYTES``. Anything else

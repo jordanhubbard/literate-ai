@@ -305,8 +305,8 @@ identity. Each is checked in every run.
 - **Address layout.** The stage sets `ADDR_NO_RANDOMIZE` for the owned child
   only, and the inherited-state check requires exactly that personality. Host
   settings are untouched.
-- **AT_RANDOM.** At the first post-exec notification the supervisor overwrites
-  the child's 16 `AT_RANDOM` bytes with reviewed constants. At ready and at
+- **AT_RANDOM.** At the exec stop (below) the supervisor overwrites the
+  child's 16 `AT_RANDOM` bytes with reviewed constants. At ready and at
   result, the S1 mediated branch requires the loader's exported
   `__stack_chk_guard` and `__pointer_chk_guard` to equal the values derived
   from them, which proves the overwrite preceded the loader's security
@@ -314,19 +314,37 @@ identity. Each is checked in every run.
 - **CPU identity.** The per-CPU `MIDR_EL1` identification registers join the
   kernel-inputs identity.
 
+- **Exec stop (D36).** The stage requests `PTRACE_TRACEME` before its filter,
+  so the owner thread that spawned it is its only tracer. `h_exec` requires
+  that tracer. The continued bootstrap `execveat` stops with `SIGTRAP` before
+  the loader's first instruction. At that stop the supervisor requires
+  `pc == AT_ENTRY` and walks the initial stack within reviewed bounds. It
+  rewrites `AT_SYSINFO_EHDR` to `AT_IGNORE`, writes the `AT_RANDOM` bytes,
+  reads both back, and then detaches without a signal. The inherited-state
+  check then requires the stop record, `TracerPid 0` and the same `AT_RANDOM`
+  pointer. A notification, exit or other stop first is Unknown. A host without
+  `PTRACE_TRACEME`, found by the support canary, is Unsupported. No host
+  setting changes.
+- **Clocks.** Because the loader never learns of the vDSO, libc takes the
+  `clock_gettime`, `clock_getres` and `gettimeofday` syscalls. These are now
+  `EMULATED`: the n-th read returns a reviewed base plus n times a reviewed
+  step. Other clock ids are refused.
+
 Still unbound, and the only reason `kernel-provided-inputs` stays open:
-- clocks through the vDSO, which seccomp cannot see;
+- a vDSO reached directly without the auxv entry (it stays mapped, at a fixed
+  address under `ADDR_NO_RANDOMIZE`), and direct `CNTVCT_EL0` reads;
 - timing and scheduling;
 - kernel-enforced failures.
 
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above narrow it to clocks and the vDSO, timing and
-scheduling, and kernel-enforced failures, which are passed through. Equal
-outcomes of repeated runs are controls, not proof that these are irrelevant: a
-counterfactual child that prints the time produces different output under equal
-bound identities and stays Unknown.
+and enforced facts above narrow it to a directly reached vDSO or counter
+register, timing and scheduling, and kernel-enforced failures, which are passed
+through. Equal outcomes of repeated runs are controls, not proof that these are
+irrelevant. A child that prints the time now prints the reviewed clock. A
+different reviewed clock changes both the policy identity and the output, and
+the run stays Unknown.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap
