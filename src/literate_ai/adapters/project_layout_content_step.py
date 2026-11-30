@@ -185,7 +185,108 @@ def _effects(plan, root, choices: dict, resolutions: dict, observation=None):
     )
 
 
-def _identity(plan, choices: dict, effects, pending=()) -> str:
+_LOCAL_EDIT_DISPOSITIONS = ("local-only", "mergeable", "conflict")
+
+
+def local_edit_coordinates(steps) -> frozenset[str]:
+    """The P2-local coordinates the ISSUED chain carries: every framework
+    placement row owned ``local-edit-framework-file`` (the same rows the
+    composer derives its required set from). ``steps`` are the planned
+    StepPlans (``plan_after``) or the bound update plan's step dicts
+    (``apply_bound``). Never by name or baseline membership."""
+    out = set()
+    for item in steps or ():
+        effects = item.get("effects", ()) if type(item) is dict else item.effects
+        for effect in effects:
+            row = effect.get("row") if type(effect) is dict else None
+            if (
+                type(effect) is dict
+                and effect.get("kind") == "placements"
+                and type(row) is dict
+                and row.get("owner") == "local-edit-framework-file"
+                and type(effect.get("path")) is str
+            ):
+                out.add(effect["path"])
+    return frozenset(out)
+
+
+def unresolved_local_edit_conflicts(files, resolutions, coordinates) -> list[str]:
+    return sorted(
+        item.path
+        for item in files
+        if item.path in coordinates
+        and str(item.classification) == "conflict"
+        and item.path not in resolutions
+    )
+
+
+def local_edit_dispositions(files, resolutions, coordinates) -> dict[str, str]:
+    """The content owner's three-way disposition of every framework file it
+    planned that a locally edited (P2-local) framework placement may need:
+    ``local-only`` (no content write, explicit), ``mergeable`` (merged write at
+    the contained coordinate) and ``conflict`` ONLY when a reviewed resolution
+    for that path is bound; an unresolved conflict is never a binding (the
+    composer's ``local_edit_disposition_pending`` blocker stays). Keys are the
+    owner's logical framework paths, i.e. the old root coordinates."""
+    out = {}
+    for item in files:
+        if item.path not in coordinates:
+            continue
+        value = str(item.classification)
+        if value in ("local-only", "mergeable"):
+            out[item.path] = value
+        elif value == "conflict" and item.path in resolutions:
+            out[item.path] = value
+    return dict(sorted(out.items()))
+
+
+# Issued-plan custody: id(issued owner plan object) -> (weakref to THAT
+# object, the identity inputs). Written only by ``plan_after``; an identity
+# alone is never authority. ``binds_local_edits`` requires the exact issued
+# object and RECOMPUTES the dispositions and the plan identity from it.
+_ISSUED_PLANS: dict[int, tuple] = {}
+
+
+def _local_edit_conflict_blocked(StepPlan, paths):
+    identity, blockers = _blocked(
+        "project.layout.local_edit_conflict_unresolved",
+        "a locally edited framework file (P2-local) conflicts with upstream; "
+        "bind a reviewed resolution (keep-local, take-upstream or merge) "
+        "before it can move: " + ", ".join(paths),
+        paths[0],
+    )
+    return StepPlan(OWNER, identity, (), False, blockers)
+
+
+def _issue(private, identity: str, recompute) -> None:
+    import weakref
+
+    key = id(private)
+    _ISSUED_PLANS[key] = (
+        weakref.ref(private, lambda _ref, key=key: _ISSUED_PLANS.pop(key, None)),
+        identity,
+        recompute,
+    )
+
+
+def _issued_dispositions(plan) -> dict[str, str]:
+    entry = _ISSUED_PLANS.get(id(plan.private))
+    if entry is None or entry[0]() is not plan.private:
+        raise ProjectLayoutPlanError(
+            "local_edit_binding_invalid",
+            "the content plan was not issued by this content owner",
+        )
+    _ref, identity, recompute = entry
+    dispositions, recomputed = recompute()
+    if identity != plan.plan_identity or recomputed != plan.plan_identity:
+        raise ProjectLayoutPlanError(
+            "local_edit_binding_invalid",
+            "the content plan identity does not bind these dispositions",
+        )
+    return dispositions
+
+
+def _identity(plan, choices: dict, effects, pending=(), local_edits=None) -> str:
     return canonical_identity(
         {
             "owner": OWNER,
@@ -193,6 +294,7 @@ def _identity(plan, choices: dict, effects, pending=()) -> str:
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
+            "local_edit_dispositions": dict(local_edits or {}),
         }
     ).uri
 
@@ -264,7 +366,9 @@ def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]
     }
 
 
-def _composite_identity(composite, choices: dict, effects, pending=()) -> str:
+def _composite_identity(
+    composite, choices: dict, effects, pending=(), local_edits=None
+) -> str:
     return canonical_identity(
         {
             "owner": OWNER,
@@ -272,8 +376,22 @@ def _composite_identity(composite, choices: dict, effects, pending=()) -> str:
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
+            "local_edit_dispositions": dict(local_edits or {}),
         }
     ).uri
+
+
+def _composite_framework_resolutions(composite) -> dict:
+    paths = {item.path for item in composite.framework.files}
+    return {p: r for p, r in composite.resolutions.items() if p in paths}
+
+
+def _composite_local_edits(composite, coordinates) -> dict[str, str]:
+    return local_edit_dispositions(
+        composite.framework.files,
+        _composite_framework_resolutions(composite),
+        coordinates,
+    )
 
 
 def _live_parents(root: Path) -> bool:
@@ -419,6 +537,28 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 "the content step plans only after its layout predecessors",
             )
 
+        def binds_local_edits(self, plan):
+            """The dispositions THIS step's ISSUED plan bound into its own
+            identity (``local_edit_dispositions`` in the identity record).
+            Custody: ``plan.private`` must be the exact owner plan object
+            this step issued; the dispositions AND the plan identity are
+            recomputed from it and must equal ``plan.plan_identity``. A
+            foreign owner, an unissued (copied/fabricated) plan object or a
+            forged identity refuses typed (``local_edit_binding_invalid``);
+            a blocked plan binds nothing. The native re-plan recomputes the
+            dispositions from the moved bytes at the contained coordinate, so
+            drift is ``closure_changed`` before any write."""
+            from types import MappingProxyType
+
+            if getattr(plan, "owner", None) != self.name:
+                raise ProjectLayoutPlanError(
+                    "local_edit_binding_invalid",
+                    "the plan does not belong to the content owner",
+                )
+            if not plan.applicable or plan.private is None:
+                return MappingProxyType({})
+            return MappingProxyType(_issued_dispositions(plan))
+
         def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
             from literate_ai.adapters.catalog_import import CatalogImportError
             from literate_ai.adapters.project_layout_composite_content import (
@@ -466,6 +606,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     observation.project(Path(root)).definition
                 )
                 pending = () if pending is None else (pending,)
+                coordinates = local_edit_coordinates(planned)
                 if refused:
                     observation.close()
                     identity = canonical_identity(
@@ -484,10 +625,31 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     )
                     effects = tuple(effect_rows(list(composite.writes)))
                     observation.close()
+                    unresolved = unresolved_local_edit_conflicts(
+                        composite.framework.files,
+                        _composite_framework_resolutions(composite),
+                        coordinates,
+                    )
+                    if unresolved:
+                        return _local_edit_conflict_blocked(StepPlan, unresolved)
+                    local_edits = _composite_local_edits(composite, coordinates)
+                    identity = _composite_identity(
+                        composite, choices, effects, pending, local_edits
+                    )
+
+                    def recompute(composite=composite, choices=dict(choices),
+                                  effects=effects, pending=pending,
+                                  coordinates=coordinates):
+                        mine = _composite_local_edits(composite, coordinates)
+                        return mine, _composite_identity(
+                            composite, choices, effects, pending, mine
+                        )
+
+                    _issue(composite, identity, recompute)
                     return _step_plan(
                         StepPlan,
                         self.name,
-                        _composite_identity(composite, choices, effects, pending),
+                        identity,
                         effects,
                         True,
                         (),
@@ -521,10 +683,25 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
             mark_prospective(plan, previous)
+            unresolved = unresolved_local_edit_conflicts(
+                plan.files, resolutions, coordinates
+            )
+            if unresolved:
+                return _local_edit_conflict_blocked(StepPlan, unresolved)
+            local_edits = local_edit_dispositions(plan.files, resolutions, coordinates)
+            identity = _identity(plan, choices, effects, pending, local_edits)
+
+            def recompute(plan=plan, choices=dict(choices), effects=effects,
+                          pending=pending, resolutions=dict(resolutions),
+                          coordinates=coordinates):
+                mine = local_edit_dispositions(plan.files, resolutions, coordinates)
+                return mine, _identity(plan, choices, effects, pending, mine)
+
+            _issue(plan, identity, recompute)
             return _step_plan(
                 StepPlan,
                 self.name,
-                _identity(plan, choices, effects, pending),
+                identity,
                 effects,
                 True,
                 (),
@@ -554,7 +731,15 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 resolutions = {} if raw is None else parse_resolutions(raw, live.files)
                 effects = _effects(live, root, choices, resolutions)
                 if _identity(
-                    live, choices, effects, _live_pending(root)
+                    live,
+                    choices,
+                    effects,
+                    _live_pending(root),
+                    local_edit_dispositions(
+                        live.files,
+                        resolutions,
+                        local_edit_coordinates((plan or {}).get("steps")),
+                    ),
                 ) != bound["plan_identity"] or list(
                     effects
                 ) != list(bound["effects"]):
@@ -637,7 +822,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 )
                 effects = effect_rows(list(composite.writes))
                 if _composite_identity(
-                    composite, choices, effects, _live_pending(root)
+                    composite,
+                    choices,
+                    effects,
+                    _live_pending(root),
+                    _composite_local_edits(
+                        composite, local_edit_coordinates((plan or {}).get("steps"))
+                    ),
                 ) != bound[
                     "plan_identity"
                 ] or effects != list(bound["effects"]):
@@ -749,6 +940,8 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
 
 __all__ = [
     "OWNER",
+    "local_edit_coordinates",
+    "local_edit_dispositions",
     "SOURCE_INTELLIGENCE_RENEWAL",
     "canonical_provenance_time",
     "content_inputs",

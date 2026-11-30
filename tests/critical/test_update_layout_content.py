@@ -890,6 +890,245 @@ class LegacyRootComposerJourneyTests(_Journey):
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class LocalEditDispositionTests(_Journey):
+    """``ContentStep.binds_local_edits`` (CORE->CONTENT LOCAL-EDIT SPEC): the
+    REAL three-way disposition of the locally edited framework file, computed
+    against the issued predecessor and bound into the content plan identity.
+    The upstream side is made to differ by a recorded update BASE (the owner's
+    own checkpoint format), never by patching the classifier. CURRENT-source;
+    the composer's P2-local requirement itself is core's (not on this branch)."""
+
+    def base(self, conflict: bool):
+        import base64
+        import hashlib
+        import json
+
+        edited = self.root / self.EDITED
+        upstream = edited.read_bytes().removesuffix(b"\nLocal operator note.\n")
+        lines = upstream.split(b"\n")
+        index = next(
+            i
+            for i, line in enumerate(lines)
+            if line.strip() and not line.startswith(b"#")
+        )
+        recorded = list(lines)
+        recorded[index] = b"Original base sentence."
+        base = b"\n".join(recorded)
+        if conflict:
+            local = list(lines)
+            local[index] = b"Locally rewritten sentence."
+            edited.write_bytes(b"\n".join(local))
+        key = "sha256:" + hashlib.sha256(base).hexdigest()
+        (self.root / ".literate/update-bases.json").write_text(
+            json.dumps(
+                {
+                    "schema": "literate-ai/update-bases@1",
+                    "framework": {self.EDITED: key},
+                    "catalog": {},
+                    "sources": {},
+                    "blobs": {key: base64.b64encode(base).decode()},
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        )
+
+    def step(self, **options):
+        return content_step(origin_provider=lambda: self.origin, **options)
+
+    def placement(self):
+        """The framework step's P2-local placement row, in core's exact shape
+        (CORE->CONTENT LOCAL-EDIT SPEC). MODELED: core's P2-local framework
+        step is not merged on this branch."""
+        return {
+            "kind": "placements",
+            "path": self.EDITED,
+            "row": {"owner": "local-edit-framework-file"},
+            "proof": "P2-local",
+        }
+
+    def planned(self, step, choices=None, raw=None, local_edit=True):
+        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        chain = (
+            SimpleNamespace(owner="metadata", predecessor=value, effects=()),
+            SimpleNamespace(
+                owner="framework",
+                predecessor=None,
+                effects=(self.placement(),) if local_edit else (),
+            ),
+        )
+        with content_inputs(choices or content_decisions(), raw):
+            return step.plan_after(self.root, {}, chain)
+
+    def assert_bound_in_identity(self, planned, choices=None, resolutions=None):
+        from literate_ai.adapters.project_layout_content_step import (
+            _identity,
+            local_edit_dispositions,
+        )
+
+        bound = dict(self.step().binds_local_edits(planned))
+        self.assertEqual(
+            bound,
+            local_edit_dispositions(
+                planned.private.files, resolutions or {}, {self.EDITED}
+            ),
+        )
+        choices = choices or content_decisions()
+        self.assertEqual(
+            _identity(planned.private, choices, planned.effects, (), bound),
+            planned.plan_identity,
+        )
+        self.assertNotEqual(
+            _identity(planned.private, choices, planned.effects, (), {}),
+            planned.plan_identity,
+        )
+        return bound
+
+    def writes(self, planned):
+        return [row for row in planned.effects if row["path"].endswith(self.EDITED)]
+
+    def test_local_only_is_bound_explicitly_and_writes_nothing(self):
+        planned = self.planned(self.step())
+        self.assertTrue(planned.applicable, planned.blockers)
+        bound = self.assert_bound_in_identity(planned)
+        self.assertEqual(bound[self.EDITED], "local-only")
+        self.assertEqual(self.writes(planned), [])
+
+    def test_mergeable_is_bound_with_its_merged_write(self):
+        self.base(conflict=False)
+        planned = self.planned(self.step())
+        self.assertTrue(planned.applicable, planned.blockers)
+        bound = self.assert_bound_in_identity(planned)
+        self.assertEqual(bound[self.EDITED], "mergeable")
+        self.assertEqual(len(self.writes(planned)), 1)
+
+    def test_unresolved_conflict_is_contents_own_typed_blocker(self):
+        self.base(conflict=True)
+        planned = self.planned(self.step())
+        self.assertFalse(planned.applicable)
+        self.assertEqual(
+            planned.blockers[0]["code"],
+            "project.layout.local_edit_conflict_unresolved",
+        )
+        self.assertEqual(dict(self.step().binds_local_edits(planned)), {})
+
+    def test_coordinate_outside_the_issued_chain_is_never_bound(self):
+        """Counter: no P2-local placement in the issued chain -> content binds
+        nothing for that path (the composer's required set then stays
+        ``local_edit_disposition_pending``; composer side is core's)."""
+        planned = self.planned(self.step(), local_edit=False)
+        self.assertTrue(planned.applicable, planned.blockers)
+        self.assertEqual(dict(self.step().binds_local_edits(planned)), {})
+
+    def test_reviewed_conflict_is_bound_with_its_resolution(self):
+        import json
+
+        from literate_ai.adapters.update_merge import parse_resolutions
+
+        self.base(conflict=True)
+        unresolved = self.planned(self.step())
+        (item,) = [i for i in unresolved.private.files if i.path == self.EDITED]
+        self.assertEqual(str(item.classification), "conflict")
+        review = self.root.parent / "reviews.json"
+        review.write_text(
+            json.dumps(
+                {
+                    "conflict_reviews": [
+                        {
+                            "schema": "literate-ai/project-update-conflict-review@1",
+                            "path": self.EDITED,
+                            "file_identity": item.identity.to_dict(),
+                            "decision": "keep-local",
+                            "rationale": "the operator reviewed the local rewrite",
+                        }
+                    ]
+                }
+            )
+        )
+        choices = content_decisions(resolutions=review)
+        raw = review.read_bytes()
+        planned = self.planned(self.step(), choices, raw)
+        self.assertTrue(planned.applicable, planned.blockers)
+        bound = self.assert_bound_in_identity(
+            planned, choices, parse_resolutions(raw, planned.private.files)
+        )
+        self.assertEqual(bound[self.EDITED], "conflict")
+        self.assertNotEqual(planned.plan_identity, unresolved.plan_identity)
+
+    def test_custody_refuses_foreign_fabricated_and_forged_plans(self):
+        """Counter (Codex custody): only the exact issued plan object, with
+        the identity recomputed from it, binds. A foreign owner, a COPY of the
+        issued plan object (fabricated dispositions source) and a forged
+        identity refuse typed; a blocked plan binds nothing."""
+        import dataclasses
+
+        from literate_ai.contracts import ProjectUpdateClassification
+
+        self.base(conflict=False)
+        step = self.step()
+        planned = self.planned(step)
+        self.assertEqual(dict(step.binds_local_edits(planned))[self.EDITED], "mergeable")
+        cases = {
+            "foreign owner": dataclasses.replace(planned, owner="framework"),
+            "fabricated plan object": dataclasses.replace(
+                planned,
+                private=dataclasses.replace(
+                    planned.private,
+                    files=tuple(
+                        dataclasses.replace(
+                            item, classification=ProjectUpdateClassification.LOCAL_ONLY
+                        )
+                        if item.path == self.EDITED
+                        else item
+                        for item in planned.private.files
+                    ),
+                ),
+            ),
+            "copied plan object": dataclasses.replace(
+                planned, private=dataclasses.replace(planned.private)
+            ),
+            "forged identity": dataclasses.replace(
+                planned, plan_identity="sha256:" + "0" * 64
+            ),
+        }
+        for name, forged in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    step.binds_local_edits(forged)
+                self.assertEqual(
+                    raised.exception.code, "project.layout.local_edit_binding_invalid"
+                )
+        blocked = dataclasses.replace(planned, applicable=False)
+        self.assertEqual(dict(step.binds_local_edits(blocked)), {})
+
+    def test_drifted_contained_bytes_refuse_before_any_write(self):
+        """Apply re-verifies the disposition against the moved bytes at the
+        contained coordinate: drift is ``closure_changed`` before any write."""
+        self.base(conflict=False)
+        step = self.step(validator=lambda root: None)
+        planned = self.planned(step)
+        self.apply_metadata()
+        steps = [
+            {"owner": "framework", "effects": [self.placement()]},
+            planned.to_dict(),
+        ]
+        moved = self.root / "litai" / self.EDITED
+        moved.write_bytes(moved.read_bytes() + b"\nDrift after review.\n")
+        before = census(self.root)
+        with _Content.held(self):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                step.apply_bound(
+                    self.root,
+                    planned.to_dict(),
+                    {},
+                    {"content_decisions": content_decisions(), "steps": steps},
+                )
+        self.assertEqual(raised.exception.code, "project.layout.closure_changed")
+        self.assertEqual(census(self.root), before)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 @unittest.skipIf(_public_pending() is not None, str(_public_pending()))
 class LegacyRootUpdateJourneyTests(_Journey):
     """PUBLIC ``litai update`` on a CURRENT-source legacy root (no parents)."""
