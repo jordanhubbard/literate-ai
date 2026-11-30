@@ -26,19 +26,23 @@ import hashlib
 import json
 import os
 import platform
+import secrets
 import socket
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from literate_ai._cache_lock import (
     CacheLockError,
+    _identity_matches,
     _lock_cleanup_allowed,
     exclusive_cache_lock,
 )
-from literate_ai.projects import ProjectConfigurationStore
+from literate_ai.projects import ProjectConfigurationStore, ProjectError
 
 # Reject a contended mutation quickly rather than blocking the caller for the
 # duration of a peer's rebuild: the point of this lock is to fail *before*
@@ -71,6 +75,110 @@ class LifecycleLockHolder:
             "hostname": self.hostname,
             "started_at": self.started_at,
         }
+
+
+@dataclass(eq=False, slots=True)
+class LifecycleLockOwner:
+    """One live original acquisition; it carries no authority once retired.
+
+    Only :func:`project_lifecycle_lock` creates an owner. A caller proves
+    ownership through :func:`require_lifecycle_owner`, which validates the
+    canonical coordinate, this process, this thread, the unique active token
+    and the still-held OS descriptor against the lock file. A copied or forged
+    object, another thread, a forked child or a retired owner is refused.
+    """
+
+    lock_path: Path
+    operation: str
+    pid: int
+    thread: int
+    token: str
+    descriptor: int = field(repr=False)
+    identity: os.stat_result = field(repr=False)
+
+
+# Active original owners by token. A token outlives nothing: it is removed
+# before the OS lock is released, and a forked child clears every entry.
+_ACTIVE_OWNERS: dict[str, LifecycleLockOwner] = {}
+_ACTIVE_OWNERS_GUARD = threading.Lock()
+_CONTEXT_OWNERS: ContextVar[tuple[LifecycleLockOwner, ...]] = ContextVar(
+    "project_lifecycle_lock_owners", default=()
+)
+
+
+def _forget_owners_in_child() -> None:
+    """A forked child inherits neither authority nor the parent's lock.
+
+    flock belongs to the shared open file description, so the child's copy of
+    the descriptor could otherwise keep the parent's advisory lock alive after
+    the parent exits, and an unlock through it would release the parent's lock.
+    Point the child's copy at the null device: later unwinding in the child then
+    releases nothing, and no record survives to validate.
+    """
+    global _ACTIVE_OWNERS_GUARD
+    _ACTIVE_OWNERS_GUARD = threading.Lock()
+    owners = tuple(_ACTIVE_OWNERS.values())
+    _ACTIVE_OWNERS.clear()
+    if not owners:
+        return
+    null = os.open(os.devnull, os.O_RDWR)
+    try:
+        for owner in owners:
+            with suppress(OSError):
+                os.dup2(null, owner.descriptor, inheritable=False)
+    finally:
+        os.close(null)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_owners_in_child)
+
+
+def current_lifecycle_owner(project_root: Path) -> LifecycleLockOwner | None:
+    """Return this context's live original owner for the project, or None."""
+
+    try:
+        lock_path = project_lifecycle_lock_path(project_root)
+    except (OSError, ProjectError):
+        return None
+    for owner in reversed(_CONTEXT_OWNERS.get()):
+        if owner.lock_path == lock_path and _owner_live(owner):
+            return owner
+    return None
+
+
+def require_lifecycle_owner(project_root: Path) -> LifecycleLockOwner:
+    """Refuse unless this exact context holds the project's lifecycle lock."""
+
+    owner = current_lifecycle_owner(project_root)
+    if owner is None:
+        raise ProjectLifecycleLockError(
+            "lifecycle.owner_required",
+            "this mutation requires the project lifecycle lock held by the "
+            "current operation",
+        )
+    return owner
+
+
+def _owner_live(owner: LifecycleLockOwner) -> bool:
+    if type(owner) is not LifecycleLockOwner:
+        return False
+    with _ACTIVE_OWNERS_GUARD:
+        if _ACTIVE_OWNERS.get(owner.token) is not owner:
+            return False
+    if owner.pid != os.getpid() or owner.thread != threading.get_ident():
+        return False
+    try:
+        descriptor_metadata = os.fstat(owner.descriptor)
+        path_metadata = owner.lock_path.lstat()
+    except OSError:
+        return False
+    return (descriptor_metadata.st_dev, descriptor_metadata.st_ino) == (
+        owner.identity.st_dev,
+        owner.identity.st_ino,
+    ) and _identity_matches(
+        owner.lock_path, path_metadata, owner.descriptor, descriptor_metadata
+    )
 
 
 def _lock_coordinate(root: Path, framework: Path) -> Path:
@@ -168,7 +276,10 @@ def project_lifecycle_lock(
     if require_path is not None:
         require_path(lock_path)
 
-    def _publish_owner(_descriptor: int) -> None:
+    acquired: list[int] = []
+
+    def _publish_owner(descriptor: int) -> None:
+        acquired.append(descriptor)
         if require_path is not None:
             require_path(owner_path)
         owner_path.write_text(
@@ -204,7 +315,8 @@ def project_lifecycle_lock(
                     )
                 )
             try:
-                yield
+                with _installed_owner(lock_path, operation, acquired):
+                    yield
             finally:
                 if _lock_cleanup_allowed(owner_path, require_path):
                     with suppress(OSError):
@@ -217,8 +329,50 @@ def project_lifecycle_lock(
         ) from exc
 
 
+@contextmanager
+def _installed_owner(
+    lock_path: Path, operation: str, acquired: list[int]
+) -> Iterator[None]:
+    """Record the live acquisition after the OS lock and on_locked succeeded.
+
+    The record is retired before the caller's exit path releases the lock.
+    """
+    if len(acquired) != 1:
+        raise ProjectLifecycleLockError(
+            "lifecycle.project_changed",
+            "the lifecycle lock descriptor was not observed exactly once",
+        )
+    descriptor = acquired[0]
+    if os.get_inheritable(descriptor):
+        raise ProjectLifecycleLockError(
+            "lifecycle.lock_inheritable",
+            "the lifecycle lock descriptor must not be inheritable",
+        )
+    owner = LifecycleLockOwner(
+        lock_path,
+        operation,
+        os.getpid(),
+        threading.get_ident(),
+        secrets.token_hex(16),
+        descriptor,
+        os.fstat(descriptor),
+    )
+    with _ACTIVE_OWNERS_GUARD:
+        _ACTIVE_OWNERS[owner.token] = owner
+    token = _CONTEXT_OWNERS.set((*_CONTEXT_OWNERS.get(), owner))
+    try:
+        yield
+    finally:
+        with _ACTIVE_OWNERS_GUARD:
+            _ACTIVE_OWNERS.pop(owner.token, None)
+        _CONTEXT_OWNERS.reset(token)
+
+
 __all__ = [
     "LifecycleLockHolder",
+    "LifecycleLockOwner",
+    "current_lifecycle_owner",
+    "require_lifecycle_owner",
     "ProjectLifecycleLockError",
     "project_lifecycle_lock",
     "project_lifecycle_lock_path",
