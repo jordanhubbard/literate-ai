@@ -32,6 +32,7 @@ from literate_ai.adapters.project_layout_framework_observation import (
     _close_bound_source_nodes,
     capture_framework_reference_targets,
     capture_framework_source_scope,
+    framework_read_budget,
     prospective_framework_source_scope,
 )
 from literate_ai.adapters.project_layout_framework_resources import (
@@ -159,6 +160,7 @@ def _bind_original_ingress(imported_originals):
     MappingProxyType = imported_originals["MappingProxyType"]
     require_safe_directory = imported_originals["require_safe_directory"]
     _close_bound_source_nodes = imported_originals["_close_bound_source_nodes"]
+    framework_read_budget = imported_originals["framework_read_budget"]
     capture_framework_source_scope = imported_originals[
         "capture_framework_source_scope"
     ]
@@ -779,645 +781,671 @@ def _bind_original_ingress(imported_originals):
         capture) by ``admit_metadata_coordination``; never by name.
         """
         _check()
-        if metadata_journal is not None and type(metadata_journal) is not str:
-            _fail("original metadata step identity required")
-        if (
-            type(approved_references) is not tuple
-            or len(approved_references) > 8192
-            or any(type(path) is not str for path in approved_references)
-            or len(set(approved_references)) != len(approved_references)
-            or any(
-                path != "litai/literate.release.json"
-                and (not path.endswith((".md", ".mdc")) or path.startswith("litai/"))
-                for path in approved_references
+        with framework_read_budget():
+            if metadata_journal is not None and type(metadata_journal) is not str:
+                _fail("original metadata step identity required")
+            if (
+                type(approved_references) is not tuple
+                or len(approved_references) > 8192
+                or any(type(path) is not str for path in approved_references)
+                or len(set(approved_references)) != len(approved_references)
+                or any(
+                    path != "litai/literate.release.json"
+                    and (
+                        not path.endswith((".md", ".mdc")) or path.startswith("litai/")
+                    )
+                    for path in approved_references
+                )
+            ):
+                _fail("original canonical policy approval tuple required")
+            if type(observation) is not ProjectLayoutObservation:
+                _fail("original project observation required")
+            # S6: the observation's issued predecessor (its own snapshot/context).
+            predecessor = _invoke(require_observation_predecessor, observation)
+            if predecessor is not None and (
+                metadata_journal is not None or lock_custody is not None
+            ):
+                _fail("a prospective observation has no applied metadata journal")
+            if lock_custody is not None:
+                lock_custody = _invoke(Path, lock_custody)
+            if resources is None:
+                resources = _invoke(observe_original_framework_resources, observation)
+            _invoke(require_original_framework_resources, resources)
+            snapshot, context = (resources.snapshot, resources.context)
+            if (
+                observation.snapshot is not snapshot
+                or observation.context is not context
+            ):
+                _fail("same original project/resource observation required")
+            # Live root witness: the context binding natively, else the root node
+            # the predecessor bound (its framework directory does not exist yet).
+            root_binding = (
+                context.directory_binding[0]
+                if predecessor is None
+                else tuple(predecessor.root_node[:3])
             )
-        ):
-            _fail("original canonical policy approval tuple required")
-        if type(observation) is not ProjectLayoutObservation:
-            _fail("original project observation required")
-        # S6: the observation's issued predecessor (its own snapshot/context).
-        predecessor = _invoke(require_observation_predecessor, observation)
-        if predecessor is not None and (
-            metadata_journal is not None or lock_custody is not None
-        ):
-            _fail("a prospective observation has no applied metadata journal")
-        if lock_custody is not None:
-            lock_custody = _invoke(Path, lock_custody)
-        if resources is None:
-            resources = _invoke(observe_original_framework_resources, observation)
-        _invoke(require_original_framework_resources, resources)
-        snapshot, context = (resources.snapshot, resources.context)
-        if observation.snapshot is not snapshot or observation.context is not context:
-            _fail("same original project/resource observation required")
-        # Live root witness: the context binding natively, else the root node
-        # the predecessor bound (its framework directory does not exist yet).
-        root_binding = (
-            context.directory_binding[0]
-            if predecessor is None
-            else tuple(predecessor.root_node[:3])
-        )
-        admission = (
-            None
-            if metadata_journal is None
-            else _invoke(admit_metadata_coordination, snapshot.root, metadata_journal)
-        )
-        _invoke(require_current_framework_resources, resources)
-        if type(creation_owners) is not tuple or len(creation_owners) > 2:
-            _fail("original bounded creation owner tuple required")
-        for creation in creation_owners:
-            _invoke(require_original_finite_framework_creation, creation)
-            _invoke(require_current_finite_framework_creation, creation)
-            if creation.resources is not resources:
-                _fail("creation uses a foreign original resource observation")
-        retained = None
-        wrapper = None
-        acquired_creations = []
-        try:
-            if resources.converted:
-                retained = _acquire(
-                    observe_original_bounded_retained_source,
-                    _retained_cleanup,
-                    observation,
-                    resources,
-                )
-            if retained is not None:
-                wrapper = _acquire(
-                    observe_original_recorded_wrapper_source,
-                    close_original_recorded_wrapper_source,
-                    snapshot,
-                    context,
-                    resources=resources,
-                    retained_source=retained,
-                )
-            producer_paths = _metadata_paths(snapshot, context)
-            paths = set(producer_paths)
-            # Exact finite targets; never infer absence from census exclusions.
-            paths.update(("litai/.gitignore", "litai/scripts/_bootstrap_processes.py"))
-            # Consumer discovery is independent of approval to change it.
-            paths.update(("literate.release.json", "litai/literate.release.json"))
-            paths.update(
-                (
-                    "litai/" + logical
-                    for logical, role in resources.roles.items()
-                    if role in {"framework", "immutable-catalog"}
+            admission = (
+                None
+                if metadata_journal is None
+                else _invoke(
+                    admit_metadata_coordination, snapshot.root, metadata_journal
                 )
             )
-            if retained is not None:
-                paths.update(retained.records)
-            paths = tuple(sorted(paths))
-
-            def capture():
-                # Producer records first: they (with the resource owner's
-                # finite coordinates) scope the source walk (G3), and the
-                # closing comparison of this SAME capture binds them.
-                meta_nodes, meta_contents = _invoke(
-                    _capture,
-                    snapshot.root,
-                    selected_scopes=paths,
-                    **({} if predecessor is None else {"predecessor": predecessor}),
-                )
-                owner_scope = (
-                    tuple(sorted(resources.roles)),
-                    {
-                        path: meta_contents[path]
-                        for path in producer_paths
-                        if path in meta_contents
-                    },
-                )
-                if predecessor is None:
-                    root_nodes, root_contents, held, census = _invoke(
-                        capture_framework_source_scope,
-                        snapshot,
-                        context,
-                        owner_scope=owner_scope,
+            _invoke(require_current_framework_resources, resources)
+            if type(creation_owners) is not tuple or len(creation_owners) > 2:
+                _fail("original bounded creation owner tuple required")
+            for creation in creation_owners:
+                _invoke(require_original_finite_framework_creation, creation)
+                _invoke(require_current_finite_framework_creation, creation)
+                if creation.resources is not resources:
+                    _fail("creation uses a foreign original resource observation")
+            retained = None
+            wrapper = None
+            acquired_creations = []
+            try:
+                if resources.converted:
+                    retained = _acquire(
+                        observe_original_bounded_retained_source,
+                        _retained_cleanup,
+                        observation,
+                        resources,
                     )
-                    view_nodes, view_contents = root_nodes, root_contents
-                else:
-                    # LIVE walk for the closing proof; its prospective view
-                    # (full predecessor currentness at this scan boundary).
-                    live = _invoke(
-                        capture_framework_source_scope,
-                        snapshot,
-                        context,
-                        predecessor=predecessor,
-                        owner_scope=owner_scope,
-                    )
-                    root_nodes = live[0]
-                    view_nodes, view_contents, held, census = _invoke(
-                        prospective_framework_source_scope,
-                        predecessor,
-                        snapshot,
-                        context,
-                        live,
-                    )
-                nodes, contents = (dict(view_nodes), dict(view_contents))
-                for path, row in meta_nodes.items():
-                    if path in nodes and nodes[path] != row:
-                        _fail("same source/producer native observations disagree")
-                    nodes[path] = dict(row)
-                for path, content in meta_contents.items():
-                    if path in contents and contents[path] != content:
-                        _fail("same source/producer bytes disagree")
-                    contents[path] = content
-                protected = set()
                 if retained is not None:
-                    _invoke(require_original_bounded_retained_source, retained)
-                    prefix = (
-                        ""
-                        if retained.layout.implementation_directory == "."
-                        else retained.layout.implementation_directory + "/"
+                    wrapper = _acquire(
+                        observe_original_recorded_wrapper_source,
+                        close_original_recorded_wrapper_source,
+                        snapshot,
+                        context,
+                        resources=resources,
+                        retained_source=retained,
                     )
-                    for path, content in retained.contents.items():
-                        actual = prefix + path
-                        if actual in contents and (
-                            contents[actual] != content
-                            or nodes[actual] != dict(retained.nodes[path])
-                        ):
-                            _fail(
-                                "original retained source differs from project census"
-                            )
-                        contents[actual], nodes[actual] = (
-                            content,
-                            dict(retained.nodes[path]),
-                        )
-                        protected.add(actual)
-                if admission is not None:
-                    # Currentness at the scan boundary: the same validated
-                    # owner coordination, else refuse; then skip only it.
-                    if (
-                        _invoke(
-                            admit_metadata_coordination,
-                            snapshot.root,
-                            metadata_journal,
-                        )
-                        != admission
-                    ):
-                        _fail("metadata owner coordination changed")
-                    for path in [
-                        path
-                        for path in nodes
-                        if any(
-                            path == prefix or path.startswith(prefix + "/")
-                            for prefix in admission[0]
-                        )
-                    ]:
-                        nodes.pop(path)
-                        contents.pop(path, None)
-                if lock_custody is not None:
-                    # The owner's custody-recorded root lock files leave the
-                    # source view only through its decoder (re-run at every
-                    # capture); anything else stays and is classified.
-                    for path in _invoke(
-                        admit_metadata_owner_locks,
+                producer_paths = _metadata_paths(snapshot, context)
+                paths = set(producer_paths)
+                # Exact finite targets; never infer absence from census exclusions.
+                paths.update(
+                    ("litai/.gitignore", "litai/scripts/_bootstrap_processes.py")
+                )
+                # Consumer discovery is independent of approval to change it.
+                paths.update(("literate.release.json", "litai/literate.release.json"))
+                paths.update(
+                    (
+                        "litai/" + logical
+                        for logical, role in resources.roles.items()
+                        if role in {"framework", "immutable-catalog"}
+                    )
+                )
+                if retained is not None:
+                    paths.update(retained.records)
+                paths = tuple(sorted(paths))
+
+                def capture():
+                    # Producer records first: they (with the resource owner's
+                    # finite coordinates) scope the source walk (G3), and the
+                    # closing comparison of this SAME capture binds them.
+                    meta_nodes, meta_contents = _invoke(
+                        _capture,
                         snapshot.root,
-                        lock_custody,
+                        selected_scopes=paths,
+                        **({} if predecessor is None else {"predecessor": predecessor}),
+                    )
+                    owner_scope = (
+                        tuple(sorted(resources.roles)),
+                        {
+                            path: meta_contents[path]
+                            for path in producer_paths
+                            if path in meta_contents
+                        },
+                    )
+                    if predecessor is None:
+                        root_nodes, root_contents, held, census = _invoke(
+                            capture_framework_source_scope,
+                            snapshot,
+                            context,
+                            owner_scope=owner_scope,
+                        )
+                        view_nodes, view_contents = root_nodes, root_contents
+                    else:
+                        # LIVE walk for the closing proof; its prospective view
+                        # (full predecessor currentness at this scan boundary).
+                        live = _invoke(
+                            capture_framework_source_scope,
+                            snapshot,
+                            context,
+                            predecessor=predecessor,
+                            owner_scope=owner_scope,
+                        )
+                        root_nodes = live[0]
+                        view_nodes, view_contents, held, census = _invoke(
+                            prospective_framework_source_scope,
+                            predecessor,
+                            snapshot,
+                            context,
+                            live,
+                        )
+                    nodes, contents = (dict(view_nodes), dict(view_contents))
+                    for path, row in meta_nodes.items():
+                        if path in nodes and nodes[path] != row:
+                            _fail("same source/producer native observations disagree")
+                        nodes[path] = dict(row)
+                    for path, content in meta_contents.items():
+                        if path in contents and contents[path] != content:
+                            _fail("same source/producer bytes disagree")
+                        contents[path] = content
+                    protected = set()
+                    if retained is not None:
+                        _invoke(require_original_bounded_retained_source, retained)
+                        prefix = (
+                            ""
+                            if retained.layout.implementation_directory == "."
+                            else retained.layout.implementation_directory + "/"
+                        )
+                        for path, content in retained.contents.items():
+                            actual = prefix + path
+                            if actual in contents and (
+                                contents[actual] != content
+                                or nodes[actual] != dict(retained.nodes[path])
+                            ):
+                                _fail(
+                                    "original retained source "
+                                    "differs from project census"
+                                )
+                            contents[actual], nodes[actual] = (
+                                content,
+                                dict(retained.nodes[path]),
+                            )
+                            protected.add(actual)
+                    if admission is not None:
+                        # Currentness at the scan boundary: the same validated
+                        # owner coordination, else refuse; then skip only it.
+                        if (
+                            _invoke(
+                                admit_metadata_coordination,
+                                snapshot.root,
+                                metadata_journal,
+                            )
+                            != admission
+                        ):
+                            _fail("metadata owner coordination changed")
+                        for path in [
+                            path
+                            for path in nodes
+                            if any(
+                                path == prefix or path.startswith(prefix + "/")
+                                for prefix in admission[0]
+                            )
+                        ]:
+                            nodes.pop(path)
+                            contents.pop(path, None)
+                    if lock_custody is not None:
+                        # The owner's custody-recorded root lock files leave the
+                        # source view only through its decoder (re-run at every
+                        # capture); anything else stays and is classified.
+                        for path in _invoke(
+                            admit_metadata_owner_locks,
+                            snapshot.root,
+                            lock_custody,
+                            nodes,
+                            unobserved=tuple(
+                                row["path"] for row in held if row["source"] is False
+                            ),
+                        ):
+                            nodes.pop(path)
+                            contents.pop(path, None)
+                    return (
                         nodes,
-                        unobserved=tuple(
-                            row["path"] for row in held if row["source"] is False
-                        ),
-                    ):
-                        nodes.pop(path)
-                        contents.pop(path, None)
-                return (
+                        contents,
+                        held,
+                        frozenset(protected),
+                        root_nodes,
+                        meta_nodes,
+                        census,
+                    )
+
+                (
                     nodes,
                     contents,
                     held,
-                    frozenset(protected),
-                    root_nodes,
+                    protected,
+                    source_nodes,
                     meta_nodes,
                     census,
+                ) = capture()
+                _origin, baseline, _origin_bytes, _baseline_bytes = _invoke(
+                    original_framework_initialization, resources
                 )
-
-            (
-                nodes,
-                contents,
-                held,
-                protected,
-                source_nodes,
-                meta_nodes,
-                census,
-            ) = capture()
-            _origin, baseline, _origin_bytes, _baseline_bytes = _invoke(
-                original_framework_initialization, resources
-            )
-            checkpoint = (
-                _invoke(context.framework_path, ".literate/update-bases.json")
-                .relative_to(snapshot.root)
-                .as_posix()
-            )
-            bases = _invoke(
-                UpdateBases.from_observed,
-                snapshot.root,
-                contents.get(checkpoint),
-                maximum_entries=8192,
-            )
-            imported = set()
-            import_path = (
-                _invoke(context.framework_path, ".literate/imports.json")
-                .relative_to(snapshot.root)
-                .as_posix()
-            )
-            if import_path in contents:
-                catalog = _invoke(
-                    CatalogImportsFile.from_dict,
-                    _invoke(json.loads, contents[import_path]),
+                checkpoint = (
+                    _invoke(context.framework_path, ".literate/update-bases.json")
+                    .relative_to(snapshot.root)
+                    .as_posix()
                 )
-                imported.update(
-                    row.path
-                    for item in (*catalog.imports, *catalog.decisions)
-                    for row in item.files
+                bases = _invoke(
+                    UpdateBases.from_observed,
+                    snapshot.root,
+                    contents.get(checkpoint),
+                    maximum_entries=8192,
                 )
-            initial = {row.path: row.identity.uri for row in baseline.files}
-            proofs = []
-            for logical, role in resources.roles.items():
-                if role == "application-seed":
-                    continue
-                # Root ignore rules remain application-owned. A contained ignore
-                # is already resident only with an actual initialization/base
-                # proof; equal current resource bytes alone never adopt it.
-                candidates = (
-                    ("litai/.gitignore",)
-                    if role == "framework-ignore"
-                    else (logical,)
-                    if role == "root-delegate"
-                    else (logical, "litai/" + logical)
+                imported = set()
+                import_path = (
+                    _invoke(context.framework_path, ".literate/imports.json")
+                    .relative_to(snapshot.root)
+                    .as_posix()
                 )
-                actual = [
-                    path
-                    for path in candidates
-                    if path in contents
-                    and path not in protected
-                    and (path not in imported)
-                ]
-                if len(actual) > 1:
-                    _fail("framework source has occupied old/contained duplicates")
-                if not actual:
-                    continue
-                source = actual[0]
-                original = bases.scopes["framework"].get(source, initial.get(source))
-                if original is None or (
-                    original != _identity(contents[source])
-                    and logical != review_document
-                ):
-                    continue
-                proofs.append(
-                    _invoke(
-                        prove_initialized_framework_file,
-                        snapshot,
-                        context,
-                        logical=logical,
-                        source_path=source,
-                        resources=resources,
-                        update_bases=bases,
-                        contents=contents,
-                        observations=nodes,
-                        protected_paths=protected,
-                        imported_paths=frozenset(imported),
+                if import_path in contents:
+                    catalog = _invoke(
+                        CatalogImportsFile.from_dict,
+                        _invoke(json.loads, contents[import_path]),
                     )
-                )
-            component_endpoints = _invoke(
-                capture_initialized_framework_component_transitions,
-                snapshot,
-                context,
-                resources=resources,
-                source_proofs=tuple(proofs),
-                update_bases=bases,
-                contents=contents,
-                observations=nodes,
-                source_held=held,
-                protected_paths=protected,
-                imported_paths=frozenset(imported),
-            )
-            if wrapper is not None:
-                component_endpoints += _invoke(
-                    capture_recorded_wrapper_component_transitions,
+                    imported.update(
+                        row.path
+                        for item in (*catalog.imports, *catalog.decisions)
+                        for row in item.files
+                    )
+                initial = {row.path: row.identity.uri for row in baseline.files}
+                proofs = []
+                for logical, role in resources.roles.items():
+                    if role == "application-seed":
+                        continue
+                    # Root ignore rules remain application-owned. A contained ignore
+                    # is already resident only with an actual initialization/base
+                    # proof; equal current resource bytes alone never adopt it.
+                    candidates = (
+                        ("litai/.gitignore",)
+                        if role == "framework-ignore"
+                        else (logical,)
+                        if role == "root-delegate"
+                        else (logical, "litai/" + logical)
+                    )
+                    actual = [
+                        path
+                        for path in candidates
+                        if path in contents
+                        and path not in protected
+                        and (path not in imported)
+                    ]
+                    if len(actual) > 1:
+                        _fail("framework source has occupied old/contained duplicates")
+                    if not actual:
+                        continue
+                    source = actual[0]
+                    original = bases.scopes["framework"].get(
+                        source, initial.get(source)
+                    )
+                    if original is None or (
+                        original != _identity(contents[source])
+                        and logical != review_document
+                    ):
+                        continue
+                    proofs.append(
+                        _invoke(
+                            prove_initialized_framework_file,
+                            snapshot,
+                            context,
+                            logical=logical,
+                            source_path=source,
+                            resources=resources,
+                            update_bases=bases,
+                            contents=contents,
+                            observations=nodes,
+                            protected_paths=protected,
+                            imported_paths=frozenset(imported),
+                        )
+                    )
+                component_endpoints = _invoke(
+                    capture_initialized_framework_component_transitions,
                     snapshot,
                     context,
-                    wrapper,
+                    resources=resources,
+                    source_proofs=tuple(proofs),
+                    update_bases=bases,
                     contents=contents,
                     observations=nodes,
+                    source_held=held,
+                    protected_paths=protected,
+                    imported_paths=frozenset(imported),
                 )
-            for creation in creation_owners:
-                attached = creation.bootstrap_proof
-                if attached is None:
-                    continue
-                _invoke(require_original_initialized_framework_file_proof, attached)
-                matches = [
-                    proof for proof in proofs if proof.logical == attached.logical
-                ]
-                if (
-                    len(matches) != 1
-                    or matches[0].identity != attached.identity
-                    or attached.resources is not resources
-                    or attached.snapshot is not snapshot
-                    or attached.context is not context
-                ):
-                    _fail(
-                        "creation bootstrap proof differs from actual captured source"
-                    )
-                proofs[proofs.index(matches[0])] = attached
-            if predecessor is None:
-                inventory = dict(observation.inventory)
-            else:
-                # S6 step 10: the prospective plan hashes the SAME finite
-                # header producer as the fresh native read, from the issued
-                # P's own captures and its predicted Git pair (Codex root
-                # cause of the header identity mismatch).
-                inventory = _header_inventory(
-                    snapshot,
-                    context,
-                    contents,
-                    (
-                        observation.inventory["git_state"],
-                        observation.inventory["framework_git_state"],
-                    ),
-                )
-            creation_blockers = []
-            selected_creations = {
-                creation.logical: creation for creation in creation_owners
-            }
-            if len(selected_creations) != len(creation_owners):
-                _fail("duplicate original creation owner")
-            if ".gitignore" not in selected_creations:
-                if "litai/.gitignore" not in nodes:
-                    acquired = _acquire(
-                        observe_original_finite_framework_creation,
-                        _creation_cleanup,
-                        resources,
-                        ".gitignore",
-                    )
-                    acquired_creations.append(acquired)
-                    selected_creations[acquired.logical] = acquired
-                elif not any(
-                    proof.logical == ".gitignore"
-                    and proof.source_path == "litai/.gitignore"
-                    for proof in proofs
-                ):
-                    creation_blockers.append(
-                        {
-                            "path": "litai/.gitignore",
-                            "owner": "existing-contained-ignore",
-                            "reason": (
-                                "actual resident target requires original ignore "
-                                "classification; no overwrite"
-                            ),
-                        }
-                    )
-            bootstrap = next(
-                (
-                    proof
-                    for proof in proofs
-                    if proof.logical == "scripts/bootstrap_litai.py"
-                ),
-                None,
-            )
-            helper = "scripts/_bootstrap_processes.py"
-            helper_proof = next(
-                (proof for proof in proofs if proof.logical == helper), None
-            )
-            if (
-                bootstrap is not None
-                and bootstrap.source_path != "litai/" + bootstrap.logical
-                and helper_proof is None
-                and helper not in selected_creations
-            ):
-                if helper in nodes or "litai/" + helper in nodes:
-                    creation_blockers.append(
-                        {
-                            "path": "litai/" + helper,
-                            "owner": "existing-bootstrap-helper",
-                            "reason": (
-                                "actual resident helper lacks original selected "
-                                "source proof; no overwrite"
-                            ),
-                        }
-                    )
-                else:
-                    coordinates = _invoke(
-                        project_framework_creation_coordinates,
+                if wrapper is not None:
+                    component_endpoints += _invoke(
+                        capture_recorded_wrapper_component_transitions,
                         snapshot,
                         context,
-                        inventory,
-                        resources=resources,
-                        source_proofs=tuple(proofs),
-                        update_bases=bases,
+                        wrapper,
                         contents=contents,
                         observations=nodes,
-                        protected_paths=protected,
-                        imported_paths=frozenset(imported),
-                        source_held=held,
-                        creation_owners=tuple(selected_creations.values()),
-                        component_endpoints=component_endpoints,
-                        recorded_wrapper_source=wrapper,
                     )
-                    acquired = _acquire(
-                        observe_original_finite_framework_creation,
-                        _creation_cleanup,
-                        resources,
-                        helper,
-                        bootstrap_proof=bootstrap,
-                        coordinate_map=dict(coordinates),
-                    )
-                    acquired_creations.append(acquired)
-                    selected_creations[helper] = acquired
-            creation_owners = tuple(selected_creations.values())
-            reference_paths = _invoke(
-                _reference_coordinates,
-                tuple(proofs),
-                frozenset(imported),
-                frozenset(nodes),
-            )
-            reference_nodes = (
-                _invoke(
-                    capture_framework_reference_targets,
-                    snapshot.root,
-                    root_binding,
-                    reference_paths,
-                )
-                if reference_paths
-                else {}
-            )
-            reference_snapshot = _invoke(_reference_facts, reference_nodes)
-            reference_targets = frozenset(
-                path for path in reference_paths if path in reference_nodes
-            )
-            public, selection = _invoke(
-                select_existing_framework_authority,
-                snapshot,
-                context,
-                inventory,
-                resources=resources,
-                source_proofs=tuple(proofs),
-                update_bases=bases,
-                contents=contents,
-                observations=nodes,
-                protected_paths=protected,
-                imported_paths=frozenset(imported),
-                source_held=held,
-                **(
-                    {"reference_targets": reference_targets}
-                    if reference_targets
-                    else {}
-                ),
-                **(
-                    {"approved_references": approved_references}
-                    if approved_references
-                    else {}
-                ),
-                **({"recorded_wrapper_source": wrapper} if wrapper is not None else {}),
-                **({"creation_owners": creation_owners} if creation_owners else {}),
-                **(
-                    {"component_endpoints": component_endpoints}
-                    if component_endpoints
-                    else {}
-                ),
-                **(
-                    {"creation_blockers": tuple(creation_blockers)}
-                    if creation_blockers
-                    else {}
-                ),
-            )
-            destination_coordinates = tuple(
-                sorted(
-                    {
-                        *(row["destination"] for row in selection.placements.values()),
-                        *(
-                            row["destination"]
-                            for row in selection.owned_placements.values()
-                        ),
-                        *selection.owned_creations,
-                    }
-                )
-            )
-            destination_absence = _invoke(
-                observe_original_framework_destination_absence,
-                resources,
-                destination_coordinates,
-            )
-            git_pair = (inventory["git_state"], inventory["framework_git_state"])
-
-            def current():
-                # Original ingress boundary first: one resource and one retained
-                # currentness pass. The complete recorded-wrapper check follows
-                # before any Git, destination, capture or effect step.
-                _invoke(require_current_framework_resources, resources)
-                if retained is not None:
-                    _invoke(require_current_bounded_retained_source, retained)
-                if wrapper is not None:
-                    _invoke(require_current_recorded_wrapper_source, wrapper)
-                if _git_pair(snapshot, context, predecessor) != git_pair:
-                    _fail("original project/framework Git pair changed")
-                _invoke(require_current_framework_resources, resources)
-                if retained is not None:
-                    _invoke(require_current_bounded_retained_source, retained)
                 for creation in creation_owners:
-                    _invoke(require_current_finite_framework_creation, creation)
-                for endpoint in component_endpoints:
-                    _invoke(require_current_component_transition, endpoint)
-                if (
-                    _invoke(
-                        observe_original_framework_destination_absence,
-                        resources,
-                        destination_coordinates,
+                    attached = creation.bootstrap_proof
+                    if attached is None:
+                        continue
+                    _invoke(require_original_initialized_framework_file_proof, attached)
+                    matches = [
+                        proof for proof in proofs if proof.logical == attached.logical
+                    ]
+                    if (
+                        len(matches) != 1
+                        or matches[0].identity != attached.identity
+                        or attached.resources is not resources
+                        or attached.snapshot is not snapshot
+                        or attached.context is not context
+                    ):
+                        _fail(
+                            "creation bootstrap proof differs "
+                            "from actual captured source"
+                        )
+                    proofs[proofs.index(matches[0])] = attached
+                if predecessor is None:
+                    inventory = dict(observation.inventory)
+                else:
+                    # S6 step 10: the prospective plan hashes the SAME finite
+                    # header producer as the fresh native read, from the issued
+                    # P's own captures and its predicted Git pair (Codex root
+                    # cause of the header identity mismatch).
+                    inventory = _header_inventory(
+                        snapshot,
+                        context,
+                        contents,
+                        (
+                            observation.inventory["git_state"],
+                            observation.inventory["framework_git_state"],
+                        ),
                     )
-                    != destination_absence
-                ):
-                    _fail("original framework destination absence frontier changed")
-                (
-                    fresh_nodes,
-                    fresh_contents,
-                    fresh_held,
-                    fresh_protected,
-                    fresh_source,
-                    fresh_meta,
-                    fresh_census,
-                ) = capture()
+                creation_blockers = []
+                selected_creations = {
+                    creation.logical: creation for creation in creation_owners
+                }
+                if len(selected_creations) != len(creation_owners):
+                    _fail("duplicate original creation owner")
+                if ".gitignore" not in selected_creations:
+                    if "litai/.gitignore" not in nodes:
+                        acquired = _acquire(
+                            observe_original_finite_framework_creation,
+                            _creation_cleanup,
+                            resources,
+                            ".gitignore",
+                        )
+                        acquired_creations.append(acquired)
+                        selected_creations[acquired.logical] = acquired
+                    elif not any(
+                        proof.logical == ".gitignore"
+                        and proof.source_path == "litai/.gitignore"
+                        for proof in proofs
+                    ):
+                        creation_blockers.append(
+                            {
+                                "path": "litai/.gitignore",
+                                "owner": "existing-contained-ignore",
+                                "reason": (
+                                    "actual resident target requires original ignore "
+                                    "classification; no overwrite"
+                                ),
+                            }
+                        )
+                bootstrap = next(
+                    (
+                        proof
+                        for proof in proofs
+                        if proof.logical == "scripts/bootstrap_litai.py"
+                    ),
+                    None,
+                )
+                helper = "scripts/_bootstrap_processes.py"
+                helper_proof = next(
+                    (proof for proof in proofs if proof.logical == helper), None
+                )
                 if (
-                    _invoke(_producer_namespace, fresh_nodes)
-                    != _invoke(_producer_namespace, nodes)
-                    or fresh_contents != contents
-                    or tuple(row for row in fresh_held if row["source"])
-                    != tuple(row for row in held if row["source"])
-                    or (fresh_protected != protected)
-                    # The typed literal-consumer census (non-path closure fact).
-                    or fresh_census != census
+                    bootstrap is not None
+                    and bootstrap.source_path != "litai/" + bootstrap.logical
+                    and helper_proof is None
+                    and helper not in selected_creations
                 ):
-                    _fail("original framework/app/source/producer observation changed")
-                # Only LIVE native facts close; planned rows have no node
-                # (their predecessor re-proved its sources at capture).
-                _invoke(
-                    _close_bound_source_nodes,
-                    snapshot.root,
-                    root_binding,
-                    {
-                        path: row
-                        for path, row in fresh_source.items()
-                        if "planned" not in row
-                    },
-                )
-                _invoke(
-                    _close_bound_source_nodes,
-                    snapshot.root,
-                    root_binding,
-                    {
-                        path: row
-                        for path, row in fresh_meta.items()
-                        if "planned" not in row
-                    },
-                    metadata_directories=True,
-                )
-
-                fresh_paths = _invoke(
+                    if helper in nodes or "litai/" + helper in nodes:
+                        creation_blockers.append(
+                            {
+                                "path": "litai/" + helper,
+                                "owner": "existing-bootstrap-helper",
+                                "reason": (
+                                    "actual resident helper lacks original selected "
+                                    "source proof; no overwrite"
+                                ),
+                            }
+                        )
+                    else:
+                        coordinates = _invoke(
+                            project_framework_creation_coordinates,
+                            snapshot,
+                            context,
+                            inventory,
+                            resources=resources,
+                            source_proofs=tuple(proofs),
+                            update_bases=bases,
+                            contents=contents,
+                            observations=nodes,
+                            protected_paths=protected,
+                            imported_paths=frozenset(imported),
+                            source_held=held,
+                            creation_owners=tuple(selected_creations.values()),
+                            component_endpoints=component_endpoints,
+                            recorded_wrapper_source=wrapper,
+                        )
+                        acquired = _acquire(
+                            observe_original_finite_framework_creation,
+                            _creation_cleanup,
+                            resources,
+                            helper,
+                            bootstrap_proof=bootstrap,
+                            coordinate_map=dict(coordinates),
+                        )
+                        acquired_creations.append(acquired)
+                        selected_creations[helper] = acquired
+                creation_owners = tuple(selected_creations.values())
+                reference_paths = _invoke(
                     _reference_coordinates,
                     tuple(proofs),
                     frozenset(imported),
-                    frozenset(fresh_nodes),
+                    frozenset(nodes),
                 )
-                if fresh_paths != reference_paths:
-                    _fail("original semantic reference target scope changed")
-                if reference_paths:
-                    fresh_references = _invoke(
+                reference_nodes = (
+                    _invoke(
                         capture_framework_reference_targets,
                         snapshot.root,
                         root_binding,
                         reference_paths,
                     )
-                    if (
-                        _invoke(_reference_facts, fresh_references)
-                        != reference_snapshot
-                    ):
-                        _fail("original semantic reference target native facts changed")
+                    if reference_paths
+                    else {}
+                )
+                reference_snapshot = _invoke(_reference_facts, reference_nodes)
+                reference_targets = frozenset(
+                    path for path in reference_paths if path in reference_nodes
+                )
+                public, selection = _invoke(
+                    select_existing_framework_authority,
+                    snapshot,
+                    context,
+                    inventory,
+                    resources=resources,
+                    source_proofs=tuple(proofs),
+                    update_bases=bases,
+                    contents=contents,
+                    observations=nodes,
+                    protected_paths=protected,
+                    imported_paths=frozenset(imported),
+                    source_held=held,
+                    **(
+                        {"reference_targets": reference_targets}
+                        if reference_targets
+                        else {}
+                    ),
+                    **(
+                        {"approved_references": approved_references}
+                        if approved_references
+                        else {}
+                    ),
+                    **(
+                        {"recorded_wrapper_source": wrapper}
+                        if wrapper is not None
+                        else {}
+                    ),
+                    **({"creation_owners": creation_owners} if creation_owners else {}),
+                    **(
+                        {"component_endpoints": component_endpoints}
+                        if component_endpoints
+                        else {}
+                    ),
+                    **(
+                        {"creation_blockers": tuple(creation_blockers)}
+                        if creation_blockers
+                        else {}
+                    ),
+                )
+                destination_coordinates = tuple(
+                    sorted(
+                        {
+                            *(
+                                row["destination"]
+                                for row in selection.placements.values()
+                            ),
+                            *(
+                                row["destination"]
+                                for row in selection.owned_placements.values()
+                            ),
+                            *selection.owned_creations,
+                        }
+                    )
+                )
+                destination_absence = _invoke(
+                    observe_original_framework_destination_absence,
+                    resources,
+                    destination_coordinates,
+                )
+                git_pair = (inventory["git_state"], inventory["framework_git_state"])
 
-            values = (
-                snapshot,
-                context,
-                resources,
-                retained,
-                _invoke(weakref.ref, selection),
-                tuple(acquired_creations),
-                wrapper,
-                current,
-            )
-            owner = OriginalFrameworkAuthorityObservation(*values)
-            object.__setattr__(selection, "observation_owner", owner)
-            _register(owner, values, selection)
-            require_current_observed_framework_selection(selection)
-            if predecessor is not None:
-                # S6 constraint 2: planned against a predecessor, this
-                # selection is data for successors only; every mutating
-                # entrypoint refuses it (``refuse_prospective``).
-                _invoke(mark_prospective, selection, predecessor)
-            return (public, selection)
-        except BaseException as primary:
-            if "selection" in locals():
-                _cleanup(primary, close_observed_framework_selection, selection)
-            for creation in acquired_creations:
-                _cleanup(primary, _creation_cleanup, creation)
-            if wrapper is not None:
-                _cleanup(primary, close_original_recorded_wrapper_source, wrapper)
-            if retained is not None:
-                _cleanup(primary, _retained_cleanup, retained)
-            raise
+                def current():
+                    # Original ingress boundary first: one resource and one retained
+                    # currentness pass. The complete recorded-wrapper check follows
+                    # before any Git, destination, capture or effect step.
+                    _invoke(require_current_framework_resources, resources)
+                    if retained is not None:
+                        _invoke(require_current_bounded_retained_source, retained)
+                    if wrapper is not None:
+                        _invoke(require_current_recorded_wrapper_source, wrapper)
+                    if _git_pair(snapshot, context, predecessor) != git_pair:
+                        _fail("original project/framework Git pair changed")
+                    _invoke(require_current_framework_resources, resources)
+                    if retained is not None:
+                        _invoke(require_current_bounded_retained_source, retained)
+                    for creation in creation_owners:
+                        _invoke(require_current_finite_framework_creation, creation)
+                    for endpoint in component_endpoints:
+                        _invoke(require_current_component_transition, endpoint)
+                    if (
+                        _invoke(
+                            observe_original_framework_destination_absence,
+                            resources,
+                            destination_coordinates,
+                        )
+                        != destination_absence
+                    ):
+                        _fail("original framework destination absence frontier changed")
+                    (
+                        fresh_nodes,
+                        fresh_contents,
+                        fresh_held,
+                        fresh_protected,
+                        fresh_source,
+                        fresh_meta,
+                        fresh_census,
+                    ) = capture()
+                    if (
+                        _invoke(_producer_namespace, fresh_nodes)
+                        != _invoke(_producer_namespace, nodes)
+                        or fresh_contents != contents
+                        or tuple(row for row in fresh_held if row["source"])
+                        != tuple(row for row in held if row["source"])
+                        or (fresh_protected != protected)
+                        # The typed literal-consumer census (non-path closure fact).
+                        or fresh_census != census
+                    ):
+                        _fail(
+                            "original framework/app/source/producer observation changed"
+                        )
+                    # Only LIVE native facts close; planned rows have no node
+                    # (their predecessor re-proved its sources at capture).
+                    _invoke(
+                        _close_bound_source_nodes,
+                        snapshot.root,
+                        root_binding,
+                        {
+                            path: row
+                            for path, row in fresh_source.items()
+                            if "planned" not in row
+                        },
+                    )
+                    _invoke(
+                        _close_bound_source_nodes,
+                        snapshot.root,
+                        root_binding,
+                        {
+                            path: row
+                            for path, row in fresh_meta.items()
+                            if "planned" not in row
+                        },
+                        metadata_directories=True,
+                    )
+
+                    fresh_paths = _invoke(
+                        _reference_coordinates,
+                        tuple(proofs),
+                        frozenset(imported),
+                        frozenset(fresh_nodes),
+                    )
+                    if fresh_paths != reference_paths:
+                        _fail("original semantic reference target scope changed")
+                    if reference_paths:
+                        fresh_references = _invoke(
+                            capture_framework_reference_targets,
+                            snapshot.root,
+                            root_binding,
+                            reference_paths,
+                        )
+                        if (
+                            _invoke(_reference_facts, fresh_references)
+                            != reference_snapshot
+                        ):
+                            _fail(
+                                "original semantic reference "
+                                "target native facts changed"
+                            )
+
+                values = (
+                    snapshot,
+                    context,
+                    resources,
+                    retained,
+                    _invoke(weakref.ref, selection),
+                    tuple(acquired_creations),
+                    wrapper,
+                    current,
+                )
+                owner = OriginalFrameworkAuthorityObservation(*values)
+                object.__setattr__(selection, "observation_owner", owner)
+                _register(owner, values, selection)
+                require_current_observed_framework_selection(selection)
+                if predecessor is not None:
+                    # S6 constraint 2: planned against a predecessor, this
+                    # selection is data for successors only; every mutating
+                    # entrypoint refuses it (``refuse_prospective``).
+                    _invoke(mark_prospective, selection, predecessor)
+                return (public, selection)
+            except BaseException as primary:
+                if "selection" in locals():
+                    _cleanup(primary, close_observed_framework_selection, selection)
+                for creation in acquired_creations:
+                    _cleanup(primary, _creation_cleanup, creation)
+                if wrapper is not None:
+                    _cleanup(primary, close_original_recorded_wrapper_source, wrapper)
+                if retained is not None:
+                    _cleanup(primary, _retained_cleanup, retained)
+                raise
 
     def read_existing_framework_authority(
         start, *, approved_references=(), metadata_journal=None, lock_custody=None
@@ -1522,6 +1550,7 @@ def _bind_original_ingress(imported_originals):
             "require_current_component_transition",
             "require_original_component_transition",
             "_close_bound_source_nodes",
+            "framework_read_budget",
             "capture_framework_source_scope",
             "capture_framework_reference_targets",
             "_reference_subjects",
@@ -1626,6 +1655,7 @@ def _bind_original_ingress(imported_originals):
                 "require_current_component_transition",
                 "require_original_component_transition",
                 "_close_bound_source_nodes",
+                "framework_read_budget",
                 "capture_framework_source_scope",
                 "capture_framework_reference_targets",
                 "_reference_subjects",
@@ -1760,6 +1790,7 @@ globals().update(
                     "require_current_component_transition",
                     "require_original_component_transition",
                     "_close_bound_source_nodes",
+                    "framework_read_budget",
                     "capture_framework_source_scope",
                     "capture_framework_reference_targets",
                     "_reference_subjects",
@@ -1818,6 +1849,7 @@ globals().update(
                     require_current_component_transition,
                     require_original_component_transition,
                     _close_bound_source_nodes,
+                    framework_read_budget,
                     capture_framework_source_scope,
                     capture_framework_reference_targets,
                     _reference_subjects,
