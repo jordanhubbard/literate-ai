@@ -79,9 +79,17 @@ class RecordedIntervalTests(unittest.TestCase):
         self.assertGreaterEqual(expected, 0.1)
 
     def test_missing_runner_identity_leaves_occupancy_unknown(self):
-        # The ledger records no runner identity, so the owner refuses to infer it.
-        measured = measure_run("cold", self.ledger)
-        self.assertIsNone(measured["runner_occupancy_seconds"])
+        # A ledger without a runner identity on every node (the owner records it
+        # only when known): the owner refuses to infer occupancy.
+        anonymous = copy.deepcopy(self.ledger)
+        for node in anonymous["nodes"]:
+            node.pop("runner_id", None)
+        self.assertIsNone(measure_run("cold", anonymous)["runner_occupancy_seconds"])
+        partial = copy.deepcopy(self.ledger)
+        for node in partial["nodes"]:
+            node["runner_id"] = "runner-a"
+        partial["nodes"][-1].pop("runner_id")
+        self.assertIsNone(measure_run("cold", partial)["runner_occupancy_seconds"])
         identified = copy.deepcopy(self.ledger)
         for node in identified["nodes"]:
             node["runner_id"] = "runner-a"
