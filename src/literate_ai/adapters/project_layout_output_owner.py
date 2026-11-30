@@ -455,6 +455,23 @@ def _on_demand_coordinates(root: Path, effects: list[dict]) -> set[str]:
     return coordinates
 
 
+def _held_security(path: Path, held: int | None) -> dict:
+    """Security identity of a lock, read through the descriptor this update
+    holds for it when it holds one (a second Windows open with no write
+    sharing would conflict with the held O_RDWR handle)."""
+    if held is None:
+        return native_security_identity(path)
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    if os.name == "nt":
+        import msvcrt
+
+        return native_security_identity_of_handle(msvcrt.get_osfhandle(held))
+    return native_security_identity_of_handle(held)
+
+
 def _lock_content(path: Path, held: int | None = None) -> tuple[str | None, str | None]:
     """(content hex, refusal code) read WITHOUT taking any lock, or through
     the descriptor this update already holds for it (Windows locks are
@@ -575,7 +592,7 @@ def _plan_idle_locks(plan: _Plan, held: tuple[str, ...]) -> None:
                 row.update(
                     node=_file_node(path),
                     content=content,
-                    security=native_security_identity(path),
+                    security=_held_security(path, plan.own.get(relative)),
                 )
         elif not row["on_demand"]:
             continue
@@ -825,6 +842,9 @@ class _Gates:
         self.holds: dict[str, tuple[ExitStack, int]] = {}
         self.own: set[str] = set()
         self.codegraph: ExitStack | None = None
+        # (name, native node) of the legacy CodeGraph gate, held across the
+        # retirement of its directory so writer exclusion survives the cutover.
+        self.codegraph_gate: tuple[str, tuple] | None = None
 
     def hold(self, relative: str, enter) -> int:
         local = ExitStack()
@@ -1000,11 +1020,19 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
 
         gates.codegraph = ExitStack()
         stack.callback(gates.codegraph.close)
-        gates.codegraph.enter_context(
+
+        def locate():
+            moved = journal / _RETIRED / CODEGRAPH_DIRECTORY
+            return moved if legacy != root and _exists(moved) else legacy
+
+        gate_node = gates.codegraph.enter_context(
             _typed_codegraph_gate(
-                hold_codegraph_writer_gate(legacy, staging=staging, retire_to=retire_to)
+                hold_codegraph_writer_gate(
+                    legacy, staging=staging, retire_to=retire_to, locate=locate
+                )
             )
         )
+        gates.codegraph_gate = (CODEGRAPH_WRITER_LOCK, tuple(gate_node))
         gates.own.add((legacy / CODEGRAPH_WRITER_LOCK).relative_to(root).as_posix())
         stack.enter_context(
             _typed_codegraph_gate(
@@ -1080,10 +1108,31 @@ def _move(root: Path, effect: dict, namespace, *, back: bool = False) -> None:
             _fail("foreign_state", f"{effect['path']} was replaced during the move")
 
 
-def _retire_directory(root: Path, journal: Path, effect: dict, namespace) -> None:
+def _membership(directory: Path, gate) -> None:
+    """The directory holds exactly this update's held gate (or nothing)."""
+    names = sorted(os.listdir(directory))
+    expected = [] if gate is None else [gate[0]]
+    if names != expected or (
+        gate is not None and tuple(_file_node(directory / gate[0])) != gate[1]
+    ):
+        raise ProjectLayoutPlanError(
+            "foreign_state",
+            f"{directory.name} gained foreign members during the update: {names}",
+        )
+
+
+def _retire_directory(
+    root: Path, journal: Path, effect: dict, namespace, gate=None
+) -> None:
+    """Retire the emptied CodeGraph directory into the journal by its node.
+
+    Its membership is re-verified at the rename boundary (only this update's
+    held writer gate may remain), and again after the move; a foreign entry
+    that appeared in between makes the directory move BACK by its node, so
+    foreign live state stays in place and the result is a refusal.
+    """
     source = root / effect["path"]
-    if os.listdir(source):
-        _fail("foreign_state", f"{effect['path']} gained members during the move")
+    _membership(source, gate)
     target = journal / _RETIRED / Path(effect["path"]).name
     with _scope(namespace, source, target):
         publish_directory_between_owned_parents_exclusive(
@@ -1095,6 +1144,18 @@ def _retire_directory(root: Path, journal: Path, effect: dict, namespace) -> Non
         )
     flush_migration_directory(source.parent)
     flush_migration_directory(target.parent)
+    try:
+        _membership(target, gate)
+    except ProjectLayoutPlanError:
+        with _scope(namespace, target, source):
+            publish_directory_between_owned_parents_exclusive(
+                target,
+                source,
+                expected_source=tuple(effect["node"]),
+                expected_source_parent=directory_node(target.parent),
+                expected_destination_parent=directory_node(source.parent),
+            )
+        raise
 
 
 def _require_lock_namespace_exact(root: Path, rows: list[dict]) -> None:
@@ -1133,7 +1194,10 @@ def _retire_idle_locks(
         if row["kind"] == "retire-lock":
             if not row["on_demand"] and (
                 _file_node(path) != row["node"]
-                or native_security_identity(path) != row["security"]
+                or _held_security(
+                    path, holds[row["path"]][1] if row["path"] in holds else None
+                )
+                != row["security"]
             ):
                 _fail("foreign_state", f"{row['path']} changed after review")
             try:
@@ -1285,11 +1349,14 @@ def apply_output_config(
                 _require_source(root, effect)
                 _move(root, effect, namespace)
             elif effect["kind"] == "retire-directory":
-                # Release CodeGraph's writer gate held inside this directory
-                # (pid-checked, its own protocol), then retire the empty node.
+                # The directory moves WITH CodeGraph's writer gate still held
+                # inside it; the gate is released only afterwards, from its
+                # retired location, by identity.
+                _retire_directory(
+                    root, journal, effect, namespace, gates.codegraph_gate
+                )
                 if gates.codegraph is not None:
                     gates.codegraph.close()
-                _retire_directory(root, journal, effect, namespace)
             else:
                 continue
             if after_effect is not None:

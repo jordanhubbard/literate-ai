@@ -747,5 +747,66 @@ class IdleLockRetirementNativeWindows(unittest.TestCase):
             self.assertFalse(lock.exists())
 
 
+from tests.critical.test_codegraph_writer_gate import (  # noqa: E402
+    INSTALLED,
+    _node_acquire,
+)
+
+
+class CodeGraphCutoverTests(OutputOwnerFixture):
+    """Codex counter: writer exclusion must survive the ``.codegraph`` cutover."""
+
+    def boundary(self, action):
+        real = exclusive_directory._native_rename
+        seen = []
+
+        def at_cutover(parent, source, destination, *rest):
+            if source == os.fsencode(".codegraph") and not seen:
+                seen.append(action())
+            return real(parent, source, destination, *rest)
+
+        return patch.object(exclusive_directory, "_native_rename", at_cutover), seen
+
+    @unittest.skipUnless(
+        INSTALLED, "no installed CodeGraph bundle (vendored node + utils.js) found"
+    )
+    def test_real_filelock_at_the_directory_cutover_is_refused(self):
+        self.contain()
+        plan = self.plan()
+        lock = self.root / ".codegraph" / "codegraph.lock"
+        patched, seen = self.boundary(lambda: _node_acquire(lock))
+        with patched:
+            result = self.apply(plan)
+        self.assertEqual(seen, [3])  # the real writer could not take the gate
+        self.assertTrue(result["applied"])
+        self.assertFalse((self.root / ".codegraph").exists())
+        journal = Path(result["journal"])
+        # Only this update's own gate travelled; it was then retired by node.
+        self.assertEqual(list((journal / "retired" / ".codegraph").iterdir()), [])
+        self.assertTrue(
+            any(
+                p.name.startswith("codegraph-gate-")
+                for p in (journal / "retired-locks").iterdir()
+            )
+        )
+
+    def test_foreign_entry_at_the_cutover_is_kept_in_place_and_refused(self):
+        self.contain()
+        plan = self.plan()
+        notes = self.root / ".codegraph" / "application-notes.txt"
+        patched, seen = self.boundary(lambda: notes.write_bytes(b"live"))
+        with patched:
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                self.apply(plan)
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assertEqual(notes.read_bytes(), b"live")  # preserved in place
+        self.assertTrue((self.root / ".codegraph").is_dir())
+        self.assertFalse((self.root / ".codegraph" / "codegraph.lock").exists())
+        self.recover(plan)
+        self.assertEqual(
+            (self.root / ".codegraph" / "codegraph.db").read_bytes(), b"sqlite"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

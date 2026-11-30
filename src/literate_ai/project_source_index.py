@@ -125,7 +125,9 @@ CODEGRAPH_WRITER_LOCK = "codegraph.lock"
 
 
 @contextmanager
-def hold_codegraph_writer_gate(metadata_directory: Path, *, staging: Path, retire_to):
+def hold_codegraph_writer_gate(
+    metadata_directory: Path, *, staging: Path, retire_to, locate=None
+):
     """Hold CodeGraph's OWN writer gate in one metadata directory.
 
     CodeGraph (``FileLock`` in its ``utils.js``) acquires ``<dir>/codegraph.lock``
@@ -140,6 +142,9 @@ def hold_codegraph_writer_gate(metadata_directory: Path, *, staging: Path, retir
     moved by its recorded native identity into ``retire_to()`` (a caller-owned
     history directory) and must still hold this pid afterwards; a substituted
     node is refused and preserved. Yields the gate's (dev, ino, mode).
+    ``locate()`` names the directory that holds the gate at release time, for
+    an owner that moves the whole metadata directory WITH the gate inside it
+    (so writer exclusion survives the cutover); default: the original one.
     """
     import secrets
 
@@ -202,12 +207,13 @@ def hold_codegraph_writer_gate(metadata_directory: Path, *, staging: Path, retir
     finally:
         archive = Path(retire_to())
         target = archive / f"codegraph-gate-{node[1]}.lock"
+        holder = directory if locate is None else Path(locate())
         try:
             move_file_between_owned_parents_exclusive(
-                path,
+                holder / CODEGRAPH_WRITER_LOCK,
                 target,
                 expected_source=node,
-                expected_source_parent=directory_node(directory),
+                expected_source_parent=directory_node(holder),
                 expected_destination_parent=directory_node(archive),
             )
         except (OSError, ValueError) as exc:
