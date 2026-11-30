@@ -149,6 +149,10 @@ def prepare_native_verifier_class(cls):
     cls.temporary = tempfile.TemporaryDirectory(prefix="native Rust verifier seed ")
     cls.addClassCleanup(cls.temporary.cleanup)
     cls.seed = Path(cls.temporary.name).resolve()
+    # Real Cargo below must not merge an operator's ancestor configuration.
+    from tests.support.rust_fixture_root import require_native_cargo_custody
+
+    require_native_cargo_custody(cls.seed)
     cls.environment = {
         name: value
         for name, value in os.environ.items()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -817,6 +818,28 @@ def qualify_installed_maintained_controls(repository, python, cwd):
     return results
 
 
+@contextlib.contextmanager
+def _native_cargo_custody(parent):
+    """Run one installed real-native Cargo journey under the test custody owner.
+
+    With no ambient ancestor Cargo configuration this is direct and unchanged
+    apart from a fresh retained child workspace; otherwise the journey runs in a
+    private bwrap namespace, or refuses loudly when none is available.
+    """
+    from literate_ai.parallel_unittest_cargo_custody import (
+        native_cargo_custody_scope,
+    )
+
+    environment = _subprocess_environment()
+    with native_cargo_custody_scope(Path(parent), environment=environment) as custody:
+        environment = {
+            **environment,
+            **custody.environment(),
+            "TMPDIR": str(custody.visible_scratch / "tmp"),
+        }
+        yield custody, environment
+
+
 def qualify_installed_native_root_journeys(
     repository,
     python,
@@ -853,24 +876,35 @@ def qualify_installed_native_root_journeys(
         transport_seconds = input_api["MODE_TRANSPORT_SECONDS"][mode]
         stem = cwd / ("installed-native-" + mode + ".transport")
         try:
-            with stem.with_suffix(".stdout").open("xb", buffering=0) as sink:
+            with (
+                stem.with_suffix(".stdout").open("xb", buffering=0) as sink,
+                _native_cargo_custody(cwd) as (custody, environment),
+            ):
                 completed = run_bounded_process(
-                    (
-                        str(python),
-                        "-I",
-                        "-B",
-                        str(journey_script),
-                        str(cwd / ("installed-native-" + mode)),
-                        distribution,
-                        expected_wheel,
-                        origin,
-                        revision,
-                        str(snapshot / "archives"),
-                        inputs["identity"],
-                        mode,
+                    tuple(
+                        custody.command(
+                            (
+                                str(python),
+                                "-I",
+                                "-B",
+                                str(journey_script),
+                                str(
+                                    custody.visible_scratch
+                                    / ("installed-native-" + mode)
+                                ),
+                                distribution,
+                                expected_wheel,
+                                origin,
+                                revision,
+                                str(snapshot / "archives"),
+                                inputs["identity"],
+                                mode,
+                            ),
+                            cwd=cwd,
+                        )
                     ),
                     cwd=cwd,
-                    environment=_subprocess_environment(),
+                    environment=environment,
                     timeout_seconds=transport_seconds,
                     stdout_limit_bytes=8 * 1024**2,
                     stderr_limit_bytes=4 * 1024**2,
@@ -4615,17 +4649,27 @@ def _main() -> int:
             or identity_migration.get("synthetic_framework_observers") is not False
         ):
             raise RuntimeError("installed project identity migration did not qualify")
-        rust_harness = json.loads(
-            run(
-                str(python),
-                "-I",
-                "-B",
-                str(repository / "tests/support/installed_rust_harness_journey.py"),
-                str(root / "rust library journey"),
-                standard_binding["distribution"],
-                cwd=root,
-            ).stdout
-        )
+        with _native_cargo_custody(root) as (custody, custody_environment):
+            rust_harness = json.loads(
+                run(
+                    *custody.command(
+                        (
+                            str(python),
+                            "-I",
+                            "-B",
+                            str(
+                                repository
+                                / "tests/support/installed_rust_harness_journey.py"
+                            ),
+                            str(custody.visible_scratch / "rust library journey"),
+                            standard_binding["distribution"],
+                        ),
+                        cwd=root,
+                    ),
+                    cwd=root,
+                    env=custody_environment,
+                ).stdout
+            )
         if (
             type(rust_harness) is not dict
             or type(rust_harness.get("qualified")) is not bool

@@ -24,6 +24,9 @@ from literate_ai.contracts.retained_libraries import RetainedLibraryGatePolicy
 from literate_ai.projects import PinnedInputClosure
 from tests.support import fixtures_test_retained_cargo_materialization as fixtures
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class RetainedCargoExecutionTests(unittest.TestCase):
     def setUp(self):

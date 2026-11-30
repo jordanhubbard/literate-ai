@@ -44,6 +44,7 @@ from tests.support.fixtures_test_retained_cargo_import import (
     RetainedCargoImportTests,
     blob,
 )
+from tests.support.rust_fixture_root import require_native_cargo_custody
 
 
 def _rustup_home_before_isolation():
@@ -87,6 +88,8 @@ class NativeReceivingFixture(RetainedCargoImportTests):
             .read_bytes()
         )["implementation_directory"]
         workspace = project / implementation
+        # Real Cargo below must not merge an operator's ancestor configuration.
+        require_native_cargo_custody(workspace)
         rustup_home = _rustup_home_before_isolation()
         home = self.base / "native-cargo-home"
         home.mkdir()

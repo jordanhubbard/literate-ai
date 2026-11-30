@@ -21,6 +21,9 @@ from literate_ai.adapters.cargo_workspace_graph import (
     verify_cargo_workspace_graph,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 @unittest.skipUnless(
     shutil.which("cargo"), "Cargo is required for native graph fixtures"

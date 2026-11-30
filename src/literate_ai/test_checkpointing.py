@@ -924,7 +924,11 @@ def run_unittest_suite(
     workers: str | int = 1,
     worker_timeout: float = 3600,
 ) -> int:
-    from literate_ai.parallel_unittests import ParallelSuite, available_workers
+    from literate_ai.parallel_unittests import (
+        ParallelSuite,
+        available_workers,
+        requires_native_cargo_custody,
+    )
 
     worker_count = available_workers(workers)
     if not 0 < worker_timeout < float("inf"):
@@ -1025,7 +1029,9 @@ def run_unittest_suite(
             )
 
     remaining: unittest.TestSuite = unittest.TestSuite(tests)
-    if worker_count > 1:
+    # Native Cargo custody is owned by the module worker launcher alone, so a
+    # single-worker selection containing such a module uses that same owner.
+    if worker_count > 1 or requires_native_cargo_custody(tests):
         selected = list(zip(tests, test_keys, strict=True))
 
         def worker_outcome(index: int, event: Mapping[str, object]) -> None:

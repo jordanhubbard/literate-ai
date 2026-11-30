@@ -44,6 +44,9 @@ from literate_ai.contracts.node_sdk import CommonJSModuleDeclaration
 from tests.support.cooperating_lock_writer import cooperating_component_writer
 from tests.support.fixtures_test_component_lock_planning import _fixture
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 def _tool(name: str, *, environment: tuple[tuple[str, str], ...] = ()):
     return SimpleNamespace(

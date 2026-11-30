@@ -21,6 +21,14 @@ from literate_ai.adapters._processes import (
     create_process_tree_ownership,
     terminate_process_tree,
 )
+from literate_ai.parallel_unittest_cargo_custody import (
+    SAMPLER_JOIN_SECONDS,
+    NativeCargoCustody,
+    NativeCargoCustodyError,
+    NativeCargoCustodyPolicy,
+    declares_native_cargo,
+    prepare_native_cargo_custody,
+)
 from literate_ai.parallel_unittest_timing import ModuleTiming
 
 PROTOCOL = "literate-ai/parallel-unittest@1"
@@ -69,6 +77,7 @@ class ModuleGroup:
     module: str
     indices: tuple[int, ...]
     serial: bool
+    native_cargo: bool = False
 
 
 @dataclass
@@ -90,6 +99,7 @@ class RunningModule:
     invalid: bool = False
     timing_disposition: str = "normal"
     exit_observed: bool = False
+    custody: NativeCargoCustody | None = None
 
 
 def available_workers(value: str | int = "auto") -> int:
@@ -107,9 +117,18 @@ def available_workers(value: str | int = "auto") -> int:
     return count
 
 
+def requires_native_cargo_custody(tests: Sequence[unittest.TestCase]) -> bool:
+    """Whether any selected module opted into native Cargo custody."""
+    return any(
+        declares_native_cargo(sys.modules.get(type(test).__module__), type(test))
+        for test in tests
+    )
+
+
 def module_groups(tests: Sequence[unittest.TestCase]) -> tuple[ModuleGroup, ...]:
     grouped: dict[str, list[int]] = {}
     serial: set[str] = set()
+    native: set[str] = set()
     for index, test in enumerate(tests):
         cls = type(test)
         module = cls.__module__
@@ -122,8 +141,10 @@ def module_groups(tests: Sequence[unittest.TestCase]) -> tuple[ModuleGroup, ...]
             cls, "LITAI_TEST_SERIAL", False
         ):
             serial.add(module)
+        if declares_native_cargo(sys.modules.get(module), cls):
+            native.add(module)
     groups = tuple(
-        ModuleGroup(module, tuple(indices), module in serial)
+        ModuleGroup(module, tuple(indices), module in serial, module in native)
         for module, indices in grouped.items()
     )
     priorities = {}
@@ -164,8 +185,10 @@ class ParallelSuite:
         outcome: Callable[[int, Mapping[str, object]], None],
         invalidate: Callable[[Sequence[int]], None],
         timeout: float = 3600,
+        cargo_custody: NativeCargoCustodyPolicy | None = None,
     ) -> None:
         self.tests = tuple(tests)
+        self.cargo_custody = cargo_custody or NativeCargoCustodyPolicy()
         self.pending = list(module_groups(tests))
         self.root = root.resolve()
         self.directory = directory / uuid.uuid4().hex[:12]
@@ -196,44 +219,56 @@ class ParallelSuite:
         # Scratch fixtures must not inherit this checkout's project authority
         # through ancestor discovery. Keep them outside the repository.
         scratch = Path(tempfile.mkdtemp(prefix="litai-pt-"))
-        environment = dict(os.environ)
-        for key in ("LITAI_EVIDENCE_RUN", "LITAI_EVIDENCE_PARENT"):
-            environment.pop(key, None)
-        for key, name in (
-            ("TMPDIR", "tmp"),
-            ("TEMP", "tmp"),
-            ("TMP", "tmp"),
-            ("OBJ_DIR", "objects"),
-            ("BUILD_DIR", "build"),
-            ("LITAI_CONFIG_DIR", "config"),
-            ("LITAI_STATE_DIR", "state"),
-        ):
-            path = scratch / name
-            path.mkdir(exist_ok=True)
-            environment[key] = str(path)
-        environment["LITAI_TEST_WORKER"] = str(group.indices[0])
-        environment["LITAI_SESSION_ID"] = "pt" + str(group.indices[0])
-        environment["PYTHON_TEST_WORKERS"] = "1"
-        request = {
-            "schema": PROTOCOL,
-            "root": str(self.root),
-            "scratch": str(scratch),
-            "cases": [{"index": i, "id": self.tests[i].id()} for i in group.indices],
-        }
-        request_path = directory / "request.json"
-        request_path.write_text(json.dumps(request), encoding="utf-8")
-        ownership = create_process_tree_ownership()
-        log = (directory / "output.log").open("wb")
+        custody: NativeCargoCustody | None = None
+        ownership: ProcessTreeOwnership | None = None
+        log = None
         process = None
         try:
-            self._timing(group, "spawn_begin")
-            process = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "literate_ai.parallel_unittest_worker",
-                    str(request_path),
+            environment = dict(os.environ)
+            for key in ("LITAI_EVIDENCE_RUN", "LITAI_EVIDENCE_PARENT"):
+                environment.pop(key, None)
+            if group.native_cargo:
+                custody = prepare_native_cargo_custody(
+                    scratch, environment=environment, policy=self.cargo_custody
+                )
+                custody.write_record(directory)
+                environment.update(custody.environment())
+            visible = scratch if custody is None else custody.visible_scratch
+            for key, name in (
+                ("TMPDIR", "tmp"),
+                ("TEMP", "tmp"),
+                ("TMP", "tmp"),
+                ("OBJ_DIR", "objects"),
+                ("BUILD_DIR", "build"),
+                ("LITAI_CONFIG_DIR", "config"),
+                ("LITAI_STATE_DIR", "state"),
+            ):
+                (scratch / name).mkdir(exist_ok=True)
+                environment[key] = str(visible / name)
+            environment["LITAI_TEST_WORKER"] = str(group.indices[0])
+            environment["LITAI_SESSION_ID"] = "pt" + str(group.indices[0])
+            environment["PYTHON_TEST_WORKERS"] = "1"
+            request = {
+                "schema": PROTOCOL,
+                "root": str(self.root),
+                "scratch": str(visible),
+                "cases": [
+                    {"index": i, "id": self.tests[i].id()} for i in group.indices
                 ],
+            }
+            request_path = directory / "request.json"
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            ownership = create_process_tree_ownership()
+            log = (directory / "output.log").open("wb")
+            self._timing(group, "spawn_begin")
+            argv = [
+                sys.executable,
+                "-m",
+                "literate_ai.parallel_unittest_worker",
+                str(request_path),
+            ]
+            process = subprocess.Popen(
+                argv if custody is None else custody.command(argv, cwd=self.root),
                 cwd=self.root,
                 env=environment,
                 stdin=subprocess.DEVNULL,
@@ -247,17 +282,50 @@ class ParallelSuite:
             self._timing(
                 group, "spawn_returned", offset_ns=returned_ns - self.timing.origin
             )
+            if custody is not None:
+                custody.start_sampler()
         except BaseException:
-            if process is not None:
-                terminate_process_tree(process, ownership=ownership)
-                process.wait(timeout=5)
-            log.close()
-            ownership.release()
-            shutil.rmtree(scratch)
+            # Unwind every acquisition unconditionally. Each release is attempted
+            # even when an earlier one fails; the primary exception propagates.
+            self._unwind_start(process, ownership, log, custody, scratch)
             raise
         return RunningModule(
-            group, directory, process, ownership, log, time.monotonic(), scratch
+            group,
+            directory,
+            process,
+            ownership,
+            log,
+            time.monotonic(),
+            scratch,
+            custody=custody,
         )
+
+    @staticmethod
+    def _unwind_start(
+        process: subprocess.Popen[bytes] | None,
+        ownership: ProcessTreeOwnership | None,
+        log: Any,
+        custody: NativeCargoCustody | None,
+        scratch: Path,
+    ) -> None:
+        steps: list[Callable[[], object]] = []
+        if process is not None:
+            steps.append(lambda: terminate_process_tree(process, ownership=ownership))
+            steps.append(lambda: process.wait(timeout=5))
+        if log is not None:
+            steps.append(log.close)
+        if ownership is not None:
+            steps.append(ownership.release)
+        if custody is not None:
+            steps.append(lambda: custody.stop_sampler(timeout=SAMPLER_JOIN_SECONDS))
+            steps.append(custody.release)
+        # Nothing reportable ran: the backing scratch is not diagnostic.
+        steps.append(lambda: shutil.rmtree(scratch))
+        for step in steps:
+            try:
+                step()
+            except BaseException:  # noqa: BLE001 - secondary; primary propagates
+                pass
 
     def _display(self, event: Mapping[str, object], symbol: str) -> None:
         if self.verbosity > 1:
@@ -457,6 +525,12 @@ class ParallelSuite:
             "deadline" if isinstance(error, TimeoutError) else "worker-error"
         )
         print(f"\n{message}; output retained at {worker.root}", file=self.stream)
+        if worker.custody is not None and worker.custody.alias is not None:
+            print(
+                f"native Cargo namespace alias {worker.custody.alias} is backed by "
+                f"{worker.custody.backing}",
+                file=self.stream,
+            )
 
     def _close(self, worker: RunningModule, *, retain_scratch: bool = False) -> None:
         self._observe_exit(worker)
@@ -475,11 +549,44 @@ class ParallelSuite:
             worker.ownership.release()
             worker.log.close()
         self._observe_exit(worker)
+        self._close_custody(worker, retain_scratch=retain_scratch)
         self._timing(worker.group, "cleanup_complete")
         if retain_scratch:
             # Record the existing policy at process close, before draining any
             # remaining reports; this does not inspect or alter retained files.
             self._timing(worker.group, "scratch_retained")
+
+    def _close_custody(self, worker: RunningModule, *, retain_scratch: bool) -> None:
+        """Record the module's footprint and release its empty alias."""
+        custody = worker.custody
+        if custody is None:
+            return
+        problem = None
+        # No census runs here: filesystem reads can block regardless of any
+        # clock check. Only the wall-bounded sampler join happens in the
+        # scheduler; the record keeps the sampler's last owned result, which is
+        # a sampled lower bound.
+        if not custody.stop_sampler(timeout=SAMPLER_JOIN_SECONDS):
+            problem = (
+                "footprint sampler abandoned after its bounded join; the record "
+                "holds the last sampled lower bound"
+            )
+        try:
+            custody.release()
+        except NativeCargoCustodyError as exc:
+            problem = str(exc)
+        try:
+            custody.write_record(worker.root)
+        except OSError as exc:
+            problem = problem or f"custody record unavailable ({type(exc).__name__})"
+        if problem is not None:
+            print(f"\nnative Cargo custody: {problem}", file=self.stream)
+        if retain_scratch:
+            alias = "" if custody.alias is None else f" (worker alias {custody.alias})"
+            print(
+                f"native Cargo scratch retained at {custody.backing}{alias}",
+                file=self.stream,
+            )
 
     def _finish_failures(self, result: Any) -> None:
         # Other modules stop immediately. Give the failing module's ordinary

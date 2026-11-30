@@ -15,6 +15,9 @@ from unittest import mock
 from literate_ai.perf import read_performance_spans
 from tests.support.fixtures_test_project_cli import invoke
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class OnboardReadOnlyPlanTests(unittest.TestCase):
     def setUp(self):

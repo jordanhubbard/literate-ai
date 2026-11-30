@@ -27,6 +27,10 @@ from tests.support.fixtures_test_component_authoring_lock_contracts import (
     official_validator,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
+
 LITAI_TEST_PRIORITY = 10
 LITAI_TEST_SERIAL = True
 
