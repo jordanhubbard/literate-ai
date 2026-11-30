@@ -19,6 +19,9 @@ from literate_ai.application.component_generation_scheduling import (
     ComponentInvalidationDecision,
 )
 from literate_ai.application.native_root_run import LiveNativeRootRun
+from literate_ai.application.standard_test_receipts import (
+    standard_project_test_receipt_binding,
+)
 from literate_ai.contracts import (
     ContentIdentity,
     ProjectTestReceipt,
@@ -34,6 +37,7 @@ from literate_ai.contracts import (
     rebuild_project_authority_identity,
 )
 from literate_ai.contracts.model_scopes import RETAINED_SOURCE_PROVIDER
+from literate_ai.contracts.testing import TestedPinBinding
 from literate_ai.projects import LoadedProject, ProjectError
 from literate_ai.storage import FileSystemCAS
 from literate_ai.test_receipts import update_project_test_receipt_finalized_value
@@ -144,6 +148,8 @@ class FilesystemStandardRebuildRequest:
     live_run: LiveNativeRootRun | None = None
 
     project_runtime: ContainedProjectRuntime | None = None
+    # Opt-in: the receipt names a typed tested-pin binding before its bytes exist.
+    tested_pin_binding: bool = False
 
     def __post_init__(self) -> None:
         if self.live_run is not None and type(self.live_run) is not LiveNativeRootRun:
@@ -163,6 +169,8 @@ class FilesystemStandardRebuildRequest:
             raise TypeError("update_receipt must be a bool")
         if type(self.accepted_source_only) is not bool:
             raise TypeError("accepted_source_only must be a bool")
+        if type(self.tested_pin_binding) is not bool:
+            raise TypeError("tested_pin_binding must be a bool")
         if self.expected_execution_plan_identity is not None and not isinstance(
             self.expected_execution_plan_identity, ContentIdentity
         ):
@@ -197,6 +205,7 @@ class FilesystemStandardRebuildResult:
     receipt: ProjectTestReceipt
     finalized_receipt: ProjectTestReceiptFinalizedCandidate
     receipt_update: dict[str, object] | None
+    tested_pin_binding: TestedPinBinding | None = None
 
 
 class FilesystemStandardRebuildAdapter:
@@ -578,6 +587,26 @@ class FilesystemStandardRebuildAdapter:
                 lifecycle_request_identity=lifecycle_request,
                 lifecycle_invocation_identity=invocation,
                 runner_identity=self.binding.driver.identity,
+                **(
+                    {"tested_pin_binding_lock": snapshot.authority.lock.identity}
+                    if request.tested_pin_binding
+                    else {}
+                ),
+            )
+            tested_pin_binding = (
+                standard_project_test_receipt_binding(
+                    execution.lifecycle,
+                    project_id=self.project.definition.project_id,
+                    project_revision_identity=project_revision,
+                    lifecycle_policy=self.binding.policy,
+                    receipt_policy=receipt_policy,
+                    lifecycle_request_identity=lifecycle_request,
+                    lifecycle_invocation_identity=invocation,
+                    runner_identity=self.binding.driver.identity,
+                    tested_pin_binding_lock=snapshot.authority.lock.identity,
+                )
+                if request.tested_pin_binding
+                else None
             )
             evidence = {item.kind: item.identity for item in receipt.evidence}
             source_cache_control_identity = canonical_identity(
@@ -636,6 +665,7 @@ class FilesystemStandardRebuildAdapter:
             receipt,
             finalized_receipt,
             receipt_update,
+            tested_pin_binding,
         )
 
 

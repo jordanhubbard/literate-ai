@@ -83,6 +83,9 @@ PYTHON_TEST_PATTERN ?= test*.py
 PYTHON_TEST_VERBOSITY ?= 1
 PYTHON_TEST_WORKERS ?= auto
 PYTHON_TEST_WORKER_TIMEOUT ?= 3600
+# 1 runs python-check in the runner's fresh release-evidence mode (test one, no
+# reuse); its report can back signed receipt evidence. 0 keeps ordinary checks.
+PYTHON_TEST_RELEASE_EVIDENCE ?= 0
 WHEEL_WORKER_DIRECTORY ?=
 QUALIFIED_WHEEL_MANIFEST ?=
 NATIVE_ROOT_FIXTURE_ARCHIVES ?=
@@ -201,7 +204,7 @@ python-check: python-version $(DEV_PREREQUISITE) ## Validate the Python framewor
 	$(RUN_PYTHON_COMMAND) -X pycache_prefix="$(OBJ_DIR)/pycache" -m compileall -q src tests
 	$(RUN_PYTHON_COMMAND) -m py_compile $(SAMPLE_PYTHON)
 	$(RUN_PYTHON_COMMAND) scripts/check_host_path_policy.py .
-	LITAI_REQUIRE_PINNED_PIP_WHEEL=1 PYTHONPATH=src $(STEP) python-check -- $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_unittests.py --state "$(PYTHON_TEST_CHECKPOINT)" --start-directory "$(PYTHON_TEST_START_DIRECTORY)" --pattern "$(PYTHON_TEST_PATTERN)" --verbosity "$(PYTHON_TEST_VERBOSITY)" --workers "$(PYTHON_TEST_WORKERS)" --worker-timeout "$(PYTHON_TEST_WORKER_TIMEOUT)" --report "$(PYTHON_TEST_REPORT)"
+	LITAI_REQUIRE_PINNED_PIP_WHEEL=1 PYTHONPATH=src $(STEP) python-check -- $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_unittests.py --state "$(PYTHON_TEST_CHECKPOINT)" --start-directory "$(PYTHON_TEST_START_DIRECTORY)" --pattern "$(PYTHON_TEST_PATTERN)" --verbosity "$(PYTHON_TEST_VERBOSITY)" --workers "$(PYTHON_TEST_WORKERS)" --worker-timeout "$(PYTHON_TEST_WORKER_TIMEOUT)" --report "$(PYTHON_TEST_REPORT)"$(if $(filter 1,$(PYTHON_TEST_RELEASE_EVIDENCE)), --release-evidence,)
 
 .PHONY: finite-acceptance-check
 finite-acceptance-check: python-version $(RUNTIME_PREREQUISITE) ## Verify fractional application/library acceptance and identity compatibility.
@@ -293,6 +296,12 @@ test-receipt-current: python-version $(RUNTIME_PREREQUISITE) ## Require the curr
 	PYTHONPATH=src $(STEP) test-receipt-current -- $(RUN_PYTHON_COMMAND) -m literate_ai.cli project test-receipt require-current --project .
 
 WHEEL_NODE_SDK_RUNTIME ?= 0
+ifneq ($(words $(PYTHON_TEST_RELEASE_EVIDENCE)),1)
+$(error PYTHON_TEST_RELEASE_EVIDENCE must be 0 or 1)
+endif
+ifneq ($(filter-out 0 1,$(PYTHON_TEST_RELEASE_EVIDENCE)),)
+$(error PYTHON_TEST_RELEASE_EVIDENCE must be 0 or 1)
+endif
 ifneq ($(words $(WHEEL_NODE_SDK_RUNTIME)),1)
 $(error WHEEL_NODE_SDK_RUNTIME must be 0 or 1)
 endif

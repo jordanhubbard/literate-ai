@@ -1,0 +1,946 @@
+"""Produce the signed receipt-root evidence matrix for one finalized candidate.
+
+The chain is content addressed end to end: the finalized candidate R names its
+tested-pin binding B; a ``DerivationRun`` signs R with B among its inputs; one
+``PlatformRun`` per required cell signs R with that derivation and the cell's
+retained check reports; the root ``EvidenceMatrix`` signs R with every cell; one
+``EvidenceLocator`` per object is the signed retention claim. The plan produced here
+is a proposal: release authority reviews and pins it independently.
+
+The signer is an explicit caller input. Nothing here loads a key, contacts a
+provider or writes a current pointer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import zipfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+from literate_ai.contracts.blobs import BlobRef
+from literate_ai.contracts.identity import (
+    ContentIdentity,
+    canonical_identity,
+    canonical_json_bytes,
+)
+from literate_ai.contracts.known_test_failures import KnownTestFailureReport
+from literate_ai.contracts.testing import (
+    PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND,
+    TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+    ProjectTestReceiptFinalizedCandidate,
+    ProjectTestReceiptPolicy,
+    TestedPinBinding,
+    require_tested_pin_binding,
+)
+from literate_ai.security.evidence.dsse import DsseEnvelope
+from literate_ai.security.evidence.graph import (
+    EvidenceRunRequirement,
+    EvidenceVerificationState,
+)
+from literate_ai.security.evidence.plan import EvidenceVerificationPlan
+from literate_ai.security.evidence.records import (
+    DSSE_MEDIA_TYPE,
+    DerivationRun,
+    EvidenceArtifact,
+    EvidenceLocator,
+    EvidenceMatrix,
+    EvidenceRunContext,
+    PlatformRun,
+)
+from literate_ai.security.evidence.retention import (
+    CheckedRetainedEvidenceGraph,
+    SignedEvidenceRetention,
+)
+from literate_ai.security.evidence.statements import (
+    STATEMENT_MEDIA_TYPE,
+    EvidenceStatement,
+)
+from literate_ai.security.evidence.storage import (
+    EvidenceNotFoundError,
+    EvidenceStorageError,
+    verify_evidence_bytes,
+)
+from literate_ai.security.evidence.trust import (
+    EvidenceTrustPolicy,
+    RunEvidenceExpectation,
+)
+
+from .evidence_resolution import ConfiguredEvidenceResolver
+from .evidence_verification import verify_retained_evidence_graph
+
+RECEIPT_EVIDENCE_WORKFLOW_SCHEMA = "literate-ai/receipt-evidence-workflow@1"
+RECEIPT_EVIDENCE_TARGET_SCHEMA = "literate-ai/receipt-evidence-target@1"
+RECEIPT_DERIVATION_JOURNAL_SCHEMA = "literate-ai/receipt-derivation-journal@1"
+RECEIPT_CELL_ENVIRONMENT_SCHEMA = "literate-ai/receipt-cell-environment@1"
+RECEIPT_EVIDENCE_DERIVE = "derive"
+RECEIPT_EVIDENCE_MATRIX = "matrix"
+_JSON = "application/json"
+
+
+class ReceiptEvidenceError(ValueError):
+    """A receipt matrix cannot be produced honestly from the supplied inputs."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+
+def _error(code: str, message: str) -> None:
+    raise ReceiptEvidenceError(code, message)
+
+
+def receipt_evidence_workflow(
+    repository: str, workflow: str = ".github/workflows/ci.yml"
+) -> ContentIdentity:
+    """Stable workflow identity a signer rule scopes; refs and SHAs bind elsewhere."""
+
+    return canonical_identity(
+        {
+            "schema": RECEIPT_EVIDENCE_WORKFLOW_SCHEMA,
+            "repository": repository,
+            "workflow": workflow,
+        }
+    )
+
+
+def receipt_evidence_target(role: str, name: str) -> ContentIdentity:
+    """Target identity for the derive run, the matrix or one named cell."""
+
+    if role not in ("derive", "cell", "matrix"):
+        raise ValueError("receipt evidence role must be derive, cell or matrix")
+    return canonical_identity(
+        {"schema": RECEIPT_EVIDENCE_TARGET_SCHEMA, "role": role, "name": name}
+    )
+
+
+def _blob(content: bytes, media_type: str = _JSON) -> BlobRef:
+    return BlobRef(
+        hashlib.sha256(content).hexdigest(), len(content), media_type=media_type
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceRun:
+    """One workflow run's shared context; each node differs only in its target."""
+
+    invocation_id: str
+    repository: str
+    revision: str
+    workflow: ContentIdentity
+    started_at: int
+    finished_at: int
+
+    def context(self, target: ContentIdentity) -> EvidenceRunContext:
+        return EvidenceRunContext(
+            self.invocation_id,
+            self.repository,
+            self.revision,
+            self.workflow,
+            target,
+            self.started_at,
+            self.finished_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceCell:
+    """One required platform cell and the exact reports its jobs retained."""
+
+    name: str
+    environment: Mapping[str, object]
+    checks: tuple[tuple[str, bytes], ...]
+
+    def __post_init__(self) -> None:
+        EvidenceArtifact(self.name, _blob(b""))
+        if not isinstance(self.environment, Mapping):
+            raise TypeError("cell environment must be a mapping")
+        if not isinstance(self.checks, tuple) or not self.checks:
+            _error("receipt_evidence.cell_unchecked", "every cell needs a check")
+        names = tuple(name for name, _ in self.checks)
+        if names != tuple(sorted(set(names))):
+            _error("receipt_evidence.cell_invalid", "check names must be sorted")
+        for name, content in self.checks:
+            if not isinstance(content, bytes) or not content:
+                _error("receipt_evidence.cell_invalid", "check reports must be bytes")
+            EvidenceArtifact(name, _blob(content))
+
+
+_NUMBER = re.compile(r"[1-9][0-9]{0,19}\Z")
+_SHA = re.compile(r"[0-9a-f]{40}\Z")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
+_TERMINAL_SUCCESS = "success"
+RECEIPT_EVIDENCE_COLLECTOR_SCHEMA = "literate-ai/receipt-evidence-collector@1"
+RECEIPT_EVIDENCE_COLLECTOR = "receipt-evidence-collector.json"
+# The reviewed Make variable and the runner flag that start at test one with no
+# progress, receipt or known-failure annotation reuse.
+_FRESH_INVOCATIONS = ("PYTHON_TEST_RELEASE_EVIDENCE=1", "--release-evidence")
+_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+_MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+
+
+def _portable(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _PORTABLE.fullmatch(value):
+        _error("receipt_evidence.manifest_invalid", f"{label} must be portable")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceStepRequirement:
+    """One reviewed step whose own report must be retained under its own name.
+
+    ``invocation`` is the exact reviewed command or selection for the step; the
+    report's suite, pin and context must equal the reviewed values.
+    """
+
+    step: str
+    invocation: str
+    suite: str
+    pin_identity: ContentIdentity
+    context_identity: ContentIdentity | None = None
+    minimum_passed: int = 1
+
+    def __post_init__(self) -> None:
+        _portable(self.step, "step")
+        if not isinstance(self.invocation, str) or not self.invocation:
+            _error("receipt_evidence.manifest_invalid", "step invocation required")
+        if not any(token in self.invocation for token in _FRESH_INVOCATIONS):
+            _error(
+                "receipt_evidence.manifest_invalid",
+                "a reviewed step must select the runner's fresh release mode",
+            )
+        if not isinstance(self.suite, str) or not self.suite:
+            _error("receipt_evidence.manifest_invalid", "step suite required")
+        if not isinstance(self.pin_identity, ContentIdentity) or (
+            self.context_identity is not None
+            and not isinstance(self.context_identity, ContentIdentity)
+        ):
+            _error("receipt_evidence.manifest_invalid", "step identities")
+        if type(self.minimum_passed) is not int or self.minimum_passed < 1:
+            _error("receipt_evidence.manifest_invalid", "minimum passed cases")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "step": self.step,
+            "invocation": self.invocation,
+            "suite": self.suite,
+            "pin": self.pin_identity.uri,
+            "context": None
+            if self.context_identity is None
+            else self.context_identity.uri,
+            "minimum_passed": self.minimum_passed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceJobRequirement:
+    """One required job and its complete, closed set of required steps."""
+
+    name: str
+    steps: tuple[ReceiptEvidenceStepRequirement, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            _error("receipt_evidence.manifest_invalid", "job name required")
+        if (
+            not isinstance(self.steps, tuple)
+            or not self.steps
+            or any(
+                not isinstance(item, ReceiptEvidenceStepRequirement)
+                for item in self.steps
+            )
+        ):
+            _error("receipt_evidence.manifest_invalid", "every job requires steps")
+        names = tuple(item.step for item in self.steps)
+        if names != tuple(sorted(set(names))):
+            _error("receipt_evidence.manifest_invalid", "steps unique and sorted")
+
+    def to_dict(self) -> dict[str, object]:
+        return {"name": self.name, "steps": [item.to_dict() for item in self.steps]}
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceManifest:
+    """Independently derived closed requirements for one exact workflow run.
+
+    ``required_jobs`` maps every required cell to the exact jobs, and every job to
+    the exact steps, the selected authoritative CI profile requires at this head.
+    The caller derives it from that reviewed profile, never from what downloaded.
+    """
+
+    repository: str
+    run_id: str
+    run_attempt: str
+    head_sha: str
+    workflow_ref: str
+    workflow_sha: str
+    required_jobs: tuple[tuple[str, tuple[ReceiptEvidenceJobRequirement, ...]], ...]
+    started_at: int
+    finished_at: int
+
+    def __post_init__(self) -> None:
+        for value in (self.run_id, self.run_attempt):
+            if not isinstance(value, str) or not _NUMBER.fullmatch(value):
+                _error("receipt_evidence.manifest_invalid", "run ids are numeric")
+        for value in (self.head_sha, self.workflow_sha):
+            if not isinstance(value, str) or not _SHA.fullmatch(value):
+                _error("receipt_evidence.manifest_invalid", "SHAs are 40-hex")
+        if not isinstance(self.workflow_ref, str) or not self.workflow_ref:
+            _error("receipt_evidence.manifest_invalid", "workflow ref is required")
+        cells = tuple(name for name, _ in self.required_jobs)
+        if not cells or cells != tuple(sorted(set(cells))):
+            _error(
+                "receipt_evidence.manifest_invalid",
+                "required cells must be nonempty, unique and sorted",
+            )
+        seen: set[str] = set()
+        for cell, jobs in self.required_jobs:
+            EvidenceArtifact(cell, _blob(b""))
+            names = tuple(
+                item.name
+                for item in jobs
+                if isinstance(item, ReceiptEvidenceJobRequirement)
+            )
+            if (
+                not jobs
+                or len(names) != len(jobs)
+                or names != tuple(sorted(set(names)))
+            ):
+                _error(
+                    "receipt_evidence.manifest_invalid",
+                    "every cell requires a nonempty sorted job set",
+                )
+            if seen & set(names):
+                _error(
+                    "receipt_evidence.manifest_invalid",
+                    "one job cannot satisfy two cells",
+                )
+            seen.update(names)
+
+    @property
+    def run(self) -> ReceiptEvidenceRun:
+        return ReceiptEvidenceRun(
+            f"gh-{self.run_id}-{self.run_attempt}",
+            self.repository,
+            self.head_sha,
+            receipt_evidence_workflow(self.repository),
+            self.started_at,
+            self.finished_at,
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "repository": self.repository,
+            "run_id": self.run_id,
+            "run_attempt": self.run_attempt,
+            "head_sha": self.head_sha,
+            "workflow_ref": self.workflow_ref,
+            "workflow_sha": self.workflow_sha,
+            "required_jobs": {
+                cell: [item.to_dict() for item in jobs]
+                for cell, jobs in self.required_jobs
+            },
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceJob:
+    """One completed job's run coordinates and its exact downloaded artifact archive.
+
+    These fields are what the run's job and artifact listings report; they are
+    checked against the manifest and against the archive's own collector document
+    and bytes. Constructing one authenticates nothing.
+    """
+
+    cell: str
+    name: str
+    job_id: str
+    run_id: str
+    run_attempt: str
+    head_sha: str
+    conclusion: str
+    artifact_id: str
+    artifact_name: str
+    artifact_digest: str
+    archive: bytes = field(repr=False)
+
+
+def _collector_document(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    reports: Mapping[str, bytes],
+) -> dict[str, object]:
+    """The collector document a job writes beside its step reports."""
+
+    return {
+        "schema": RECEIPT_EVIDENCE_COLLECTOR_SCHEMA,
+        "repository": manifest.repository,
+        "run_id": manifest.run_id,
+        "run_attempt": manifest.run_attempt,
+        "head_sha": manifest.head_sha,
+        "workflow_sha": manifest.workflow_sha,
+        "job": requirement.name,
+        "steps": {
+            step.step: {
+                "invocation": step.invocation,
+                "report": f"reports/{step.step}.json",
+                "sha256": hashlib.sha256(reports[step.step]).hexdigest(),
+            }
+            for step in requirement.steps
+        },
+    }
+
+
+def receipt_evidence_job_archive(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    reports: Mapping[str, bytes],
+) -> bytes:
+    """The deterministic archive a collector step uploads for one job."""
+
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            zipfile.ZipInfo(RECEIPT_EVIDENCE_COLLECTOR, (1980, 1, 1, 0, 0, 0)),
+            canonical_json_bytes(_collector_document(manifest, requirement, reports)),
+        )
+        for step in requirement.steps:
+            archive.writestr(
+                zipfile.ZipInfo(f"reports/{step.step}.json", (1980, 1, 1, 0, 0, 0)),
+                reports[step.step],
+            )
+    return stream.getvalue()
+
+
+def _archive_entries(archive: bytes) -> dict[str, bytes]:
+    if not isinstance(archive, bytes) or not 1 <= len(archive) <= _MAX_ARCHIVE_BYTES:
+        _error("receipt_evidence.archive_invalid", "archive bytes are invalid")
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            members = bundle.infolist()
+            if len(members) > 1024:
+                _error("receipt_evidence.archive_invalid", "too many entries")
+            entries: dict[str, bytes] = {}
+            total = 0
+            for member in members:
+                if member.is_dir() or member.filename in entries:
+                    _error("receipt_evidence.archive_invalid", "archive entries")
+                if member.file_size > _MAX_ENTRY_BYTES:
+                    _error("receipt_evidence.archive_invalid", "entry too large")
+                total += member.file_size
+                if total > _MAX_ARCHIVE_BYTES:
+                    _error("receipt_evidence.archive_invalid", "archive too large")
+                entries[member.filename] = bundle.read(member)
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError) as exc:
+        if isinstance(exc, ReceiptEvidenceError):
+            raise
+        raise ReceiptEvidenceError(
+            "receipt_evidence.archive_invalid", "artifact is not a valid archive"
+        ) from exc
+    return entries
+
+
+def _report_counts(
+    content: bytes, requirement: ReceiptEvidenceStepRequirement
+) -> dict[str, int]:
+    try:
+        report = KnownTestFailureReport.from_dict(json.loads(content))
+    except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
+        raise ReceiptEvidenceError(
+            "receipt_evidence.report_invalid", "report is not a test report"
+        ) from exc
+    if (
+        report.suite != requirement.suite
+        or report.pin_identity != requirement.pin_identity
+        or report.context_identity != requirement.context_identity
+    ):
+        _error(
+            "receipt_evidence.report_foreign",
+            "report suite, pin or context is not the reviewed step's",
+        )
+    summary = report.summary
+    if (
+        not report.passing
+        or summary.passed < requirement.minimum_passed
+        or summary.known_failed
+        or summary.executed < summary.passed
+    ):
+        _error(
+            "receipt_evidence.report_not_passing",
+            "a report must execute and pass actual cases without known failures",
+        )
+    # A repair or resumed report (release_evidence false) can count reused passes
+    # as executed; only the fresh release mode attests actual cases ran now.
+    if report.release_evidence is not True:
+        _error(
+            "receipt_evidence.report_not_fresh",
+            "only a fresh release-evidence report can back a platform run",
+        )
+    if (
+        summary.executed != summary.passed
+        or summary.selected != summary.passed + summary.skipped
+    ):
+        _error(
+            "receipt_evidence.report_not_fresh",
+            "every selected case must be freshly executed and passed or skipped",
+        )
+    # Skips are preserved as counts and never counted as passes.
+    return {
+        "selected": summary.selected,
+        "executed": summary.executed,
+        "passed": summary.passed,
+        "skipped": summary.skipped,
+    }
+
+
+def _admit_job(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    job: ReceiptEvidenceJob,
+) -> tuple[dict[str, object], list[tuple[str, bytes]]]:
+    if (
+        job.run_id != manifest.run_id
+        or job.run_attempt != manifest.run_attempt
+        or job.head_sha != manifest.head_sha
+    ):
+        _error(
+            "receipt_evidence.job_foreign",
+            "job belongs to another run, attempt or head",
+        )
+    if job.conclusion != _TERMINAL_SUCCESS:
+        _error(
+            "receipt_evidence.job_not_successful",
+            "skipped, cancelled, timed-out or incomplete jobs do not pass",
+        )
+    if not _NUMBER.fullmatch(job.job_id) or not _NUMBER.fullmatch(job.artifact_id):
+        _error("receipt_evidence.job_invalid", "job and artifact ids")
+    _portable(job.artifact_name, "artifact name")
+    if not isinstance(job.artifact_digest, str) or not _DIGEST.fullmatch(
+        job.artifact_digest
+    ):
+        _error("receipt_evidence.archive_digest_invalid", "artifact digest format")
+    if not isinstance(job.archive, bytes) or (
+        "sha256:" + hashlib.sha256(job.archive).hexdigest() != job.artifact_digest
+    ):
+        _error(
+            "receipt_evidence.archive_digest_mismatch",
+            "downloaded archive bytes are not the listed artifact",
+        )
+    entries = _archive_entries(job.archive)
+    expected_names = {RECEIPT_EVIDENCE_COLLECTOR} | {
+        f"reports/{step.step}.json" for step in requirement.steps
+    }
+    if set(entries) != expected_names:
+        _error(
+            "receipt_evidence.step_set_mismatch",
+            "archive must hold exactly the collector and every required step report",
+        )
+    collector_bytes = entries[RECEIPT_EVIDENCE_COLLECTOR]
+    try:
+        collector = json.loads(collector_bytes)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise ReceiptEvidenceError(
+            "receipt_evidence.collector_invalid", "collector is not JSON"
+        ) from exc
+    reports = {
+        step.step: entries[f"reports/{step.step}.json"] for step in requirement.steps
+    }
+    if collector != _collector_document(manifest, requirement, reports):
+        _error(
+            "receipt_evidence.collector_mismatch",
+            "collector does not bind this run, job, step invocations and reports",
+        )
+    digests = [hashlib.sha256(content).hexdigest() for content in reports.values()]
+    if len(set(digests)) != len(digests):
+        _error(
+            "receipt_evidence.report_overwritten",
+            "two steps retained the same report bytes",
+        )
+    counts = {
+        step.step: _report_counts(reports[step.step], step)
+        for step in requirement.steps
+    }
+    checks = [(f"{job.job_id}-collector", collector_bytes)] + [
+        (f"{job.job_id}-{step}", content) for step, content in reports.items()
+    ]
+    coordinates = {
+        "name": job.name,
+        "job_id": job.job_id,
+        "artifact_id": job.artifact_id,
+        "artifact_name": job.artifact_name,
+        "artifact_digest": job.artifact_digest,
+        "counts": counts,
+    }
+    return coordinates, checks
+
+
+def receipt_evidence_cells(
+    manifest: ReceiptEvidenceManifest, jobs: tuple[ReceiptEvidenceJob, ...]
+) -> tuple[ReceiptEvidenceCell, ...]:
+    """Admit exactly the manifest's required jobs and steps; anything else refuses."""
+
+    if not isinstance(manifest, ReceiptEvidenceManifest):
+        raise TypeError("manifest must be a ReceiptEvidenceManifest")
+    if not isinstance(jobs, tuple) or any(
+        not isinstance(item, ReceiptEvidenceJob) for item in jobs
+    ):
+        raise TypeError("jobs must be ReceiptEvidenceJob values")
+    required = {
+        (cell, item.name): item
+        for cell, requirements in manifest.required_jobs
+        for item in requirements
+    }
+    observed = [(item.cell, item.name) for item in jobs]
+    if len(set(observed)) != len(observed):
+        _error("receipt_evidence.job_duplicate", "a required job appears twice")
+    if set(observed) != set(required):
+        _error(
+            "receipt_evidence.job_set_mismatch",
+            "jobs must be exactly the manifest's required jobs",
+        )
+    for values in (
+        [item.artifact_id for item in jobs],
+        [item.job_id for item in jobs],
+        [item.artifact_digest for item in jobs],
+    ):
+        if len(set(values)) != len(values):
+            _error("receipt_evidence.artifact_duplicate", "one artifact for two jobs")
+    cells = []
+    for cell, _requirements in manifest.required_jobs:
+        environment: dict[str, object] = {"manifest": manifest.to_dict(), "jobs": []}
+        checks: list[tuple[str, bytes]] = []
+        for job in sorted(
+            (item for item in jobs if item.cell == cell), key=lambda item: item.name
+        ):
+            coordinates, job_checks = _admit_job(
+                manifest, required[(cell, job.name)], job
+            )
+            environment["jobs"].append(coordinates)
+            checks.extend(job_checks)
+        cells.append(ReceiptEvidenceCell(cell, environment, tuple(sorted(checks))))
+    return tuple(cells)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedReceiptEvidence:
+    """Signed, self-consistent bytes; not trusted until independently verified."""
+
+    plan: EvidenceVerificationPlan
+    objects: tuple[tuple[BlobRef, bytes], ...] = field(repr=False)
+    retention: tuple[SignedEvidenceRetention, ...] = field(repr=False)
+    store_id: str
+
+    @property
+    def root(self) -> BlobRef:
+        return self.plan.root
+
+    def content(self, reference: BlobRef) -> bytes:
+        for item, content in self.objects:
+            if item == reference:
+                return content
+        raise EvidenceNotFoundError()
+
+
+class _StagingEvidenceStore:
+    """Prepared bytes only; staging availability is not retention."""
+
+    def __init__(self, objects: tuple[tuple[BlobRef, bytes], ...]) -> None:
+        self._objects = {reference.identity: content for reference, content in objects}
+
+    def get_bytes(self, reference: BlobRef) -> bytes:
+        content = self._objects.get(reference.identity)
+        if content is None:
+            raise EvidenceNotFoundError()
+        return verify_evidence_bytes(reference, content)
+
+    def put_bytes(self, content: bytes, *, media_type: str) -> BlobRef:
+        raise EvidenceStorageError("evidence.storage.read-only")
+
+
+def _sign(signer, record) -> bytes:
+    envelope = signer.sign(STATEMENT_MEDIA_TYPE, EvidenceStatement(record).to_bytes())
+    if not isinstance(envelope, DsseEnvelope):
+        raise TypeError("signer must return a DSSE envelope")
+    return envelope.to_bytes()
+
+
+def _expectation(record, context: EvidenceRunContext) -> RunEvidenceExpectation:
+    return RunEvidenceExpectation(
+        record.SCHEMA,
+        record.subject,
+        context.invocation_id,
+        context.repository,
+        context.revision,
+        context.workflow,
+        context.target,
+        context.started_at,
+        context.finished_at,
+        record.required_cells if isinstance(record, EvidenceMatrix) else (),
+    )
+
+
+def prepare_receipt_evidence_matrix(
+    candidate: ProjectTestReceiptFinalizedCandidate,
+    *,
+    project_authority: ContentIdentity,
+    receipt_policy: ProjectTestReceiptPolicy,
+    manifest: ReceiptEvidenceManifest,
+    jobs: tuple[ReceiptEvidenceJob, ...],
+    signer,
+    store_id: str,
+    retained_until: int,
+    binding: TestedPinBinding | None = None,
+    root_candidates: tuple[ProjectTestReceiptFinalizedCandidate, ...] = (),
+    root_bindings: tuple[TestedPinBinding, ...] = (),
+) -> PreparedReceiptEvidence:
+    """Build and sign the complete receipt-root graph and its retention claims.
+
+    Cells come only from the closed manifest: every required job of the exact run,
+    attempt and head, each with passing reports of actual executed cases. Durable
+    trust is the caller's pinned signing key; nothing here is OIDC-origin proof.
+
+    A receipt that names a tested-pin binding must be accompanied by that exact
+    binding, which becomes a signed derivation input. Several roots also carry each
+    root candidate and root binding so a consumer can recompute the aggregate.
+    """
+
+    if not isinstance(candidate, ProjectTestReceiptFinalizedCandidate):
+        raise TypeError("candidate must be a finalized project test receipt")
+    if not isinstance(receipt_policy, ProjectTestReceiptPolicy):
+        raise TypeError("receipt_policy must be a ProjectTestReceiptPolicy")
+    cells = receipt_evidence_cells(manifest, jobs)
+    run = manifest.run
+    names = tuple(item.name for item in cells)
+    receipt = candidate.receipt
+    evidence = {item.kind: item.identity for item in receipt.evidence}
+    named = evidence.get(PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND)
+    if (named is None) != (binding is None):
+        _error(
+            "receipt_evidence.binding_mismatch",
+            "the binding document must accompany exactly a receipt that names one",
+        )
+    if binding is not None:
+        try:
+            require_tested_pin_binding(
+                receipt,
+                binding,
+                subject_correspondence=TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+                aggregate_receipt_identity=receipt.subject_identity,
+            )
+        except ValueError as exc:
+            raise ReceiptEvidenceError(
+                "receipt_evidence.binding_mismatch", str(exc)
+            ) from exc
+    if len(root_candidates) != len(root_bindings) or (
+        root_candidates and len(candidate.component_lock_identities) < 2
+    ):
+        _error(
+            "receipt_evidence.roots_invalid",
+            "root candidates and bindings accompany only a multi-root receipt",
+        )
+    for root, root_binding in zip(root_candidates, root_bindings, strict=True):
+        root_evidence = {item.kind: item.identity for item in root.receipt.evidence}
+        if (
+            root_evidence.get(PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND)
+            != root_binding.identity
+        ):
+            _error(
+                "receipt_evidence.roots_invalid",
+                "root binding is not the one its root receipt names",
+            )
+
+    objects: dict[str, tuple[BlobRef, bytes]] = {}
+
+    def add(content: bytes, media_type: str = _JSON) -> BlobRef:
+        reference = _blob(content, media_type)
+        objects[reference.identity] = (reference, content)
+        return reference
+
+    subject = add(canonical_json_bytes(candidate.to_dict()) + b"\n")
+    inputs = [("receipt-policy", add(canonical_json_bytes(receipt_policy.to_dict())))]
+    if binding is not None:
+        inputs.append(
+            ("tested-pin-binding", add(canonical_json_bytes(binding.to_dict())))
+        )
+    ordered_roots = sorted(
+        zip(root_candidates, root_bindings, strict=True),
+        key=lambda item: item[0].identity.uri,
+    )
+    for index, (root, root_binding) in enumerate(ordered_roots, start=1):
+        inputs.append(
+            (
+                f"root-binding-{index:04d}",
+                add(canonical_json_bytes(root_binding.to_dict())),
+            )
+        )
+        inputs.append(
+            (f"root-candidate-{index:04d}", add(canonical_json_bytes(root.to_dict())))
+        )
+    journal = add(
+        canonical_json_bytes(
+            {
+                "schema": RECEIPT_DERIVATION_JOURNAL_SCHEMA,
+                "candidate": candidate.identity.uri,
+                "tested_pin_binding": None if named is None else named.uri,
+                "roots": len(ordered_roots),
+            }
+        )
+    )
+    derivation_context = run.context(
+        receipt_evidence_target("derive", RECEIPT_EVIDENCE_DERIVE)
+    )
+    derivation = DerivationRun(
+        derivation_context,
+        subject,
+        tuple(EvidenceArtifact(name, ref) for name, ref in sorted(inputs)),
+        journal,
+        "passed",
+    )
+    derivation_ref = add(_sign(signer, derivation), DSSE_MEDIA_TYPE)
+    requirements = [
+        EvidenceRunRequirement(
+            derivation_ref,
+            _expectation(derivation, derivation_context),
+            (),
+            tuple(
+                sorted(
+                    [("subject", subject), ("journal", journal)]
+                    + [("input/" + name, ref) for name, ref in inputs]
+                )
+            ),
+        )
+    ]
+    matrix_cells = []
+    for cell in cells:
+        context = run.context(receipt_evidence_target("cell", cell.name))
+        environment = add(
+            canonical_json_bytes(
+                {
+                    "schema": RECEIPT_CELL_ENVIRONMENT_SCHEMA,
+                    "cell": cell.name,
+                    "environment": dict(cell.environment),
+                }
+            )
+        )
+        checks = tuple(
+            EvidenceArtifact(name, add(content)) for name, content in cell.checks
+        )
+        record = PlatformRun(
+            context, subject, derivation_ref, environment, checks, "passed"
+        )
+        reference = add(_sign(signer, record), DSSE_MEDIA_TYPE)
+        requirements.append(
+            EvidenceRunRequirement(
+                reference,
+                _expectation(record, context),
+                (EvidenceArtifact("derivation", derivation_ref),),
+                tuple(
+                    sorted(
+                        [("subject", subject), ("environment", environment)]
+                        + [("check/" + item.name, item.blob) for item in checks]
+                    )
+                ),
+            )
+        )
+        matrix_cells.append(EvidenceArtifact(cell.name, reference))
+    matrix_context = run.context(
+        receipt_evidence_target("matrix", RECEIPT_EVIDENCE_MATRIX)
+    )
+    matrix = EvidenceMatrix(matrix_context, subject, names, tuple(matrix_cells))
+    root = add(_sign(signer, matrix), DSSE_MEDIA_TYPE)
+    requirements.append(
+        EvidenceRunRequirement(
+            root,
+            _expectation(matrix, matrix_context),
+            tuple(matrix_cells),
+            (("subject", subject),),
+        )
+    )
+    plan = EvidenceVerificationPlan(
+        project_authority,
+        root,
+        tuple(sorted(requirements, key=lambda item: item.envelope.identity)),
+    )
+    retention = tuple(
+        SignedEvidenceRetention(
+            locator,
+            _sign(signer, locator),
+        )
+        for locator in (
+            EvidenceLocator(store_id, reference, retained_until)
+            for reference, _ in (objects[key] for key in sorted(objects))
+        )
+    )
+    return PreparedReceiptEvidence(
+        plan, tuple(objects[key] for key in sorted(objects)), retention, store_id
+    )
+
+
+def verify_prepared_receipt_evidence(
+    prepared: PreparedReceiptEvidence,
+    *,
+    policy: EvidenceTrustPolicy,
+    current_state: Callable[[], EvidenceVerificationState],
+) -> CheckedRetainedEvidenceGraph:
+    """Producer self-verification over staged bytes with the real graph owner."""
+
+    if not isinstance(prepared, PreparedReceiptEvidence):
+        raise TypeError("prepared must be PreparedReceiptEvidence")
+    return verify_retained_evidence_graph(
+        prepared.plan.root,
+        requirements=prepared.plan.requirements,
+        resolver=ConfiguredEvidenceResolver(
+            {prepared.store_id: _StagingEvidenceStore(prepared.objects)}
+        ),
+        retention=prepared.retention,
+        policy=policy,
+        current_state=current_state,
+    )
+
+
+def retain_prepared_receipt_evidence(prepared: PreparedReceiptEvidence, store) -> None:
+    """Write every object with readback; no index or current pointer is written."""
+
+    if not isinstance(prepared, PreparedReceiptEvidence):
+        raise TypeError("prepared must be PreparedReceiptEvidence")
+    for reference, content in prepared.objects:
+        if store.put_bytes(content, media_type=reference.media_type) != reference:
+            raise EvidenceStorageError("evidence.storage.publication-mismatch")
+        verify_evidence_bytes(reference, store.get_bytes(reference))
+
+
+def receipt_evidence_plan_bytes(prepared: PreparedReceiptEvidence) -> bytes:
+    """Canonical proposed plan bytes for independent review and pinning."""
+
+    return canonical_json_bytes(prepared.plan.to_dict()) + b"\n"
+
+
+__all__ = [
+    "RECEIPT_CELL_ENVIRONMENT_SCHEMA",
+    "RECEIPT_DERIVATION_JOURNAL_SCHEMA",
+    "RECEIPT_EVIDENCE_TARGET_SCHEMA",
+    "RECEIPT_EVIDENCE_WORKFLOW_SCHEMA",
+    "PreparedReceiptEvidence",
+    "ReceiptEvidenceCell",
+    "ReceiptEvidenceError",
+    "RECEIPT_EVIDENCE_COLLECTOR",
+    "RECEIPT_EVIDENCE_COLLECTOR_SCHEMA",
+    "ReceiptEvidenceJob",
+    "ReceiptEvidenceJobRequirement",
+    "ReceiptEvidenceManifest",
+    "ReceiptEvidenceStepRequirement",
+    "ReceiptEvidenceRun",
+    "prepare_receipt_evidence_matrix",
+    "receipt_evidence_cells",
+    "receipt_evidence_job_archive",
+    "receipt_evidence_plan_bytes",
+    "receipt_evidence_target",
+    "receipt_evidence_workflow",
+    "retain_prepared_receipt_evidence",
+    "verify_prepared_receipt_evidence",
+]

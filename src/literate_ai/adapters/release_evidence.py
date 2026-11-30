@@ -1,5 +1,7 @@
 """Fresh release receipt authentication from independently pinned policy inputs."""
 
+from __future__ import annotations
+
 import json
 import os
 import time
@@ -94,6 +96,11 @@ def _document(path):
 def verify_release_current_evidence(root: Path, binding):
     """Reauthenticate the configured map; no stored success flag is consumed."""
 
+    _, checked = _verify_release_current(root, binding)
+    return checked.current.identity.uri
+
+
+def _verify_release_current(root: Path, binding):
     binding = validate_release_evidence_policy(binding)
     project = discover_project(root)
     if project is None:
@@ -181,7 +188,7 @@ def verify_release_current_evidence(root: Path, binding):
         != current
     ):
         raise ValueError("release evidence current map changed")
-    return checked.current.identity.uri
+    return project, checked
 
 
 class ReleaseSignerIsolation:
@@ -269,3 +276,65 @@ def capture_release_signer_isolation(root: Path) -> ReleaseSignerIsolation:
     if Path(os.path.abspath(_release_policy_path(root))) != selected:
         raise ValueError("release evidence policy placement changed")
     return ReleaseSignerIsolation(keys, closure)
+
+
+_AUTHORITY_TOKEN = object()
+
+
+class ReleaseSignedReceiptAuthority:
+    """The configured release policy's signed receipt, authenticated on every use.
+
+    It is obtained only from the release policy (``from_release_policy``); there is
+    no public constructor taking a caller-supplied binding. ``require_current``
+    re-reads the release policy, requires the same policy identity selected at
+    construction, and runs the full original verification each time, so a policy,
+    revocation, expiry or authority change between two uses refuses the later one.
+    """
+
+    __slots__ = ("_policy_identity", "_root")
+
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("ReleaseSignedReceiptAuthority cannot be subclassed")
+
+    def __init__(self, root: Path, policy_identity: str, *, _token=None) -> None:
+        if _token is not _AUTHORITY_TOKEN:
+            raise TypeError(
+                "ReleaseSignedReceiptAuthority comes only from the release policy"
+            )
+        self._root = root
+        self._policy_identity = policy_identity
+
+    @staticmethod
+    def _configured(root: Path):
+        from literate_ai.project_releases import load_release_policy
+
+        _, policy = load_release_policy(root)
+        if policy.authenticated_receipt is None:
+            raise ValueError("release evidence receipt policy is not configured")
+        return policy
+
+    @classmethod
+    def from_release_policy(cls, root: Path) -> ReleaseSignedReceiptAuthority:
+        """Select the release policy's reviewed binding; unconfigured refuses."""
+
+        if not isinstance(root, Path):
+            raise TypeError("root must be a Path")
+        policy = cls._configured(root)
+        return cls(root, policy.identity, _token=_AUTHORITY_TOKEN)
+
+    @property
+    def policy_identity(self) -> str:
+        return self._policy_identity
+
+    def require_current(self):
+        """Return ``(LoadedProject, PreparedCurrentEvidence)`` freshly verified now."""
+
+        policy = self._configured(self._root)
+        if policy.identity != self._policy_identity:
+            raise ValueError("release policy changed since the authority was selected")
+        project, checked = _verify_release_current(
+            self._root, policy.authenticated_receipt
+        )
+        if self._configured(self._root).identity != self._policy_identity:
+            raise ValueError("release policy changed during evidence verification")
+        return project, checked

@@ -386,6 +386,107 @@ def _write_standard_candidate(
         ) from exc
 
 
+def _tested_pin_handoff(finalized, *, binding=None, root_candidates=(), bindings=()):
+    from literate_ai.application.standard_tested_pin_binding import (
+        StandardTestedPinBindingError,
+    )
+    from literate_ai.application.tested_pin_binding_handoff import (
+        standard_tested_pin_binding_handoff,
+    )
+    from literate_ai.contracts.testing import TestedPinBinding
+
+    try:
+        if root_candidates:
+            if any(not isinstance(item, TestedPinBinding) for item in bindings):
+                raise StandardTestedPinBindingError(
+                    "standard_handoff.binding_missing", "a root binding is missing"
+                )
+            roots = tuple(zip(root_candidates, bindings, strict=True))
+            # The handoff owner checks the combined binding against the one the
+            # candidate names and against the exact roots.
+            return standard_tested_pin_binding_handoff(
+                finalized, _combined_binding(finalized, roots), roots=roots
+            )
+        if not isinstance(binding, TestedPinBinding):
+            raise StandardTestedPinBindingError(
+                "standard_handoff.binding_missing", "the root binding is missing"
+            )
+        return standard_tested_pin_binding_handoff(finalized, binding)
+    except (StandardTestedPinBindingError, ValueError) as exc:
+        raise CliFailure(
+            getattr(exc, "code", "rebuild.binding_handoff_invalid"),
+            "tested-pin binding handoff does not match the candidate",
+        ) from exc
+
+
+def _combined_binding(finalized, roots):
+    from literate_ai.application.standard_test_receipts import (
+        standard_accepted_roots_identity,
+    )
+    from literate_ai.application.standard_tested_pin_binding import (
+        combined_standard_tested_pin_binding,
+    )
+
+    receipt = finalized.receipt
+    evidence = {item.kind: item.identity for item in receipt.evidence}
+    first = roots[0][1]
+    return combined_standard_tested_pin_binding(
+        tuple(item[1] for item in roots),
+        tested_subject_identity=standard_accepted_roots_identity(
+            item[0] for item in roots
+        ),
+        project_id=receipt.project_id,
+        project_revision_identity=receipt.project_revision_identity,
+        plan_identity=evidence["lifecycle-plan"],
+        lifecycle_request_identity=evidence["lifecycle-request"],
+        lifecycle_command_identity=evidence["lifecycle-command"],
+        runner_identity=first.runner_identity,
+        lifecycle_policy_identity=first.lifecycle_policy_identity,
+        receipt_policy_identity=first.receipt_policy_identity,
+    )
+
+
+def _write_tested_pin_handoff(
+    candidate_path: Path,
+    handoff: object,
+    *,
+    require_current: Callable[[], None] | None = None,
+) -> Path:
+    """Publish the exact binding handoff beside the candidate, no-clobber.
+
+    The handoff holds the canonical binding (and, for several roots, every root
+    candidate and root binding) the producer computed; its owner checked it against
+    the finalized candidate before these bytes exist.
+    """
+
+    from literate_ai.application.tested_pin_binding_handoff import (
+        TESTED_PIN_BINDING_HANDOFF_SUFFIX,
+    )
+
+    path = candidate_path.with_name(
+        candidate_path.name + TESTED_PIN_BINDING_HANDOFF_SUFFIX
+    )
+    content = handoff.to_bytes()
+    require_scoped_runtime_candidate(path)
+    owner = current_native_root_run()
+
+    def current() -> None:
+        if owner is not None:
+            owner.require_current()
+        require_scoped_runtime_candidate(path)
+        if require_current is not None:
+            require_current()
+
+    try:
+        publish_new_candidate_bytes(path, content, current)
+    except OSError as exc:
+        raise CliFailure(
+            "rebuild.binding_handoff_write_failed",
+            "tested-pin binding handoff could not be written atomically",
+        ) from exc
+    return path
+
+
 def _standard_root_product_result(
     lifecycle_ports: Any,
     root_build_plan: Any,
@@ -511,15 +612,24 @@ def _standard_rebuild_from_args(
     )
     results: list[dict[str, object]] = []
     candidates: list[ProjectTestReceiptFinalizedCandidate] = []
+    bindings = []
     snapshots = []
 
     def collect(rebuilt, adapter, prepared, directories):
         candidates.append(rebuilt.finalized_receipt)
+        bindings.append(getattr(rebuilt, "tested_pin_binding", None))
         snapshots.append(prepared.locked_authority_snapshot)
         if observer is not None:
             observer(rebuilt, adapter, prepared, directories)
 
     multiple = len(components) > 1
+    if getattr(args, "tested_pin_binding", False) and (
+        getattr(args, "candidate_receipt", None) is None
+    ):
+        raise CliFailure(
+            "rebuild.tested_pin_binding_candidate_required",
+            "--tested-pin-binding requires --candidate-receipt for its handoff",
+        )
     candidate_path = (
         _external_candidate(project, args.candidate_receipt)
         if multiple and getattr(args, "candidate_receipt", None) is not None
@@ -663,6 +773,11 @@ def _standard_rebuild_from_args(
                     component_lock_identities=locks,
                     lifecycle_policy=binding.policy,
                     receipt_policy=project.definition.test_receipt_policy,
+                    **(
+                        {"root_bindings": tuple(bindings)}
+                        if getattr(args, "tested_pin_binding", False)
+                        else {}
+                    ),
                 )
                 if live_run is not None:
                     live_run.require_current()
@@ -682,6 +797,20 @@ def _standard_rebuild_from_args(
                         finalized,
                         require_current=require_finalization_current,
                     )
+                    if getattr(args, "tested_pin_binding", False):
+                        handoff = _tested_pin_handoff(
+                            finalized, root_candidates=candidates, bindings=bindings
+                        )
+                        aggregated["tested_pin_binding_handoff"] = str(
+                            _write_tested_pin_handoff(
+                                candidate_path,
+                                handoff,
+                                require_current=require_finalization_current,
+                            )
+                        )
+                        aggregated["tested_pin_binding_identity"] = (
+                            handoff.binding.identity.uri
+                        )
                 aggregated.update(
                     project_revision_identity=project_revision.uri,
                     validated_project_authority_identity=validated.uri,
@@ -1083,6 +1212,9 @@ def _standard_rebuild_one_component_impl(
                             else None
                         ),
                         directory_custody_identity=directories.identity,
+                        tested_pin_binding=bool(
+                            getattr(args, "tested_pin_binding", False)
+                        ),
                         **({"live_run": live_run} if live_run is not None else {}),
                     )
                 )
@@ -1171,10 +1303,24 @@ def _standard_rebuild_one_component_impl(
                             "entrypoints",
                         )
                     artifact = execution_command.cwd
+                handoff_result: dict[str, object] = {}
                 if candidate is not None:
                     if live_run is not None:
                         live_run.require_current()
                     _write_standard_candidate(candidate, rebuilt.finalized_receipt)
+                    if getattr(args, "tested_pin_binding", False):
+                        handoff = _tested_pin_handoff(
+                            rebuilt.finalized_receipt,
+                            binding=getattr(rebuilt, "tested_pin_binding", None),
+                        )
+                        handoff_result = {
+                            "tested_pin_binding_handoff": str(
+                                _write_tested_pin_handoff(candidate, handoff)
+                            ),
+                            "tested_pin_binding_identity": (
+                                handoff.binding.identity.uri
+                            ),
+                        }
                 application_lifecycle = getattr(
                     getattr(adapter.runtime, "application", None), "lifecycle", None
                 )
@@ -1239,6 +1385,7 @@ def _standard_rebuild_one_component_impl(
                     "receipt_committed": rebuilt.receipt_update is not None,
                     "receipt_update": rebuilt.receipt_update,
                     "candidate_receipt": None if candidate is None else str(candidate),
+                    **handoff_result,
                     "coding_cli": rebuilt.execution.planned.coding_cli.name,
                     "dag": _standard_rebuild_dag(
                         prepared,
@@ -1930,6 +2077,11 @@ def _rebuild_from_args_body(
         raise CliFailure(
             "rebuild.driver_unsupported",
             "the selected lifecycle driver binding is not supported by this CLI",
+        )
+    if getattr(args, "tested_pin_binding", False):
+        raise CliFailure(
+            "rebuild.tested_pin_binding_unsupported",
+            "--tested-pin-binding requires the Standard lifecycle driver",
         )
     if getattr(args, "from_accepted_source", False):
         raise CliFailure(
