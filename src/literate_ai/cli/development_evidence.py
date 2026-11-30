@@ -23,6 +23,12 @@ from typing import Any
 DEVELOPMENT_EVIDENCE_KEY_CREATED_SCHEMA = (
     "literate-ai/development-evidence-key-created@1"
 )
+# Truthful for every phase the owner may report as unconfirmed; names no path.
+KEY_CREATE_UNCONFIRMED_MESSAGE = (
+    "development key creation or cleanup could not be confirmed; private key "
+    "entries may remain in the development-evidence directory; nothing was "
+    "configured or trusted"
+)
 
 
 def development_evidence_key_destination() -> Path:
@@ -65,7 +71,12 @@ def development_evidence_from_args(
         ensure_safe_directory(destination.parent, mode=0o700)
         public_key = create_development_evidence_key(destination)
     except DevelopmentEvidenceKeyError as exc:
-        raise CliFailure(exc.code, "development key was not created") from None
+        raise CliFailure(
+            exc.code,
+            KEY_CREATE_UNCONFIRMED_MESSAGE
+            if exc.code == "development_evidence.key_create_unconfirmed"
+            else "development key was not created",
+        ) from None
     except (OSError, UnsafeFilesystemPathError):
         raise CliFailure(
             "development_evidence.key_destination_invalid",

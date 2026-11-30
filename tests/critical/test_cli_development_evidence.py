@@ -85,6 +85,61 @@ class DevelopmentEvidenceKeyCommandTests(unittest.TestCase):
         self.assertEqual(self.destination.read_bytes(), before)
         self.assertNotIn(json.loads(before)["private_key"], out + err)
 
+    def test_unconfirmed_creation_is_reported_truthfully_without_secrets(self):
+        # Codex witness (codex-key-cli-unconfirmed-6248991cc.json): the final
+        # directory fsync and the cleanup unlink fail after the link.
+        from literate_ai.adapters import development_evidence_key as owner
+        from literate_ai.cli.development_evidence import (
+            KEY_CREATE_UNCONFIRMED_MESSAGE,
+        )
+
+        real_fsync, real_unlink = os.fsync, os.unlink
+        calls = []
+
+        def fsync(descriptor):
+            calls.append(descriptor)
+            if len(calls) >= 2:
+                raise OSError(5, "injected EIO")
+            return real_fsync(descriptor)
+
+        def unlink(path, **kwargs):
+            if path == "ed25519.key":
+                raise OSError(5, "injected EIO")
+            return real_unlink(path, **kwargs)
+
+        with (
+            mock.patch.object(owner.os, "fsync", fsync),
+            mock.patch.object(owner.os, "unlink", unlink),
+        ):
+            code, out, err = self.run_command(
+                "development-evidence",
+                "key",
+                "create",
+                "--acknowledge-development-key",
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        error = json.loads(err)["error"]
+        self.assertEqual(error["code"], "development_evidence.key_create_unconfirmed")
+        self.assertEqual(error["message"], KEY_CREATE_UNCONFIRMED_MESSAGE)
+        self.assertTrue(self.destination.exists())
+        document = json.loads(self.destination.read_bytes())
+        for secret in (document["private_key"], document["public_key"]):
+            self.assertNotIn(secret, out + err)
+        self.assertNotIn(str(self.root), out + err)
+
+    def test_other_refusals_keep_the_not_created_message(self):
+        self.destination.parent.mkdir(parents=True, mode=0o700)
+        self.destination.parent.parent.chmod(0o700)
+        self.destination.write_bytes(b"winner")
+        code, _out, err = self.run_command(
+            "development-evidence", "key", "create", "--acknowledge-development-key"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            json.loads(err)["error"]["message"], "development key was not created"
+        )
+
     def test_acknowledgement_is_required_and_no_other_arguments_exist(self):
         for arguments in (
             ("development-evidence", "key", "create"),
