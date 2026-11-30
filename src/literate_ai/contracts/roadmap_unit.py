@@ -43,7 +43,7 @@ APPROVED_UNIT_MODULES = (
     ApprovedUnitModule(
         "literate_ai.application.roadmap_dependencies",
         "application/roadmap_dependencies.py",
-        "sha256:dd07a455c9383a562fb108ce31b1f3ce1da701a3c117dc5992bcb44e4f862994",
+        "sha256:8bf9c1d48575cc8524327bbb63b970c628acc3a6c7fe2112ad7472c529aacdc7",
     ),
     ApprovedUnitModule(
         "literate_ai.application.roadmap_unit",

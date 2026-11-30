@@ -295,6 +295,30 @@ def validate_roadmap_dependencies(
     validate_roadmap_sections(roadmap_sections(content), manifest)
 
 
+def _coordinate_unsafe(relative: str) -> bool:
+    """Whether a project-relative roadmap coordinate may leave the project root.
+
+    A coordinate is refused when it has a drive or a root under the host's path
+    flavor, or a ``..`` segment, and always when the POSIX string form is
+    absolute or has a ``/``-separated ``..`` segment. The host flavor matters
+    because adapters join coordinates under the root as host paths: on Windows
+    ``/x`` and ``\\x`` are rooted without a drive and ``C:x`` is drive-relative,
+    so none of them is ``is_absolute()``, yet joining any of them under the root
+    leaves it; ``C:/x`` and UNC ``//server/share/x`` carry a drive. The
+    POSIX clause makes every host refuse at least what the POSIX unit form
+    (``roadmap_unit.posix_coordinate_unsafe``) refuses. On POSIX hosts the two
+    clauses coincide. ``PurePath`` runs first so a non-string coordinate keeps the
+    interpreter's own ``TypeError``.
+    """
+    path = PurePath(relative)
+    return (
+        bool(path.drive or path.root)
+        or ".." in path.parts
+        or relative.startswith("/")
+        or ".." in relative.split("/")
+    )
+
+
 def validate_project_roadmap(
     read: Callable[[str], bytes | None],
     *,
@@ -317,7 +341,7 @@ def validate_project_roadmap(
     conventional_queue = namespace.queue
 
     def selected(relative: str) -> bytes | None:
-        if PurePath(relative).is_absolute() or ".." in PurePath(relative).parts:
+        if _coordinate_unsafe(relative):
             raise RoadmapDependencyError(
                 "roadmap.dependency_path_invalid", f"unsafe roadmap path: {relative}"
             )

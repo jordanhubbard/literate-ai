@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,11 +14,13 @@ from literate_ai.adapters.project_update_work_items import (
     record_work_items,
 )
 from literate_ai.adapters.roadmap_dependencies import require_project_roadmap_acyclic
+from literate_ai.application import roadmap_dependencies as roadmap_application
 from literate_ai.application.roadmap_dependencies import (
     RoadmapDependencyError,
     validate_project_roadmap,
     validate_roadmap_dependencies,
 )
+from literate_ai.application.roadmap_unit import posix_coordinate_unsafe
 from literate_ai.application.roadmap_work import (
     RoadmapWorkError,
     RoadmapWorkRecord,
@@ -1034,3 +1036,145 @@ class RoadmapReadPortParityTests(unittest.TestCase):
             "cannot validate roadmap: [Errno 13] Permission denied: "
             "'literate.release.json'",
         )
+
+
+# Coordinates whose safety depends on the path flavor. Windows treats ``\\`` as a
+# separator and a drive or root as leaving the project, even when the coordinate
+# is not ``is_absolute()`` (rooted without a drive, or drive-relative).
+_FLAVOR_COORDINATES = (
+    "/goals.json",
+    "\\goals.json",
+    "C:goals.json",
+    "C:/goals.json",
+    "C:\\goals.json",
+    "//server/share/goals.json",
+    "\\\\server\\share\\goals.json",
+    "..\\goals.json",
+    "docs\\..\\..\\goals.json",
+    "../goals.json",
+    "docs/../goals.json",
+    "goals.json",
+    "docs/goals.json",
+    "docs\\goals.json",
+    "docs/..goals.json",
+)
+
+
+class RoadmapCoordinateFlavorTests(unittest.TestCase):
+    """The read port refuses unsafe coordinates under each host path flavor.
+
+    The application port's guard reads the host flavor through its module-level
+    ``PurePath``; replacing it with ``PureWindowsPath`` runs the real port with
+    Windows semantics on any host.
+    """
+
+    outcome = RoadmapReadPortParityTests.outcome
+
+    def refusal(self, flavor, coordinate):
+        with patch.object(roadmap_application, "PurePath", flavor):
+            return roadmap_application._coordinate_unsafe(coordinate)
+
+    def windows_unsafe(self, coordinate):
+        path = PureWindowsPath(coordinate)
+        return bool(path.drive or path.root) or ".." in path.parts
+
+    def test_every_flavor_refuses_what_the_posix_unit_refuses(self):
+        for flavor in (PurePosixPath, PureWindowsPath):
+            for coordinate in _FLAVOR_COORDINATES:
+                with self.subTest(flavor=flavor.__name__, coordinate=coordinate):
+                    if posix_coordinate_unsafe(coordinate):
+                        self.assertTrue(self.refusal(flavor, coordinate))
+
+    def test_posix_flavor_equals_the_posix_unit(self):
+        for coordinate in _FLAVOR_COORDINATES:
+            with self.subTest(coordinate=coordinate):
+                self.assertEqual(
+                    self.refusal(PurePosixPath, coordinate),
+                    posix_coordinate_unsafe(coordinate),
+                )
+
+    def test_windows_flavor_refuses_drive_root_unc_and_backslash_parent(self):
+        for coordinate in _FLAVOR_COORDINATES:
+            with self.subTest(coordinate=coordinate):
+                self.assertEqual(
+                    self.refusal(PureWindowsPath, coordinate),
+                    self.windows_unsafe(coordinate)
+                    or posix_coordinate_unsafe(coordinate),
+                )
+        for coordinate in ("/goals.json", "\\goals.json", "C:goals.json"):
+            with self.subTest(not_absolute=coordinate):
+                self.assertFalse(PureWindowsPath(coordinate).is_absolute())
+                self.assertTrue(self.refusal(PureWindowsPath, coordinate))
+
+    def test_windows_flavor_port_and_adapters_refuse_with_the_exact_error(self):
+        refused = [
+            coordinate
+            for coordinate in _FLAVOR_COORDINATES
+            if self.windows_unsafe(coordinate) or posix_coordinate_unsafe(coordinate)
+        ]
+        self.assertIn("/goals.json", refused)
+        for coordinate in refused:
+            expected = (
+                RoadmapDependencyError,
+                "roadmap.dependency_path_invalid",
+                f"unsafe roadmap path: {coordinate}",
+            )
+            files = {_POLICY: _policy(coordinate)}
+            with (
+                self.subTest(coordinate=coordinate),
+                patch.object(roadmap_application, "PurePath", PureWindowsPath),
+                tempfile.TemporaryDirectory() as raw,
+            ):
+                reads = []
+
+                def read(relative, files=files, reads=reads):
+                    reads.append(relative)
+                    return files.get(relative)
+
+                observed = self.outcome(
+                    validate_project_roadmap, read, framework_directory=None
+                )
+                self.assertIs(observed[0], expected[0])
+                self.assertEqual(observed[1:], expected[1:])
+                self.assertEqual(reads, [_POLICY])
+                overlay = _RecordingOverlay(files)
+                observed = self.outcome(
+                    require_project_roadmap_acyclic,
+                    Path(raw).resolve(),
+                    overlay,
+                    framework_directory=None,
+                )
+                self.assertIs(observed[0], expected[0])
+                self.assertEqual(observed[1:], expected[1:])
+                self.assertEqual(overlay.reads, [_POLICY])
+                observation = _RecordingObservation(files)
+                observed = self.outcome(
+                    require_project_roadmap_acyclic,
+                    Path(raw).resolve(),
+                    framework_directory=None,
+                    _observation=observation,
+                )
+                self.assertIs(observed[0], expected[0])
+                self.assertEqual(observed[1:], expected[1:])
+                self.assertEqual(observation.reads, [_POLICY])
+                additional = self.outcome(
+                    validate_project_roadmap,
+                    {}.get,
+                    framework_directory=None,
+                    additional_queue=coordinate,
+                )
+                self.assertEqual(additional[1:], expected[1:])
+
+    def test_windows_flavor_keeps_safe_relative_coordinates(self):
+        files = {_POLICY: _policy("docs\\roadmap\\goals.json")}
+        files["docs\\roadmap\\goals.json"] = _goals()
+        files[_CUSTOM] = _CLEAN
+        reads = []
+
+        def read(relative):
+            reads.append(relative)
+            return files.get(relative)
+
+        with patch.object(roadmap_application, "PurePath", PureWindowsPath):
+            validate_project_roadmap(read, framework_directory=None)
+        self.assertEqual(reads, [_POLICY, "docs\\roadmap\\goals.json", _CUSTOM, _QUEUE])
