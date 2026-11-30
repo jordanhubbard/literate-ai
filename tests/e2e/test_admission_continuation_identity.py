@@ -26,9 +26,17 @@ Facts recorded here:
    refuses a wrong identity when one is supplied. A tripwire fails as soon as
    any caller is added, so the handoff slice must replace the gap assertions
    with the positive refusal control rather than leave them passing.
-3. Old member. A user-selected member restored from an earlier admission reaches
-   the worker only through restoration: no admission producer, no admission
-   publisher and no new accepted-cache entry, so it cannot become an event.
+3. Old member. A member restored from an earlier admission, with or without
+   explicit user selection, reaches the worker only through restoration: no
+   admission producer, no admission publisher and no new accepted-cache entry.
+   This shows only that today's path never calls the producer; it is not a
+   freshness or event-dispatch claim, which the handoff slice must prove.
+4. Explicit selection (S5b). A selected generated member is matched by the
+   accepted-source lookup identity that the cache indexes, not by the full
+   derivation key, whose planned coding-CLI request differs in every
+   invocation. The exact selected entry is restored unchanged. Unknown entries,
+   other Flavor selectors, targets or framework distributions, and a changed
+   specification and lock are refused; unselected ambiguity is still refused.
 """
 
 from __future__ import annotations
@@ -52,6 +60,8 @@ from literate_ai.adapters.cache.standard import (
     FilesystemStandardSourceRestorer,
 )
 from literate_ai.adapters.standard_lifecycle_binding import (
+    InstalledFrameworkDistribution,
+    InstalledFrameworkDistributionMember,
     resolve_standard_project_lifecycle_driver,
 )
 from literate_ai.application import (
@@ -453,43 +463,116 @@ class OldMemberNoEventTests(_PublicAdmissionContinuation):
         self.assertEqual(result.get("source_cache_published_entry_identities", []), [])
         self.assertEqual(self.accepted_entries(), (old_entry,))
 
-    def test_current_defect_user_selected_generated_member_is_not_applicable(self):
-        """CURRENT DEFECT, reported and not fixed in this slice.
-
-        A `generate --admit` member's derivation cache key binds the planned
-        coding-CLI request identity, which differs in every invocation even
-        though plan, key and source semantics are equal. Exact selection compares
-        that key with the continuation's own planned key, so a user-selected
-        generated member never applies. The no-event property holds here only
-        because the continuation refuses before restoration. When the defect is
-        fixed this test fails; replace it with the positive user-selected
-        restoration control.
-        """
-
-        self.generate_and_admit("first")
+    def test_user_selected_old_member_restores_exactly_without_production(self):
+        first, _ = self.generate_and_admit("first")
         [old_entry] = self.accepted_entries()
-        self.generate_and_admit("second")
+        second, _ = self.generate_and_admit("second")
         entries = self.accepted_entries()
         self.assertEqual(len(entries), 2, entries)
-        keys = [entry.cache_key for entry in entries]
-        self.assertEqual(len({key.source_semantics_identity for key in keys}), 1)
-        self.assertEqual(len({key.request_identity for key in keys}), 2, keys)
-        plans = {
-            entry.membership.evidence.generation_plan_identity for entry in entries
-        }
-        self.assertEqual(len(plans), 1)
-
-        _, consumer = self.continue_from_accepted(
-            "--source-cache-entry",
-            old_entry.identity.uri,
-            refused="source-cache.selection-not-applicable",
+        [new_entry] = [entry for entry in entries if entry != old_entry]
+        # The full derivation keys differ only by transaction-local request
+        # custody; the reusable accepted-source lookup is shared.
+        self.assertNotEqual(old_entry.cache_key, new_entry.cache_key)
+        self.assertNotEqual(
+            old_entry.cache_key.request_identity, new_entry.cache_key.request_identity
         )
-        self.assertEqual(consumer.restored, [])
-        self.assertEqual(consumer.worker_checks, [])
-        self.assertEqual(consumer.generated_nodes, [])
-        self.assertEqual(consumer.admission_calls, [])
-        self.assertEqual(consumer.publications, [])
-        self.assertEqual(self.accepted_entries(), entries)
+        self.assertEqual(
+            old_entry.cache_key.accepted_source_lookup_identity,
+            new_entry.cache_key.accepted_source_lookup_identity,
+        )
+        for entry, admitted in ((old_entry, first), (new_entry, second)):
+            membership = admitted["source_admissions"][0]["membership_identity"]
+            self.assertEqual(entry.membership.identity.uri, membership)
+            result, consumer = self.continue_from_accepted(
+                "--source-cache-entry", entry.identity.uri
+            )
+            self.require_continuation_without_production(consumer)
+            # Exactly the selected member, with its original evidence, is
+            # restored and checked; nothing is rebound into its evidence.
+            self.assertEqual(consumer.restored, [entry.membership])
+            self.assertEqual([m for m, _ in consumer.worker_checks], [entry.membership])
+            self.assertNotIn("source_admissions", result)
+            self.assertEqual(
+                result.get("source_cache_published_entry_identities", []), []
+            )
+            self.assertEqual(self.accepted_entries(), entries)
+
+    def test_selected_member_is_refused_under_other_authority(self):
+        self.generate_and_admit("refused")
+        [entry] = self.accepted_entries()
+        selected = ("--source-cache-entry", entry.identity.uri)
+        original = self.distribution
+        other = InstalledFrameworkDistribution(
+            "literate-ai",
+            "1.1.0",
+            (
+                InstalledFrameworkDistributionMember(
+                    "literate_ai/__init__.py", 1, "sha256:" + "b" * 64
+                ),
+            ),
+        )
+        cases = (
+            (
+                "unknown entry",
+                ("--source-cache-entry", "sha256:" + "0" * 64),
+                "source-cache.entry-not-found",
+                None,
+            ),
+            (
+                "other Flavor selectors",
+                (*selected, "--flavor=-python"),
+                "locked_generation.selector_mismatch",
+                None,
+            ),
+            (
+                "other target",
+                (*selected, "--target", "linux-host"),
+                "locked_generation.target_mismatch",
+                None,
+            ),
+            (
+                "other framework distribution",
+                selected,
+                "rebuild.standard_distribution_mismatch",
+                other,
+            ),
+        )
+        for label, extra, code, distribution in cases:
+            with self.subTest(label):
+                self.distribution = distribution or original
+                try:
+                    _, consumer = self.continue_from_accepted(*extra, refused=code)
+                finally:
+                    self.distribution = original
+                self.require_nothing_restored_or_produced(consumer)
+                self.assertEqual(self.accepted_entries(), (entry,))
+
+        # A changed specification and its new lock leave the old member with no
+        # applicable current derivation, whether selected or not.
+        component = self.project / SAMPLE
+        specification = component / "component.md"
+        specification.write_text(
+            specification.read_text().rstrip("\n")
+            + "\n\nThe greeting is reviewed again.\n"
+        )
+        (component / "component.lock.json").unlink()
+        status, envelope = self.invoke("lock", str(component))
+        self.assertEqual(status, 0, envelope)
+        for extra, code in (
+            (selected, "source-cache.selection-not-applicable"),
+            ((), "execution.accepted_source_cache_missing"),
+        ):
+            with self.subTest("changed specification and lock", selected=bool(extra)):
+                _, consumer = self.continue_from_accepted(*extra, refused=code)
+                self.require_nothing_restored_or_produced(consumer)
+                self.assertEqual(self.accepted_entries(), (entry,))
+
+    def require_nothing_restored_or_produced(self, seen: Observation) -> None:
+        self.assertEqual(seen.restored, [])
+        self.assertEqual(seen.worker_checks, [])
+        self.assertEqual(seen.generated_nodes, [])
+        self.assertEqual(seen.admission_calls, [])
+        self.assertEqual(seen.publications, [])
 
 
 if __name__ == "__main__":
