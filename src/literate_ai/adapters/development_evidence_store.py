@@ -311,12 +311,15 @@ class StagedIndexEntry:
         try:
             self._ancestry = _ancestry(directory)
             held = os.fstat(self._directory)
-        except OSError:
+            if (held.st_dev, held.st_ino) != self._ancestry[0][1:3]:
+                _refuse("index-namespace-changed")
+        except BaseException as exc:
+            # Every initialization failure, including typed refusals, releases
+            # the held directory before propagating.
             self.close()
-            _refuse("index-unsafe")
-        if (held.st_dev, held.st_ino) != self._ancestry[0][1:3]:
-            self.close()
-            _refuse("index-namespace-changed")
+            if isinstance(exc, OSError):
+                _refuse("index-unsafe")
+            raise
         try:
             descriptor = os.open(
                 self._temporary,
@@ -333,9 +336,11 @@ class StagedIndexEntry:
                 self._identity = (metadata.st_dev, metadata.st_ino)
             finally:
                 os.close(descriptor)
-        except OSError:
+        except BaseException as exc:
             self.close()
-            _refuse("index-stage-failed")
+            if isinstance(exc, OSError):
+                _refuse("index-stage-failed")
+            raise
 
     def read_back(self) -> None:
         try:

@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from literate_ai.adapters import development_evidence_store as owner
 from literate_ai.adapters.development_evidence_store import (
@@ -143,6 +144,41 @@ class DevelopmentEvidenceStoreTests(unittest.TestCase):
             directory.symlink_to(self.root / "moved", target_is_directory=True)
             with self.assertRaises(EvidenceStorageError):
                 staged.require_discoverable()
+
+    @unittest.skipUnless(Path("/proc/self/fd").is_dir(), "descriptor census")
+    def test_constructor_failures_never_leak_the_held_directory(self):
+        def descriptors():
+            return len(os.listdir("/proc/self/fd"))
+
+        content = _entry().to_bytes()
+        real_ancestry = owner._ancestry
+        faults = (
+            # The path at the held directory becomes a link or a non-directory.
+            mock.patch.object(
+                owner,
+                "_ancestry",
+                side_effect=EvidenceStorageError(
+                    "evidence.development.index-namespace-changed"
+                ),
+            ),
+            mock.patch.object(
+                owner, "_ancestry", side_effect=lambda path: real_ancestry(path)[1:]
+            ),
+            mock.patch.object(owner.os, "fstat", side_effect=OSError(5, "EIO")),
+            mock.patch.object(owner.os, "write", side_effect=OSError(5, "EIO")),
+            mock.patch.object(owner.os, "fsync", side_effect=KeyboardInterrupt()),
+        )
+        StagedIndexEntry(self.index_root, _PIN, _PLAN, content).close()
+        baseline = descriptors()
+        for fault in faults:
+            for _ in range(50):
+                with fault:
+                    with self.assertRaises((EvidenceStorageError, KeyboardInterrupt)):
+                        StagedIndexEntry(self.index_root, _PIN, _PLAN, content)
+            self.assertEqual(descriptors(), baseline)
+        self.assertEqual(
+            [path.name for path in (self.index_root / _PIN.digest).iterdir()], []
+        )
 
     def test_index_read_refuses_unsafe_entries(self):
         directory = self.index_root / _PIN.digest
