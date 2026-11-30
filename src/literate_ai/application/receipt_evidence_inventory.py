@@ -67,6 +67,9 @@ _PROVISIONING_LINES = tuple(
         r'Add-Content -Path \$env:GITHUB_PATH -Value "[^"]*"',
         r"python scripts/stage_elixir_(qualification_tools|hex)\.py --output \S+"
         r"( \$\{\{ matrix\.hex_args \}\})?",
+        # The receipt-evidence collector packages evidence; it is not evidence.
+        r"python scripts/receipt_evidence\.py collect( --[a-z-]+ "
+        r"(\"\$\{\{ matrix\.[a-z_]+ \}\}\"|[A-Za-z0-9_./-]+))+",
     )
 )
 _UNKNOWN = object()
@@ -269,6 +272,9 @@ def _context(row: Mapping[str, object], platform: str) -> dict[str, object]:
     context["runner.os"] = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}[
         platform
     ]
+    # The inventory describes a signing run, which is the run where receipt
+    # evidence is enabled; the variable is unset (and these steps skipped) today.
+    context["vars.LITAI_RECEIPT_EVIDENCE"] = "enabled"
     return context
 
 

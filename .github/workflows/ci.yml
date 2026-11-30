@@ -1127,6 +1127,9 @@ jobs:
         timeout-minutes: 120
         env:
           PYTHON_TEST_WORKER_TIMEOUT: ${{ matrix.worker_timeout || 3600 }}
+          # Inactive: fresh release-evidence reports only when receipt evidence is
+          # enabled (unset today), otherwise the unchanged default.
+          PYTHON_TEST_RELEASE_EVIDENCE: ${{ vars.LITAI_RECEIPT_EVIDENCE == 'enabled' && '1' || '0' }}
           TEST_PATTERNS: ${{ matrix.test_patterns }}
           GATES: ${{ matrix.gates || 'validate' }}
         run: |
@@ -1164,3 +1167,51 @@ jobs:
             _build/python-test-checkpoint*.json
             _build/python-test-report*.json
           if-no-files-found: warn
+      - name: Collect receipt evidence
+        if: vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+        timeout-minutes: 15
+        env:
+          LITAI_RECEIPT_EVIDENCE: ${{ vars.LITAI_RECEIPT_EVIDENCE }}
+        run: python scripts/receipt_evidence.py collect --python "${{ matrix.python }}" --group "${{ matrix.group }}" --job "${{ matrix.name }}" --obj-dir _build --out _build/receipt-evidence/job.zip
+      - name: Upload receipt evidence
+        if: vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: receipt-evidence-macos-${{ matrix.python }}-${{ matrix.group }}
+          path: _build/receipt-evidence/job.zip
+          if-no-files-found: error
+
+  receipt-evidence-discovery-macos:
+    # Inactive. Each macOS target's pre-execution selections, discovered in a job
+    # separate from the executing partitions; the rows come from the
+    # macos-qualification include list at this head, never a literal here.
+    needs: profile
+    if: needs.profile.outputs.full_qualification == 'true' && vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+    name: receipt-evidence discovery / macos-latest / Python ${{ matrix.python }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install contributor tools
+        timeout-minutes: 15
+        run: python -m pip install -e ".[dev]"
+      - name: Discover receipt-evidence selections
+        timeout-minutes: 15
+        env:
+          LITAI_RECEIPT_EVIDENCE: ${{ vars.LITAI_RECEIPT_EVIDENCE }}
+        run: python scripts/receipt_evidence.py discover --python "${{ matrix.python }}" --out _build/receipt-evidence-discovery
+      - name: Upload receipt-evidence discovery
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: receipt-evidence-discovery-macos-${{ matrix.python }}
+          path: _build/receipt-evidence-discovery
+          if-no-files-found: error
