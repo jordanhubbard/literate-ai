@@ -2634,7 +2634,12 @@ def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
     sites = []
     chunk = 4 * 1024 * 1024
     for base in range(0, size, chunk):
-        data = os.pread(descriptor, min(chunk, size - base), base)
+        # Exact bytes for every range: a short read or early end of file is
+        # Unknown, never a silently unscanned hole.
+        want = min(chunk, size - base)
+        data = os.pread(descriptor, want, base)
+        if len(data) != want:
+            raise MediationUnknown("counter-scan-short-read")
         for match in pattern.finditer(data):
             offset = match.start() - 1
             if offset < 0 or offset % 4:
@@ -2643,6 +2648,8 @@ def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
             for label, mask, value in encodings:
                 if word & mask == value:
                     sites.append((label, base + offset))
+    if os.pread(descriptor, 1, size):
+        raise MediationUnknown("counter-scan-size")
     return sites
 
 

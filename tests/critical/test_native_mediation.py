@@ -2499,6 +2499,46 @@ class ExecStopUnitTests(unittest.TestCase):
         self.assertTrue(sites[0][0].startswith("mrs-generic-timer"))
         self.assertTrue(sites[1][0].startswith("mrs-pmu"))
 
+    def _counter_image(self, size: int, offsets: tuple[int, ...]) -> int:
+        image = bytearray(size)
+        for offset in offsets:
+            struct.pack_into("<I", image, offset, 0xD53BE042)
+        descriptor = os.memfd_create("litai-counter-reader")
+        self.addCleanup(os.close, descriptor)
+        os.write(descriptor, bytes(image))
+        return descriptor
+
+    def test_counter_scan_reads_every_byte_or_is_unknown(self) -> None:
+        chunk = 4 * 1024 * 1024
+        # The actual counter positive: the last word of a full chunk, and the
+        # first word of the next chunk across the boundary.
+        descriptor = self._counter_image(chunk + 8, (chunk - 4, chunk))
+        sites = m._counter_read_sites(descriptor)
+        self.assertEqual([offset for _label, offset in sites], [chunk - 4, chunk])
+        real_pread = os.pread
+
+        def short(fd, size, offset):
+            return real_pread(fd, size, offset)[: max(size - 4, 0)]
+
+        def early_eof(fd, size, offset):
+            return b"" if offset >= chunk else real_pread(fd, size, offset)
+
+        def grown(fd, size, offset):
+            return b"x" if offset == chunk + 8 else real_pread(fd, size, offset)
+
+        for reason, reader in (
+            ("counter-scan-short-read", short),
+            ("counter-scan-short-read", early_eof),
+            ("counter-scan-size", grown),
+        ):
+            with (
+                self.subTest(reader=reader.__name__),
+                patch.object(m.os, "pread", reader),
+                self.assertRaises(m.MediationUnknown) as refused,
+            ):
+                m._counter_read_sites(descriptor)
+            self.assertEqual(refused.exception.reason, reason)
+
     def test_canary_without_traceme_is_unsupported(self) -> None:
         with patch.object(m, "_CANARY", "import os\nos._exit(12)\n"):
             reason = m._run_canary(sys.executable, time.monotonic() + 30)
