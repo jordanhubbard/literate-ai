@@ -7,16 +7,21 @@ revision it implements only what needs no workload and no provider:
 * ``plan`` binds a frozen, clean candidate, runs the repository's own CI
   profile classifier (``scripts/select_ci_profile.py``) with the given event,
   base and head, derives every required cell of the selected full PR scope and
-  the owner-derived pipeline and test-policy identities, and writes
+  the owner-derived pipeline and test-policy identities, binds the reviewed
+  host commands (cell, argv, timeout) into ``plan_identity``, and writes
   ``plan.json``. It uses read-only git plumbing only.
 * ``run`` executes ONE role on the frozen candidate (plan §§1-5): a scratch
   git worktree (baseline its own; cold and warm the SAME tree at the same
   path; fresh-release its own), a fresh OBJ_DIR and session key, an isolated
   ``LITAI_CONFIG_DIR``/``LITAI_STATE_DIR`` (empty for baseline and
   fresh-release; a TEST development-evidence configuration for cold, reused
-  unchanged by warm), the host plan's commands as owned process groups under
-  one role budget, one ambient evidence run, and fresh-release through
-  ``qualify_release(..., observer=)`` in an owned child. Actual benchmark
+  unchanged by warm), the plan's OWN bound commands as owned process groups
+  under one role budget (an expired budget spawns nothing; an interrupt kills
+  and reaps the group; a reaped parent's observed end is recorded and only
+  unobserved ends stay censored), one ambient evidence run, and fresh-release
+  through ``qualify_release(..., observer=)`` in an owned child that sees
+  only a read-only snapshot of the reviewed worker catalog and named CLI
+  directories. Actual benchmark
   dispatch on the real repository is held for review; the run path is
   exercised only on fixtures. Its refusals
   (dirty tree, wrong head, ``PYTHON`` set, missing budget, stale OBJ_DIR, a
@@ -42,8 +47,8 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -259,8 +264,6 @@ def condition_context(
             else json.dumps(value, separators=(",", ":"))
         )
         context[f"needs.profile.outputs.{key}"] = rendered
-    for job, result in (facts.get("needs_results") or {}).items():
-        context[f"needs.{job}.result"] = result
     context["github.event_name"] = facts["event"]
     same = facts.get("same_repository")
     if same is not None:
@@ -273,28 +276,133 @@ def condition_context(
     return context
 
 
-def _job_active(condition: object, context: Mapping[str, object], facts) -> bool:
-    """Decide one job condition with the strict owner evaluator, or refuse."""
+# The only status-check function a planned job condition may use. GitHub reads
+# a condition without one as ``success() && <condition>``: every needed job
+# must have succeeded. ``!cancelled()`` instead runs the job whatever its
+# needs concluded, unless the run is cancelled (a bound fact).
+_NOT_CANCELLED = re.compile(r"!\s*cancelled\(\)")
 
-    if condition is None:
+
+def _unwrap(text: str) -> str:
+    text = text.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    return text
+
+
+def _job_active(
+    condition: object,
+    context: Mapping[str, object],
+    facts,
+    *,
+    needs: Sequence[str] = (),
+    needs_results: Mapping[str, str] | None = None,
+) -> bool:
+    """Decide one job condition with the strict owner evaluator, or refuse.
+
+    The real-head forms are a profile output or ``vars`` comparison, the
+    event/same-repository facts, and
+    ``!cancelled() && needs.profile.result == 'success' [&& ...]``.
+    ``!cancelled()`` is decided only from the bound ``run_cancelled`` fact and
+    replaced by its literal before the owner evaluator reads the rest; any
+    other status function or negation is refused, never guessed.
+    """
+
+    results = dict(needs_results or {})
+    text = None if condition is None else _unwrap(str(condition))
+    status_checked = text is not None and bool(_NOT_CANCELLED.search(text))
+    if not status_checked:
+        # Implicit success(): every needed job must have a planned success.
+        for need in needs:
+            result = results.get(need)
+            if result is None:
+                raise DriverRefusal("fact_unbound", f"needs.{need}.result")
+            if result != "success":
+                return False
+    if text is None:
         return True
-    text = str(condition)
-    if "cancelled()" in text and facts.get("run_cancelled") is not False:
-        # The owner evaluator reads cancelled() as false; that is only valid
-        # for a role whose run is bound as not cancelled.
-        raise DriverRefusal("fact_unbound", f"run_cancelled: {text}")
-    if re.search(r"\b(?!cancelled\(\))[a-z_]+\(\)", text):
-        raise DriverRefusal("job_condition_unsupported", text)
+    if status_checked:
+        cancelled = facts.get("run_cancelled")
+        if cancelled is not False:
+            # The owner evaluator would read cancelled() as false; that is only
+            # valid for a role whose run is bound as not cancelled.
+            raise DriverRefusal("fact_unbound", f"run_cancelled: {text}")
+        text = _NOT_CANCELLED.sub("true", text)
+    if "!" in text.replace("!=", "") or re.search(r"[A-Za-z_]+\(\)", text):
+        raise DriverRefusal("job_condition_unsupported", str(condition))
     from literate_ai.application.receipt_evidence_inventory import evaluate_condition
 
+    scoped = dict(context)
+    for need, result in results.items():
+        scoped[f"needs.{need}.result"] = result
     try:
-        return evaluate_condition(text, context)
+        return evaluate_condition(text, scoped)
     except Exception as exc:  # the owner refuses unknown names and syntax
         message = str(getattr(exc, "message", exc))
         code = (
-            "fact_unbound" if "run-time value" in message else "job_condition_unsupported"
+            "fact_unbound"
+            if "run-time value" in message
+            else "job_condition_unsupported"
         )
-        raise DriverRefusal(code, f"{text}: {message}") from exc
+        raise DriverRefusal(code, f"{condition}: {message}") from exc
+
+
+def _job_needs(workflow: str, job_id: str, job: Mapping, jobs: Mapping) -> list[str]:
+    needs = job.get("needs") or []
+    if isinstance(needs, str):
+        needs = [needs]
+    if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
+        raise DriverRefusal("job_needs_unsupported", f"{workflow}/{job_id}")
+    unknown = [need for need in needs if need not in jobs]
+    if unknown:
+        raise DriverRefusal("job_needs_unknown", f"{workflow}/{job_id}: {unknown[0]}")
+    return list(needs)
+
+
+def _resolve_jobs(
+    workflow: str,
+    jobs: Mapping[str, Mapping],
+    context: Mapping[str, object],
+    facts: Mapping[str, object],
+) -> dict[str, dict[str, object]]:
+    """Each job's planned activation, in ``needs`` order (plan resolution).
+
+    A job's planned result is ``success`` when it is active and ``skipped``
+    otherwise; a bound ``needs_results`` fact (e.g. the profile job's) wins.
+    A cycle is refused.
+    """
+
+    bound = dict(facts.get("needs_results") or {})
+    resolved: dict[str, dict[str, object]] = {}
+    visiting: set[str] = set()
+
+    def resolve(job_id: str) -> None:
+        if job_id in resolved:
+            return
+        if job_id in visiting:
+            raise DriverRefusal("job_needs_cycle", f"{workflow}/{job_id}")
+        visiting.add(job_id)
+        job = jobs[job_id]
+        needs = _job_needs(workflow, job_id, job, jobs)
+        for need in needs:
+            resolve(need)
+        results = {
+            need: bound.get(need, resolved[need]["planned_result"]) for need in needs
+        }
+        active = _job_active(
+            job.get("if"), context, facts, needs=needs, needs_results=results
+        )
+        resolved[job_id] = {
+            "condition": job.get("if"),
+            "needs": needs,
+            "active": active,
+            "planned_result": bound.get(job_id, "success" if active else "skipped"),
+        }
+        visiting.discard(job_id)
+
+    for job_id in jobs:
+        resolve(job_id)
+    return {job_id: resolved[job_id] for job_id in jobs}
 
 
 def _matrix_rows(matrix: object, outputs: Mapping[str, object]) -> list[dict]:
@@ -330,8 +438,7 @@ def _job_cells(
         raise DriverRefusal(refusal.code, f"{workflow}/{job_id}") from refusal
     template = job.get("name")
     names = [
-        matrix_text(str(template), row) if template else row.get("name")
-        for row in rows
+        matrix_text(str(template), row) if template else row.get("name") for row in rows
     ]
     if not names or any(not isinstance(name, str) or not name for name in names):
         raise DriverRefusal("matrix_row_unnamed", f"{workflow}/{job_id}")
@@ -376,14 +483,11 @@ def required_cells(
         activation[name] = {"filters": filters, "active": active, "jobs": {}}
         if not active:
             continue
-        for job_id, job in (document.get("jobs") or {}).items():
-            condition = job.get("if")
-            job_active = _job_active(condition, context, facts)
-            activation[name]["jobs"][job_id] = {
-                "condition": condition,
-                "active": job_active,
-            }
-            if job_active:
+        jobs = document.get("jobs") or {}
+        resolved = _resolve_jobs(name, jobs, context, facts)
+        activation[name]["jobs"] = resolved
+        for job_id, job in jobs.items():
+            if resolved[job_id]["active"]:
                 cells.extend(_job_cells(name, job_id, job, outputs))
     if len(set(cells)) != len(cells):
         raise DriverRefusal("cell_duplicate")
@@ -404,8 +508,34 @@ def _source_digests(repo: Path, paths: Sequence[str]) -> dict[str, str]:
     return digests
 
 
+def plan_identity_input(
+    cells: Sequence[str], commands: Sequence[Mapping[str, object]]
+) -> dict[str, object]:
+    """The executed plan: the required cells AND the reviewed host commands.
+
+    Every command's cell, exact argv and timeout is bound, so a run whose
+    commands differ from the planned ones can never carry this identity.
+    """
+
+    return {
+        "schema": "literate-ai/row9-plan@2",
+        "cells": list(cells),
+        "commands": [
+            {
+                "cell": item["cell"],
+                "argv": list(item["argv"]),
+                "timeout_seconds": item["timeout_seconds"],
+            }
+            for item in commands
+        ],
+    }
+
+
 def derive_identities(
-    repo: Path, profile: Mapping[str, object], cells: Sequence[str]
+    repo: Path,
+    profile: Mapping[str, object],
+    cells: Sequence[str],
+    commands: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object]:
     """Pipeline, test-policy, scope and plan identities, labelled owner-derived."""
 
@@ -430,7 +560,7 @@ def derive_identities(
         "patterns": [list(item) for item in patterns],
     }
     scope = {"schema": "literate-ai/row9-scope@1", "scope": "full-pr"}
-    plan = {"schema": "literate-ai/row9-plan@1", "cells": list(cells)}
+    plan = plan_identity_input(cells, commands)
     return {
         "label": IDENTITY_LABEL,
         "pipeline_identity": canonical_identity(pipeline).uri,
@@ -470,6 +600,7 @@ def build_plan(
     same_repository: bool = True,
     release_plan_identity: str | None = None,
     variables: Mapping[str, str] | None = None,
+    commands: Sequence[Mapping[str, object]] = (),
 ) -> dict[str, object]:
     require_environment(os.environ)
     if release_plan_identity is not None and not re.fullmatch(
@@ -504,6 +635,7 @@ def build_plan(
         facts=facts,
     )
     cells = selected["cells"]
+    checked = _host_commands({"cells": cells}, commands)
     return {
         "schema": SCHEMA,
         "document": "plan",
@@ -514,7 +646,8 @@ def build_plan(
         "facts": facts,
         "activation": selected["activation"],
         "cells": list(cells),
-        "identities": derive_identities(repo, profile, cells),
+        "commands": checked,
+        "identities": derive_identities(repo, profile, cells, checked),
         # The fresh-release role is bound to its OWN expected release plan
         # and the same candidate, never to the PR cells (plan §4).
         "release": {
@@ -619,19 +752,31 @@ PASSED_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNA
 # record-only observer that implements the published protocol (route 1) and
 # writes what it saw. It never decides anything.
 _RELEASE_CHILD = r"""
-import importlib, json, sys, traceback
+import importlib, json, os, sys, traceback
 from pathlib import Path
 entry, project, output, record = sys.argv[1:5]
 module, _, name = entry.partition(":")
 function = getattr(importlib.import_module(module), name)
-seen = {"plan": None, "gates": [], "complete": None, "error": None}
+seen = {"plan": None, "gates": [], "complete": None, "error": None,
+        "observer_errors": []}
+def save():
+    # After EVERY callback, atomically: a child killed at the budget still
+    # leaves what it observed (and no completion).
+    partial = Path(record + ".partial")
+    partial.write_text(json.dumps(seen, default=str))
+    os.replace(partial, record)
 class Observer:
     def on_plan(self, plan):
         seen["plan"] = plan.to_dict()
+        save()
     def on_gate(self, **gate):
         seen["gates"].append(gate)
+        save()
     def on_complete(self, *, outcome, observer_errors):
-        seen["complete"] = {"outcome": outcome, "observer_errors": list(observer_errors)}
+        seen["complete"] = {
+            "outcome": outcome, "observer_errors": list(observer_errors)
+        }
+        save()
 observer = Observer()
 try:
     function(Path(project), output=Path(output), observer=observer)
@@ -640,7 +785,7 @@ except BaseException as exc:
 seen["observer_errors"] = [
     dict(item) for item in getattr(observer, "qualification_observer_errors", ())
 ]
-Path(record).write_text(json.dumps(seen, default=str))
+save()
 sys.exit(0 if seen["error"] is None else 1)
 """
 
@@ -664,6 +809,21 @@ def _base_environment(extra: Mapping[str, str]) -> dict[str, str]:
     return environment
 
 
+def _kill_and_reap(process: subprocess.Popen) -> None:
+    """SIGTERM the whole group, SIGKILL after a grace, and reap the leader."""
+
+    for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            process.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_owned(
     argv: Sequence[str],
     *,
@@ -674,12 +834,20 @@ def run_owned(
 ) -> dict[str, object]:
     """One owned process group: its real exit, or a kill at the deadline.
 
-    On expiry the whole group gets SIGTERM, then SIGKILL after a grace, and is
-    reaped. The observed exit (code or negative signal) is recorded as is.
+    An expired budget is refused BEFORE anything is spawned. On expiry the
+    whole group gets SIGTERM, then SIGKILL after a grace, and is reaped. Any
+    interruption while waiting (``KeyboardInterrupt``, ``SystemExit``, an
+    error) kills and reaps the group the same way before it propagates, and
+    the log handle is always released, so no owned child outlives the driver.
+    The observed exit (code or negative signal) is recorded as is.
     """
 
+    if not timeout_seconds > 0:
+        raise DriverRefusal("budget_expired", "no budget remains to spawn a child")
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("wb") as handle:
+    handle = log.open("wb")
+    process = None
+    try:
         process = subprocess.Popen(
             list(argv),
             cwd=cwd,
@@ -690,23 +858,22 @@ def run_owned(
             start_new_session=True,
         )
         try:
-            code = process.wait(timeout=max(timeout_seconds, 0.001))
+            code = process.wait(timeout=timeout_seconds)
             return {"exit": code, "timed_out": False}
         except subprocess.TimeoutExpired:
-            for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
-                try:
-                    os.killpg(process.pid, sig)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=grace)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            _kill_and_reap(process)
             return {"exit": process.returncode, "timed_out": True}
+    finally:
+        try:
+            if process is not None and process.returncode is None:
+                _kill_and_reap(process)
+        finally:
+            handle.close()
 
 
-def prepare_tree(repo: Path, tree: Path, candidate: str, frozen_ref: str, *, create: bool):
+def prepare_tree(
+    repo: Path, tree: Path, candidate: str, frozen_ref: str, *, create: bool
+):
     """The role's scratch worktree: created fresh, or the existing same tree."""
 
     if create:
@@ -736,7 +903,9 @@ def prepare_treatment(role: str, scratch: Path, builder) -> dict[str, object]:
         if root.exists():
             raise DriverRefusal("treatment_exists", str(root))
         if builder is None:
-            raise DriverRefusal("treatment_builder_missing", "cold needs a TEST builder")
+            raise DriverRefusal(
+                "treatment_builder_missing", "cold needs a TEST builder"
+            )
         _private_directory(root)
         config = _private_directory(root / "config")
         state = _private_directory(root / "state")
@@ -771,17 +940,40 @@ def _host_commands(plan: Mapping[str, object], commands) -> list[dict[str, objec
         argv = item.get("argv")
         if item.get("cell") not in cells:
             raise DriverRefusal("command_cell_unplanned", str(item.get("cell")))
-        if not isinstance(argv, list) or not argv or not all(
-            isinstance(part, str) for part in argv
+        if (
+            not isinstance(argv, list)
+            or not argv
+            or not all(isinstance(part, str) for part in argv)
         ):
             raise DriverRefusal("command_invalid", str(item.get("cell")))
         timeout = item.get("timeout_seconds")
         if not isinstance(timeout, (int, float)) or timeout <= 0:
             raise DriverRefusal("command_timeout_missing", str(item.get("cell")))
-        checked.append(item)
+        checked.append(
+            {"cell": item["cell"], "argv": list(argv), "timeout_seconds": timeout}
+        )
     if len({item["cell"] for item in checked}) != len(checked):
         raise DriverRefusal("command_cell_duplicate")
     return checked
+
+
+def planned_commands(
+    plan: Mapping[str, object], commands=None
+) -> list[dict[str, object]]:
+    """The plan's own bound commands; a run may never substitute others.
+
+    The plan's ``plan_identity`` must be the identity of its cells and
+    commands, so an edited ``plan.json`` is refused, and commands given to
+    ``run`` must be exactly the planned ones.
+    """
+
+    planned = _host_commands(plan, plan.get("commands") or ())
+    expected = canonical_identity(plan_identity_input(plan["cells"], planned)).uri
+    if plan["identities"]["plan_identity"] != expected:
+        raise DriverRefusal("plan_identity_mismatch", "cells or commands changed")
+    if commands is not None and _host_commands(plan, commands) != planned:
+        raise DriverRefusal("command_plan_mismatch", "commands differ from the plan")
+    return planned
 
 
 def _role_jobs(jobs, *, plan, started_at: str) -> list[dict[str, object]]:
@@ -801,9 +993,10 @@ def _role_jobs(jobs, *, plan, started_at: str) -> list[dict[str, object]]:
         if job.get("cell") not in set(plan["cells"]):
             raise DriverRefusal("ci_job_cell_unplanned", str(job.get("cell")))
         begun = job.get("started_at")
-        if not isinstance(begun, str) or datetime.fromisoformat(
-            begun.replace("Z", "+00:00")
-        ) < start:
+        if (
+            not isinstance(begun, str)
+            or datetime.fromisoformat(begun.replace("Z", "+00:00")) < start
+        ):
             raise DriverRefusal("ci_job_predates_role", str(job.get("name")))
         checked.append(dict(job))
     return checked
@@ -837,6 +1030,52 @@ def _open_run(tree: Path, obj_dir: Path):
     return run
 
 
+def release_visibility(
+    root: Path,
+    *,
+    worker_config: Path | None,
+    cli_directories: Sequence[Path] = (),
+) -> dict[str, object]:
+    """Scoped, read-only worker and CLI visibility for fresh-release (plan §4).
+
+    The release child keeps its own empty config root; the ONLY operator input
+    it sees is the reviewed worker catalog, copied into that root as a
+    read-only snapshot (``LITAI_WORKER_CONFIG``) with its digest recorded, and
+    the named CLI directories placed first on ``PATH``. The config root is
+    then made read-only. Nothing else of the operator configuration (and never
+    a development-evidence configuration) is read, pointed at or changed.
+    """
+
+    environment: dict[str, str] = {}
+    record: dict[str, object] = {"worker_config": None, "cli_directories": []}
+    if worker_config is not None:
+        source = Path(worker_config)
+        if not source.is_file():
+            raise DriverRefusal("release_worker_config_missing", str(source))
+        snapshot = root / "workers.json"
+        snapshot.write_bytes(source.read_bytes())
+        snapshot.chmod(0o400)
+        environment["LITAI_WORKER_CONFIG"] = str(snapshot)
+        record["worker_config"] = {
+            "source": str(source),
+            "snapshot": str(snapshot),
+            "identity": _file_digest(snapshot),
+        }
+    directories = []
+    for directory in cli_directories:
+        resolved = Path(os.path.realpath(directory))
+        if not resolved.is_dir():
+            raise DriverRefusal("release_cli_missing", str(directory))
+        directories.append(str(resolved))
+    if directories:
+        environment["PATH"] = os.pathsep.join(
+            [*directories, os.environ.get("PATH", "")]
+        )
+    record["cli_directories"] = directories
+    root.chmod(0o500)
+    return {"environment": environment, "record": record}
+
+
 def run_role(
     *,
     repo: Path,
@@ -845,11 +1084,13 @@ def run_role(
     scratch: Path,
     out: Path,
     budget_seconds: float,
-    commands=(),
+    commands=None,
     ci_jobs=(),
     treatment_builder=None,
     release_entry: str = DEFAULT_RELEASE_ENTRY,
     release_pythonpath: Sequence[str] = (),
+    release_worker_config: Path | None = None,
+    release_cli_directories: Sequence[Path] = (),
 ) -> dict[str, object]:
     """Execute one role and assemble its report (plan §§1-5, 8)."""
 
@@ -864,16 +1105,27 @@ def run_role(
         environment=os.environ,
     )
     deadline = time.monotonic() + budget_seconds
-    tree = scratch / {
-        "baseline": "tree-baseline",
-        "cold": "tree-treated",
-        "warm": "tree-treated",
-        "fresh-release": "tree-fresh",
-    }[role]
+    host_commands = [] if role == "fresh-release" else planned_commands(plan, commands)
+    tree = (
+        scratch
+        / {
+            "baseline": "tree-baseline",
+            "cold": "tree-treated",
+            "warm": "tree-treated",
+            "fresh-release": "tree-fresh",
+        }[role]
+    )
     prepare_tree(
         repo, tree, plan["candidate"], plan["frozen_ref"], create=role != "warm"
     )
     roots = prepare_treatment(role, scratch, treatment_builder)
+    visibility = None
+    if role == "fresh-release":
+        visibility = release_visibility(
+            roots["config_root"],
+            worker_config=release_worker_config,
+            cli_directories=release_cli_directories,
+        )
     obj_dir.mkdir(mode=0o700)
     environment = _base_environment(
         {
@@ -881,6 +1133,7 @@ def run_role(
             "LITAI_SESSION_KEY": f"row9-{role}-{nonce}",
             "LITAI_CONFIG_DIR": str(roots["config_root"]),
             "LITAI_STATE_DIR": str(roots["state_root"]),
+            **(visibility["environment"] if visibility else {}),
         }
     )
     started_at = _now()
@@ -890,62 +1143,80 @@ def run_role(
     exits: list[dict[str, object]] = []
     budget_exceeded = False
     release: dict[str, object] | None = None
-    with recording as active:
-        if role == "fresh-release":
-            remaining = deadline - time.monotonic()
-            record = out / "logs" / f"{role}-{nonce}-observer.json"
-            record.parent.mkdir(parents=True, exist_ok=True)
-            child_environment = run.child_environment("", environment)
-            child_environment.pop("LITAI_EVIDENCE_PARENT", None)
-            child_environment["PYTHONPATH"] = os.pathsep.join(
-                [*release_pythonpath, str(tree / "src")]
-            )
-            outcome = run_owned(
-                (
-                    sys.executable,
-                    "-c",
-                    _RELEASE_CHILD,
-                    release_entry,
-                    str(tree),
-                    str(out / "release-output"),
-                    str(record),
-                ),
-                cwd=tree,
-                environment=child_environment,
-                timeout_seconds=remaining,
-                log=out / "logs" / f"{role}-qualify.log",
-            )
-            budget_exceeded = bool(outcome["timed_out"])
-            exits.append({"cell": "release", **outcome})
-            release = json.loads(record.read_text()) if record.is_file() else None
-        else:
-            for item in _host_commands(plan, commands):
+    state = "failed"
+    try:
+        with recording as active:
+            if role == "fresh-release":
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    # An expired budget refuses before anything is spawned.
                     budget_exceeded = True
-                    break
-                node = run.node(item["cell"], operation="release.step")
-                node.__enter__()
-                node_environment = run.child_environment(
-                    getattr(node, "node_id", ""), environment
-                )
-                outcome = run_owned(
-                    item["argv"],
-                    cwd=tree,
-                    environment=node_environment,
-                    timeout_seconds=min(float(item["timeout_seconds"]), remaining),
-                    log=out / "logs" / f"{role}-{len(exits)}.log",
-                )
-                exits.append({"cell": item["cell"], **outcome})
-                if outcome["timed_out"]:
-                    # The node keeps no recorded end: right-censored, never closed.
-                    budget_exceeded = time.monotonic() >= deadline
-                    if budget_exceeded:
+                else:
+                    record = out / "logs" / f"{role}-{nonce}-observer.json"
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    child_environment = run.child_environment("", environment)
+                    child_environment.pop("LITAI_EVIDENCE_PARENT", None)
+                    child_environment["PYTHONPATH"] = os.pathsep.join(
+                        [*release_pythonpath, str(tree / "src")]
+                    )
+                    outcome = run_owned(
+                        (
+                            sys.executable,
+                            "-c",
+                            _RELEASE_CHILD,
+                            release_entry,
+                            str(tree),
+                            str(out / "release-output"),
+                            str(record),
+                        ),
+                        cwd=tree,
+                        environment=child_environment,
+                        timeout_seconds=remaining,
+                        log=out / "logs" / f"{role}-qualify.log",
+                    )
+                    budget_exceeded = bool(outcome["timed_out"])
+                    exits.append({"cell": "release", **outcome})
+                    if record.is_file():
+                        release = json.loads(record.read_text())
+            else:
+                for item in host_commands:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        # Refused before spawn: the cell stays missing.
+                        budget_exceeded = True
                         break
-                    continue
-                node.finish(int(outcome["exit"]))
-                results[item["cell"]] = outcome
-    run.close("failed" if budget_exceeded or any(e["exit"] for e in exits) else "passed")
+                    with run.node(item["cell"], operation="release.step") as node:
+                        node_environment = run.child_environment(
+                            getattr(node, "node_id", ""), environment
+                        )
+                        outcome = run_owned(
+                            item["argv"],
+                            cwd=tree,
+                            environment=node_environment,
+                            timeout_seconds=min(
+                                float(item["timeout_seconds"]), remaining
+                            ),
+                            log=out / "logs" / f"{role}-{len(exits)}.log",
+                        )
+                        exits.append({"cell": item["cell"], **outcome})
+                        # The parent was reaped, so its end is OBSERVED and
+                        # recorded with its real exit (D66). Only ends never
+                        # observed (its descendants' nodes, remote work) stay
+                        # right-censored; the driver never closes those.
+                        node.finish(int(outcome["exit"]))
+                    if outcome["timed_out"]:
+                        # Killed at a deadline: not a result for the cell.
+                        budget_exceeded = time.monotonic() >= deadline
+                        if budget_exceeded:
+                            break
+                        continue
+                    results[item["cell"]] = outcome
+        if not budget_exceeded and not any(e["exit"] for e in exits):
+            state = "passed"
+    finally:
+        # Released whatever happens, interrupts included: the run is closed
+        # (``failed`` unless every spawned child passed in budget).
+        run.close(state)
     ledger = run.reduced()
     observer = None
     identity = run_identity(plan, role)
@@ -954,18 +1225,26 @@ def run_role(
         status, observer, identity = _release_account(plan, release, budget_exceeded)
     else:
         jobs = _role_jobs(ci_jobs, plan=plan, started_at=started_at)
-        status = completeness(
-            plan["cells"], results, jobs, candidate=plan["candidate"]
-        )
+        status = completeness(plan["cells"], results, jobs, candidate=plan["candidate"])
+        if budget_exceeded and "budget_exceeded" not in status["reasons"]:
+            status = {
+                **status,
+                "status": "INCOMPLETE",
+                "reasons": [*status["reasons"], "budget_exceeded"],
+            }
         ci_jobs = jobs
-    measurement = measure_run(
-        role,
-        ledger,
-        jobs=list(ci_jobs) if role != "fresh-release" else [],
-        interventions=log,
-        observer=observer,
-        identity=identity,
-    ) if (role != "fresh-release" or observer is not None) else None
+    measurement = (
+        measure_run(
+            role,
+            ledger,
+            jobs=list(ci_jobs) if role != "fresh-release" else [],
+            interventions=log,
+            observer=observer,
+            identity=identity,
+        )
+        if (role != "fresh-release" or observer is not None)
+        else None
+    )
     if measurement is not None:
         # Route 3: the recording scope's coverage, with every UNKNOWN applied.
         measurement["interventions"] = active.coverage(log.coverage())
@@ -977,6 +1256,7 @@ def run_role(
         "tree": str(tree),
         "obj_dir": str(obj_dir),
         "treatment": roots["treatment"],
+        "release_visibility": visibility["record"] if visibility else None,
         "budget_seconds": budget_seconds,
         "budget_exceeded": budget_exceeded,
         "started_at": started_at,
@@ -993,18 +1273,57 @@ def run_role(
     return report
 
 
+_GATE_FIELDS = (
+    "tier",
+    "action",
+    "platform",
+    "node_id",
+    "started_at",
+    "finished_at",
+    "outcome",
+    "interval_kind",
+)
+
+
+def rehydrate_observer(release: Mapping[str, object]) -> QualificationObserver:
+    """G's observer exactly as the child saw it: all eight gate fields, the
+    completion and the owner-set observer errors. Nothing is reinterpreted;
+    a missing field stays ``None`` so G's ``report`` marks it UNKNOWN."""
+
+    observer = QualificationObserver()
+    observer.plan = release.get("plan")
+    observer.gates = [
+        {name: gate.get(name) for name in _GATE_FIELDS}
+        for gate in (release.get("gates") or [])
+    ]
+    complete = release.get("complete")
+    if complete is not None:
+        observer.completion = {
+            "outcome": complete.get("outcome"),
+            "observer_errors": tuple(
+                dict(item) for item in complete.get("observer_errors") or ()
+            ),
+        }
+    observer.qualification_observer_errors = tuple(
+        dict(item) for item in release.get("observer_errors") or ()
+    )
+    return observer
+
+
 def _release_account(plan, release, budget_exceeded):
     """The fresh-release completeness, G's observer and its OWN identity."""
 
-    reasons = []
+    reasons = ["budget_exceeded"] if budget_exceeded else []
     if release is None:
         return (
-            {"status": "INCOMPLETE", "missing": [], "reasons": ["observer_record_missing"]},
+            {
+                "status": "INCOMPLETE",
+                "missing": [],
+                "reasons": reasons + ["observer_record_missing"],
+            },
             None,
             None,
         )
-    if budget_exceeded:
-        reasons.append("budget_exceeded")
     if release.get("error"):
         reasons.append("qualification_error")
     if release.get("observer_errors"):
@@ -1013,6 +1332,12 @@ def _release_account(plan, release, budget_exceeded):
         reasons.append("no_completion")
     gates = release.get("gates") or []
     for gate in gates:
+        missing = [name for name in _GATE_FIELDS if name not in gate]
+        if missing:
+            reasons.append(
+                f"gate_field_missing:{gate.get('tier')}:{gate.get('action')}:"
+                + ",".join(missing)
+            )
         if gate.get("outcome") not in {"passed", "failed"}:
             reasons.append(
                 f"gate_{gate.get('outcome')}:{gate.get('tier')}:{gate.get('action')}"
@@ -1023,12 +1348,7 @@ def _release_account(plan, release, budget_exceeded):
             None,
             None,
         )
-    observer = QualificationObserver()
-    observer.plan = release["plan"]
-    observer.gates = [
-        {key: gate.get(key) for key in ("tier", "action", "platform", "node_id")}
-        for gate in gates
-    ]
+    observer = rehydrate_observer(release)
     cells = tuple(
         sorted(
             f"{gate.get('tier')}:{gate.get('action')}:{gate.get('platform') or 'local'}"
@@ -1167,11 +1487,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--release-plan-identity",
         help="the expected fresh-release plan identity (sha256:...)",
     )
+    plan_parser.add_argument(
+        "--commands",
+        type=Path,
+        help="reviewed host plan [{cell, argv, timeout_seconds}], bound into the plan",
+    )
     run_parser.add_argument("--role", required=True)
     run_parser.add_argument("--budget-seconds", type=float)
     run_parser.add_argument("--scratch", type=Path, required=True)
     run_parser.add_argument(
-        "--commands", type=Path, help="reviewed host plan: [{cell, argv, timeout_seconds}]"
+        "--commands",
+        type=Path,
+        help="optional check: must equal the plan's bound commands exactly",
     )
     run_parser.add_argument(
         "--ci-jobs-json", type=Path, help="THIS role's own CI run's job metadata"
@@ -1180,6 +1507,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--treatment-builder", help="module:function writing the TEST configuration"
     )
     run_parser.add_argument("--release-entry", default=DEFAULT_RELEASE_ENTRY)
+    run_parser.add_argument(
+        "--release-worker-config",
+        type=Path,
+        help="fresh-release: the reviewed worker catalog, snapshotted read-only",
+    )
+    run_parser.add_argument(
+        "--release-cli-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="fresh-release: a CLI directory placed first on PATH (repeatable)",
+    )
     compare_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -1194,6 +1533,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 same_repository=not args.fork_pull_request,
                 release_plan_identity=args.release_plan_identity,
                 variables=dict(item.split("=", 1) for item in args.var),
+                commands=(
+                    json.loads(args.commands.read_text()) if args.commands else ()
+                ),
             )
             _write(args.out / "plan.json", document)
             return 0
@@ -1219,7 +1561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     out=args.out,
                     budget_seconds=args.budget_seconds,
                     commands=(
-                        json.loads(args.commands.read_text()) if args.commands else ()
+                        json.loads(args.commands.read_text()) if args.commands else None
                     ),
                     ci_jobs=(
                         json.loads(args.ci_jobs_json.read_text())
@@ -1228,6 +1570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ),
                     treatment_builder=builder,
                     release_entry=args.release_entry,
+                    release_worker_config=args.release_worker_config,
+                    release_cli_directories=args.release_cli_dir,
                 )
             except DriverRefusal as refusal:
                 _write(

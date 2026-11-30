@@ -247,27 +247,42 @@ class RunExecutionTests(_FixtureRepository):
             )
         )
         self.out = self.scratch / "out"
-        self.plan_document = {
+        self.plan_document = self.bound_plan(self.commands())
+
+    def bound_plan(self, commands) -> dict:
+        """A plan whose ``plan_identity`` binds its cells AND its commands."""
+
+        checked = driver._host_commands({"cells": self.CELLS}, commands)
+        return {
             "schema": driver.SCHEMA,
             "candidate": self.head,
             "frozen_ref": "frozen",
             "cells": list(self.CELLS),
+            "commands": checked,
             "release": {"plan_identity": None},
             "identities": {
                 "pipeline_identity": "sha256:" + "1" * 64,
                 "test_policy_identity": "sha256:" + "2" * 64,
                 "scope_identity": "sha256:" + "3" * 64,
-                "plan_identity": "sha256:" + "4" * 64,
+                "plan_identity": driver.canonical_identity(
+                    driver.plan_identity_input(self.CELLS, checked)
+                ).uri,
             },
         }
 
     def commands(self, *, sleep_b: float = 0.0, fail_b: bool = False):
         code_b = f"import time; time.sleep({sleep_b}); raise SystemExit({int(fail_b)})"
         return [
-            {"cell": "cell-a", "argv": [sys.executable, "-c", "print('a')"],
-             "timeout_seconds": 30},
-            {"cell": "cell-b", "argv": [sys.executable, "-c", code_b],
-             "timeout_seconds": 30},
+            {
+                "cell": "cell-a",
+                "argv": [sys.executable, "-c", "print('a')"],
+                "timeout_seconds": 30,
+            },
+            {
+                "cell": "cell-b",
+                "argv": [sys.executable, "-c", code_b],
+                "timeout_seconds": 30,
+            },
         ]
 
     def builder(self, *, config_root, state_root):
@@ -275,15 +290,18 @@ class RunExecutionTests(_FixtureRepository):
         path.write_text(json.dumps({"enabled": True, "store_root": str(state_root)}))
         return path
 
-    def role(self, role, **changes):
+    def role(self, role, *, commands=None, **changes):
+        """Run a role on a plan that binds ``commands`` (the default plan's
+        otherwise); ``run`` itself takes them only from the plan."""
+
+        plan = self.plan_document if commands is None else self.bound_plan(commands)
         values = dict(
             repo=self.repo,
-            plan=self.plan_document,
+            plan=plan,
             role=role,
             scratch=self.scratch,
             out=self.out,
             budget_seconds=60.0,
-            commands=self.commands(),
             treatment_builder=self.builder,
         )
         values.update(changes)
@@ -333,28 +351,64 @@ class RunExecutionTests(_FixtureRepository):
             self.role("cold", treatment_builder=None)
         self.assertEqual(builder.exception.code, "treatment_builder_missing")
 
-    def test_budget_kills_the_group_and_keeps_the_node_censored(self) -> None:
+    def test_budget_kills_the_group_and_records_only_the_observed_end(self) -> None:
+        """D66: the reaped parent's end is observed, so its node records that
+        end and exit; only the descendant's never-observed end stays
+        right-censored. The run stays budget_exceeded and incomplete."""
+
         marker = self.scratch / "grandchild.pid"
         hang = (
             "import subprocess, sys, time\n"
+            f"sys.path.insert(0, {str(REPOSITORY / 'src')!r})\n"
+            "from literate_ai.evidence_ledger import attach_run\n"
+            "descendant = attach_run().node('cell-b/descendant', operation='x')\n"
+            "descendant.__enter__()\n"
             "child = subprocess.Popen([sys.executable, '-c', "
             "'import time; time.sleep(600)'])\n"
             f"open({str(marker)!r}, 'w').write(str(child.pid))\n"
             "time.sleep(600)\n"
         )
         commands = [
-            {"cell": "cell-a", "argv": [sys.executable, "-c", "print('a')"],
-             "timeout_seconds": 30},
-            {"cell": "cell-b", "argv": [sys.executable, "-c", hang],
-             "timeout_seconds": 600},
+            {
+                "cell": "cell-a",
+                "argv": [sys.executable, "-c", "print('a')"],
+                "timeout_seconds": 30,
+            },
+            {
+                "cell": "cell-b",
+                "argv": [sys.executable, "-c", hang],
+                "timeout_seconds": 600,
+            },
         ]
-        report = self.role("baseline", commands=commands, budget_seconds=3.0)
+        report = self.role("baseline", commands=commands, budget_seconds=8.0)
         self.assertTrue(report["budget_exceeded"])
         self.assertTrue(report["exits"][-1]["timed_out"])
         self.assertLess(report["exits"][-1]["exit"], 0)  # the real signal exit
         self.assertEqual(report["completeness"]["status"], "INCOMPLETE")
         self.assertIn("cell-b", report["completeness"]["missing"])
-        self.assertEqual(report["measurement"]["right_censored"]["count"], 1)
+        self.assertIn("budget_exceeded", report["completeness"]["reasons"])
+        censored = report["measurement"]["right_censored"]
+        self.assertEqual(
+            [node["path"] for node in censored["nodes"]],
+            ["cell-b/descendant"],
+            (self.out / "logs" / "baseline-1.log").read_text(errors="replace"),
+        )
+        self.assertIsNone(censored["unresolved_seconds"])
+        ledger = self.ledger("baseline")
+        parent = [n for n in ledger["nodes"] if n["path"] == "cell-b"]
+        self.assertEqual(len(parent), 1)
+        self.assertIsNotNone(parent[0]["ended_at"])
+        self.assertEqual(parent[0]["state"], "failed")
+        self.assertIn(
+            f"status {report['exits'][-1]['exit']}", parent[0]["error"]["message"]
+        )
+        # The plan's completeness still blocks any full-scope comparison.
+        self.assertFalse(
+            driver.compare(
+                {**self.plan_document, "release": {}},
+                {"baseline": report},
+            )["eligibility"]["baseline"]["eligible"]
+        )
         grandchild = int(marker.read_text())
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -367,13 +421,169 @@ class RunExecutionTests(_FixtureRepository):
             self.fail("the owned process group survived the budget")
 
     def test_ci_jobs_must_belong_to_this_roles_own_run(self) -> None:
-        old = [{"name": "Windows", "cell": "cell-b", "head_sha": self.head,
+        old = [
+            {
+                "name": "Windows",
+                "cell": "cell-b",
+                "head_sha": self.head,
                 "started_at": "2020-01-01T00:00:00+00:00",
-                "completed_at": "2020-01-01T00:10:00+00:00", "id": 1,
-                "conclusion": "success"}]
+                "completed_at": "2020-01-01T00:10:00+00:00",
+                "id": 1,
+                "conclusion": "success",
+            }
+        ]
         with self.assertRaises(driver.DriverRefusal) as stale:
             self.role("baseline", commands=self.commands()[:1], ci_jobs=old)
         self.assertEqual(stale.exception.code, "ci_job_predates_role")
+
+    def ledger(self, role: str) -> dict:
+        paths = list(self.scratch.glob(f"obj-{role}-*/**/ledger.ndjson"))
+        self.assertEqual(len(paths), 1, paths)
+        records = [
+            json.loads(line) for line in paths[0].read_text().splitlines() if line
+        ]
+        nodes: dict[str, dict] = {}
+        runs = []
+        for record in records:
+            if "node_id" in record:
+                nodes[record["node_id"]] = record
+            else:
+                runs.append(record)
+        return {"nodes": list(nodes.values()), "runs": runs}
+
+    def test_an_expired_budget_refuses_before_any_spawn(self) -> None:
+        marker = self.scratch / "spawned"
+        with self.assertRaises(driver.DriverRefusal) as refused:
+            driver.run_owned(
+                [sys.executable, "-c", f"open({str(marker)!r}, 'w')"],
+                cwd=self.scratch,
+                environment=dict(os.environ),
+                timeout_seconds=0.0,
+                log=self.scratch / "logs" / "never.log",
+            )
+        self.assertEqual(refused.exception.code, "budget_expired")
+        self.assertFalse(marker.exists())
+        # In a role: the budget runs out while the tree and treatment are being
+        # prepared, so no cell is spawned at all.
+        original = driver.prepare_treatment
+
+        def slow(*args, **kwargs):
+            prepared = original(*args, **kwargs)
+            time.sleep(0.5)
+            return prepared
+
+        with patch.object(driver, "prepare_treatment", slow):
+            report = self.role("baseline", budget_seconds=0.2)
+            self.assertTrue(report["budget_exceeded"])
+            self.assertEqual(report["exits"], [])
+            self.assertEqual(report["completeness"]["status"], "INCOMPLETE")
+            self.assertEqual(
+                sorted(report["completeness"]["missing"]), list(self.CELLS)
+            )
+            self.assertIn("budget_exceeded", report["completeness"]["reasons"])
+            self.assertEqual(self.ledger("baseline")["nodes"], [])
+            # Fresh release too: nothing is spawned, the role records why.
+            fresh = self.release("pass", budget_seconds=0.2)
+        self.assertEqual(fresh["exits"], [])
+        self.assertIsNone(fresh["measurement"])
+        self.assertFalse((self.out / "release-output").exists())
+        self.assertEqual(
+            fresh["completeness"]["reasons"],
+            ["budget_exceeded", "observer_record_missing"],
+        )
+
+    def test_an_interrupt_kills_reaps_and_releases(self) -> None:
+        import _thread
+        import threading
+
+        marker = self.scratch / "interrupted.pid"
+        hang = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(600)'])\n"
+            f"open({str(marker)!r}, 'w').write(str(child.pid))\n"
+            "time.sleep(600)\n"
+        )
+        commands = [
+            {
+                "cell": "cell-a",
+                "argv": [sys.executable, "-c", hang],
+                "timeout_seconds": 600,
+            },
+        ]
+
+        def interrupt() -> None:
+            deadline = time.monotonic() + 20
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            _thread.interrupt_main()
+
+        timer = threading.Thread(target=interrupt, daemon=True)
+        timer.start()
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            self.role("baseline", commands=commands, budget_seconds=600.0)
+        timer.join(5)
+        self.assertLess(time.monotonic() - started, 60)
+        grandchild = int(marker.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("an interrupted role left its process group running")
+        ledger = self.ledger("baseline")
+        # Released in finally: the node has its observed end, the run is closed.
+        (node,) = ledger["nodes"]
+        self.assertIsNotNone(node["ended_at"])
+        self.assertEqual(node["state"], "failed")
+        self.assertEqual(ledger["runs"][-1]["state"], "failed")
+        self.assertIsNotNone(ledger["runs"][-1].get("closed_at"))
+
+    def test_run_executes_only_the_plans_bound_commands(self) -> None:
+        other = self.commands(fail_b=True)
+        with self.assertRaises(driver.DriverRefusal) as differs:
+            driver.run_role(
+                repo=self.repo,
+                plan=self.plan_document,
+                role="baseline",
+                scratch=self.scratch,
+                out=self.out,
+                budget_seconds=60.0,
+                commands=other,
+            )
+        self.assertEqual(differs.exception.code, "command_plan_mismatch")
+        edited = json.loads(json.dumps(self.plan_document))
+        edited["commands"][1]["argv"][-1] = "raise SystemExit(0)"
+        with self.assertRaises(driver.DriverRefusal) as tampered:
+            driver.run_role(
+                repo=self.repo,
+                plan=edited,
+                role="baseline",
+                scratch=self.scratch,
+                out=self.out,
+                budget_seconds=60.0,
+            )
+        self.assertEqual(tampered.exception.code, "plan_identity_mismatch")
+        self.assertFalse(list(self.scratch.glob("obj-*")))
+        # The planned commands, given again or not at all, run.
+        report = driver.run_role(
+            repo=self.repo,
+            plan=self.plan_document,
+            role="baseline",
+            scratch=self.scratch,
+            out=self.out,
+            budget_seconds=60.0,
+            commands=self.commands(),
+        )
+        self.assertEqual([e["cell"] for e in report["exits"]], list(self.CELLS))
+        self.assertNotEqual(
+            self.bound_plan(other)["identities"]["plan_identity"],
+            self.plan_document["identities"]["plan_identity"],
+        )
 
     def _stub(self, mode: str) -> list[str]:
         directory = self.scratch / "stub"
@@ -406,9 +616,7 @@ class RunExecutionTests(_FixtureRepository):
         report = self.release("pass")
         self.assertEqual(report["completeness"]["status"], "COMPLETE")
         identity = report["measurement"]["identity"]
-        self.assertEqual(
-            identity["cells"], ["local:unit:local", "worker:unit:windows"]
-        )
+        self.assertEqual(identity["cells"], ["local:unit:local", "worker:unit:windows"])
         self.assertEqual(
             identity["plan_identity"],
             driver.canonical_identity(
@@ -416,7 +624,107 @@ class RunExecutionTests(_FixtureRepository):
             ).uri,
         )
         self.assertEqual(report["release"]["gates"][1]["interval_kind"], "gate-call")
-        self.assertEqual(report["measurement"]["qualification"]["plan"]["local"], ["unit"])
+        qualification = report["measurement"]["qualification"]
+        self.assertEqual(qualification["plan"]["local"], ["unit"])
+        # All eight published gate fields, the completion and the errors are
+        # rehydrated, so G's report observes the run instead of UNKNOWN.
+        self.assertEqual(qualification["status"], "observed")
+        self.assertEqual(qualification["outcome"], "passed")
+        for seen, gate in zip(
+            report["release"]["gates"], qualification["gates"], strict=True
+        ):
+            for name in driver._GATE_FIELDS:
+                self.assertEqual(gate[name], seen[name], name)
+            self.assertEqual(gate["status"], "observed")
+        self.assertIsNone(report["release_visibility"]["worker_config"])
+
+    def test_rehydration_keeps_every_field_and_error(self) -> None:
+        gate = {name: f"v-{name}" for name in driver._GATE_FIELDS}
+        gate.update(tier="ci", outcome="passed", interval_kind="ci-wait", platform=None)
+        error = {"method": "on_gate", "tier": "ci", "action": "v-action"}
+        observer = driver.rehydrate_observer(
+            {
+                "plan": {"ci": ["v-action"]},
+                "gates": [gate],
+                "complete": {"outcome": "passed", "observer_errors": [error]},
+                "observer_errors": [error],
+            }
+        )
+        self.assertEqual(observer.gates, [gate])
+        report = observer.report()
+        self.assertEqual(report["ci_wait_intervals"][0]["started_at"], "v-started_at")
+        self.assertEqual(report["gates"][0]["status"], "unknown")
+        self.assertEqual(report["observer_errors"], [error])
+        partial = driver._release_account(
+            self.plan_document,
+            {
+                "plan": {},
+                "gates": [{"tier": "ci", "action": "a", "outcome": "passed"}],
+                "complete": {"outcome": "passed", "observer_errors": []},
+            },
+            False,
+        )[0]
+        self.assertEqual(partial["status"], "INCOMPLETE")
+        self.assertTrue(
+            any(r.startswith("gate_field_missing:ci:a:") for r in partial["reasons"])
+        )
+
+    def test_fresh_release_sees_only_a_read_only_worker_snapshot(self) -> None:
+        catalog = self.scratch / "operator-workers.json"
+        catalog.write_text('{"workers": []}')
+        cli = self.scratch / "cli"
+        cli.mkdir()
+        probe = self.scratch / "stub" / "row9_probe_release.py"
+        probe.parent.mkdir(exist_ok=True)
+        probe.write_text(
+            "import json, os\nfrom pathlib import Path\n"
+            "def qualify(project, *, output, observer=None):\n"
+            "    path = Path(os.environ['LITAI_WORKER_CONFIG'])\n"
+            "    config = Path(os.environ['LITAI_CONFIG_DIR'])\n"
+            "    try:\n"
+            "        (config / 'x').write_text('x')\n"
+            "        writable = True\n"
+            "    except OSError:\n"
+            "        writable = False\n"
+            "    Path(output).mkdir(parents=True, exist_ok=True)\n"
+            "    (Path(output) / 'probe.json').write_text(json.dumps({\n"
+            "        'workers': path.read_text(), 'inside': path.parent == config,\n"
+            "        'writable': writable,\n"
+            "        'path0': os.environ['PATH'].split(os.pathsep)[0],\n"
+            "        'evidence': 'development-evidence.json' in os.listdir(config)}))\n"
+        )
+        self.addCleanup(lambda: (self.scratch / "config-fresh-release").chmod(0o700))
+        report = self.role(
+            "fresh-release",
+            commands=(),
+            release_entry="row9_probe_release:qualify",
+            release_pythonpath=[str(probe.parent)],
+            release_worker_config=catalog,
+            release_cli_directories=[cli],
+        )
+        seen = json.loads((self.out / "release-output" / "probe.json").read_text())
+        self.assertEqual(
+            seen,
+            {
+                "workers": '{"workers": []}',
+                "inside": True,
+                "writable": False,
+                "path0": str(cli.resolve()),
+                "evidence": False,
+            },
+        )
+        visibility = report["release_visibility"]
+        self.assertEqual(visibility["worker_config"]["source"], str(catalog))
+        self.assertEqual(
+            visibility["worker_config"]["identity"],
+            driver._file_digest(catalog),
+        )
+        self.assertEqual(visibility["cli_directories"], [str(cli.resolve())])
+        with self.assertRaises(driver.DriverRefusal) as missing:
+            driver.release_visibility(
+                self.scratch, worker_config=self.scratch / "absent.json"
+            )
+        self.assertEqual(missing.exception.code, "release_worker_config_missing")
 
     def test_fresh_release_incomplete_and_budget(self) -> None:
         unavailable = self.release("unavailable")
@@ -518,12 +826,7 @@ class PlanTests(_FixtureRepository):
 
         import yaml
 
-        selected = driver.required_cells(
-            self.repo,
-            self._outputs(),
-            changed_paths=("docs/README.md",),
-            base_branch="main",
-        )
+        selected = self.cells(self._outputs())
         cells = selected["cells"]
         workflow = yaml.safe_load((self.repo / ".github/workflows/ci.yml").read_text())
         macos = workflow["jobs"]["macos-qualification"]["strategy"]["matrix"]
@@ -536,13 +839,10 @@ class PlanTests(_FixtureRepository):
         self.assertIn("ci.yml/checks:Windows", cells)
         self.assertIn("ci.yml/freebsd-posix-acl", cells)
         self.assertNotIn("ci.yml/freebsd-native-sdk", cells)
-        self.assertFalse(selected["activation"]["ci.yml"]["jobs"]["freebsd-native-sdk"])
-        ordinary = driver.required_cells(
-            self.repo,
-            self._outputs(full_qualification=False),
-            changed_paths=("docs/README.md",),
-            base_branch="main",
-        )["cells"]
+        self.assertFalse(
+            selected["activation"]["ci.yml"]["jobs"]["freebsd-native-sdk"]["active"]
+        )
+        ordinary = self.cells(self._outputs(full_qualification=False))["cells"]
         self.assertFalse(any("macos-qualification" in cell for cell in ordinary))
 
     def test_other_pull_request_workflows_follow_their_filters(self) -> None:
@@ -558,37 +858,142 @@ class PlanTests(_FixtureRepository):
             "    if: github.event_name != 'pull_request' && github.ref"
             " == 'refs/heads/main'\n    runs-on: ubuntu-latest\n"
         )
-        quiet = driver.required_cells(
-            self.repo,
-            self._outputs(),
-            changed_paths=("docs/README.md",),
-            base_branch="main",
-        )
+        quiet = self.cells(self._outputs())
         self.assertFalse(quiet["activation"]["pilot.yml"]["active"])
         self.assertFalse(any(c.startswith("pilot.yml/") for c in quiet["cells"]))
-        hit = driver.required_cells(
-            self.repo,
-            self._outputs(),
-            changed_paths=("cov/a/b.json",),
-            base_branch="main",
-        )
+        hit = self.cells(self._outputs(), changed=("cov/a/b.json",))
         self.assertIn("pilot.yml/linux", hit["cells"])
         self.assertNotIn("pilot.yml/publish", hit["cells"])
-        fork = driver.required_cells(
-            self.repo,
-            self._outputs(),
-            changed_paths=("cov/x",),
-            base_branch="main",
-            same_repository=False,
-        )
+        fork = self.cells(self._outputs(), changed=("cov/x",), same_repository=False)
         self.assertNotIn("pilot.yml/linux", fork["cells"])
-        other_base = driver.required_cells(
-            self.repo,
-            self._outputs(),
-            changed_paths=("cov/x",),
-            base_branch="release/1.4",
-        )
+        other_base = self.cells(self._outputs(), changed=("cov/x",), base="release/1.4")
         self.assertFalse(other_base["activation"]["pilot.yml"]["active"])
+
+    # Every atom a job condition on the real head may contain (&&-joined).
+    REAL_HEAD_ATOMS = (
+        r"!cancelled\(\)",
+        r"needs\.profile\.result == 'success'",
+        r"needs\.profile\.outputs\.[a-z_]+ == 'true'",
+        r"vars\.[A-Z_]+ == '[a-z]+'",
+        r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository",
+        r"github\.event_name != 'pull_request'",
+        r"github\.ref == 'refs/heads/main'",
+    )
+
+    def test_real_head_condition_inventory_resolves_every_job(self) -> None:
+        """Every job condition of every pull_request workflow on the REAL head
+        is one of the inventoried forms, and the plan decides every job."""
+
+        import re
+
+        import yaml
+
+        real = REPOSITORY / ".github" / "workflows"
+        inventory = {}
+        for path in sorted(real.glob("*.yml")):
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            triggered, _ = driver._pull_request_trigger(
+                document.get(True, document.get("on"))
+            )
+            if not triggered:
+                continue
+            for job_id, job in (document.get("jobs") or {}).items():
+                condition = job.get("if")
+                inventory[f"{path.name}/{job_id}"] = condition
+                if condition is None:
+                    continue
+                text = driver._unwrap(str(condition))
+                self.assertNotIn("||", text, job_id)
+                for atom in text.split("&&"):
+                    self.assertTrue(
+                        any(
+                            re.fullmatch(form, atom.strip())
+                            for form in self.REAL_HEAD_ATOMS
+                        ),
+                        f"{path.name}/{job_id}: uninventoried {atom.strip()!r}",
+                    )
+        self.assertIn("ci.yml/checks", inventory)
+        changed = ("docs/README.md", "src/literate_ai/release_ci_coverage.py")
+        for full, receipts in ((True, "enabled"), (False, "disabled")):
+            with self.subTest(full=full, receipts=receipts):
+                selected = driver.required_cells(
+                    REPOSITORY,
+                    self._outputs(full_qualification=full),
+                    changed_paths=changed,
+                    base_branch="main",
+                    facts={**self.FACTS, "vars": {"LITAI_RECEIPT_EVIDENCE": receipts}},
+                )
+                decided = {
+                    f"{name}/{job_id}": job["active"]
+                    for name, workflow in selected["activation"].items()
+                    for job_id, job in workflow["jobs"].items()
+                }
+                self.assertEqual(set(decided), set(inventory))
+                self.assertTrue(all(isinstance(v, bool) for v in decided.values()))
+                # !cancelled(): checks runs although its discovery need skipped.
+                self.assertTrue(decided["ci.yml/checks"])
+                self.assertEqual(
+                    decided["ci.yml/receipt-evidence-discovery"],
+                    receipts == "enabled",
+                )
+                self.assertEqual(decided["ci.yml/macos-qualification"], full)
+                self.assertFalse(decided["conference-pages.yml/publish"])
+                self.assertTrue(decided["ci-coverage-pilot.yml/export"])
+        fork = driver.required_cells(
+            REPOSITORY,
+            self._outputs(),
+            changed_paths=changed,
+            base_branch="main",
+            facts={**self.FACTS, "same_repository": False},
+        )["activation"]["ci-coverage-pilot.yml"]["jobs"]
+        # Implicit success(): export needs the skipped fork jobs, so it skips.
+        self.assertFalse(fork["linux"]["active"])
+        self.assertFalse(fork["export"]["active"])
+
+    def test_plan_resolution_follows_needs_and_status_checks(self) -> None:
+        pilot = self.repo / ".github/workflows/pilot.yml"
+        pilot.write_text(
+            "on: pull_request\njobs:\n"
+            "  gated:\n    if: vars.FLAG == 'on'\n    runs-on: x\n"
+            "  plain:\n    needs: gated\n    runs-on: x\n"
+            "  tolerant:\n    needs: [gated]\n"
+            "    if: ${{ !cancelled() && needs.gated.result == 'skipped' }}\n"
+            "    runs-on: x\n"
+        )
+        off = self.cells(
+            self._outputs(),
+            changed=(),
+            vars={"LITAI_RECEIPT_EVIDENCE": "disabled", "FLAG": "off"},
+        )
+        jobs = off["activation"]["pilot.yml"]["jobs"]
+        self.assertEqual(
+            {job: value["planned_result"] for job, value in jobs.items()},
+            {"gated": "skipped", "plain": "skipped", "tolerant": "success"},
+        )
+        self.assertIn("pilot.yml/tolerant", off["cells"])
+        self.assertNotIn("pilot.yml/plain", off["cells"])
+        on = self.cells(
+            self._outputs(),
+            changed=(),
+            vars={"LITAI_RECEIPT_EVIDENCE": "disabled", "FLAG": "on"},
+        )
+        self.assertIn("pilot.yml/plain", on["cells"])
+        self.assertNotIn("pilot.yml/tolerant", on["cells"])
+        with self.assertRaises(driver.DriverRefusal) as unbound:
+            self.cells(self._outputs(), changed=(), run_cancelled=None)
+        self.assertEqual(unbound.exception.code, "fact_unbound")
+        for code, body in (
+            ("job_needs_cycle", "  a:\n    needs: b\n  b:\n    needs: a\n"),
+            ("job_needs_unknown", "  a:\n    needs: nowhere\n"),
+            ("job_condition_unsupported", "  a:\n    if: ${{ !failure() }}\n"),
+        ):
+            pilot.write_text("on: pull_request\njobs:\n" + body)
+            with (
+                self.subTest(code=code),
+                self.assertRaises(driver.DriverRefusal) as refusal,
+            ):
+                self.cells(self._outputs(), changed=())
+            self.assertEqual(refusal.exception.code, code)
 
     def test_unsupported_conditions_and_matrices_are_refused(self) -> None:
         pilot = self.repo / ".github/workflows/pilot.yml"
@@ -703,6 +1108,18 @@ class CompletenessAndCompareTests(unittest.TestCase):
                     return {"cells": ["linux:release", "windows:release"]}
 
             observer.on_plan(_Plan())
+            for platform in ("linux", "windows"):
+                observer.on_gate(
+                    tier="worker",
+                    action="release",
+                    platform=platform,
+                    node_id=None,
+                    started_at="2026-11-30T00:00:00+00:00",
+                    finished_at=f"2026-11-30T00:00:{int(seconds):02d}+00:00",
+                    outcome="passed",
+                    interval_kind="gate-call",
+                )
+            observer.on_complete(outcome="passed", observer_errors=())
         measurement = measure_run(
             role,
             ledger,
