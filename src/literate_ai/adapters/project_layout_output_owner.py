@@ -953,54 +953,47 @@ class _Issuer:
         )
 
 
-def _create_directory_witnessed(path: Path) -> tuple[list[int], dict]:
-    """Create ONE directory and return the witness of THAT creation.
+def _create_directory_witnessed(path: Path, staging: Path) -> tuple[list[int], dict]:
+    """Create ONE directory through private owned staging and publish it.
 
-    ``mkdir`` is the creating call (an existing name refuses: it is not
-    this owner's). POSIX opens the new directory ``O_DIRECTORY|O_NOFOLLOW``,
-    requires the name to resolve to that descriptor, and takes the node and
-    security from it. Windows holds a reparse-aware handle WITHOUT delete
-    sharing (the directory cannot be renamed while held), requires the
-    name's native file ID to equal it, and reads security through it.
+    The directory is created inside ``staging`` (this update's own journal
+    custody area, whose native node is bound in the journal intent), where no
+    other party may act, and its ORIGINAL witness is taken there. It is then
+    published to ``path`` with the existing exclusive NO-REPLACE mover
+    (``publish_directory_between_owned_parents_exclusive``), which requires
+    the staged node to be that witness before the rename and the published
+    node after it. An occupied name refuses; nothing is replaced. The same
+    path serves POSIX and Windows (the mover's no-replace rename).
     """
-    from literate_ai.adapters.project_layout_native_security import (
-        native_security_identity_of_handle,
-    )
+    import secrets
 
-    path = Path(path)
+    path, staging = Path(path), Path(staging)
+    staged = staging / f".directory-{secrets.token_hex(8)}"
+    os.mkdir(staged, 0o700)
+    witness = tuple(directory_node(staged))
     try:
-        os.mkdir(path, 0o700)
+        publish_directory_between_owned_parents_exclusive(
+            staged,
+            path,
+            expected_source=witness,
+            expected_source_parent=directory_node(staging),
+            expected_destination_parent=directory_node(path.parent),
+        )
     except FileExistsError as exc:
         raise ProjectLayoutPlanError(
-            "foreign_state", f"{path.name} appeared before this owner created it"
+            "foreign_state", f"{path.name} appeared before this owner published it"
         ) from exc
-    if os.name != "nt":
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            opened, named = os.fstat(descriptor), path.lstat()
-            if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
-                _fail("foreign_state", f"{path.name} was replaced after creation")
-            return (
-                [opened.st_dev, opened.st_ino, opened.st_mode],
-                native_security_identity_of_handle(descriptor),
-            )
-        finally:
-            os.close(descriptor)
-    from literate_ai._cache_lock import _Kernel32Windows  # pragma: no cover
-
-    kernel = _Kernel32Windows()
-    handle = kernel.open_reparse_aware(str(path), share_delete=False)
-    try:
-        identity = kernel.file_identity(handle)
-        probe = kernel.open_reparse_aware(str(path))
-        try:
-            if kernel.file_identity(probe) != identity:
-                _fail("foreign_state", f"{path.name} was replaced after creation")
-        finally:
-            kernel.close(probe)
-        return _node(path, "directory"), native_security_identity_of_handle(handle)
-    finally:
-        kernel.close(handle)
+    except ValueError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", f"{path.name} changed during owned publication"
+        ) from exc
+    flush_migration_directory(path.parent)
+    if _node(path, "directory") != list(witness):
+        _fail("foreign_state", f"{path.name} was replaced after publication")
+    security = native_security_identity(path)
+    if _node(path, "directory") != list(witness):
+        _fail("foreign_state", f"{path.name} was replaced during its custody")
+    return list(witness), security
 
 
 def _identity_matches_path(path: Path, descriptor: int) -> bool:
@@ -1209,7 +1202,9 @@ def _acquire_gates(
                 for item, kind, sequence in pending:
                     if kind != "directory":
                         continue
-                    node, security = _create_directory_witnessed(item)
+                    node, security = _create_directory_witnessed(
+                        item, journal / _CUSTODY
+                    )
                     issuer.issue(
                         sequence,
                         item,

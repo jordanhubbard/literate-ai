@@ -570,6 +570,78 @@ class ComposerOutputRegistrationTests(unittest.TestCase):
         self.assertEqual(target.stat().st_ino, state["inodes"][1])  # kept
         self.assertTrue(state["original"].is_dir())  # original preserved
 
+    def test_directory_open_boundary_substitution_is_never_issued(self):
+        """Codex open-boundary counter: substitute the created directory at
+        the first by-path O_DIRECTORY open of it after creation. The owner's
+        witness comes from private owned staging and the no-replace
+        publication, never from such an open: the foreign directory is never
+        issued, the rollback refuses, and both directories are kept."""
+        import json
+        from unittest.mock import patch
+
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        plan = self.metadata_apply()
+        target = self.root / "litai" / ".litai-cache-locks"
+        original = self.root / "litai" / ".private-original"
+        real_open = os.open
+        state = {}
+
+        def open_seam(path, flags, *args, **kwargs):
+            if (
+                flags & getattr(os, "O_DIRECTORY", 0)
+                and "dir_fd" not in kwargs
+                and Path(os.fsdecode(path)) == target
+                and not state
+            ):
+                os.rename(target, original)
+                target.mkdir()
+                state["inodes"] = (original.stat().st_ino, target.stat().st_ino)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", open_seam):
+            journal = self.s8_apply_then_compensate()
+        self.assertTrue(state)  # the seam was reached
+        nodes = [
+            json.loads(p.read_bytes())["node"][1]
+            for p in (journal / "created").glob("*.issued.json")
+        ]
+        self.assertNotIn(state["inodes"][1], nodes)  # foreign never issued
+        self.assertIn(state["inodes"][0], nodes)  # the created one was
+        with self.assertRaises(ProjectLayoutPlanError):
+            self.rollback(plan)
+        self.assertEqual(
+            (original.stat().st_ino, target.stat().st_ino), state["inodes"]
+        )
+
+    def test_occupied_directory_at_publication_refuses_and_is_kept(self):
+        """A foreign directory appearing at the target right at the no-replace
+        publication refuses; it is kept, and nothing is issued for it."""
+        from unittest.mock import patch
+
+        from literate_ai.adapters import exclusive_directory
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        plan = self.metadata_apply()
+        target = self.root / "litai" / ".litai-cache-locks"
+        real = exclusive_directory._native_rename
+        state = {}
+
+        def occupy(parent, source, destination, *rest):
+            if destination == b".litai-cache-locks" and not state:
+                target.mkdir()
+                state["foreign"] = target.stat().st_ino
+            return real(parent, source, destination, *rest)
+
+        with patch.object(exclusive_directory, "_native_rename", occupy):
+            journal = self.s8_apply_then_compensate()
+        self.assertEqual(target.stat().st_ino, state["foreign"])
+        issued = [p.read_text() for p in (journal / "created").glob("*.issued.json")]
+        self.assertFalse([t for t in issued if '"litai/.litai-cache-locks"' in t])
+        with self.assertRaises(ProjectLayoutPlanError):
+            self.rollback(plan)
+        self.assertEqual(target.stat().st_ino, state["foreign"])
+
     def test_contained_manifest_names_contained_outputs(self):
         from literate_ai.adapters.project_layout_migration import (
             plan_legacy_layout_migration,
