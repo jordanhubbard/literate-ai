@@ -421,10 +421,21 @@ class PipelineEndToEndTests(unittest.TestCase):
 
     def test_a_caller_authored_listing_is_not_provenance(self):
         listing = self.verified()
+        jobs = {name: dict(entry) for name, entry in listing.jobs.items()}
+        jobs[self.checks.name] = {**jobs[self.checks.name], "job_id": "99999999"}
+        # Codex D28: a replace() copy with foreign metadata is not issued.
         with self.assertRaises(TypeError):
-            replace(listing, token=None)
+            self.sign(replace(listing, jobs=jobs))
         with self.assertRaises(TypeError):
-            self.sign(dict(jobs=listing.jobs, discovery=listing.discovery))
+            self.sign(replace(listing))
+        # Codex D28: the issued object's metadata cannot be changed in place.
+        with self.assertRaises(TypeError):
+            listing.jobs[self.checks.name]["job_id"] = "88888888"
+        with self.assertRaises(TypeError):
+            listing.jobs[self.checks.name] = {}
+        self.assertEqual(listing.jobs[self.checks.name]["job_id"], "501")
+        # The untouched original still signs.
+        self.assertTrue(self.sign(listing).objects)
 
     def test_collect_takes_selections_only_from_discovery(self):
         with tempfile.TemporaryDirectory() as temporary:

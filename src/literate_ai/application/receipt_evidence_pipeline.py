@@ -691,16 +691,15 @@ def _archive_member(archive: bytes, name: str) -> bytes | None:
             return None
 
 
-_LISTING_TOKEN = object()
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class VerifiedRunListing:
     """A run's job and artifact membership read from the authoritative API.
 
     Every archive was downloaded and matched its API-reported digest before it was
-    stored here. Only a provenance owner constructs one (through
-    :func:`_issue_verified_listing`); a caller-authored listing is not provenance.
+    stored here. Only a provenance owner issues one (through
+    :func:`_issue_verified_listing`): the exact issued object is registered by
+    identity with a seal over its complete content, so a copy, a ``replace`` or a
+    reconstruction is never issued, and the nested metadata is read-only.
     """
 
     repository: str
@@ -714,17 +713,80 @@ class VerifiedRunListing:
     jobs: Mapping[str, Mapping[str, object]] = field(repr=False)
     discovery: Mapping[str, Mapping[str, object]] = field(repr=False)
     workspace: Mapping[str, str] = field(repr=False)
-    token: object = field(default=None, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
-        if self.token is not _LISTING_TOKEN:
-            raise TypeError("a VerifiedRunListing comes only from a provenance owner")
+
+_ISSUED_LISTINGS: dict[int, tuple[object, str]] = {}
+
+
+def _frozen(value):
+    from types import MappingProxyType
+
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(k): _frozen(v) for k, v in value.items()})
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(_frozen(item) for item in value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError("listing metadata must be plain data")
+
+
+def _seal(listing: VerifiedRunListing) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+
+    def feed(value) -> None:
+        if isinstance(value, Mapping):
+            digest.update(b"{")
+            for key in sorted(value):
+                feed(key)
+                feed(value[key])
+            digest.update(b"}")
+        elif isinstance(value, bytes):
+            digest.update(b"b%d:" % len(value) + value)
+        elif isinstance(value, tuple):
+            digest.update(b"[")
+            for item in value:
+                feed(item)
+            digest.update(b"]")
+        else:
+            text = repr(value).encode()
+            digest.update(b"s%d:" % len(text) + text)
+
+    for name in listing.__dataclass_fields__:
+        feed(name)
+        feed(getattr(listing, name))
+    return digest.hexdigest()
 
 
 def _issue_verified_listing(**fields) -> VerifiedRunListing:
     """For provenance owners only (``adapters.github_run_provenance``)."""
 
-    return VerifiedRunListing(**fields, token=_LISTING_TOKEN)
+    import weakref
+
+    frozen = {
+        key: _frozen(value) if key in ("jobs", "discovery", "workspace") else value
+        for key, value in fields.items()
+    }
+    listing = VerifiedRunListing(**frozen)
+    key = id(listing)
+    _ISSUED_LISTINGS[key] = (weakref.ref(listing), _seal(listing))
+    weakref.finalize(listing, _ISSUED_LISTINGS.pop, key, None)
+    return listing
+
+
+def _require_issued_listing(listing) -> None:
+    entry = _ISSUED_LISTINGS.get(id(listing))
+    if (
+        type(listing) is not VerifiedRunListing
+        or entry is None
+        or entry[0]() is not listing
+    ):
+        raise TypeError("sign_run requires the provenance owner's issued listing")
+    if _seal(listing) != entry[1]:
+        raise TypeError("the issued listing changed after issuance")
 
 
 def sign_run(
@@ -759,8 +821,7 @@ def sign_run(
         prepare_receipt_evidence_matrix,
     )
 
-    if type(listing) is not VerifiedRunListing or listing.token is not _LISTING_TOKEN:
-        raise TypeError("sign_run requires the provenance owner's verified listing")
+    _require_issued_listing(listing)
 
     def digest(content: bytes) -> str:
         return "sha256:" + hashlib.sha256(content).hexdigest()
