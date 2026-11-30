@@ -454,20 +454,26 @@ class MediatedObservationTests(_MediatedHost):
         with self.assertRaises(python_builder.BuildError) as refused:
             self.observe(bound=(other, authority, deadline))
         self.assertIn("another archive", str(refused.exception))
-        # /proc/<pid>/exe that is not the sealed loader.
+        # /proc/<pid>/exe that is not the sealed loader: at the exec stop (the
+        # first look), and later at the running-loader check.
         real_stat = os.stat
+        for skipped, reason in ((0, "exec-stop-image"), (1, "proc-exe-not-loader")):
+            seen = [0]
 
-        def not_loader(path, *args, **kwargs):
-            if isinstance(path, str) and path.endswith("/exe"):
-                return real_stat("/")
-            return real_stat(path, *args, **kwargs)
+            def not_loader(path, *args, _skipped=skipped, _seen=seen, **kwargs):
+                if isinstance(path, str) and path.endswith("/exe"):
+                    _seen[0] += 1
+                    if _seen[0] > _skipped:
+                        return real_stat("/")
+                return real_stat(path, *args, **kwargs)
 
-        with (
-            patch.object(mediation.os, "stat", not_loader),
-            self.assertRaises(python_builder.BuildError) as refused,
-        ):
-            self.observe()
-        self.assertIn("proc-exe-not-loader", str(refused.exception))
+            with self.subTest(reason=reason):
+                with (
+                    patch.object(mediation.os, "stat", not_loader),
+                    self.assertRaises(python_builder.BuildError) as refused,
+                ):
+                    self.observe()
+                self.assertIn(reason, str(refused.exception))
         # An extra inherited descriptor.
         old = "if libc.prctl(L(38)"
         with (
