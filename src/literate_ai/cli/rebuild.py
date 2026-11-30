@@ -647,19 +647,35 @@ def _standard_rebuild_from_args(
                 live_run.require_current()
             aggregated = _aggregate_standard_rebuild_results(results)
             if multiple:
-                binding.require_unchanged()
-                for snapshot in snapshots:
-                    snapshot.require_unchanged()
-                if (
-                    _locked_standard_component_roots(project) != components
-                    or current_project_component_lock_identities(project) != locks
-                    or validated_project_authority_identity(project.root) != validated
-                ):
+
+                def require_finalization_current() -> None:
+                    # Local reads only: no provider, binding or other effect runs
+                    # after these observations and before the following commit.
+                    for snapshot in snapshots:
+                        snapshot.require_unchanged()
+                    if (
+                        load_project(project.root).definition != project.definition
+                        or _locked_standard_component_roots(project) != components
+                        or current_project_component_lock_identities(project) != locks
+                    ):
+                        raise CliFailure(
+                            "rebuild.standard_lock_set_changed",
+                            "project authority or Component lock set changed "
+                            "during execution",
+                        )
+
+                # Every effectful probe runs first: validation may invoke the
+                # project-configured source-intelligence provider command.
+                if validated_project_authority_identity(project.root) != validated:
                     raise CliFailure(
                         "rebuild.standard_lock_set_changed",
                         "project authority or Component lock set changed "
                         "during execution",
                     )
+                binding.require_unchanged()
+                if live_run is not None:
+                    live_run.require_current()
+                require_finalization_current()
                 finalized = combine_standard_project_test_receipts(
                     tuple(candidates),
                     project_id=project.definition.project_id,
@@ -670,16 +686,16 @@ def _standard_rebuild_from_args(
                 )
                 if live_run is not None:
                     live_run.require_current()
-                receipt_update = (
-                    update_project_test_receipt_finalized_value(
+                receipt_update = None
+                if getattr(args, "update_receipt", False):
+                    require_finalization_current()
+                    receipt_update = update_project_test_receipt_finalized_value(
                         project, finalized, project_revision_identity=validated
                     )
-                    if getattr(args, "update_receipt", False)
-                    else None
-                )
                 if candidate_path is not None:
                     if live_run is not None:
                         live_run.require_current()
+                    require_finalization_current()
                     _write_standard_candidate(candidate_path, finalized)
                 aggregated.update(
                     project_revision_identity=project_revision.uri,

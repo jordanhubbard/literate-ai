@@ -95,9 +95,10 @@ def admit_native_root_command(
             or _file_binding(snapshot.manifest_path) != original_file
         ):
             raise NativeRootRunError("manifest_changed")
-        # Recheck file bytes after the metadata observations as well.
-        closure.require_unchanged()
+        # The installed-binding observation precedes the final local check, so
+        # the manifest bytes are the last thing observed before returning.
         binding.require_unchanged()
+        closure.require_unchanged()
 
     require_current()
     with open_native_root_run(
