@@ -8,8 +8,10 @@ disjoint origin, and a hand-wrapped existing seed is outside that model.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from literate_ai.adapters.development_evidence_key import (
@@ -175,3 +177,99 @@ class UnchangedRawKeyOwnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CreateDevelopmentEvidenceKeyTests(unittest.TestCase):
+    """k2 creation owner, exercised only under temporary private directories."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / "development-evidence"
+        self.directory.mkdir(mode=0o700)
+        self.destination = self.directory / "ed25519.key"
+
+    def test_creates_one_private_purpose_document_and_returns_only_the_public_key(self):
+        from literate_ai.adapters.development_evidence_key import (
+            create_development_evidence_key,
+        )
+
+        public_key = create_development_evidence_key(self.destination)
+        raw = self.destination.read_bytes()
+        key = parse_development_evidence_key(raw)
+        self.assertEqual(key.public_key, public_key)
+        self.assertEqual(len(public_key), 32)
+        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.destination.stat().st_nlink, 1)
+        self.assertEqual(
+            sorted(path.name for path in self.directory.iterdir()), ["ed25519.key"]
+        )
+        other = self.directory / "other.key"
+        self.assertNotEqual(create_development_evidence_key(other), public_key)
+
+    def test_existing_winner_is_never_overwritten_and_nothing_else_is_created(self):
+        from literate_ai.adapters import development_evidence_key as owner
+
+        self.destination.write_bytes(b"winner")
+        with self.assertRaises(DevelopmentEvidenceKeyError) as raised:
+            owner.create_development_evidence_key(self.destination)
+        self.assertEqual(
+            raised.exception.code, "development_evidence.key_destination_exists"
+        )
+        self.assertEqual(self.destination.read_bytes(), b"winner")
+        # A winner appearing between the check and the link also survives.
+        real_link = os.link
+
+        def racing_link(source, target, **kwargs):
+            Path(target).write_bytes(b"racer")
+            return real_link(source, target, **kwargs)
+
+        racer = self.directory / "raced.key"
+        with unittest.mock.patch.object(owner.os, "link", racing_link):
+            with self.assertRaises(DevelopmentEvidenceKeyError):
+                owner.create_development_evidence_key(racer)
+        self.assertEqual(racer.read_bytes(), b"racer")
+        self.assertEqual(
+            sorted(path.name for path in self.directory.iterdir()),
+            ["ed25519.key", "raced.key"],
+        )
+
+    def test_unsafe_destinations_and_failures_leave_no_files(self):
+        from literate_ai.adapters import development_evidence_key as owner
+
+        self.directory.chmod(0o750)
+        with self.assertRaises(DevelopmentEvidenceKeyError):
+            owner.create_development_evidence_key(self.destination)
+        self.directory.chmod(0o700)
+        for destination in (Path("relative.key"), self.directory / ".." / "x.key"):
+            with self.assertRaises(DevelopmentEvidenceKeyError):
+                owner.create_development_evidence_key(destination)
+        with unittest.mock.patch.object(owner.os, "fsync", side_effect=OSError("io")):
+            with self.assertRaises(DevelopmentEvidenceKeyError):
+                owner.create_development_evidence_key(self.destination)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_no_production_code_calls_the_creation_owner(self):
+        import ast
+
+        from literate_ai.adapters import development_evidence_key as owner
+
+        root = Path(owner.__file__).resolve().parents[1]
+        callers = []
+        for path in root.rglob("*.py"):
+            if path.name == "development_evidence_key.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                name = (
+                    node.id
+                    if isinstance(node, ast.Name)
+                    else node.attr
+                    if isinstance(node, ast.Attribute)
+                    else node.name
+                    if isinstance(node, ast.alias)
+                    else None
+                )
+                if name == "create_development_evidence_key":
+                    callers.append(path)
+        self.assertEqual(callers, [])

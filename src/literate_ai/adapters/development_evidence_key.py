@@ -21,16 +21,25 @@ What this proves, and what it does not:
 - The held release-key exclusion and the declared telemetry-scope comparisons
   remain defence in depth. The declared scopes are not a complete inventory.
 
-Nothing here generates, imports, converts, trusts or activates a key. Errors and
+Loading never generates, imports, converts, trusts or activates a key.
+``create_development_evidence_key`` (k2) generates a new key only when an
+explicit, separately reviewed operator command calls it. Errors and
 representations never include key material.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
+import stat
+from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from literate_ai._filesystem import UnsafeFilesystemPathError, require_safe_directory
 from literate_ai.contracts.identity import canonical_json_bytes
 from literate_ai.security.evidence.dsse import DsseError
 from literate_ai.security.evidence.ed25519 import Ed25519EvidenceSigner
@@ -170,12 +179,84 @@ def parse_development_evidence_key(raw: bytes) -> DevelopmentEvidenceKey:
     return DevelopmentEvidenceKey(public_key, private_key)
 
 
+def create_development_evidence_key(destination: Path) -> bytes:
+    """Generate one new purpose-bound key document at ``destination`` (k2).
+
+    This is the creation step only, for an explicit operator command that has
+    its own source review before any real invocation; nothing in this package
+    calls it, and it must not be run as part of development. It generates a new
+    key with PyCA's existing ``Ed25519PrivateKey.generate``; it never reads,
+    imports or converts an existing key. The private bytes go to a private
+    temporary file in the destination's own private directory, are fsynced, and
+    are linked to ``destination`` only if nothing exists there, so an existing
+    winner is never overwritten; the temporary name is always removed. Only the
+    public key is returned. No configuration, trust policy or revocation is
+    created, and nothing is trusted or activated.
+    """
+    destination = Path(destination)
+    if not destination.is_absolute() or ".." in destination.parts:
+        _refuse("key_destination_invalid")
+    directory = destination.parent
+    try:
+        require_safe_directory(directory)
+        parent = directory.lstat()
+    except (OSError, UnsafeFilesystemPathError):
+        _refuse("key_destination_invalid")
+    if (
+        not stat.S_ISDIR(parent.st_mode)
+        or parent.st_uid != os.geteuid()
+        or stat.S_IMODE(parent.st_mode) & 0o077
+    ):
+        _refuse("key_destination_invalid")
+    if os.path.lexists(destination):
+        _refuse("key_destination_exists")
+    private_key = Ed25519PrivateKey.generate().private_bytes_raw()
+    document = development_evidence_key_document(private_key)
+    public_key = parse_development_evidence_key(document).public_key
+    temporary = directory / f".key-{secrets.token_hex(16)}.tmp"
+    try:
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        try:
+            view = memoryview(document)
+            while view:
+                view = view[os.write(descriptor, view) :]
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        try:
+            # link() never replaces an existing destination: a winner stays.
+            os.link(temporary, destination, follow_symlinks=False)
+        except FileExistsError:
+            _refuse("key_destination_exists")
+    except OSError:
+        _refuse("key_create_failed")
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    try:
+        directory_descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_descriptor)
+        finally:
+            os.close(directory_descriptor)
+    except OSError:
+        _refuse("key_create_failed")
+    return public_key
+
+
 __all__ = [
     "DEVELOPMENT_EVIDENCE_KEY_COMMAND",
     "DEVELOPMENT_EVIDENCE_KEY_COMMAND_VERSION",
     "DEVELOPMENT_EVIDENCE_KEY_SCHEMA",
     "DEVELOPMENT_EVIDENCE_PURPOSE",
     "MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES",
+    "create_development_evidence_key",
     "DevelopmentEvidenceKey",
     "DevelopmentEvidenceKeyError",
     "development_evidence_key_document",
