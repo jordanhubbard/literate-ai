@@ -101,7 +101,13 @@ def _document(path):
 def verify_release_current_evidence(root: Path, binding):
     """Reauthenticate the configured map; no stored success flag is consumed."""
 
-    _, checked = _verify_release_current(root, binding)
+    project, checked = _verify_release_current(root, binding)
+    # A receipt whose binding names a correspondence with its own consumer is
+    # admitted here, from this same verification, against owner-derived
+    # expectations, or the gate refuses.
+    from .release_conformance import require_release_correspondence
+
+    require_release_correspondence(root, binding, project, checked)
     return checked.current.identity.uri
 
 
@@ -274,27 +280,13 @@ class ReleaseSignedReceiptAuthority:
         catalogue, Standard planner, issued root receipts), never from the report.
         """
 
-        from literate_ai.application.sample_conformance_roots import (
-            require_sample_conformance_from_owners,
-        )
-        from literate_ai.contracts.projects import StandardProjectLifecycleDriver
+        from .release_conformance import admit_sample_conformance
 
         project, prepared = self.require_current()
-        driver = project.definition.lifecycle_driver
-        receipt_policy = project.definition.test_receipt_policy
-        if receipt_policy is None:
-            raise ValueError("the project configures no test receipt policy")
-        return require_sample_conformance_from_owners(
+        return admit_sample_conformance(
+            project,
             prepared,
-            project_id=project.definition.project_id,
-            project_authority_identity=prepared.current.project_authority,
             plan_identity=plan_identity,
-            receipt_policy=receipt_policy,
-            lifecycle_policy_identity=(
-                driver.policy_identity
-                if type(driver) is StandardProjectLifecycleDriver
-                else None
-            ),
             samples=samples,
             standard_variants=standard_variants,
             plan_root=plan_root,

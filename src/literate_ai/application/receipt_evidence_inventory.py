@@ -338,7 +338,12 @@ def _classify(
             match = re.search(r"PYTHON_TEST_PATTERN='?\"?([^'\"\s]+)", run)
             selected = [match.group(1)] if match else ["test*.py"]
         result = [(E1_UNITTEST, pattern) for pattern in selected]
-        if "make validate" in run:
+        # The partition runs ``make validate`` only when its GATES
+        # (``matrix.gates || 'validate'``) is not ``tests``.
+        if "make validate" in run and (
+            "make python-check" not in run
+            or str(row.get("gates") or "validate") != "tests"
+        ):
             result.append((E5_COMMAND, "make validate (non-unittest gates)"))
         return result
     if "pytest" in run:

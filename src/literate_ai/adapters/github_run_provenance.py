@@ -140,7 +140,7 @@ def expected_names(
             # A release action must run as a workflow job to have CI provenance.
             action, platform = item.row["action"], item.row["platform"]
             name = f"{action} / {platform}"
-            if not any(str(spec.get("name", "")) == name for spec in jobs.values()):
+            if name not in _rendered_job_names(jobs):
                 _error(
                     "provenance.job_unbound",
                     f"release action {name} is not a workflow job of this run",
@@ -149,6 +149,21 @@ def expected_names(
                 ExpectedJob(item, name, f"receipt-evidence-{action}-{platform}")
             )
     return tuple(expected)
+
+
+def _rendered_job_names(jobs: Mapping[str, Mapping[str, object]]) -> set[str]:
+    """Every job display name the workflow renders over its own include rows."""
+
+    names = set()
+    for spec in jobs.values():
+        matrix = (spec.get("strategy") or {}).get("matrix")
+        rows = (matrix.get("include") if isinstance(matrix, dict) else None) or [{}]
+        for row in rows if isinstance(rows, list) else [{}]:
+            try:
+                names.add(matrix_text(str(spec.get("name", "")), row))
+            except ReceiptEvidencePipelineError:
+                continue
+    return names
 
 
 def _wheel_artifact(spec: Mapping[str, object], row: Mapping[str, object]) -> str:
@@ -357,6 +372,10 @@ class GitHubRunProvenance:
                 _error("provenance.membership", f"job {item.job_name} is foreign")
             archive_item, outer = artifact(item.artifact)
             entry = {
+                "steps": tuple(
+                    (str(item.get("name")), str(item.get("conclusion")))
+                    for item in job.get("steps") or ()
+                ),
                 "job_id": str(job["id"]),
                 "conclusion": str(job.get("conclusion")),
                 "artifact_id": str(archive_item["id"]),

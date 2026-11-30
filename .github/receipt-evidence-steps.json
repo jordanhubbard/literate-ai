@@ -1,0 +1,124 @@
+{
+  "schema": "literate-ai/receipt-evidence-reviewed-steps@1",
+  "steps": [
+    {
+      "job": "checks",
+      "name": "Admit changed skills",
+      "sha256": "e8f0ec2fbbe8d504711361be1b8b8024881903fd027d9a59b783bf021abfdf44",
+      "kind": "conditional",
+      "reason": "runs only when an earlier step's output selects it; its success or skip is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Compile-check the Python framework",
+      "sha256": "cf47c920a95f84f0a7050f8d3e00f4c7ed1f3914a66586273fdaa9679bee2261",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Detect new or modified skills",
+      "sha256": "285d28f5c5b485eaddcdeabff766f5bae7a5be9e4883446e322afb0f5b9f6188",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Detect, install, and expose required native toolchains",
+      "sha256": "95366c2d7596aa8432f48dfa818c45cc74f07c402e72dd26ca03cfd1ec1b360e",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Detect, install, and expose required native toolchains",
+      "sha256": "f3abde42d7822bed95bc7d39f41c7c6b4aaee5e7df74b5525fb0ed6a896a6f51",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Expose Windows native qualification tools",
+      "sha256": "34e040ac862f8ef017be3fca3de35767c128cdf4cffdc4b46969a91e755ad0df",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Install pinned NVIDIA SkillEvaluator",
+      "sha256": "2e886b1ab44cc424b8c9bea30524f07e5a2ddcd8fcafc3d6c0305a809df0f36a",
+      "kind": "conditional",
+      "reason": "runs only when an earlier step's output selects it; its success or skip is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight every required Windows tool",
+      "sha256": "16933e6183ed97ddaa1fa951e7bd560f9bc7ff07d09d4f90ea3f153b6c162731",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight every required Windows tool",
+      "sha256": "36eaca56342911266e472f9a5114b02500274847cb38951cece1e82b36a8795a",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight exact Bazel and Conan versions",
+      "sha256": "dec7486a3bdd05478380e811eb2c7e68c2811b2e4de2cf2d327bb9649e6dd638",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Run strict lint and format checks",
+      "sha256": "2dbf6c5d929ba8be1184169c4738a9d16edd265de7c9d76e706ad77534644db7",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Validate OpenSpec and documentation",
+      "sha256": "8728c173bd6b25ea6d842dfd023c5fd5472d9e242bde9ebae3fbcebbe7eddba6",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Validate the canonical project",
+      "sha256": "bce2be96693b9a2fa0b00a231245a3fdb4ca42111f97fb8c754a3a275f058ee7",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Verify native SBOM prerequisites and install, uninstall, and reinstall the CLI",
+      "sha256": "eb05208f873268706b08ada274ac9e6ebb574c766a7ea7bbb0006a35bf619c95",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Verify pinned uv bootstrap",
+      "sha256": "f70ffb0606d1b6932f4e0cf895d4914c6fac382ca83e81b859982072137055bc",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Verify recipe composition and the guarded C++ adapter",
+      "sha256": "f55f42b139ba07491bb4a5b4ee455cafa97a33588361fca31e0622de7100c15c",
+      "kind": "command",
+      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "macos-qualification",
+      "name": "Require native Go toolchain before collection",
+      "sha256": "ebda12662faa38e80e6793137332636591fe83b1bfde261eaf40c424341a5138",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    }
+  ]
+}

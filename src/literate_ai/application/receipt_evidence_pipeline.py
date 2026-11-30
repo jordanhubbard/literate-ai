@@ -40,6 +40,15 @@ E1_INVOCATION = (
     "PYTHON_TEST_RELEASE_EVIDENCE=1"
 )
 E1_SUITE = "python-unittest"
+# A reviewed workflow step whose success is attested by the provenance owner's
+# job-step conclusion (the step text itself is pinned by digest in the reviewed
+# registry, so any edit unbinds it again).
+E6_STEP = "step-conclusion"
+REVIEWED_STEPS = ".github/receipt-evidence-steps.json"
+REVIEWED_STEPS_SCHEMA = "literate-ai/receipt-evidence-reviewed-steps@1"
+_STEP_WRAPPED = re.compile(
+    r"python scripts/litai_step\.py --name ([a-z][a-z0-9-]*) -- (.+)\Z"
+)
 E1_START = "tests"
 GATE_SUITE = "release-check"
 _MATRIX = re.compile(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
@@ -58,13 +67,13 @@ def _error(code: str, message: str) -> None:
 
 
 def matrix_text(text: str, row: Mapping[str, object]) -> str:
-    """Substitute ``${{ matrix.X }}`` with the row's value; refuse unknown keys."""
+    """Substitute ``${{ matrix.X }}`` exactly as Actions renders it.
+
+    An undefined matrix property renders as the empty string, as in Actions.
+    """
 
     def value(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in row:
-            _error("pipeline.step_unbindable", f"matrix.{key} is not in the row")
-        return str(row[key])
+        return str(row.get(match.group(1), ""))
 
     return _MATRIX.sub(value, text)
 
@@ -85,6 +94,9 @@ class PlannedStep:
     make_target: str = ""
     make_arguments: tuple[str, ...] = ()
     ledger_step: str = ""
+    direct_argv: tuple[str, ...] = ()
+    step_name: str = ""
+    allow_skipped: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -160,6 +172,61 @@ def _make_commands(run: str) -> list[tuple[str, tuple[str, ...]]]:
 _VALIDATE_GATES = "make validate (non-unittest gates)"
 
 
+def step_digest(step: Mapping[str, object]) -> str:
+    """The reviewed identity of one workflow step's exact text."""
+
+    import hashlib
+    import json
+
+    return hashlib.sha256(
+        json.dumps(step, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def reviewed_steps(root) -> dict[tuple[str, str, str], Mapping[str, object]]:
+    """The head's reviewed exact-step registry, keyed by (job, name, digest).
+
+    One job may hold several steps with one display name (one per task); each
+    exact text is its own reviewed entry.
+    """
+
+    import json
+    from pathlib import Path
+
+    path = Path(root) / REVIEWED_STEPS
+    if not path.is_file():
+        return {}
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if value.get("schema") != REVIEWED_STEPS_SCHEMA:
+        _error("pipeline.registry_invalid", "reviewed step registry schema")
+    entries = {}
+    for entry in value.get("steps", []):
+        if set(entry) != {"job", "name", "sha256", "kind", "reason"} or entry[
+            "kind"
+        ] not in ("provisioning", "command", "conditional"):
+            _error("pipeline.registry_invalid", "reviewed step entry")
+        key = (entry["job"], entry["name"], entry["sha256"])
+        if key in entries:
+            _error("pipeline.registry_invalid", "reviewed step repeats")
+        entries[key] = entry
+    return entries
+
+
+def _step_commands(run: str) -> list[tuple[str, tuple[str, ...]]]:
+    lines = [
+        line.strip()
+        for line in run.replace("\\\n", " ").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    found = []
+    for line in lines:
+        match = _STEP_WRAPPED.fullmatch(line)
+        if match is None:
+            return []
+        found.append((match.group(1), tuple(shlex.split(match.group(2)))))
+    return found
+
+
 def plan_job(
     job_key: str, row: Mapping[str, object], spec: Mapping[str, object], *, root
 ) -> PlannedJob:
@@ -170,6 +237,7 @@ def plan_job(
     name = _job_name(job_key, row)
     counters: dict[str, int] = {}
     planned: list[PlannedStep] = []
+    registry = reviewed_steps(root)
 
     def add(evidence: str, source: str, **fields) -> None:
         number = counters.get(evidence, 0)
@@ -180,8 +248,25 @@ def plan_job(
             E3_WHEEL: "e3",
             E4_RELEASE_GATE: "e4",
             E5_COMMAND: "e5",
+            E6_STEP: "e6",
         }[evidence]
         planned.append(PlannedStep(f"{label}-{number}", evidence, source, **fields))
+
+    def reviewed(step, reason: str, *, conditional: bool = False) -> None:
+        """Bind a step through the reviewed exact-step registry, or refuse."""
+
+        entry = registry.get((job_key, str(step.get("name") or ""), step_digest(step)))
+        if entry is None or (conditional and entry["kind"] != "conditional"):
+            _error(
+                "pipeline.step_unbindable",
+                f"{name}: step {step.get('name')!r} is unreviewed: {reason}",
+            )
+        add(
+            E6_STEP,
+            str(step["name"]),
+            step_name=matrix_text(str(step["name"]), row),
+            allow_skipped=entry["kind"] == "conditional",
+        )
 
     steps = list(spec.get("steps", []))
     for position, step in enumerate(steps):
@@ -190,13 +275,15 @@ def plan_job(
             if not evaluate_condition(step.get("if"), context):
                 continue
         except ReceiptEvidenceInventoryError as exc:
-            _error("pipeline.step_unbindable", f"{source}: {exc.message}")
+            reviewed(step, f"{source}: {exc.message}", conditional=True)
+            continue
         run = matrix_text(str(step.get("run") or ""), row)
         for evidence, selector in _classify(step, row):
             if evidence == SUPPORT or evidence == E2_GUARD:
                 continue
             if evidence == UNBOUND:
-                _error("pipeline.step_unbindable", f"{name}: {selector}")
+                reviewed(step, selector)
+                continue
             if evidence == E1_UNITTEST:
                 looped = "${patterns[" in run or "TEST_PATTERNS" in run
                 index = counters.get(E1_UNITTEST, 0)
@@ -236,22 +323,38 @@ def plan_job(
                         continue
                     commands = [("validate", ("PYTHON=python", "RUFF=ruff"))]
                 else:
+                    wrapped = _step_commands(run)
+                    if wrapped:
+                        for ledger_step, argv in wrapped:
+                            add(
+                                evidence,
+                                source,
+                                ledger_step=ledger_step,
+                                direct_argv=argv,
+                            )
+                        continue
                     commands = _make_commands(run)
                 if not commands:
-                    _error(
-                        "pipeline.step_unbindable",
-                        f"{name}: {source} is not a $(STEP)-wrapped make target",
-                    )
+                    reviewed(step, f"{source} is not a $(STEP)-wrapped command")
+                    continue
                 from .receipt_evidence_steps import (
                     ReceiptEvidenceStepError,
                     reviewed_step_invocations,
                 )
 
-                for target, arguments in commands:
-                    try:
-                        lines = reviewed_step_invocations(root, target, arguments)
-                    except ReceiptEvidenceStepError as exc:
-                        _error("pipeline.step_unbindable", f"{name}: {exc.message}")
+                try:
+                    expanded = [
+                        (
+                            target,
+                            arguments,
+                            reviewed_step_invocations(root, target, arguments),
+                        )
+                        for target, arguments in commands
+                    ]
+                except ReceiptEvidenceStepError as exc:
+                    reviewed(step, exc.message)
+                    continue
+                for target, arguments, lines in expanded:
                     for ledger_step, _ in lines:
                         # python-check's own evidence is its E1 report.
                         if ledger_step == "python-check":
@@ -560,6 +663,9 @@ def collect_job(
                     ledger_members(evidence, step=step.ledger_step),
                 )
             )
+        elif step.evidence == E6_STEP:
+            # Attested by the provenance owner's API step conclusion, not packaged.
+            typed.append((step.name, E6_STEP, {}))
         else:
             typed.append(
                 (
@@ -645,13 +751,28 @@ def job_requirement(
                     ),
                 )
             )
+        elif step.evidence == E6_STEP:
+            typed.append(
+                ReceiptEvidenceTypedStep(
+                    step.name,
+                    E6_STEP,
+                    step_name=step.step_name,
+                    allow_skipped=step.allow_skipped,
+                )
+            )
+            continue
         elif step.evidence in (E3_WHEEL, E5_COMMAND):
-            lines = dict(
-                reviewed_step_invocations(root, step.make_target, step.make_arguments)
-            )
-            argv = tuple(
-                item.replace(head, workspace) for item in lines[step.ledger_step]
-            )
+            if step.direct_argv:
+                argv = step.direct_argv
+            else:
+                lines = dict(
+                    reviewed_step_invocations(
+                        root, step.make_target, step.make_arguments
+                    )
+                )
+                argv = tuple(
+                    item.replace(head, workspace) for item in lines[step.ledger_step]
+                )
             typed.append(
                 ReceiptEvidenceTypedStep(
                     step.name,
@@ -959,6 +1080,7 @@ def sign_run(
                 str(entry["artifact_name"]),
                 digest(job_archive),
                 job_archive,
+                tuple(tuple(item) for item in entry.get("steps") or ()),
             )
         )
     manifest = ReceiptEvidenceManifest(
@@ -1020,6 +1142,10 @@ __all__ = [
     "pytest_collection_member",
     "sign_run",
     "E1_INVOCATION",
+    "E6_STEP",
+    "REVIEWED_STEPS",
+    "reviewed_steps",
+    "step_digest",
     "GATE_SUITE",
     "PlannedJob",
     "PlannedStep",

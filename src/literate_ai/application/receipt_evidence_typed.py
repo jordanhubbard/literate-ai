@@ -40,7 +40,8 @@ from .receipt_evidence_steps import (
     wheel_smoke_result,
 )
 
-TYPED_EVIDENCE = frozenset({E2_JUNIT, E3_WHEEL, E4_RELEASE_GATE, E5_COMMAND})
+E6_STEP = "step-conclusion"
+TYPED_EVIDENCE = frozenset({E2_JUNIT, E3_WHEEL, E4_RELEASE_GATE, E5_COMMAND, E6_STEP})
 _PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 JUNIT_MEMBER = "junit.xml"
@@ -71,6 +72,8 @@ class ReceiptEvidenceTypedStep:
     gate_suite: str = ""
     gates: tuple[tuple[str, str], ...] = ()
     junit: JUnitRequirement | None = None
+    step_name: str = ""
+    allow_skipped: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.step, str) or not _PORTABLE.fullmatch(self.step):
@@ -84,6 +87,10 @@ class ReceiptEvidenceTypedStep:
             _error("typed.requirement_invalid", "the qualified wheel identity")
         if self.evidence == E4_RELEASE_GATE and (not self.gate_suite or not self.gates):
             _error("typed.requirement_invalid", "the reviewed gates and pins")
+        if self.evidence == E6_STEP and (
+            not isinstance(self.step_name, str) or not self.step_name
+        ):
+            _error("typed.requirement_invalid", "the reviewed step name")
         if self.evidence == E2_JUNIT and not isinstance(self.junit, JUnitRequirement):
             _error("typed.requirement_invalid", "the reviewed JUnit requirement")
 
@@ -98,6 +105,8 @@ class ReceiptEvidenceTypedStep:
                 gate_suite=self.gate_suite,
                 gates=[{"gate": gate, "pin": pin} for gate, pin in self.gates],
             )
+        if self.evidence == E6_STEP:
+            value.update(step_name=self.step_name, allow_skipped=self.allow_skipped)
         if self.evidence == E2_JUNIT and self.junit is not None:
             value["junit"] = {
                 "file": self.junit.file,
@@ -131,9 +140,29 @@ def admit_typed_step(
     job_id: str,
     executing_artifact_ids: frozenset[str],
     pytest_selection: PytestDiscoverySelection | None,
+    step_conclusions: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, object]:
-    """Run the step's own validator over its archive members."""
+    """Run the step's own validator over its archive members.
 
+    An E6 step has no archive members: its evidence is the provenance owner's
+    API job-step conclusion for the reviewed step name.
+    """
+
+    if step.evidence == E6_STEP:
+        if members:
+            _error("typed.members_invalid", "a step conclusion retains no members")
+        found = [
+            conclusion
+            for name, conclusion in step_conclusions
+            if name == step.step_name
+        ]
+        allowed = {"success", "skipped"} if step.allow_skipped else {"success"}
+        if len(found) != 1 or found[0] not in allowed:
+            _error(
+                "typed.step_not_successful",
+                f"reviewed step {step.step_name!r} did not succeed exactly once",
+            )
+        return {"step": step.step_name, "conclusion": found[0]}
     try:
         if step.evidence == E2_JUNIT:
             if set(members) != {JUNIT_MEMBER}:
@@ -198,6 +227,7 @@ __all__ = [
     "JUNIT_MEMBER",
     "LEDGER_FILES",
     "LEDGER_INDEX",
+    "E6_STEP",
     "TYPED_EVIDENCE",
     "ReceiptEvidenceTypedError",
     "ReceiptEvidenceTypedStep",

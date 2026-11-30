@@ -6036,13 +6036,6 @@ def _require_authenticated_release_receipt(root: Path, policy: ReleasePolicy):
 
     try:
         result = verify_release_current_evidence(root, policy.authenticated_receipt)
-        # A receipt whose binding names a correspondence with its own consumer is
-        # admitted here, against owner-derived expectations, or the gate refuses.
-        from literate_ai.adapters.release_conformance import (
-            require_release_correspondence,
-        )
-
-        require_release_correspondence(root, policy.authenticated_receipt)
         _, fresh = load_release_policy(root)
         if fresh.identity != policy.identity:
             raise ValueError("release policy changed during evidence verification")

@@ -622,7 +622,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the installed wheel outside the checkout
         if: matrix.task == 'windows-gates'
-        run: python scripts/wheel_smoke.py --require-cache-continuation
+        # The step harness retains the smoke run as E3 evidence; the command and
+        # its exit status are unchanged.
+        run: python scripts/litai_step.py --name wheel-check -- python scripts/wheel_smoke.py --require-cache-continuation
       - name: Upload the smoke-tested wheel and exact manifest
         if: matrix.task == 'windows-gates'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1025,6 +1027,16 @@ jobs:
             _build/elixir/native-qualification.xml
           if-no-files-found: error
 
+      - name: Provision the receipt-evidence collector
+        if: vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the receipt-evidence collector
+        if: vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+        timeout-minutes: 15
+        shell: bash
+        run: python -m pip install -e .
       - name: Download receipt-evidence discovery
         if: vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
         timeout-minutes: 10
@@ -1330,4 +1342,54 @@ jobs:
         with:
           name: receipt-evidence-discovery-macos-${{ matrix.python }}
           path: _build/receipt-evidence-discovery
+          if-no-files-found: error
+
+  release-gate:
+    # Inactive. The release action (literate.release.json qualification.actions)
+    # on each release platform, as a workflow job so its E4 gate run has CI
+    # provenance; runs only when vars.LITAI_RECEIPT_EVIDENCE is 'enabled'.
+    needs: profile
+    if: needs.profile.outputs.full_qualification == 'true' && vars.LITAI_RECEIPT_EVIDENCE == 'enabled'
+    name: release-gate / ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install contributor tools
+        timeout-minutes: 15
+        run: python -m pip install -e ".[dev]"
+      - name: Run the release gate
+        if: runner.os != 'Windows'
+        timeout-minutes: 300
+        run: make release-check PYTHON=python
+      - name: Run the Windows release gate
+        if: runner.os == 'Windows'
+        timeout-minutes: 300
+        run: python scripts/windows_release_gate.py
+      - name: Collect release-gate evidence
+        timeout-minutes: 15
+        shell: bash
+        env:
+          LITAI_RECEIPT_EVIDENCE: ${{ vars.LITAI_RECEIPT_EVIDENCE }}
+        run: python scripts/receipt_evidence.py collect-release-action --action release-gate --platform "${{ matrix.platform }}" --obj-dir _build --out _build/receipt-evidence/job.zip
+      - name: Upload release-gate evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: receipt-evidence-release-gate-${{ matrix.platform }}
+          path: _build/receipt-evidence/job.zip
           if-no-files-found: error

@@ -204,11 +204,40 @@ def configured_conformance_owners(
     }
 
 
-def require_release_correspondence(root: Path, binding: Mapping[str, object], **owners):
-    """The release gate's correspondence check for its authenticated receipt.
+def admit_sample_conformance(project, prepared, **owners):
+    """Admit an issued conformance receipt for ``project`` against its owners."""
 
-    ``owners`` may replace the lock reader and planner (``read_snapshot``,
-    ``plan``); everything else is fixed here.
+    from literate_ai.application.sample_conformance_roots import (
+        require_sample_conformance_from_owners,
+    )
+    from literate_ai.contracts.projects import StandardProjectLifecycleDriver
+
+    driver = project.definition.lifecycle_driver
+    receipt_policy = project.definition.test_receipt_policy
+    if receipt_policy is None:
+        raise ValueError("the project configures no test receipt policy")
+    return require_sample_conformance_from_owners(
+        prepared,
+        project_id=project.definition.project_id,
+        project_authority_identity=prepared.current.project_authority,
+        receipt_policy=receipt_policy,
+        lifecycle_policy_identity=(
+            driver.policy_identity
+            if type(driver) is StandardProjectLifecycleDriver
+            else None
+        ),
+        **owners,
+    )
+
+
+def require_release_correspondence(
+    root: Path, binding: Mapping[str, object], project, prepared, **substitutes
+):
+    """The release gate's correspondence check over its own verification result.
+
+    ``prepared`` is the issued result the gate just authenticated. ``substitutes``
+    may replace the lock reader and planner (``read_snapshot``, ``plan``);
+    everything else is fixed here.
     """
 
     import json
@@ -223,10 +252,6 @@ def require_release_correspondence(root: Path, binding: Mapping[str, object], **
         ProjectTestReceiptFinalizedCandidate,
     )
 
-    from .release_evidence import ReleaseSignedReceiptAuthority
-
-    authority = ReleaseSignedReceiptAuthority.from_release_policy(root)
-    _, prepared = authority.require_current()
     objects = _objects(prepared)
     candidate = ProjectTestReceiptFinalizedCandidate.from_dict(
         json.loads(objects[prepared.current.receipt.identity])
@@ -242,12 +267,13 @@ def require_release_correspondence(root: Path, binding: Mapping[str, object], **
         raise ValueError(
             "a sample-conformance receipt needs the reviewed conformance owners"
         )
-    return authority.require_sample_conformance(
-        **configured_conformance_owners(root, config, **owners)
+    return admit_sample_conformance(
+        project, prepared, **configured_conformance_owners(root, config, **substitutes)
     )
 
 
 __all__ = [
+    "admit_sample_conformance",
     "configured_conformance_owners",
     "read_locked_snapshot",
     "require_release_correspondence",

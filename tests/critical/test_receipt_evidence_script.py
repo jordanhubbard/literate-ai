@@ -155,7 +155,7 @@ class WorkflowTests(unittest.TestCase):
                 for step in jobs[name]["steps"]
                 if "receipt" in str(step.get("name", "")).lower()
             ]
-            self.assertEqual(len(gated), 3)
+            self.assertEqual(len(gated), 5 if name == "checks" else 3)
             for step in gated:
                 self.assertEqual(step["if"], GATE)
 

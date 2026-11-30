@@ -410,6 +410,8 @@ class ReceiptEvidenceJob:
     artifact_name: str
     artifact_digest: str
     archive: bytes = field(repr=False)
+    # The provenance owner's API job-step conclusions, as (rendered name, conclusion).
+    step_conclusions: tuple[tuple[str, str], ...] = ()
 
 
 def receipt_evidence_collector_document(
@@ -889,7 +891,14 @@ def _admit_job(
             for name in members
         }
     )
-    if set(entries) != expected_names or any(not members for members in typed.values()):
+    from .receipt_evidence_typed import E6_STEP
+
+    if set(entries) != expected_names or any(
+        not members
+        for step in requirement.typed
+        if step.evidence != E6_STEP
+        for members in (typed[step.step],)
+    ):
         _error(
             "receipt_evidence.step_set_mismatch",
             "archive must hold exactly the collector and every required step report",
@@ -956,6 +965,7 @@ def _admit_job(
                 job_id=job.job_id,
                 executing_artifact_ids=executing_artifact_ids,
                 pytest_selection=pytest_by_step.get(step.step),
+                step_conclusions=job.step_conclusions,
             )
         except ReceiptEvidenceTypedError as exc:
             raise ReceiptEvidenceError(exc.code, exc.message) from exc
