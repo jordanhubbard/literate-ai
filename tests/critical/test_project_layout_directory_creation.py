@@ -114,5 +114,103 @@ class DirectoryCreationCustodyTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.staging)), ["00000"])
 
 
+class _FakeKernel:
+    """Mocked kernel: CONSTRUCTION evidence only, never native Windows proof."""
+
+    def __init__(self):
+        self.calls = []
+
+    def open_reparse_aware(self, path, **sharing):
+        self.calls.append(("open", path, tuple(sorted(sharing.items()))))
+        return 111 if len(self.calls) == 1 else 333
+
+    def file_identity(self, handle):
+        return (1, 0, {111: 7, 222: 9, 333: 9}[handle])
+
+    def close(self, handle):
+        self.calls.append(("close", handle))
+
+
+class WindowsCreatingHandleConstructionTests(unittest.TestCase):
+    """Mirrors Codex's codex-windows-directory-unicode-source-counter: the
+    Windows helper's ctypes structures and NtCreateFile call are built with a
+    mocked kernel on any host. Not native qualification."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(os.rmdir, self.base)
+        self.target = self.base / "00000"
+        self.kernel = _FakeKernel()
+        self.seen = {}
+
+    def _create(self, status):
+        def nt_create_file(*arguments):
+            created, access, attributes, _io, size, flags, share = arguments[:7]
+            disposition, options, ea, ea_length = arguments[7:]
+            value = attributes._obj
+            self.seen.update(
+                name=value.name.contents.buffer,
+                length=value.name.contents.length,
+                root=value.root,
+                access=access,
+                share=share,
+                disposition=disposition,
+                options=options,
+            )
+            if status == 0:
+                os.mkdir(self.target)
+                self.addCleanup(os.rmdir, self.target)
+                created._obj.value = 222
+            return status
+
+        security = {"kind": "windows"}
+        with (
+            mock.patch(
+                "literate_ai.adapters.project_layout_held_controls._kernel",
+                lambda: self.kernel,
+            ),
+            mock.patch.object(filesystem, "_nt_create_file", lambda: nt_create_file),
+            mock.patch(
+                "literate_ai.adapters.project_layout_native_security."
+                "native_security_identity_of_handle",
+                lambda handle: security if handle == 222 else None,
+            ),
+        ):
+            return filesystem._create_witnessed_directory_windows(self.target, 0o700)
+
+    def test_creating_handle_call_is_constructed_relative_to_the_held_parent(self):
+        node, security = self._create(0)
+        self.assertEqual(security, {"kind": "windows"})
+        live = self.target.lstat()
+        self.assertEqual(node, [live.st_dev, live.st_ino, live.st_mode])
+        self.assertEqual(self.seen["name"], "00000")
+        import ctypes
+
+        # Bytes without terminator; wchar_t is 2 bytes on Windows.
+        self.assertEqual(self.seen["length"], 5 * ctypes.sizeof(ctypes.c_wchar))
+        self.assertEqual(self.seen["root"], 111)
+        self.assertEqual(self.seen["disposition"], filesystem._FILE_CREATE)
+        self.assertTrue(self.seen["options"] & filesystem._FILE_DIRECTORY_FILE)
+        self.assertTrue(self.seen["options"] & filesystem._FILE_OPEN_REPARSE_POINT)
+        self.assertFalse(self.seen["share"] & 0x4)  # never FILE_SHARE_DELETE
+        self.assertEqual(
+            self.kernel.calls[0], ("open", str(self.base), (("share_delete", False),))
+        )
+        self.assertEqual(
+            [call for call in self.kernel.calls if call[0] == "close"],
+            [("close", 333), ("close", 222), ("close", 111)],
+        )
+
+    def test_name_collision_status_refuses_typed_and_closes_only_the_parent(self):
+        with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+            self._create(-1073741771)  # STATUS_OBJECT_NAME_COLLISION
+        self.assertIn("0xc0000035", str(raised.exception))
+        self.assertFalse(os.path.lexists(self.target))
+        self.assertEqual(
+            [call for call in self.kernel.calls if call[0] == "close"],
+            [("close", 111)],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

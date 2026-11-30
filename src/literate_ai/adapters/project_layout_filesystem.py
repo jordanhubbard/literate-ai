@@ -248,8 +248,8 @@ def create_witnessed_directory(path: Path, mode: int):
     adopted only after the creation is PROVED: on Linux, the kernel's queued
     namespace events for the held parent inode (registered before
     ``mkdirat``) must be exactly this one ``IN_CREATE|IN_ISDIR``; elsewhere
-    the parent's entry set must grow by exactly this name (RESIDUAL, not
-    native-qualified: a writer of the owner's private staging moving the
+    the parent's entry set must grow by exactly this name (OPEN RESIDUAL, not
+    closed and not native-qualified: a writer of the owner's private staging moving the
     original OUT of the parent is not detected there). Then the opened node
     must be an empty directory owned by the owner whose ``..`` is the held
     parent (link counts are not used: btrfs/APFS differ). Only then is
@@ -257,6 +257,15 @@ def create_witnessed_directory(path: Path, mode: int):
     with the path bound to the descriptor before and after. Any failure is a
     typed ``DirectoryCreationCustodyError`` raised before any mode change of
     the node; neither the created node nor a replacement is removed or moved.
+
+    PRIVATE-PARENT REQUIREMENT (merge contract, e.g. renewal's shared
+    staging): ``path.parent`` must already be a directory held by the caller
+    whose owner is the effective uid and whose mode has NO group/other bits
+    (``mode & 0o077 == 0``); the callers' ``<incoming>/directories`` (0700
+    under a ``mkdtemp`` stage) satisfy it. A staging root directly under a
+    shared ``.literate`` does NOT: create a private 0700 stage below it first.
+    The predicate is never broadened; a non-private parent refuses typed
+    before ``mkdirat``. Darwin/other POSIX: OPEN residual above.
 
     Windows (SOURCE SHAPE; native proof pending): ``NtCreateFile`` with
     ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent handle
@@ -316,6 +325,64 @@ _FILE_OPEN_FOR_BACKUP_INTENT, _OBJ_CASE_INSENSITIVE = 0x4000, 0x40
 _DIRECTORY_ACCESS = 0x1 | 0x20 | 0x80 | 0x20000 | 0x100000
 
 
+_NT_TYPES = None
+
+
+def _nt_types():
+    """The NT structures (built once; ``ctypes.wintypes`` imports anywhere)."""
+    global _NT_TYPES
+    if _NT_TYPES is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Unicode(ctypes.Structure):
+            _fields_ = [
+                ("length", wintypes.USHORT),
+                ("maximum", wintypes.USHORT),
+                ("buffer", wintypes.LPWSTR),
+            ]
+
+        class _Attributes(ctypes.Structure):
+            _fields_ = [
+                ("length", wintypes.ULONG),
+                ("root", wintypes.HANDLE),
+                ("name", ctypes.POINTER(_Unicode)),
+                ("attributes", wintypes.ULONG),
+                ("security", ctypes.c_void_p),
+                ("quality", ctypes.c_void_p),
+            ]
+
+        class _Status(ctypes.Structure):
+            _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_void_p)]
+
+        _NT_TYPES = (_Unicode, _Attributes, _Status)
+    return _NT_TYPES
+
+
+def _nt_create_file():
+    """``ntdll!NtCreateFile`` with its complete declared signature."""
+    import ctypes
+    from ctypes import wintypes
+
+    _Unicode, _Attributes, _Status = _nt_types()
+    function = ctypes.WinDLL("ntdll").NtCreateFile
+    function.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),  # FileHandle
+        wintypes.ULONG,  # DesiredAccess (ACCESS_MASK)
+        ctypes.POINTER(_Attributes),  # ObjectAttributes
+        ctypes.POINTER(_Status),  # IoStatusBlock
+        ctypes.c_void_p,  # AllocationSize (PLARGE_INTEGER, NULL)
+        wintypes.ULONG,  # FileAttributes
+        wintypes.ULONG,  # ShareAccess
+        wintypes.ULONG,  # CreateDisposition
+        wintypes.ULONG,  # CreateOptions
+        ctypes.c_void_p,  # EaBuffer
+        wintypes.ULONG,  # EaLength
+    ]
+    function.restype = ctypes.c_long  # NTSTATUS
+    return function
+
+
 def _create_witnessed_directory_windows(path: Path, mode: int):
     """SOURCE SHAPE (native Windows proof pending): one ``NtCreateFile``
     with ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent
@@ -331,34 +398,22 @@ def _create_witnessed_directory_windows(path: Path, mode: int):
         native_security_identity_of_handle,
     )
 
-    class _Unicode(ctypes.Structure):
-        _fields_ = [
-            ("length", wintypes.USHORT),
-            ("maximum", wintypes.USHORT),
-            ("buffer", wintypes.LPWSTR),
-        ]
-
-    class _Attributes(ctypes.Structure):
-        _fields_ = [
-            ("length", wintypes.ULONG),
-            ("root", wintypes.HANDLE),
-            ("name", ctypes.POINTER(_Unicode)),
-            ("attributes", wintypes.ULONG),
-            ("security", ctypes.c_void_p),
-            ("quality", ctypes.c_void_p),
-        ]
-
-    class _Status(ctypes.Structure):
-        _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_void_p)]
-
+    _Unicode, _Attributes, _Status = _nt_types()
     kernel = _kernel()
     parent = kernel.open_reparse_aware(str(path.parent), share_delete=False)
     handle = None
     try:
         parent_identity = kernel.file_identity(parent)
+        # The backing buffer stays referenced (``text``) for the whole call;
+        # the UNICODE_STRING holds an LPWSTR cast of it, lengths in bytes
+        # without the terminator.
         text = ctypes.create_unicode_buffer(path.name)
         size = len(path.name) * ctypes.sizeof(ctypes.c_wchar)
-        name = _Unicode(size, size + ctypes.sizeof(ctypes.c_wchar), text)
+        name = _Unicode(
+            size,
+            size + ctypes.sizeof(ctypes.c_wchar),
+            ctypes.cast(text, wintypes.LPWSTR),
+        )
         attributes = _Attributes(
             ctypes.sizeof(_Attributes),
             parent,
@@ -368,8 +423,7 @@ def _create_witnessed_directory_windows(path: Path, mode: int):
             None,
         )
         created, status = wintypes.HANDLE(), _Status()
-        create = ctypes.WinDLL("ntdll").NtCreateFile
-        result = create(
+        result = _nt_create_file()(
             ctypes.byref(created),
             _DIRECTORY_ACCESS,
             ctypes.byref(attributes),
@@ -385,8 +439,11 @@ def _create_witnessed_directory_windows(path: Path, mode: int):
             None,
             0,
         )
+        del text  # referenced until after the call returns
         if result != 0:
-            _refuse_directory(f"creating directory handle refused ({result:#x})")
+            _refuse_directory(
+                f"creating directory handle refused ({result & 0xFFFFFFFF:#x})"
+            )
         handle = created.value
         identity = kernel.file_identity(handle)
         if kernel.file_identity(parent) != parent_identity:
