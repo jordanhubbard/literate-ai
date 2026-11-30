@@ -116,8 +116,6 @@ LEGACY_OUTPUT_SCOPES = (
     "generated",
     "logs",
     ".codegraph",
-    ".litai-locks",
-    ".litai-cache-locks",
     "codegraph.db",
     "codegraph.db-wal",
     "codegraph.db-shm",
@@ -125,6 +123,12 @@ LEGACY_OUTPUT_SCOPES = (
     "errors.log",
 )
 
+
+# Old lock-coordinate roots (§3.2 row 26). They hold no project content and
+# their owners recreate them on demand, so a plan never binds their nodes:
+# acquiring the composer's own L2 creates one. They are retired by their lock
+# owners and counted by the containment audit.
+LEGACY_LOCK_ROOTS = (".litai-locks", ".litai-cache-locks")
 
 # Transient layout coordination at the application root. It is created by its
 # owners during apply (the lease lock and the project-scoped journal of §4.3),
