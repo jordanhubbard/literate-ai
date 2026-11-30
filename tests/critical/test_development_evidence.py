@@ -1154,18 +1154,14 @@ if __name__ == "__main__":
 
 
 class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
-    """S4d item 6: the row-9 harness measures cold, warm and release separately.
+    """S4d item 6 / D60: the row-9 UNIT helper, its paths and its accounting.
 
     COMPONENT ISOLATION, S4a DOUBLES: this proves the harness's accounting
-    only; the real measurement runs the mediated producer and the zero-child
-    consumer (recorded outside the suite).
+    only. The row-9 acceptance run is the single combined measurement on the
+    frozen qualification candidate.
     """
 
-    def measure(self, **changes):
-        from tests.support.development_evidence_measurement import (
-            measure_development_evidence_cycle,
-        )
-
+    def arguments(self, **changes):
         arguments = dict(
             project_id=self.inputs.project_id,
             project_root=self.project.root,
@@ -1174,10 +1170,17 @@ class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
             configuration_path=self.inputs.path,
             residual_gate=_TEST_GATE,
             key_purpose_gate=_TEST_KEY_GATE,
-            gates="test",
-            repetitions=2,
             revision=lambda root, deadline: _REVISION,
         )
+        arguments.update(changes)
+        return arguments
+
+    def measure(self, **changes):
+        from tests.support.development_evidence_measurement import (
+            measure_development_evidence_cycle,
+        )
+
+        arguments = self.arguments(gates="test", repetitions=2)
         arguments.update(changes)
         return measure_development_evidence_cycle(**arguments)
 
@@ -1185,64 +1188,94 @@ class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
         record = self.measure()
         self.assertFalse(record["qualified"])
         self.assertEqual(record["gates"], "test")
-        self.assertTrue(all(record["checks"].values()), record["checks"])
+        checks = record["checks"]
+        self.assertTrue(checks["cold_ran_fresh"])
+        self.assertTrue(checks["warm_skipped_without_unit_run"])
+        self.assertTrue(
+            checks["fresh_unit_executed_once_without_consulting_the_consumer"]
+        )
+        self.assertEqual(checks["fresh_unit_published"], [False, False])
+        self.assertEqual(checks["production_consumer_actions"], ["run", "run"])
         paths = [item["path"] for item in record["samples"]]
         self.assertEqual(
-            paths,
-            ["cold"] + ["warm", "fresh", "production-consumer"] * 2,
+            paths, ["cold"] + ["warm", "fresh-unit", "production-consumer"] * 2
         )
         cold, warm, fresh, consumer = record["samples"][:4]
         self.assertEqual((cold["action"], cold["unit_runs"]), ("run", 1))
         self.assertTrue(cold["published"])
         self.assertEqual((warm["action"], warm["unit_runs"]), ("skip", 0))
-        # Fresh always executes the unit and never consults the consumer.
         self.assertEqual((fresh["unit_runs"], fresh["observations"]), (1, 0))
-        self.assertFalse(fresh["published"])
         self.assertEqual(fresh["reason"], "development_evidence.residual_open")
         self.assertEqual((consumer["action"], consumer["unit_runs"]), ("run", 0))
         for item in record["samples"]:
             self.assertEqual(item["duplicate_jobs"], 0)
-            self.assertEqual(item["runner_occupancy"], "unknown")
-            self.assertNotIn("manual_interventions", item)
-            self.assertGreaterEqual(item["unaccounted_seconds"], 0)
-        self.assertEqual(
-            record["manual_interventions"], {"observed": "unknown", "attestation": None}
-        )
-        self.assertTrue(record["runner_occupancy"].startswith("unknown"))
+            self.assertEqual(item["manual_events"], "unknown")
+            jobs = [job for job, _start, _stop in item["subcall_intervals"]]
+            self.assertEqual(jobs.count("unit-execution"), item["unit_runs"])
+            self.assertEqual(jobs.count("consumer-observation"), item["observations"])
+            self.assertAlmostEqual(
+                item["subcall_occupancy_seconds"] + item["unknown_seconds"],
+                item["wall_seconds"],
+                places=4,
+            )
+        self.assertTrue(record["manual_events_source"].startswith("unknown"))
         self.assertIsNotNone(record["saving"])
 
-    def test_fresh_path_executes_even_when_the_cache_would_skip(self):
-        # The fresh path is the fresh-execution owner, never the reuse call:
-        # with valid warm evidence and EMPTY gates it still runs the unit.
+    def test_occupancy_is_the_union_of_owned_job_intervals(self):
+        from tests.support.development_evidence_measurement import CycleSample
+
+        sample = CycleSample(
+            "cold",
+            "run",
+            None,
+            True,
+            10.0,
+            (("a", 1.0, 3.0), ("b", 2.0, 4.0), ("c", 6.0, 7.0)),
+            0.0,
+            0.0,
+            1,
+            1,
+            (),
+        )
+        self.assertAlmostEqual(sample.occupancy, 4.0)
+        self.assertAlmostEqual(sample.unknown, 6.0)
+        events = sample.to_dict()["manual_events"]
+        self.assertEqual((events["count"], events["kinds"]), (0, []))
+        self.assertTrue(events["coverage"].startswith("unknown"))
+
+    def test_manual_events_are_counted_per_sample_from_the_log(self):
+        from tests.support.development_evidence_measurement import (
+            ManualEventLog,
+            measure_cycle_path,
+        )
+
+        log = ManualEventLog()
+        real = self.doubles.run_unit
+
+        def prompting(deadline, handoff):
+            log.record("operator-auth-prompt")
+            return real(deadline, handoff)
+
+        sample = measure_cycle_path(
+            "fresh-unit",
+            manual_events=log,
+            **self.arguments(run_unit=prompting),
+        )
+        self.assertEqual(sample.manual_events, ("operator-auth-prompt",))
+        quiet = measure_cycle_path("fresh-unit", manual_events=log, **self.arguments())
+        self.assertEqual(quiet.manual_events, ())
+        with self.assertRaises(ValueError):
+            log.record("")
+
+    def test_fresh_unit_executes_even_when_the_cache_would_skip(self):
         from tests.support.development_evidence_measurement import (
             measure_cycle_path,
         )
 
         self.measure(repetitions=1)
-        arguments = dict(
-            project_id=self.inputs.project_id,
-            project_root=self.project.root,
-            observe=self.doubles.observe,
-            run_unit=self.doubles.run_unit,
-            configuration_path=self.inputs.path,
-            residual_gate=_TEST_GATE,
-            key_purpose_gate=_TEST_KEY_GATE,
-            revision=lambda root, deadline: _REVISION,
-        )
-        self.assertEqual(measure_cycle_path("warm", **arguments).action, "skip")
-        fresh = measure_cycle_path("fresh", **arguments)
+        self.assertEqual(measure_cycle_path("warm", **self.arguments()).action, "skip")
+        fresh = measure_cycle_path("fresh-unit", **self.arguments())
         self.assertEqual((fresh.unit_runs, fresh.observations), (1, 0))
-
-    def test_unattended_attestation_is_recorded_not_inferred(self):
-        record = self.measure(
-            repetitions=1, unattended_attestation="fixture: no operator present"
-        )
-        self.assertEqual(
-            record["manual_interventions"],
-            {"observed": "unknown", "attestation": "fixture: no operator present"},
-        )
-        with self.assertRaises(ValueError):
-            self.measure(repetitions=1, unattended_attestation="")
 
     def test_gates_must_be_named_truthfully(self):
         for gates, residual, key in (
@@ -1268,3 +1301,47 @@ class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
         self.assertFalse(record["checks"]["warm_skipped_without_unit_run"])
         self.assertIsNone(record["saving"])
         self.assertEqual(self.index_files(), [])
+
+    def test_ci_job_intervals_come_from_real_job_timestamps(self):
+        from tests.support.development_evidence_measurement import (
+            CycleSample,
+            ci_job_intervals,
+        )
+
+        intervals = ci_job_intervals(
+            {
+                "jobs": [
+                    {
+                        "name": "linux",
+                        "started_at": "2026-11-30T10:00:00Z",
+                        "completed_at": "2026-11-30T10:05:00Z",
+                    },
+                    {
+                        "name": "macos",
+                        "started_at": "2026-11-30T10:01:00Z",
+                        "completed_at": "2026-11-30T10:03:00Z",
+                    },
+                ]
+            }
+        )
+        self.assertEqual(intervals, (("linux", 0.0, 300.0), ("macos", 60.0, 180.0)))
+        sample = CycleSample(
+            "cold", "run", None, False, 400.0, intervals, 0.0, 0.0, 0, 0, None
+        )
+        self.assertAlmostEqual(sample.occupancy, 300.0)
+        for document in (
+            {"jobs": []},
+            {"jobs": [{"name": "x", "started_at": "2026-11-30T10:00:00Z"}]},
+            {
+                "jobs": [
+                    {
+                        "name": "x",
+                        "started_at": "2026-11-30T10:05:00Z",
+                        "completed_at": "2026-11-30T10:00:00Z",
+                    }
+                ]
+            },
+        ):
+            with self.subTest(document=document):
+                with self.assertRaises(ValueError):
+                    ci_job_intervals(document)

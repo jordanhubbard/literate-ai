@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -365,6 +366,34 @@ class BoundedDecodingTests(unittest.TestCase):
                     )
 
 
+class RuntimeInventoryTests(unittest.TestCase):
+    """The reviewed alias registry is verified against the pinned stdlib."""
+
+    def test_each_alias_is_a_literal_assignment_in_its_pinned_installer(self):
+        from literate_ai.contracts.mediated_consumer_inventory import (
+            RUNTIME_MODULE_INVENTORIES,
+        )
+        from literate_ai.contracts.roadmap_unit import SUPPORTED_RUNTIMES
+
+        for inventory in RUNTIME_MODULE_INVENTORIES:
+            (runtime,) = [
+                item for item in SUPPORTED_RUNTIMES if item.name == inventory.runtime
+            ]
+            stdlib = Path(runtime.stdlib_dir)
+            if not stdlib.is_dir():
+                self.skipTest("Unsupported: the pinned runtime is not installed")
+            for alias, target, installer in inventory.frozen_aliases:
+                with self.subTest(alias=alias):
+                    self.assertIn(target, inventory.frozen_modules)
+                    package = stdlib / installer.replace(".", "/") / "__init__.py"
+                    module = stdlib / (installer.replace(".", "/") + ".py")
+                    source = (package if package.is_file() else module).read_text()
+                    self.assertRegex(
+                        source,
+                        rf"sys\.modules\[['\"]{re.escape(alias)}['\"]\]\s*=",
+                    )
+
+
 class ProjectionUnwindTests(unittest.TestCase):
     """A failure after the archive seal releases everything (zero fd growth)."""
 
@@ -477,6 +506,22 @@ class _SignedFixture(unittest.TestCase):
         )
         self.assertTrue(production.published, production.reason)
         return production
+
+    def produce_with(self, change):
+        from literate_ai.adapters import roadmap_unit as unit
+
+        real = unit._bound_pin_documents
+
+        def falsified(**kwargs):
+            document = json.loads(json.dumps(kwargs["observation_document"]))
+            change(document)
+            kwargs["observation_document"] = document
+            # Self-consistent: the pin's execution-subject role follows S.
+            kwargs["subject_observation"] = document["subject_observation"]
+            return real(**kwargs)
+
+        with mock.patch.object(unit, "_bound_pin_documents", falsified):
+            return self.produce()
 
     def observer(self):
         return selection.MediatedInputObserver(
@@ -747,27 +792,13 @@ class ConsumerSubjectBindingTests(_SignedFixture):
     with it, each refuses before the pin is rebuilt.
     """
 
-    def produce_with(self, change):
-        from literate_ai.adapters import roadmap_unit as unit
-
-        real = unit._bound_pin_documents
-
-        def falsified(**kwargs):
-            document = json.loads(json.dumps(kwargs["observation_document"]))
-            change(document)
-            kwargs["observation_document"] = document
-            return real(**kwargs)
-
-        with mock.patch.object(unit, "_bound_pin_documents", falsified):
-            return self.produce()
-
     def test_genuine_subject_is_bound_and_reaches_skip(self) -> None:
         production = self.produce()
         subject = json.loads(production.documents.subject_bytes)
         self.assertEqual(
             set(subject),
             {name.split(":")[0] for name in selection.SUBJECT_ESTABLISHED}
-            | {"subject_observation", "modules"},
+            | {"subject_observation", "modules", "subject_sections"},
         )
         # Every built-in and frozen module the REAL child reported is in the
         # reviewed inventory of the pinned runtime.
@@ -780,13 +811,51 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             if kind == "built-in":
                 self.assertIn(name, inventory.builtin_modules)
             if kind == "frozen":
-                self.assertIn(name, inventory.frozen_modules)
+                self.assertIn(
+                    name,
+                    inventory.frozen_modules
+                    + tuple(alias for alias, *_rest in inventory.frozen_aliases),
+                )
         self.assertEqual(
             dict(self.runtime.shared_runtime_libraries)[inventory.libpython],
             inventory.libpython_digest,
         )
         decision = decide_development_evidence(observe=self.observer(), **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+    def test_kernel_dropped_subject_counts_only_under_the_reviewed_closure(
+        self,
+    ) -> None:
+        # A signed S whose open_residuals omit kernel-provided-inputs.
+        self.produce_with(
+            lambda d: d["open_residuals"].remove("kernel-provided-inputs")
+        )
+        with mock.patch.object(
+            selection, "_kernel_closure_reviewed", return_value=False
+        ):
+            refused = decide_development_evidence(
+                observe=self.observer(), **self.common()
+            )
+        self.assertEqual(
+            refused.reason,
+            "development_evidence.mediated_selection:subject_residuals",
+        )
+        seen = []
+
+        def gate(documents):
+            seen.append(documents.open_residuals)
+            return frozenset()
+
+        with mock.patch.object(
+            selection, "_kernel_closure_reviewed", return_value=True
+        ):
+            accepted = decide_development_evidence(
+                observe=self.observer(), **self.common(residual_gate=gate)
+            )
+        self.assertIs(accepted.action, DispatchAction.SKIP, accepted.reason)
+        # The consumer no longer re-adds it; its own residual stays.
+        self.assertNotIn("kernel-provided-inputs", seen[-1])
+        self.assertIn(selection.CONSUMER_SUBJECT_RESIDUAL, seen[-1])
 
     def test_every_established_field_is_refused_when_falsified(self) -> None:
         def closed_present(document):
@@ -811,6 +880,12 @@ class ConsumerSubjectBindingTests(_SignedFixture):
         def foreign_frozen(document):
             document["modules"].append(["zzzz_frozen", "frozen", None])
             document["modules"].sort(key=lambda item: item[0])
+
+        def orphan_alias(document):
+            # The reviewed alias without its frozen target.
+            document["modules"] = [
+                item for item in document["modules"] if item[0] != "_collections_abc"
+            ]
 
         def builtin_as_frozen(document):
             for item in document["modules"]:
@@ -848,6 +923,7 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             "subject_modules:foreign-builtin": foreign_builtin,
             "subject_modules:foreign-frozen": foreign_frozen,
             "subject_modules:builtin-as-frozen": builtin_as_frozen,
+            "subject_modules:orphan-alias": orphan_alias,
             "subject_modules:served": served_missing,
             "subject_shape:complete": lambda d: d.update(complete=True),
             "subject_shape:extra": lambda d: d.update(extra=1),
@@ -865,6 +941,7 @@ class ConsumerSubjectBindingTests(_SignedFixture):
             "subject_modules:foreign-builtin": "subject_modules:built-in",
             "subject_modules:foreign-frozen": "subject_modules:frozen",
             "subject_modules:builtin-as-frozen": "subject_modules:frozen",
+            "subject_modules:orphan-alias": "subject_modules:frozen",
             "subject_modules:served": "subject_modules:served",
             "subject_shape:complete": "subject_shape",
             "subject_shape:extra": "subject_shape",
@@ -882,6 +959,188 @@ class ConsumerSubjectBindingTests(_SignedFixture):
                 )
                 # The falsified evidence itself is otherwise complete and signed.
                 self.assertTrue(production.published)
+
+
+class KernelClosureAcceptanceTests(unittest.TestCase):
+    """D70: the consumer's own policy decides whether the kernel closure counts."""
+
+    def test_only_the_current_reviewed_closure_counts(self) -> None:
+        from literate_ai.contracts import native_mediation as policy
+
+        current = mediation.mediation_policy_identity()
+        section = {"policy": current}
+        reviewed = {
+            "KERNEL_INPUTS_CLOSURE": ("reviewed condition",),
+            "KERNEL_INPUTS_RESIDUAL": "kernel-provided-inputs",
+            "UNBOUND_KERNEL_INPUTS": (),
+        }
+
+        def closes(changes, section=section):
+            patches = [
+                mock.patch.object(policy, name, value, create=True)
+                for name, value in {**reviewed, **changes}.items()
+            ]
+            for patch in patches:
+                patch.start()
+            try:
+                return selection._kernel_closure_reviewed(section)
+            finally:
+                for patch in reversed(patches):
+                    patch.stop()
+
+        with mock.patch.object(
+            mediation, "mediation_policy_identity", return_value=current
+        ):
+            self.assertTrue(closes({}))
+            self.assertFalse(closes({"KERNEL_INPUTS_CLOSURE": ()}))
+            self.assertFalse(closes({"UNBOUND_KERNEL_INPUTS": ("allocation",)}))
+            self.assertFalse(closes({}, section={"policy": "sha256:" + "0" * 64}))
+
+
+class SubjectSectionsTests(_SignedFixture):
+    """Item 3: the published sections recompute and bind subject_observation."""
+
+    def test_payload_split_keeps_every_identity_byte_equal(self) -> None:
+        import hashlib
+
+        from literate_ai.adapters import roadmap_unit as unit
+
+        def old_identity(sections):
+            # The pre-split _subject_identity, verbatim.
+            def encode(value):
+                if isinstance(value, bytes):
+                    return {"sha256": hashlib.sha256(value).hexdigest()}
+                if isinstance(value, tuple):
+                    return [encode(item) for item in value]
+                if hasattr(value, "__dataclass_fields__"):
+                    return {
+                        name: encode(getattr(value, name))
+                        for name in value.__dataclass_fields__
+                    }
+                return value
+
+            payload = json.dumps(
+                {
+                    "schema": "literate-ai/python-execution-subject-observation@1",
+                    "sections": [[name, encode(value)] for name, value in sections],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+        seen = {}
+        real = unit._bound_document_set
+
+        def capture(state):
+            seen[bool(state.mediation)] = (state.final.subject, real(state))
+            return seen[bool(state.mediation)][1]
+
+        with mock.patch.object(unit, "_bound_document_set", capture):
+            for mediated in (False, True):
+                run_bound_roadmap_unit(
+                    bound_project_files(self.base / f"split-{mediated}"),
+                    toolchain=self.toolchain,
+                    mediation=mediated,
+                )
+        for mediated in (False, True):
+            with self.subTest(mediated=mediated):
+                subject, built = seen[mediated]
+                sections = subject._sections()
+                self.assertEqual(subject.observation_identity, old_identity(sections))
+                self.assertEqual(
+                    python_builder.subject_observation_identity(
+                        python_builder.subject_observation_payload(sections)
+                    ),
+                    old_identity(sections),
+                )
+                document = json.loads(built.documents["S"])
+                # Mediated only: the unmediated S carries no sections.
+                self.assertEqual("subject_sections" in document, mediated)
+                if mediated:
+                    self.assertEqual(
+                        python_builder.subject_observation_identity(
+                            document["subject_sections"]
+                        ),
+                        document["subject_observation"],
+                    )
+
+    def test_every_section_is_bound_against_self_consistent_falsification(
+        self,
+    ) -> None:
+        def rehash(document):
+            document["subject_observation"] = (
+                python_builder.subject_observation_identity(
+                    document["subject_sections"]
+                )
+            )
+
+        def section(name, change, *, consistent=True):
+            def apply(document):
+                sections = dict(document["subject_sections"]["sections"])
+                sections[name] = change(sections[name])
+                document["subject_sections"]["sections"] = [
+                    [key, sections[key]]
+                    for key, _value in document["subject_sections"]["sections"]
+                ]
+                if consistent:
+                    rehash(document)
+
+            return apply
+
+        def image_digest(mediated):
+            mediated["images"][0][1] = "sha256:" + "0" * 64
+            return mediated
+
+        def foreign_history(mediated):
+            mediated["history"] = sorted([*mediated["history"], "/zzzz/libx.so"])
+            return mediated
+
+        def launch(mediated):
+            mediated["launch"] = "sha256:" + "0" * 64
+            return mediated
+
+        def facts(values):
+            return [[k, "'0.0.0'" if k == "version" else v] for k, v in values]
+
+        def imports(values):
+            return sorted([*values, ["zzzz_native", "BuiltinImporter"]])
+
+        cases = {
+            "observation": section(
+                "flags", lambda value: [*value, "-X"], consistent=False
+            ),
+            "flags": section("flags", lambda value: [*value, "-X"]),
+            "runtime-facts": section("runtime-facts", facts),
+            "toolchain": section("toolchain", lambda _v: "sha256:" + "0" * 64),
+            "import-system-modules": section("import-system-modules", imports),
+            "mediation.images": section("mediation", image_digest),
+            "mediation.history": section("mediation", foreign_history),
+            "mediation.launch": section("mediation", launch),
+            "bytecode-cache": section("bytecode-cache", lambda _v: "unobserved"),
+            "data-mappings": section("data-mappings", lambda _v: [["/x", 1, 2]]),
+            "interpreter-configuration": section(
+                "interpreter-configuration",
+                lambda value: [{**value[0], "content": "x"}, value[1]],
+            ),
+        }
+        expected = {
+            "observation": "subject_sections:observation",
+            "mediation.history": "subject_sections:mediation.images",
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                production = self.produce_with(change)
+                self.assertTrue(production.published)
+                decision = decide_development_evidence(
+                    observe=self.observer(), **self.common()
+                )
+                self.assertIsNot(decision.action, DispatchAction.SKIP)
+                self.assertEqual(
+                    decision.reason,
+                    "development_evidence.mediated_selection:"
+                    + expected.get(name, f"subject_sections:{name}"),
+                )
 
 
 class MediatedNativeGateTests(_SignedFixture):
@@ -991,6 +1250,48 @@ class MediatedNativeGateTests(_SignedFixture):
         self.assertEqual(
             production.documents.mediated_subject.issuer, "producer-witness"
         )
+
+    def test_production_skip_needs_every_residual_closed(self) -> None:
+        # The production gate functions, with ONLY the named non-native
+        # residuals removed: SKIP. Leaving any one residual open, or dropping
+        # the per-subject closure, refuses (RUN).
+        from dataclasses import replace
+
+        from literate_ai.adapters import development_evidence as owner
+
+        self.produce()
+
+        def decide(gate):
+            return decide_development_evidence(
+                observe=self.observer(),
+                **self.common(
+                    residual_gate=gate,
+                    key_purpose_gate=owner.production_key_purpose_gate,
+                ),
+            )
+
+        positive = decide(lambda d: production_residual_gate(d) - self.OTHERS)
+        self.assertIs(positive.action, DispatchAction.SKIP, positive.reason)
+
+        def leaving(name):
+            def gate(documents):
+                closed = production_residual_gate(documents) - self.OTHERS
+                if name in self.NATIVE:
+                    return closed | {name}
+                return closed | ({name} & production_residual_gate(documents))
+
+            return gate
+
+        for left in sorted(self.OTHERS | self.NATIVE):
+            with self.subTest(open=left):
+                self.assertIs(decide(leaving(left)).action, DispatchAction.RUN)
+        unclosed = decide(
+            lambda d: (
+                production_residual_gate(replace(d, mediated_subject=None))
+                - self.OTHERS
+            )
+        )
+        self.assertIs(unclosed.action, DispatchAction.RUN)
 
     def test_a_mismatched_closure_keeps_every_native_residual(self) -> None:
         from dataclasses import replace

@@ -99,7 +99,9 @@ unit, both inactive:
   its documents. Only two owners issue one:
   - the zero-child consumer, after rebuilding P, M, R and B and binding S;
   - a mediated producer, after its authority verifies the child's live
-    witness for exactly S's `subject_observation`.
+    witness for exactly S's `subject_observation`. The bridge
+    (`roadmap_unit_bridge`) issues this for every mediated observation, and
+    attaches none when the witness is not live.
   The gate re-derives the closure from the documents:
   - the S bytes' identity;
   - a mediation section carrying the closure's projection and the current
@@ -123,19 +125,21 @@ unit, both inactive:
 - **Safe SKIP.** A SKIP additionally requires the residual set held by the final
   currentness tail, evaluated before its last clock sample, to be empty. No
   gate or other callback runs after that tail.
-- **Row-9 measurement harness.** `tests/support/development_evidence_measurement.py`
-  lives outside production source, which must never call the owner. It
-  measures four paths separately:
-  - cold and warm, through `run_or_reuse_roadmap_unit`;
-  - fresh, through `produce_development_evidence` with the production gates,
-    which always executes the unit;
-  - production-consumer, an interim check that the production gates never
-    SKIP while a residual is open.
-  Each sample records wall time, CPU time (not runner occupancy), unit
-  executions and duplicates within the one call, observer and unit time, and
-  unaccounted time. Runner occupancy is recorded as unknown. Manual
-  interventions are unknown unless explicitly attested. Every record is
-  `qualified: false`.
+- **Row-9 unit helper (not the row-9 harness).**
+  `tests/support/development_evidence_measurement.py` lives outside production
+  source, which must never call the owner. It measures the bound unit's cold,
+  warm, fresh-unit and production-consumer paths. For each it records:
+  - wall time;
+  - sub-call intervals of the observer and unit calls (not runner or job
+    intervals);
+  - unknown time;
+  - CPU time;
+  - unit executions and duplicates;
+  - recorded manual events, with coverage unknown.
+  It can read real job intervals from CI job metadata. Still open: a
+  full-scope owner that drives the actual fresh-release and PR flow, and
+  intervention points wired into the event log. Row-9 acceptance is the
+  single combined measurement on the frozen qualification candidate.
 
 ## Consequences
 

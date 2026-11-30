@@ -402,7 +402,22 @@ SUBJECT_ESTABLISHED = (
 # (contracts/mediated_consumer_inventory); which of them were imported is the
 # child's behaviour.
 SUBJECT_BOUNDED = ("modules:built-in", "modules:frozen")
-SUBJECT_UNESTABLISHED = ("subject_observation",)
+# ``subject_observation`` is recomputed from the published ``subject_sections``
+# and every section is bound: exact where the consumer derives it (flags,
+# environment, bytecode mode, empty native/startup/data sections, interpreter
+# configuration absences, startup archive, mediation policy/namespace/launch/
+# kernel inputs/projection), equal to the reviewed record of the pinned
+# runtime (runtime facts, toolchain identity), or bounded by its own namespace
+# and the reviewed inventory (images, history, loader, import-system modules).
+# What stays unestablished is behaviour only: WHICH bounded images and modules
+# the child used, and that the child computed R; the signed S carries them.
+SUBJECT_UNESTABLISHED = (
+    "behaviour:mediation.images",
+    "behaviour:mediation.history",
+    "behaviour:import-system-modules",
+    "behaviour:modules:built-in",
+    "behaviour:modules:frozen",
+)
 _SUBJECT_KEYS = frozenset(
     {
         "schema",
@@ -415,8 +430,24 @@ _SUBJECT_KEYS = frozenset(
         "modules",
         "outcome",
         "mediation",
+        "subject_sections",
     }
 )
+_SECTION_NAMES = (
+    "native-images",
+    "startup-modules",
+    "interpreter-configuration",
+    "runtime-facts",
+    "import-system-modules",
+    "data-mappings",
+    "bytecode-cache",
+    "flags",
+    "environment",
+    "toolchain",
+    "startup-archive",
+    "mediation",
+)
+_IMPORT_SYSTEM = {"BuiltinImporter": "built-in", "FrozenImporter": "frozen"}
 
 
 def _module_name(member: str) -> str:
@@ -434,6 +465,7 @@ def bind_consumer_subject(
     stdlib_members: tuple[str, ...],
     archive,
     section: dict,
+    namespace,
 ) -> tuple[str, tuple[str, ...]]:
     """Bind every S field a zero-child consumer can establish; refuse any other.
 
@@ -539,6 +571,20 @@ def bind_consumer_subject(
         "built-in": frozenset(inventory.builtin_modules),
         "frozen": frozenset(inventory.frozen_modules),
     }
+    # A reviewed alias of a frozen module is accepted only together with its
+    # frozen target AND its installing module, itself loaded as a reviewed
+    # frozen module or from the replayed (digest-pinned) stdlib closure.
+    loaded_frozen = {name for name, _origin in by_kind.get("frozen", [])}
+    installers = {name for name, _member in stdlib} | (
+        loaded_frozen & reviewed["frozen"]
+    )
+    reviewed["frozen"] |= {
+        alias
+        for alias, target, installer in inventory.frozen_aliases
+        if target in loaded_frozen
+        and target in reviewed["frozen"]
+        and installer in installers
+    }
     for kind, entries in by_kind.items():
         if kind in expected:
             continue
@@ -548,6 +594,15 @@ def bind_consumer_subject(
             or not {name for name, _origin in entries} <= reviewed[kind]
         ):
             raise _unknown(f"subject_modules:{kind}")
+    _bind_subject_sections(
+        subject["subject_sections"],
+        observed,
+        runtime=runtime,
+        archive=archive,
+        section=section,
+        namespace=namespace,
+        inventory=inventory,
+    )
     residuals, open_residuals = subject["residuals"], subject["open_residuals"]
     for value in (residuals, open_residuals):
         if (
@@ -575,9 +630,177 @@ def bind_consumer_subject(
         (set(residuals) | set(mediation_policy.OPEN_RESIDUALS))
         - set(CLOSED_BY_CONTRACT)
     )
-    if open_residuals != derived:
+    # D70: the producer removes kernel-provided-inputs only through its live
+    # witness (MediationAuthority.closed_residuals, KERNEL_INPUTS_CLOSURE).
+    # The consumer accepts that one removal only when ITS OWN current reviewed
+    # policy defines the mediated-only closure with no unbound kernel input,
+    # and S's mediation section names exactly that policy; the signed S is
+    # the producer's attestation, authenticated by the S4c graph before any
+    # SKIP. Every other difference is refused.
+    allowed = [derived]
+    if _kernel_closure_reviewed(section):
+        allowed.append(sorted(set(derived) - {mediation_policy.KERNEL_INPUTS_RESIDUAL}))
+    if open_residuals not in allowed:
         raise _unknown("subject_residuals")
     return observed, tuple(open_residuals)
+
+
+def _kernel_closure_reviewed(section: dict) -> bool:
+    """The current reviewed policy defines the mediated kernel-inputs closure.
+
+    Read from the S1 owner's policy (``KERNEL_INPUTS_CLOSURE``,
+    ``KERNEL_INPUTS_RESIDUAL``); absent on a policy without that closure, so
+    nothing closes there.
+    """
+
+    from literate_ai.contracts import native_mediation as mediation_policy
+
+    return bool(
+        getattr(mediation_policy, "KERNEL_INPUTS_CLOSURE", ())
+        and getattr(mediation_policy, "KERNEL_INPUTS_RESIDUAL", None)
+        and not mediation_policy.UNBOUND_KERNEL_INPUTS
+        and section.get("policy") == mediation.mediation_policy_identity()
+    )
+
+
+def _bind_subject_sections(
+    payload, observed: str, *, runtime, archive, section, namespace, inventory
+) -> None:
+    """Recompute ``subject_observation`` and bind every published section."""
+
+    from literate_ai.adapters.builders.python import (
+        _subject_identity,
+        subject_observation_identity,
+    )
+    from literate_ai.contracts.roadmap_unit import (
+        BOUND_ENVIRONMENT,
+        INTERPRETER_FLAGS,
+        STARTUP_ARCHIVE_MODULES,
+    )
+
+    if (
+        type(payload) is not dict
+        or set(payload) != {"schema", "sections"}
+        or payload["schema"] != "literate-ai/python-execution-subject-observation@1"
+        or type(payload["sections"]) is not list
+        or any(
+            type(item) is not list or len(item) != 2 or type(item[0]) is not str
+            for item in payload["sections"]
+        )
+        or [name for name, _value in payload["sections"]] != list(_SECTION_NAMES)
+    ):
+        raise _unknown("subject_sections:shape")
+    if subject_observation_identity(payload) != observed:
+        raise _unknown("subject_sections:observation")
+    sections = dict(payload["sections"])
+    executable = Path(runtime.runtime_executable)
+    configuration = []
+    for candidate in (executable.parent, executable.parent.parent):
+        path = str(candidate / "pyvenv.cfg")
+        entry = namespace.entries.get(path)
+        if entry is None or entry.kind != "absent":
+            raise _unknown("subject_sections:interpreter-configuration")
+        configuration.append({"path": path, "content": None})
+    exact = {
+        "native-images": [],
+        "startup-modules": [],
+        "data-mappings": [],
+        "bytecode-cache": "namespace-excluded",
+        "flags": list(INTERPRETER_FLAGS),
+        "environment": _subject_identity(
+            (("environment", tuple(sorted(BOUND_ENVIRONMENT))),)
+        ),
+        "interpreter-configuration": configuration,
+        "runtime-facts": [list(item) for item in inventory.runtime_facts],
+        "toolchain": inventory.toolchain_identity,
+        "startup-archive": {
+            "digest": archive.digest,
+            "size": archive.size,
+            "members": [list(item) for item in archive.members],
+            "modules": [list(item) for item in STARTUP_ARCHIVE_MODULES],
+        },
+    }
+    # The reviewed record must agree with every fact the supported-runtime
+    # contract itself determines.
+    prefix = repr(str(executable.parent.parent))
+    facts = dict(inventory.runtime_facts)
+    if (
+        facts.get("executable") != repr(runtime.runtime_executable)
+        or any(
+            facts.get(name) != prefix
+            for name in ("prefix", "base_prefix", "exec_prefix", "base_exec_prefix")
+        )
+        or facts.get("stdlib_dir") != repr(runtime.stdlib_dir)
+        or facts.get("version") != repr(runtime.version)
+        or facts.get("implementation") != repr(("cpython", runtime.cache_tag))
+    ):
+        raise _unknown("subject_sections:inventory_contract")
+    for name, value in exact.items():
+        if sections[name] != value:
+            raise _unknown(f"subject_sections:{name}")
+    # Import-system modules: unique, sorted, each from a reviewed importer and
+    # inside the reviewed inventory of the pinned runtime.
+    reviewed = {
+        "built-in": frozenset(inventory.builtin_modules) | {"__main__"},
+        "frozen": frozenset(inventory.frozen_modules),
+    }
+    imported = sections["import-system-modules"]
+    if (
+        type(imported) is not list
+        or any(
+            type(item) is not list
+            or len(item) != 2
+            or item[1] not in _IMPORT_SYSTEM
+            or item[0] not in reviewed[_IMPORT_SYSTEM[item[1]]]
+            for item in imported
+        )
+        or [item[0] for item in imported] != sorted({item[0] for item in imported})
+    ):
+        raise _unknown("subject_sections:import-system-modules")
+    # Mediation: P's components exactly; every image, history and loader key a
+    # sealed file of the consumer's OWN bound namespace, at the same digest and
+    # size; no data mapping.
+    mediated = sections["mediation"]
+    if type(mediated) is not dict or set(mediated) != {
+        "policy",
+        "namespace",
+        "launch",
+        "kernel_inputs",
+        "loader",
+        "images",
+        "history",
+        "data",
+        "projection",
+    }:
+        raise _unknown("subject_sections:mediation")
+    for name in ("policy", "namespace", "launch", "kernel_inputs", "projection"):
+        if mediated[name] != section[name]:
+            raise _unknown(f"subject_sections:mediation.{name}")
+    if mediated["data"] != []:
+        raise _unknown("subject_sections:mediation.data")
+
+    def sealed(key) -> bool:
+        entry = namespace.entries.get(key) if type(key) is str else None
+        return bool(entry is not None and entry.is_file and entry.digest)
+
+    images, history = mediated["images"], mediated["history"]
+    if (
+        type(images) is not list
+        or type(history) is not list
+        or any(
+            type(item) is not list
+            or len(item) != 3
+            or not sealed(item[0])
+            or namespace.entries[item[0]].digest != item[1]
+            or namespace.entries[item[0]].size != item[2]
+            for item in images
+        )
+        or history != sorted(set(history))
+        or not all(sealed(key) for key in history)
+        or not {item[0] for item in images} <= set(history)
+        or mediated["loader"] not in {item[0] for item in images}
+    ):
+        raise _unknown("subject_sections:mediation.images")
 
 
 def selection_key(
@@ -1382,6 +1605,7 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         ),
         archive=archive,
         section=section,
+        namespace=namespace,
     )
     # 10. Every pin role from the producer's own construction; exact equality.
     environment_identity = _identity(
@@ -1426,9 +1650,9 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         journal_bytes=None,
         consumer_contract=consumer,
         target=target,
-        open_residuals=frozenset(residuals)
-        | frozenset(mediation_policy.OPEN_RESIDUALS)
-        | {CONSUMER_SUBJECT_RESIDUAL},
+        # S's bound open residuals (D70: kernel-provided-inputs only absent
+        # through the reviewed closure checked above), plus the consumer's own.
+        open_residuals=frozenset(residuals) | {CONSUMER_SUBJECT_RESIDUAL},
     )
     # D61: the reviewed per-subject native closure, issued only after the
     # full rebuild and binding above, for this consumer's own P.
