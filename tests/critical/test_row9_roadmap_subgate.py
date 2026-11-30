@@ -360,6 +360,22 @@ class OwnerPathTests(unittest.TestCase):
         self.assertEqual(late.reason, "development_evidence.deadline_expired")
         self.assertEqual(self.canonical_calls, 0)
 
+    def test_boundary_reached_after_expiry_resolves_unknown(self) -> None:
+        gate = self.gate(profile="runtime_unlisted")
+        run = run_or_reuse_roadmap_unit(
+            project_id="row9-test",
+            project_root=self.root,
+            observe=self.miss,
+            run_unit=gate,
+            configuration_path=self.absent,
+            monotonic=self.clock,
+            deadline=self.deadline,
+        )
+        self.clock.now += 500
+        resolution = subgate.resolve(run, gate, self.deadline)
+        self.assertEqual(resolution.reason, "development_evidence.deadline_expired")
+        self.assertFalse(resolution.attempted)
+
     def test_fallback_finishing_past_the_deadline_is_unknown(self) -> None:
         def slow() -> None:
             self.canonical_calls += 1
@@ -412,6 +428,19 @@ class RoutingHintTests(unittest.TestCase):
         self.assertFalse(hint.engaged)
         self.assertTrue(hint.reason.startswith("configuration_invalid"))
 
+    def test_absent_file_answer_reads_the_owners_own_path(self) -> None:
+        from literate_ai.adapters import development_evidence_configuration as owner
+        from literate_ai.adapters.user_paths import resolve_user_paths
+
+        self.assertEqual(
+            owner.development_evidence_configuration_path(),
+            Path(resolve_user_paths().config_root) / subgate.CONFIGURATION_FILE,
+        )
+        with mock.patch.dict(os.environ, {"LITAI_CONFIG_DIR": str(self.directory)}):
+            self.assertEqual(subgate.routing_hint().reason, "not_configured")
+            self.write('{"enabled": true, "mediated_profile": "unreviewed"}')
+            self.assertEqual(subgate.routing_hint().reason, "profile_unreviewed")
+
 
 class SignedFrontDoorTests(_SignedFixture):
     """Real producer, real zero-child consumer, real bound unit; TEST profile."""
@@ -452,6 +481,50 @@ class SignedFrontDoorTests(_SignedFixture):
         self.assertNotEqual(run.production.currentness, "current")
         self.assertIsInstance(outcome, subgate.DiagnosticOutcome)
         self.assertEqual(outcome.observed[0], "pass")
+
+    def test_interrupt_or_error_in_the_owned_check_releases_and_propagates(self):
+        if "currentness" not in DevelopmentEvidenceProduction.__dataclass_fields__:
+            self.skipTest("Unsupported: proposed patch P1 is not applied")
+        from literate_ai.adapters.roadmap_unit_bridge import (
+            BoundUnitBridge,
+            BridgedBoundUnitObservation,
+        )
+
+        def open_residual(_documents):
+            return frozenset({"row9-test-residual"})
+
+        for raised in (KeyboardInterrupt, SystemExit, RuntimeError):
+            with self.subTest(raised=raised.__name__):
+                held = {}
+
+                def unit_for(toolchain, held=held):
+                    bridge = BoundUnitBridge(
+                        self.root, toolchain=toolchain, mediation=True
+                    )
+
+                    def unit(deadline, handoff, held=held):
+                        held["handoff"] = handoff
+                        held["observation"] = bridge.run_unit(deadline, handoff)
+                        return held["observation"]
+
+                    return unit
+
+                gate = subgate.RunUnitGate(unit_for=unit_for)
+                check = mock.patch.object(
+                    BridgedBoundUnitObservation,
+                    "require_current",
+                    side_effect=raised("row9 owned-check control"),
+                )
+                with check, self.assertRaises(raised) as escaped:
+                    self.operate(gate, residual_gate=open_residual)
+                self.assertEqual(held["handoff"].state, "retired")
+                self.assertIsNone(held["observation"]._state.archive)
+                kept = escaped.exception.development_evidence_outcome
+                self.assertEqual(kept.reason, "development_evidence.residual_open")
+                self.assertIsNone(kept.currentness)
+        # Nothing leaked: the next operation runs and publishes normally.
+        run, verdict = self.operate(self.gate())
+        self.assertTrue(run.production.published, run.production.reason)
 
     def gate(self, root=None, drift=None):
         from literate_ai.adapters.roadmap_unit_bridge import BoundUnitBridge
