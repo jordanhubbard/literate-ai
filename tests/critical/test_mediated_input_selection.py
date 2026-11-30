@@ -823,39 +823,47 @@ class ConsumerSubjectBindingTests(_SignedFixture):
         decision = decide_development_evidence(observe=self.observer(), **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
 
-    def test_kernel_dropped_subject_counts_only_under_the_reviewed_closure(
-        self,
-    ) -> None:
-        # A signed S whose open_residuals omit kernel-provided-inputs.
-        self.produce_with(
-            lambda d: d["open_residuals"].remove("kernel-provided-inputs")
-        )
-        with mock.patch.object(
-            selection, "_kernel_closure_reviewed", return_value=False
-        ):
-            refused = decide_development_evidence(
-                observe=self.observer(), **self.common()
-            )
-        self.assertEqual(
-            refused.reason,
-            "development_evidence.mediated_selection:subject_residuals",
-        )
+    def test_kernel_closure_needs_the_signed_attestation_for_this_p(self) -> None:
+        # The genuine mediated S carries a valid attestation and no kernel
+        # residual; the consumer keeps only its own residual.
+        self.produce()
         seen = []
 
         def gate(documents):
             seen.append(documents.open_residuals)
             return frozenset()
 
-        with mock.patch.object(
-            selection, "_kernel_closure_reviewed", return_value=True
-        ):
-            accepted = decide_development_evidence(
-                observe=self.observer(), **self.common(residual_gate=gate)
-            )
-        self.assertIs(accepted.action, DispatchAction.SKIP, accepted.reason)
-        # The consumer no longer re-adds it; its own residual stays.
+        genuine = decide_development_evidence(
+            observe=self.observer(), **self.common(residual_gate=gate)
+        )
+        self.assertIs(genuine.action, DispatchAction.SKIP, genuine.reason)
         self.assertNotIn("kernel-provided-inputs", seen[-1])
         self.assertIn(selection.CONSUMER_SUBJECT_RESIDUAL, seen[-1])
+        # Signed S variants: attestation removed while the residual stays
+        # dropped; attestation tampered (projection).
+        cases = {
+            "subject_residuals": lambda d: d.pop("kernel_inputs_closure"),
+            "subject_kernel_closure:projection": lambda d: d[
+                "kernel_inputs_closure"
+            ].update(projection="sha256:" + "0" * 64),
+            "subject_kernel_closure:enforced_profile": lambda d: d[
+                "kernel_inputs_closure"
+            ].update(enforced_profile="unchecked"),
+            # An unmediated S that still carries an attestation: refused
+            # before any residual is considered.
+            "projection_missing": lambda d: d.pop("mediation"),
+        }
+        for reason, change in cases.items():
+            with self.subTest(reason=reason):
+                self.assertTrue(self.produce_with(change).published)
+                decision = decide_development_evidence(
+                    observe=self.observer(), **self.common()
+                )
+                self.assertIsNot(decision.action, DispatchAction.SKIP)
+                self.assertEqual(
+                    decision.reason,
+                    "development_evidence.mediated_selection:" + reason,
+                )
 
     def test_every_established_field_is_refused_when_falsified(self) -> None:
         def closed_present(document):
@@ -962,39 +970,84 @@ class ConsumerSubjectBindingTests(_SignedFixture):
 
 
 class KernelClosureAcceptanceTests(unittest.TestCase):
-    """D70: the consumer's own policy decides whether the kernel closure counts."""
+    """D70: only a VALID S1 attestation bound to the consumer's own P closes."""
 
-    def test_only_the_current_reviewed_closure_counts(self) -> None:
+    def setUp(self) -> None:
         from literate_ai.contracts import native_mediation as policy
 
-        current = mediation.mediation_policy_identity()
-        section = {"policy": current}
-        reviewed = {
-            "KERNEL_INPUTS_CLOSURE": ("reviewed condition",),
-            "KERNEL_INPUTS_RESIDUAL": "kernel-provided-inputs",
-            "UNBOUND_KERNEL_INPUTS": (),
+        self.policy = policy
+        self.section = {
+            "policy": mediation.mediation_policy_identity(),
+            "kernel_inputs": "sha256:" + "1" * 64,
+            "projection": "sha256:" + "2" * 64,
+        }
+        self.attestation = {
+            "schema": policy.KERNEL_INPUTS_CLOSURE_SCHEMA,
+            "closed": [policy.KERNEL_INPUTS_RESIDUAL],
+            "policy": self.section["policy"],
+            "kernel_inputs": self.section["kernel_inputs"],
+            "projection": self.section["projection"],
+            "enforced_profile": "sha256:" + "3" * 64,
         }
 
-        def closes(changes, section=section):
-            patches = [
-                mock.patch.object(policy, name, value, create=True)
-                for name, value in {**reviewed, **changes}.items()
-            ]
-            for patch in patches:
-                patch.start()
-            try:
-                return selection._kernel_closure_reviewed(section)
-            finally:
-                for patch in reversed(patches):
-                    patch.stop()
+    def refused(self, attestation, reason, section=None):
+        with self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+            selection._validated_kernel_closure(
+                attestation, self.section if section is None else section
+            )
+        self.assertEqual(
+            raised.exception.code,
+            "development_evidence.mediated_selection:subject_kernel_closure:" + reason,
+        )
 
-        with mock.patch.object(
-            mediation, "mediation_policy_identity", return_value=current
-        ):
-            self.assertTrue(closes({}))
-            self.assertFalse(closes({"KERNEL_INPUTS_CLOSURE": ()}))
-            self.assertFalse(closes({"UNBOUND_KERNEL_INPUTS": ("allocation",)}))
-            self.assertFalse(closes({}, section={"policy": "sha256:" + "0" * 64}))
+    def test_a_valid_attestation_closes_exactly_the_kernel_residual(self) -> None:
+        self.assertEqual(
+            selection._validated_kernel_closure(self.attestation, self.section),
+            "kernel-provided-inputs",
+        )
+
+    def test_each_tampered_field_is_refused_by_its_own_guard(self) -> None:
+        other = "sha256:" + "0" * 64
+        cases = {
+            "schema": {"schema": "literate-ai/other@1"},
+            "closed": {"closed": ["kernel-provided-inputs", "x"]},
+            "policy": {"policy": other},
+            "kernel_inputs": {"kernel_inputs": other},
+            "projection": {"projection": other},
+            "enforced_profile": {"enforced_profile": "not-a-digest"},
+        }
+        for reason, change in cases.items():
+            with self.subTest(field=reason):
+                self.refused({**self.attestation, **change}, reason)
+        self.refused({**self.attestation, "extra": 1}, "shape")
+        missing = dict(self.attestation)
+        del missing["enforced_profile"]
+        self.refused(missing, "shape")
+        self.refused(["kernel-provided-inputs"], "shape")
+        # P's own policy differing from the current policy is refused too.
+        self.refused(
+            {**self.attestation, "policy": other},
+            "policy",
+            section={**self.section, "policy": other},
+        )
+
+    def test_unbound_kernel_inputs_or_absent_s1_names_refuse(self) -> None:
+        # An unbound input changes the policy identity, so the policy guard
+        # refuses first; with the identity held, the unbound guard refuses.
+        with mock.patch.object(self.policy, "UNBOUND_KERNEL_INPUTS", ("allocation",)):
+            self.refused(self.attestation, "policy")
+            with mock.patch.object(
+                mediation,
+                "mediation_policy_identity",
+                return_value=self.section["policy"],
+            ):
+                self.refused(self.attestation, "unbound_kernel_inputs")
+        saved = self.policy.KERNEL_INPUTS_CLOSURE_SCHEMA
+        del self.policy.KERNEL_INPUTS_CLOSURE_SCHEMA
+        try:
+            self.refused(self.attestation, "policy_unavailable")
+        finally:
+            self.policy.KERNEL_INPUTS_CLOSURE_SCHEMA = saved
 
 
 class SubjectSectionsTests(_SignedFixture):

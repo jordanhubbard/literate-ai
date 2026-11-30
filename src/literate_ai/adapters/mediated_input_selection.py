@@ -499,7 +499,10 @@ def bind_consumer_subject(
         STARTUP_ARCHIVE_MODULES,
     )
 
-    if type(subject) is not dict or set(subject) != _SUBJECT_KEYS:
+    if type(subject) is not dict or set(subject) not in (
+        _SUBJECT_KEYS,
+        _SUBJECT_KEYS | {"kernel_inputs_closure"},
+    ):
         raise _unknown("subject_shape")
     if (
         subject["schema"] != "literate-ai/roadmap-bound-unit-subject@1"
@@ -631,36 +634,62 @@ def bind_consumer_subject(
         - set(CLOSED_BY_CONTRACT)
     )
     # D70: the producer removes kernel-provided-inputs only through its live
-    # witness (MediationAuthority.closed_residuals, KERNEL_INPUTS_CLOSURE).
-    # The consumer accepts that one removal only when ITS OWN current reviewed
-    # policy defines the mediated-only closure with no unbound kernel input,
-    # and S's mediation section names exactly that policy; the signed S is
-    # the producer's attestation, authenticated by the S4c graph before any
-    # SKIP. Every other difference is refused.
-    allowed = [derived]
-    if _kernel_closure_reviewed(section):
-        allowed.append(sorted(set(derived) - {mediation_policy.KERNEL_INPUTS_RESIDUAL}))
-    if open_residuals not in allowed:
+    # witness and then attests it in S (``kernel_inputs_closure``). The
+    # consumer drops it ONLY for a validated attestation bound to its own P.
+    if "kernel_inputs_closure" in subject:
+        kernel = _validated_kernel_closure(subject["kernel_inputs_closure"], section)
+        derived = sorted(set(derived) - {kernel})
+    if open_residuals != derived:
         raise _unknown("subject_residuals")
     return observed, tuple(open_residuals)
 
 
-def _kernel_closure_reviewed(section: dict) -> bool:
-    """The current reviewed policy defines the mediated kernel-inputs closure.
+_KERNEL_CLOSURE_KEYS = frozenset(
+    {"schema", "closed", "policy", "kernel_inputs", "projection", "enforced_profile"}
+)
 
-    Read from the S1 owner's policy (``KERNEL_INPUTS_CLOSURE``,
-    ``KERNEL_INPUTS_RESIDUAL``); absent on a policy without that closure, so
-    nothing closes there.
+
+def _validated_kernel_closure(attestation, section: dict) -> str:
+    """The residual a VALID S1 kernel-inputs attestation closes; else refuse.
+
+    The attestation (contracts/native_mediation D70 interface) is the signed
+    producer's statement that its final live witness closed the residual.
+    The consumer binds it to its OWN zero-child P: exact keys, the reviewed
+    schema and residual, the policy equal to P's and to the current policy
+    identity, P's kernel-inputs and projection identities, a sha256
+    ``enforced_profile`` (trusted only through the signed S), and no unbound
+    kernel input today. Without the S1 policy names nothing closes.
     """
 
-    from literate_ai.contracts import native_mediation as mediation_policy
-
-    return bool(
-        getattr(mediation_policy, "KERNEL_INPUTS_CLOSURE", ())
-        and getattr(mediation_policy, "KERNEL_INPUTS_RESIDUAL", None)
-        and not mediation_policy.UNBOUND_KERNEL_INPUTS
-        and section.get("policy") == mediation.mediation_policy_identity()
-    )
+    try:
+        from literate_ai.contracts.native_mediation import (
+            KERNEL_INPUTS_CLOSURE_SCHEMA,
+            KERNEL_INPUTS_RESIDUAL,
+            UNBOUND_KERNEL_INPUTS,
+        )
+    except ImportError as exc:
+        raise _unknown("subject_kernel_closure:policy_unavailable") from exc
+    if type(attestation) is not dict or set(attestation) != _KERNEL_CLOSURE_KEYS:
+        raise _unknown("subject_kernel_closure:shape")
+    if attestation["schema"] != KERNEL_INPUTS_CLOSURE_SCHEMA:
+        raise _unknown("subject_kernel_closure:schema")
+    if attestation["closed"] != [KERNEL_INPUTS_RESIDUAL]:
+        raise _unknown("subject_kernel_closure:closed")
+    if (
+        attestation["policy"] != section["policy"]
+        or attestation["policy"] != mediation.mediation_policy_identity()
+    ):
+        raise _unknown("subject_kernel_closure:policy")
+    if attestation["kernel_inputs"] != section["kernel_inputs"]:
+        raise _unknown("subject_kernel_closure:kernel_inputs")
+    if attestation["projection"] != section["projection"]:
+        raise _unknown("subject_kernel_closure:projection")
+    profile = attestation["enforced_profile"]
+    if type(profile) is not str or not _SHA256.fullmatch(profile):
+        raise _unknown("subject_kernel_closure:enforced_profile")
+    if UNBOUND_KERNEL_INPUTS:
+        raise _unknown("subject_kernel_closure:unbound_kernel_inputs")
+    return KERNEL_INPUTS_RESIDUAL
 
 
 def _bind_subject_sections(
