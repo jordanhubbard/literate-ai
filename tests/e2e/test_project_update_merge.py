@@ -287,50 +287,57 @@ class FrameworkMergeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "project.update_base_invalid")
 
 
+def _initialize_catalog_project(self, layout):
+    from literate_ai.adapters.project_initialization import (
+        FilesystemProjectInitializationAdapter,
+    )
+    from literate_ai.adapters.repository_catalogs import InheritedCatalogPlan
+    from literate_ai.adapters.repository_updates import (
+        FilesystemRepositoryUpdateAdapter,
+    )
+    from tests.support.fixtures_test_repository_updates import (
+        fixture,
+        flavor_item,
+        origin,
+    )
+
+    self.temporary = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temporary.cleanup)
+    self.root = Path(self.temporary.name) / "project"
+    selection, _root_node, child, lineage = fixture()
+    self.item = flavor_item(child, "lang-python", "lang-python")
+    self.catalogs = InheritedCatalogPlan(lineage, (self.item,))
+    FilesystemProjectInitializationAdapter(
+        standard_binding_provider=lambda: None,
+        initialization_origin_provider=origin,
+        repository_lineage_resolver=lambda _: lineage,
+        repository_catalog_planner=lambda _: self.catalogs,
+    ).initialize(
+        self.root,
+        empty=True,
+        source_intelligence_provider="none",
+        parent_selection=selection,
+        flavor_selectors=("+python", "+macos"),
+        **({} if layout is None else {"_layout": layout}),
+    )
+    self.adapter = FilesystemRepositoryUpdateAdapter(
+        lineage_resolver=lambda _: self.catalogs.lineage,
+        catalog_planner=lambda _: self.catalogs,
+    )
+    self.path = "flavors/lang-python/flavor.md"
+    prefix = "" if layout is not None else "litai/"
+    self.target = self.root / prefix / self.path
+    self.framework_path = prefix + ".gitignore"
+    self.catalog_path = prefix + self.path
+    self.base = self.target.read_bytes()
+    # Separate edits by the entire original document. Both remain valid Markdown.
+    self.ours = self.base + b"\nLocal policy\n"
+    self.target.write_bytes(self.ours)
+
+
 class CatalogMergeTests(unittest.TestCase):
     def setUp(self):
-        from literate_ai.adapters.project_initialization import (
-            FilesystemProjectInitializationAdapter,
-        )
-        from literate_ai.adapters.repository_catalogs import InheritedCatalogPlan
-        from literate_ai.adapters.repository_updates import (
-            FilesystemRepositoryUpdateAdapter,
-        )
-        from tests.support.fixtures_test_repository_updates import (
-            fixture,
-            flavor_item,
-            origin,
-        )
-
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name) / "project"
-        selection, _root_node, child, lineage = fixture()
-        self.item = flavor_item(child, "lang-python", "lang-python")
-        self.catalogs = InheritedCatalogPlan(lineage, (self.item,))
-        FilesystemProjectInitializationAdapter(
-            standard_binding_provider=lambda: None,
-            initialization_origin_provider=origin,
-            repository_lineage_resolver=lambda _: lineage,
-            repository_catalog_planner=lambda _: self.catalogs,
-        ).initialize(
-            self.root,
-            empty=True,
-            source_intelligence_provider="none",
-            parent_selection=selection,
-            flavor_selectors=("+python", "+macos"),
-            _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE,
-        )
-        self.adapter = FilesystemRepositoryUpdateAdapter(
-            lineage_resolver=lambda _: self.catalogs.lineage,
-            catalog_planner=lambda _: self.catalogs,
-        )
-        self.path = "flavors/lang-python/flavor.md"
-        self.target = self.root / self.path
-        self.base = self.target.read_bytes()
-        # Separate edits by the entire original document. Both remain valid Markdown.
-        self.ours = self.base + b"\nLocal policy\n"
-        self.target.write_bytes(self.ours)
+        _initialize_catalog_project(self, ScaffoldLayout.LEGACY_ROOT_FIXTURE)
 
     def upstream(self, prefix):
         self.catalogs = replace(
@@ -350,6 +357,24 @@ class CatalogMergeTests(unittest.TestCase):
             ),
         )
 
+
+class ContainedCatalogMergeTests(unittest.TestCase):
+    """The composite content transaction on a CONTAINED project.
+
+    Moved from CatalogMergeTests (LEGACY_ROOT_FIXTURE): since the PROJECT-LAYOUT
+    S9 wiring, ``litai update`` on a legacy root returns the combined layout
+    plan (blocked until every owner is predecessor-planned), so this test's
+    subject - one framework + catalog content transaction through the public
+    CLI, rolled back on validation failure - is exercised where that path now
+    runs: an already contained project. Every assertion is preserved; only the
+    contained coordinates (litai/.gitignore, litai/flavors/...) differ.
+    """
+
+    def setUp(self):
+        _initialize_catalog_project(self, None)
+
+    upstream = CatalogMergeTests.upstream
+
     def test_public_cli_merges_framework_and_catalog_in_one_transaction(self):
         from argparse import Namespace
         from types import SimpleNamespace
@@ -358,10 +383,10 @@ class CatalogMergeTests(unittest.TestCase):
         from tests.support.fixtures_test_repository_updates import origin
 
         self.upstream(b"# Parent\n")
-        framework_target = self.root / ".gitignore"
+        framework_target = self.root / self.framework_path
         framework_target.write_bytes(OURS)
         bases = UpdateBases(self.root)
-        bases.advance("framework", ".gitignore", BASE)
+        bases.advance("framework", self.framework_path, BASE)
         bases.write()
         before = {
             path.relative_to(self.root): path.read_bytes()
@@ -408,15 +433,15 @@ class CatalogMergeTests(unittest.TestCase):
             ),
             patch(
                 "literate_ai.adapters.project_updates._upstream_template",
-                return_value={".gitignore": THEIRS},
+                return_value={self.framework_path: THEIRS},
             ),
             patch(
                 "literate_ai.adapters.project_update_apply._upstream_template",
-                return_value={".gitignore": THEIRS},
+                return_value={self.framework_path: THEIRS},
             ),
             patch(
                 "literate_ai.adapters.project_update_conflicts._upstream_template",
-                return_value={".gitignore": THEIRS},
+                return_value={self.framework_path: THEIRS},
             ),
             patch("literate_ai.cli.project.validate_project", side_effect=validate),
         ):
@@ -432,8 +457,12 @@ class CatalogMergeTests(unittest.TestCase):
             self.assertEqual(after, before)
             should_fail = False
             result = update_project_from_args(args)
-        self.assertEqual(result["framework"]["applied"]["merged"], [".gitignore"])
-        self.assertEqual(result["repository_lineage"]["applied"]["merged"], [self.path])
+        self.assertEqual(
+            result["framework"]["applied"]["merged"], [self.framework_path]
+        )
+        self.assertEqual(
+            result["repository_lineage"]["applied"]["merged"], [self.catalog_path]
+        )
         self.assertTrue(self.target.read_bytes().endswith(b"Local policy\n"))
 
 
