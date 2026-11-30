@@ -358,6 +358,57 @@ class BoundedDecodingTests(unittest.TestCase):
                     )
 
 
+class ProjectionUnwindTests(unittest.TestCase):
+    """A failure after the archive seal releases everything (zero fd growth)."""
+
+    def test_injected_directory_failure_leaks_no_descriptor(self) -> None:
+        import errno
+
+        reason = _skip_reason()
+        if reason is not None:
+            self.skipTest(reason)
+        from literate_ai.adapters.development_evidence import (
+            DevelopmentEvidenceDeadline,
+        )
+        from literate_ai.contracts.roadmap_unit import SUPPORTED_RUNTIMES
+
+        def descriptors():
+            found = {}
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    found[name] = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+            return found
+
+        parent = Path(tempfile.mkdtemp(prefix="litai-s4d3d-unwind-"))
+        self.addCleanup(shutil.rmtree, parent, True)
+        baseline = descriptors()
+        with (
+            mock.patch.object(
+                selection.tempfile,
+                "mkdtemp",
+                side_effect=OSError(errno.ENOSPC, "injected"),
+            ),
+            self.assertRaises(OSError) as raised,
+        ):
+            selection._bind_projection(
+                SUPPORTED_RUNTIMES[0], DevelopmentEvidenceDeadline(60), parent
+            )
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+        self.assertEqual(descriptors(), baseline)
+        self.assertEqual(os.listdir(parent), [])
+        # The positive control: the same call holds, then releases, everything.
+        projection, owned, close = selection._bind_projection(
+            SUPPORTED_RUNTIMES[0], DevelopmentEvidenceDeadline(60), parent
+        )
+        self.assertTrue(projection.identity.startswith("sha256:"))
+        self.assertNotEqual(descriptors(), baseline)
+        close()
+        self.assertEqual(descriptors(), baseline)
+        self.assertFalse(os.path.exists(owned))
+
+
 # --- The real signed fixture ------------------------------------------------
 
 

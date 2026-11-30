@@ -650,16 +650,39 @@ def _bind_projection(runtime, deadline, parent: Path):
     from literate_ai.contracts import native_mediation as mediation_policy
 
     _closure, archive = _seal_startup(runtime)
-    owned = tempfile.mkdtemp(prefix="litai-mediated-recheck-", dir=parent)
-    namespace = None
+    held: dict[str, object] = {"archive": archive, "namespace": None, "owned": None}
+
+    def release() -> BaseException | None:
+        """Attempt EVERY step; return the first failure (never raise mid-way)."""
+
+        first = None
+        for step in (
+            lambda: held["namespace"] is not None and held["namespace"].close(),
+            lambda: held["archive"].close(),
+            lambda: (
+                held["owned"] is not None
+                and shutil.rmtree(held["owned"], ignore_errors=True)
+            ),
+        ):
+            try:
+                step()
+            except BaseException as exc:  # noqa: BLE001 - every step runs
+                if first is None:
+                    first = exc
+        return first
+
+    # Everything after the archive seal, the directory allocation included,
+    # is under the one unconditional unwind.
     try:
-        namespace = mediation.bind_namespace(
+        held["owned"] = tempfile.mkdtemp(prefix="litai-mediated-recheck-", dir=parent)
+        held["namespace"] = mediation.bind_namespace(
             runtime_namespace_specs(runtime),
             cwd=mediation_policy.OWNED_CWD_KEY,
-            owned_cwd=owned,
+            owned_cwd=held["owned"],
             startup_archive=archive,
             deadline=_OuterMediationDeadline(deadline),
         )
+        namespace = held["namespace"]
         require_runtime_namespace(runtime, namespace)
         arguments, environment = roadmap_mediated_launch_inputs()
         projection = mediation.mediated_input_projection(
@@ -670,22 +693,17 @@ def _bind_projection(runtime, deadline, parent: Path):
             runtime_namespace=mediated_namespace_identity(runtime),
         )
     except (RuntimeInputsUnknown, mediation.MediationUnknown) as exc:
-        if namespace is not None:
-            namespace.close()
-        archive.close()
-        shutil.rmtree(owned, ignore_errors=True)
+        release()  # the primary refusal is kept
         raise _unknown(f"projection:{exc.reason}") from exc
     except BaseException:
-        if namespace is not None:
-            namespace.close()
-        archive.close()
-        shutil.rmtree(owned, ignore_errors=True)
+        release()  # the primary error is kept
         raise
+    owned = held["owned"]
 
     def close() -> None:
-        namespace.close()
-        archive.close()
-        shutil.rmtree(owned, ignore_errors=True)
+        failure = release()
+        if failure is not None:
+            raise failure
 
     return projection, owned, close
 
