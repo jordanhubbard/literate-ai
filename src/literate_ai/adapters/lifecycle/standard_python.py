@@ -13,7 +13,12 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from literate_ai._filesystem import path_is_link_or_reparse
-from literate_ai.adapters.builders.python import PythonToolchain
+from literate_ai.adapters.builders.python import (
+    PYTHON_TOOLCHAIN_IDENTITY_SCHEMA,
+    PYTHON_TOOLCHAIN_IDENTITY_V1,
+    PYTHON_TOOLCHAIN_IDENTITY_V2,
+    PythonToolchain,
+)
 from literate_ai.adapters.dependencies.python_archive import WheelPayload
 from literate_ai.adapters.dependencies.python_install import (
     PIP_INSTALLER,
@@ -52,8 +57,48 @@ from literate_ai.storage import canonical_json_bytes
 
 _PAYLOAD = "python-runtime"
 _MANIFEST = "python-dependencies.json"
-_SCHEMA = "literate-ai/standard-python-dependency-evidence@1"
 _MAX_MANIFEST = 64 * 1024**2
+# Each record schema below follows the Python toolchain identity schema its
+# identities were computed under. v1 records stay readable as history; only v2
+# may enter a current qualification, build or reuse decision.
+TARGET_SCHEMAS = {
+    PYTHON_TOOLCHAIN_IDENTITY_V1: "literate-ai/standard-python-wheel-target@1",
+    PYTHON_TOOLCHAIN_IDENTITY_V2: "literate-ai/standard-python-wheel-target@2",
+}
+_EVIDENCE_SCHEMAS = {
+    PYTHON_TOOLCHAIN_IDENTITY_V1: "literate-ai/standard-python-dependency-evidence@1",
+    PYTHON_TOOLCHAIN_IDENTITY_V2: "literate-ai/standard-python-dependency-evidence@2",
+}
+REQUALIFY_MESSAGE = (
+    "Python record carries toolchain identity "
+    f"{PYTHON_TOOLCHAIN_IDENTITY_V1}, which omits the shared runtime library; "
+    f"relock and requalify under {PYTHON_TOOLCHAIN_IDENTITY_SCHEMA}"
+)
+
+
+class StalePythonToolchainIdentity(ValueError):
+    """A v1 Python toolchain identity offered to a current (v2) decision."""
+
+    code = "python.toolchain-identity-requalify"
+
+    def __init__(self) -> None:
+        super().__init__(REQUALIFY_MESSAGE)
+
+
+def _require_toolchain_identity_schema(value: object) -> None:
+    if value not in TARGET_SCHEMAS:
+        raise ValueError("Python toolchain identity schema is not recognized")
+
+
+def require_current_python_toolchain_identity(record) -> None:
+    """Refuse a target or binding whose toolchain identity is not schema v2.
+
+    v1 omits libpython, so a live v1 value can never stand in for v2. This is
+    a requalify signal, not a mismatch to be retried.
+    """
+
+    if record.python_toolchain_identity_schema != PYTHON_TOOLCHAIN_IDENTITY_SCHEMA:
+        raise StalePythonToolchainIdentity()
 
 
 def _fail(message: str) -> None:
@@ -74,8 +119,11 @@ class StandardPythonTarget:
     lockfile: str
     python_command: tuple[str, ...]
     source_projection: str | None = None
+    # v1 only when reopening a historical record; every live target is v2.
+    python_toolchain_identity_schema: str = PYTHON_TOOLCHAIN_IDENTITY_SCHEMA
 
     def __post_init__(self) -> None:
+        _require_toolchain_identity_schema(self.python_toolchain_identity_schema)
         for field in fields(self):
             if field.name.endswith("identity") or field.name == "component_revision":
                 if not isinstance(getattr(self, field.name), ContentIdentity):
@@ -98,7 +146,7 @@ class StandardPythonTarget:
 
     def identity_document(self) -> dict[str, object]:
         return {
-            "schema": "literate-ai/standard-python-wheel-target@1",
+            "schema": TARGET_SCHEMAS[self.python_toolchain_identity_schema],
             **{
                 field.name: getattr(self, field.name).uri
                 for field in fields(self)
@@ -133,16 +181,31 @@ class StandardPythonBuildBinding:
     packaging_flavor_revision_identity: ContentIdentity
     packaging_profile_identity: ContentIdentity
     python_toolchain_identity: ContentIdentity
+    # v1 only when rebuilding a historical binding; every live binding is v2.
+    python_toolchain_identity_schema: str = PYTHON_TOOLCHAIN_IDENTITY_SCHEMA
 
     def __post_init__(self) -> None:
+        _require_toolchain_identity_schema(self.python_toolchain_identity_schema)
         if any(
             not isinstance(getattr(self, field.name), ContentIdentity)
             for field in fields(self)
+            if field.name != "python_toolchain_identity_schema"
         ):
             raise TypeError("Python build binding requires content identities")
 
     def to_dict(self) -> dict[str, str]:
-        return {field.name: getattr(self, field.name).uri for field in fields(self)}
+        """v1 keeps its original byte shape; v2 names its identity schema."""
+
+        document = {
+            field.name: getattr(self, field.name).uri
+            for field in fields(self)
+            if field.name != "python_toolchain_identity_schema"
+        }
+        if self.python_toolchain_identity_schema != PYTHON_TOOLCHAIN_IDENTITY_V1:
+            document["python_toolchain_identity_schema"] = (
+                self.python_toolchain_identity_schema
+            )
+        return document
 
     @property
     def identity(self) -> ContentIdentity:
@@ -192,6 +255,7 @@ class StandardPythonDependencyObserver:
     toolchain: PythonToolchain
 
     def __call__(self) -> PythonDependencyEvidence:
+        require_current_python_toolchain_identity(self.binding)
         target = observe_python_wheel_target(self.toolchain)
         verified = verify_standard_python_dependencies(
             self.artifact_root,
@@ -269,6 +333,7 @@ def retain_standard_python_dependencies(
         or manifest.is_symlink()
     ):
         _fail("Build output occupied reserved Python dependency evidence paths")
+    require_current_python_toolchain_identity(binding)
     if (
         source.lock != installed.staged.lock
         or binding.python_toolchain_identity.uri != installed.target.toolchain_identity
@@ -290,7 +355,7 @@ def retain_standard_python_dependencies(
             [item.path, item.size, item.sha256] for item in installed.observation.files
         ]
         document = {
-            "schema": _SCHEMA,
+            "schema": _EVIDENCE_SCHEMAS[binding.python_toolchain_identity_schema],
             "binding": binding.to_dict(),
             "source": _source_document(source),
             "target_identity": installed.target.identity.uri,
@@ -356,7 +421,8 @@ def _require_dependency_document(
             "files",
             "executable_paths",
         }
-        or document["schema"] != _SCHEMA
+        or document["schema"]
+        != _EVIDENCE_SCHEMAS[binding.python_toolchain_identity_schema]
     ):
         _fail("Python dependency evidence has an unsupported shape")
     if (document["binding"], document["source"], document["target_identity"]) != (
@@ -504,6 +570,8 @@ def verify_standard_python_dependencies(
         raise TypeError(
             "Python cache revalidation requires an external expected identity"
         )
+    # Revalidation decides reuse of a cache entry, so it is a current decision.
+    require_current_python_toolchain_identity(binding)
     try:
         _require_root(artifact_root)
         target.require_lock(source.lock)

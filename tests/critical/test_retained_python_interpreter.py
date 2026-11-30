@@ -63,6 +63,63 @@ class RetainedPythonInterpreterTests(unittest.TestCase):
             (after.st_mode, after.st_size, after.st_mtime_ns),
         )
 
+    def test_own_maps_read_uses_the_metadata_budget_and_matches_discovery(self):
+        """Identity v2 parity, with the maps budget carved from the caller's."""
+
+        calls = []
+        actual = builder._running_shared_runtime_libraries
+
+        def spy(**kwargs):
+            calls.append(kwargs)
+            return actual(**kwargs)
+
+        # The helper's default funding (1 GiB): the derived runtime file cap
+        # must hold a static runtime (22 MB on managed 3.11) as well as the maps.
+        metadata = 1024**3
+        with (
+            self.no_processes(),
+            mock.patch.object(observer, "_running_shared_runtime_libraries", spy),
+            self.observing(maximum_metadata_bytes=metadata) as current,
+        ):
+            self.assertEqual(current.identity, self.baseline.identity)
+        self.assertEqual(len(calls), 1)
+        maps, limit = calls[0]["maximum_maps_bytes"], calls[0]["maximum_bytes"]
+        self.assertGreater(maps, 0)
+        self.assertLessEqual(65536 + maps + 4 * limit, metadata)
+        # Underfunded for this runtime: the pin refuses before any maps read.
+        size = Path(sys.executable).resolve().stat().st_size
+
+        def file_cap(budget):
+            remaining = budget - 65536
+            return (remaining - min(observer._MAX_MAPS_BYTES, remaining // 8)) // 4
+
+        low, high = 65537, metadata
+        while low < high:
+            middle = (low + high + 1) // 2
+            low, high = (middle, high) if file_cap(middle) < size else (low, middle - 1)
+        self.assertLess(file_cap(low), size)
+        calls.clear()
+        with (
+            self.no_processes(),
+            mock.patch.object(observer, "_running_shared_runtime_libraries", spy),
+            self.assertRaises(PinnedInputClosureError) as caught,
+        ):
+            with self.observing(maximum_metadata_bytes=low):
+                self.fail("underfunded runtime pin admitted")
+        self.assertEqual(caught.exception.code, "inputs.closure_file_size_limit")
+        self.assertEqual(calls, [])
+        # An over-budget maps read refuses the observation, never widens it.
+        with (
+            self.no_processes(),
+            mock.patch.object(builder, "_PROC_MAPS_READ_CHUNK_BYTES", 1),
+            mock.patch.object(observer, "_MAX_MAPS_BYTES", 8),
+        ):
+            if self.baseline.shared_runtime_library_coverage == "unobserved":
+                self.skipTest("host has no /proc maps view")
+            with self.assertRaisesRegex(ValueError, "shared-runtime-library"):
+                with self.observing():
+                    pass
+
     def test_observation_cannot_copy_serialize_or_outlive_its_original_scope(self):
         with self.no_processes():
             with self.observing() as current:

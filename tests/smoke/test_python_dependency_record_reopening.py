@@ -13,6 +13,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from literate_ai.adapters.builders.python import (
+    PYTHON_TOOLCHAIN_IDENTITY_V1 as V1,
+)
+from literate_ai.adapters.builders.python import (
+    PYTHON_TOOLCHAIN_IDENTITY_V2 as V2,
+)
 from literate_ai.adapters.dependencies.python_archive import WheelPayload
 from literate_ai.adapters.dependencies.python_installed import _snapshot
 from literate_ai.adapters.dependencies.python_source import (
@@ -26,7 +32,11 @@ from literate_ai.adapters.lifecycle.python_libraries import (
 )
 from literate_ai.adapters.qualification_capture import QualificationEvidenceReader
 from literate_ai.adapters.qualification_python import reopen_python_runtime_records
-from literate_ai.contracts import canonical_identity, canonical_json_bytes
+from literate_ai.contracts import (
+    ContentIdentity,
+    canonical_identity,
+    canonical_json_bytes,
+)
 from tests.support import fixtures_test_standard_python_evidence as fixtures
 
 
@@ -156,7 +166,20 @@ class PythonDependencyRecordReopeningTests(unittest.TestCase):
 
     def test_current_build_source_tool_and_target_are_independent_inputs(self):
         self.prepare()
-        for field in self.fixture.binding.__dataclass_fields__:
+        identity_fields = [
+            field
+            for field in self.fixture.binding.__dataclass_fields__
+            if isinstance(getattr(self.fixture.binding, field), ContentIdentity)
+        ]
+        # Every binding field except the toolchain identity schema (a string,
+        # covered by its own controls below) is an independent identity input.
+        self.assertEqual(
+            sorted(
+                set(self.fixture.binding.__dataclass_fields__) - set(identity_fields)
+            ),
+            ["python_toolchain_identity_schema"],
+        )
+        for field in identity_fields:
             with (
                 self.subTest(binding=field),
                 self.assertRaises(DependencyObservationError),
@@ -188,6 +211,61 @@ class PythonDependencyRecordReopeningTests(unittest.TestCase):
                 self.assertRaises(DependencyObservationError),
             ):
                 self.reopen(**{name: object()})
+
+    def test_toolchain_identity_schema_is_a_closed_versioned_input(self):
+        """The binding's schema field: typed, known, current, v1 only as history."""
+
+        self.prepare()
+        binding = self.fixture.binding
+        self.assertEqual(binding.python_toolchain_identity_schema, V2)
+        for value in (
+            canonical_identity({"changed": "python_toolchain_identity_schema"}),
+            None,
+            2,
+            V2.encode(),
+        ):
+            with self.subTest(wrong_type=repr(value)), self.assertRaises(ValueError):
+                replace(binding, python_toolchain_identity_schema=value)
+        for value in (
+            "literate-ai/python-toolchain-identity@3",
+            "literate-ai/python-toolchain-identity",
+            "",
+            V2.upper(),
+        ):
+            with self.subTest(unknown=value), self.assertRaises(ValueError):
+                replace(binding, python_toolchain_identity_schema=value)
+
+        v1 = replace(binding, python_toolchain_identity_schema=V1)
+        # A v1 binding offered to a current decision is a requalify signal.
+        with self.assertRaises(owner.StalePythonToolchainIdentity) as error:
+            owner.verify_standard_python_dependencies(
+                self.fixture.root,
+                expected_identity=self.evidence.identity,
+                binding=v1,
+                source=self.fixture.source,
+                target=self.arguments["target"],
+            )
+        self.assertIn("requalify", str(error.exception))
+        with self.assertRaises(owner.StalePythonToolchainIdentity):
+            owner.require_current_python_toolchain_identity(v1)
+        # Nor can it reopen the current v2 record.
+        with self.assertRaises(DependencyObservationError):
+            self.reopen(binding=v1)
+
+        # v1 history stays readable with its own v1 binding, never with v2.
+        history = {
+            **self.document,
+            "schema": "literate-ai/standard-python-dependency-evidence@1",
+            "binding": v1.to_dict(),
+        }
+        self.assertNotIn("python_toolchain_identity_schema", history["binding"])
+        records = self.reopen(
+            history, binding=v1, expected_identity=canonical_identity(history)
+        )
+        self.assertEqual(records.identity, canonical_identity(history))
+        self.assertEqual(records.observation, self.evidence.observation)
+        with self.assertRaises(DependencyObservationError):
+            self.reopen(history, expected_identity=canonical_identity(history))
 
     def test_changed_and_rehashed_metadata_cannot_replace_current_declarations(self):
         self.prepare()

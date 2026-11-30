@@ -49,10 +49,34 @@ DEFAULT_PYTHON_STDERR_LIMIT_BYTES = 1024 * 1024
 DEFAULT_OBSERVED_RESULT_LIMIT_BYTES = 8 * 1024 * 1024
 # An observed execution must write nothing to stderr; this only bounds the drain.
 _OBSERVED_STDERR_LIMIT_BYTES = 64 * 1024
-_PYTHON_PROBE_PREFIX = "literate-ai-python-toolchain-v1:"
+_PYTHON_PROBE_PREFIX = "literate-ai-python-toolchain-v2:"
+# Python toolchain identity schemas. v1 (implicit, no schema key) hashed the
+# launcher, runtime and version facts only. v2 adds an explicit schema and the
+# shared runtime library observation: its coverage and each held libpython
+# file. A v1 digest can never equal a v2 digest (the v2 document carries its
+# schema), and nothing here computes v1 for selection or comparison.
+PYTHON_TOOLCHAIN_IDENTITY_V1 = "literate-ai/python-toolchain-identity@1"
+PYTHON_TOOLCHAIN_IDENTITY_V2 = "literate-ai/python-toolchain-identity@2"
+PYTHON_TOOLCHAIN_IDENTITY_SCHEMA = PYTHON_TOOLCHAIN_IDENTITY_V2
+PYTHON_TOOLCHAIN_IDENTITY_SCHEMAS = (
+    PYTHON_TOOLCHAIN_IDENTITY_V1,
+    PYTHON_TOOLCHAIN_IDENTITY_V2,
+)
+# Shared runtime library coverage, part of the v2 identity. ``proc-self-maps``:
+# the probe child read its own ``/proc/self/maps`` (an empty library list then
+# means a static runtime). ``unobserved``: no such view (macOS, Windows, a Linux
+# without ``/proc``); the identity records that it binds no shared library.
+SHARED_RUNTIME_LIBRARIES_OBSERVED = "proc-self-maps"
+SHARED_RUNTIME_LIBRARIES_UNOBSERVED = "unobserved"
+_SHARED_RUNTIME_LIBRARY_COVERAGES = (
+    SHARED_RUNTIME_LIBRARIES_OBSERVED,
+    SHARED_RUNTIME_LIBRARIES_UNOBSERVED,
+)
 # The shared runtime library is whatever ``libpython`` image the probe child has
-# mapped executable. Hosts without ``/proc`` (macOS, Windows) report none, exactly
-# as before; a host that reported one at selection must report the same one later.
+# mapped executable. Hosts without ``/proc`` (macOS, Windows) report none and
+# ``unobserved``; coverage is claimed only when the maps named at least one
+# executable file mapping (the interpreter itself always is one). A host that
+# reported a library at selection must report the same one later.
 _PYTHON_PROBE_SCRIPT = (
     "import json,sys\n"
     "def shared():\n"
@@ -60,19 +84,23 @@ _PYTHON_PROBE_SCRIPT = (
     "  with open('/proc/self/maps','rb') as f:\n"
     "   lines=f.read().decode('utf-8','surrogateescape').splitlines()\n"
     " except OSError:\n"
-    "  return []\n"
+    "  return 'unobserved',[]\n"
     " found=set()\n"
+    " mapped=False\n"
     " for line in lines:\n"
     "  p=line.split(None,5)\n"
-    "  if len(p)==6 and 'x' in p[1] and p[4]!='0' and p[5].startswith('/')"
-    " and p[5].rsplit('/',1)[-1].startswith('libpython'):\n"
-    "   found.add(p[5])\n"
-    " return sorted(found)\n"
-    "print('literate-ai-python-toolchain-v1:' + json.dumps({"
+    "  if len(p)==6 and 'x' in p[1] and p[4]!='0' and p[5].startswith('/'):\n"
+    "   mapped=True\n"
+    "   if p[5].rsplit('/',1)[-1].startswith('libpython'):\n"
+    "    found.add(p[5])\n"
+    " return ('proc-self-maps' if mapped else 'unobserved'),sorted(found)\n"
+    "coverage,libraries=shared()\n"
+    "print('literate-ai-python-toolchain-v2:' + json.dumps({"
     "'cache_tag':sys.implementation.cache_tag,"
     "'executable':sys.executable,"
     "'implementation':sys.implementation.name,"
-    "'shared_libraries':shared(),"
+    "'shared_libraries':libraries,"
+    "'shared_library_coverage':coverage,"
     "'version':sys.version,"
     "'version_info':list(sys.version_info)"
     "},sort_keys=True,separators=(',',':')))\n"
@@ -273,18 +301,29 @@ def _require_held_read_live(
         raise BuildError("builder.held_file_cancelled", "Held file digest cancelled")
 
 
+def _held_path_identity(
+    path: Path | str,
+    *,
+    timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
+    maximum_bytes: int = DEFAULT_HELD_FILE_LIMIT_BYTES,
+) -> HeldFileIdentity:
+    descriptor = open_held_file(path)
+    try:
+        return held_descriptor_digest(
+            descriptor,
+            maximum_bytes=maximum_bytes,
+            deadline=time.monotonic() + timeout_seconds,
+        )
+    finally:
+        os.close(descriptor)
+
+
 def _held_path_digest(
     path: Path | str,
     *,
     timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
 ) -> str:
-    descriptor = open_held_file(path)
-    try:
-        return held_descriptor_digest(
-            descriptor, deadline=time.monotonic() + timeout_seconds
-        ).digest
-    finally:
-        os.close(descriptor)
+    return _held_path_identity(path, timeout_seconds=timeout_seconds).digest
 
 
 def _run_bounded_process(*args: object, **kwargs: object):
@@ -305,7 +344,7 @@ def controlled_python_environment(environment: Mapping[str, str]) -> dict[str, s
     }
 
 
-def _python_toolchain_identity(
+def _python_toolchain_identity_v1(
     *,
     command: tuple[str, ...],
     launcher_executable: str,
@@ -317,6 +356,13 @@ def _python_toolchain_identity(
     version_info: tuple[int, int, int, str, int],
     cache_tag: str,
 ) -> str:
+    """The retired v1 digest, which omitted every shared runtime library.
+
+    Kept only so a v1 record can be explained and so tests can show that a v1
+    value never matches v2. Selection, revalidation and every comparison use
+    ``PythonToolchain.identity`` (v2); nothing may substitute this for it.
+    """
+
     encoded = json.dumps(
         {
             "cache_tag": cache_tag,
@@ -335,6 +381,57 @@ def _python_toolchain_identity(
     return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
 
 
+def _python_toolchain_identity_document(
+    *,
+    command: tuple[str, ...],
+    launcher_executable: str,
+    launcher_digest: str,
+    runtime_executable: str,
+    runtime_digest: str,
+    implementation: str,
+    version: str,
+    version_info: tuple[int, int, int, str, int],
+    cache_tag: str,
+    shared_runtime_library_coverage: str,
+    shared_runtime_libraries: tuple[tuple[str, str], ...],
+    shared_runtime_library_files: tuple[tuple[str, int, int, int], ...],
+) -> dict[str, object]:
+    return {
+        "schema": PYTHON_TOOLCHAIN_IDENTITY_V2,
+        "cache_tag": cache_tag,
+        "command": list(command),
+        "implementation": implementation,
+        "launcher_digest": launcher_digest,
+        "launcher_executable": launcher_executable,
+        "runtime_digest": runtime_digest,
+        "runtime_executable": runtime_executable,
+        "shared_runtime_libraries": {
+            "coverage": shared_runtime_library_coverage,
+            "files": [
+                {
+                    "device": device,
+                    "digest": digest,
+                    "inode": inode,
+                    "path": path,
+                    "size": size,
+                }
+                for (path, digest), (_path, device, inode, size) in zip(
+                    shared_runtime_libraries, shared_runtime_library_files, strict=True
+                )
+            ],
+        },
+        "version": version,
+        "version_info": list(version_info),
+    }
+
+
+def _python_toolchain_identity(document: Mapping[str, object]) -> str:
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+
+
 @dataclass(frozen=True, slots=True)
 class PythonToolchain:
     """One Python command with exact invocation, launcher, runtime, and version.
@@ -345,11 +442,21 @@ class PythonToolchain:
     temporal drift but is not an atomic operating-system execution lock.
 
     ``shared_runtime_libraries`` records each ``libpython`` image the selection
-    probe had mapped executable, as ``(path, digest)``; it is empty where the
-    runtime is static or the host has no ``/proc``. Revalidation rechecks it and
-    fails closed. It is deliberately NOT part of ``identity``: that schema is
-    recorded by Standard Python targets, so two selections across a library
-    replacement still share one ``identity`` until those records migrate.
+    probe had mapped executable, as ``(path, digest)``, and
+    ``shared_runtime_library_files`` the held file of each, as ``(path, device,
+    inode, size)``, read through one owner-held descriptor. Both are empty for a
+    static runtime, and on a host with no ``/proc`` view, where
+    ``shared_runtime_library_coverage`` is ``unobserved`` instead of
+    ``proc-self-maps``. Revalidation rechecks every held library and fails
+    closed.
+
+    ``identity`` is schema v2 (``PYTHON_TOOLCHAIN_IDENTITY_SCHEMA``): the v1
+    launcher, runtime and version facts plus the coverage and every held
+    library's path, device, inode, size and digest. A libpython replacement,
+    in place or by rename and with or without a restored mtime, therefore
+    changes the identity, as does the same bytes at another path or inode. An
+    ``unobserved`` identity is never equal to an observed one: it claims no
+    shared library coverage it does not have.
     """
 
     command: tuple[str, ...]
@@ -362,10 +469,19 @@ class PythonToolchain:
     version_info: tuple[int, int, int, str, int]
     cache_tag: str
     shared_runtime_libraries: tuple[tuple[str, str], ...] = ()
+    shared_runtime_library_coverage: str = SHARED_RUNTIME_LIBRARIES_UNOBSERVED
+    shared_runtime_library_files: tuple[tuple[str, int, int, int], ...] = ()
     identity: str = field(init=False)
+
+    identity_schema = PYTHON_TOOLCHAIN_IDENTITY_SCHEMA
 
     def __post_init__(self) -> None:
         _require_shared_runtime_libraries(self.shared_runtime_libraries)
+        _require_shared_runtime_library_files(
+            self.shared_runtime_library_coverage,
+            self.shared_runtime_libraries,
+            self.shared_runtime_library_files,
+        )
         if (
             not isinstance(self.command, tuple)
             or not self.command
@@ -396,17 +512,25 @@ class PythonToolchain:
         object.__setattr__(
             self,
             "identity",
-            _python_toolchain_identity(
-                command=self.command,
-                launcher_executable=self.launcher_executable,
-                launcher_digest=self.launcher_digest,
-                runtime_executable=self.runtime_executable,
-                runtime_digest=self.runtime_digest,
-                implementation=self.implementation,
-                version=self.version,
-                version_info=self.version_info,
-                cache_tag=self.cache_tag,
-            ),
+            _python_toolchain_identity(self.identity_document()),
+        )
+
+    def identity_document(self) -> dict[str, object]:
+        """The exact v2 document whose canonical digest is ``identity``."""
+
+        return _python_toolchain_identity_document(
+            command=self.command,
+            launcher_executable=self.launcher_executable,
+            launcher_digest=self.launcher_digest,
+            runtime_executable=self.runtime_executable,
+            runtime_digest=self.runtime_digest,
+            implementation=self.implementation,
+            version=self.version,
+            version_info=self.version_info,
+            cache_tag=self.cache_tag,
+            shared_runtime_library_coverage=self.shared_runtime_library_coverage,
+            shared_runtime_libraries=self.shared_runtime_libraries,
+            shared_runtime_library_files=self.shared_runtime_library_files,
         )
 
     @property
@@ -467,19 +591,29 @@ class PythonToolchain:
         self._require_shared_runtime_libraries_unchanged()
 
     def _require_shared_runtime_libraries_unchanged(self) -> None:
-        for path, digest in self.shared_runtime_libraries:
+        for (path, digest), (_path, device, inode, size) in zip(
+            self.shared_runtime_libraries,
+            self.shared_runtime_library_files,
+            strict=True,
+        ):
             try:
-                current = _held_path_digest(path)
+                current = _held_path_identity(path)
             except BuildError as exc:
                 raise BuildError(
                     "builder.python_toolchain_changed",
                     "Python shared runtime library became unavailable after "
                     "toolchain selection",
                 ) from exc
-            if current != digest:
+            if current.digest != digest:
                 raise BuildError(
                     "builder.python_toolchain_changed",
                     "Python shared runtime library bytes changed after toolchain "
+                    "selection",
+                )
+            if (current.device, current.inode, current.size) != (device, inode, size):
+                raise BuildError(
+                    "builder.python_toolchain_changed",
+                    "Python shared runtime library file changed after toolchain "
                     "selection",
                 )
 
@@ -515,6 +649,8 @@ class PythonToolchain:
             probe.version_info,
             probe.cache_tag,
             probe.shared_runtime_libraries,
+            probe.shared_runtime_library_coverage,
+            probe.shared_runtime_library_files,
         )
         expected = (
             self.runtime_executable,
@@ -524,6 +660,8 @@ class PythonToolchain:
             self.version_info,
             self.cache_tag,
             self.shared_runtime_libraries,
+            self.shared_runtime_library_coverage,
+            self.shared_runtime_library_files,
         )
         if current != expected:
             raise BuildError(
@@ -644,6 +782,8 @@ class _PythonProbe:
     version_info: tuple[int, int, int, str, int]
     cache_tag: str
     shared_runtime_libraries: tuple[tuple[str, str], ...] = ()
+    shared_runtime_library_coverage: str = SHARED_RUNTIME_LIBRARIES_UNOBSERVED
+    shared_runtime_library_files: tuple[tuple[str, int, int, int], ...] = ()
 
 
 def _require_shared_runtime_libraries(value: object) -> None:
@@ -664,19 +804,65 @@ def _require_shared_runtime_libraries(value: object) -> None:
         _require_digest(digest, "Python shared runtime library identity")
 
 
-def _probe_shared_runtime_libraries(raw: object) -> tuple[tuple[str, str], ...]:
+def _require_shared_runtime_library_files(
+    coverage: object,
+    libraries: tuple[tuple[str, str], ...],
+    files: object,
+) -> None:
+    if coverage not in _SHARED_RUNTIME_LIBRARY_COVERAGES:
+        raise ValueError("Python shared runtime library coverage is not recognized")
     if (
-        not isinstance(raw, list)
-        or len(raw) > _MAX_SHARED_RUNTIME_LIBRARIES
-        or any(not isinstance(item, str) or not item for item in raw)
-        or raw != sorted(set(raw))
-    ):
-        raise BuildError(
-            "builder.python_version_failed",
-            "Python candidate reported invalid shared runtime libraries",
+        not isinstance(files, tuple)
+        or len(files) != len(libraries)
+        or any(
+            not isinstance(item, tuple)
+            or len(item) != 4
+            or item[0] != library[0]
+            or any(type(fact) is not int or fact < 0 for fact in item[1:])
+            for item, library in zip(files, libraries, strict=False)
         )
-    libraries = []
-    for item in raw:
+    ):
+        raise ValueError(
+            "Python shared runtime library files must name each library's "
+            "held device, inode and size"
+        )
+    if coverage == SHARED_RUNTIME_LIBRARIES_UNOBSERVED and libraries:
+        raise ValueError("Unobserved shared runtime libraries cannot be recorded")
+
+
+def _shared_runtime_library_paths(maps: str) -> tuple[str, tuple[str, ...]]:
+    """Coverage and ``libpython`` paths in one ``/proc/<pid>/maps`` text.
+
+    The same rule as the selection probe child applies, for a process that
+    reads its own maps without starting a probe.
+    """
+
+    found: set[str] = set()
+    mapped = False
+    for line in maps.splitlines():
+        parts = line.split(None, 5)
+        if (
+            len(parts) == 6
+            and "x" in parts[1]
+            and parts[4] != "0"
+            and parts[5].startswith("/")
+        ):
+            mapped = True
+            if parts[5].rsplit("/", 1)[-1].startswith("libpython"):
+                found.add(parts[5])
+    coverage = (
+        SHARED_RUNTIME_LIBRARIES_OBSERVED
+        if mapped
+        else SHARED_RUNTIME_LIBRARIES_UNOBSERVED
+    )
+    return coverage, tuple(sorted(found))
+
+
+def _held_shared_runtime_libraries(
+    paths: Sequence[str], *, maximum_bytes: int = DEFAULT_HELD_FILE_LIMIT_BYTES
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, int, int, int], ...]]:
+    libraries, files = [], []
+    for item in paths:
         path = Path(item)
         if not path.is_absolute():
             raise BuildError(
@@ -684,14 +870,117 @@ def _probe_shared_runtime_libraries(raw: object) -> tuple[tuple[str, str], ...]:
                 "Python candidate reported a relative shared runtime library",
             )
         try:
-            digest = _held_path_digest(path)
+            held = _held_path_identity(path, maximum_bytes=maximum_bytes)
         except BuildError as exc:
             raise BuildError(
                 "builder.python_toolchain_unavailable",
                 "Python candidate's shared runtime library is unavailable",
             ) from exc
-        libraries.append((str(path), digest))
-    return tuple(libraries)
+        libraries.append((str(path), held.digest))
+        files.append((str(path), held.device, held.inode, held.size))
+    return tuple(libraries), tuple(files)
+
+
+def _probe_shared_runtime_libraries(
+    raw: object, coverage: object
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, int, int, int], ...]]:
+    if (
+        coverage not in _SHARED_RUNTIME_LIBRARY_COVERAGES
+        or not isinstance(raw, list)
+        or len(raw) > _MAX_SHARED_RUNTIME_LIBRARIES
+        or any(not isinstance(item, str) or not item for item in raw)
+        or raw != sorted(set(raw))
+        or (coverage == SHARED_RUNTIME_LIBRARIES_UNOBSERVED and raw)
+    ):
+        raise BuildError(
+            "builder.python_version_failed",
+            "Python candidate reported invalid shared runtime libraries",
+        )
+    return _held_shared_runtime_libraries(raw)
+
+
+# Bounds for a process reading its OWN maps. The text is retained until parsed,
+# so the caller's metadata budget caps it; a path longer than the Linux PATH_MAX
+# cannot be a mapped file.
+_MAX_MAPPED_PATH_BYTES = 4096
+_PROC_MAPS_READ_CHUNK_BYTES = 64 * 1024
+
+
+def _read_bounded_proc_maps(path: str, maximum_bytes: int) -> str | None:
+    """At most ``maximum_bytes`` of one maps file; None if it cannot be opened.
+
+    ``/proc`` reports size 0, so no ``stat`` bounds it: every read requests at
+    most the bytes left before ``maximum_bytes + 1``, and one byte over the
+    budget refuses before anything is parsed. The descriptor is always closed.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            try:
+                chunk = os.read(
+                    descriptor,
+                    min(_PROC_MAPS_READ_CHUNK_BYTES, maximum_bytes + 1 - total),
+                )
+            except OSError as exc:
+                raise BuildError(
+                    "builder.python_version_failed",
+                    "Python runtime maps could not be read",
+                ) from exc
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > maximum_bytes:
+                raise BuildError(
+                    "builder.python_maps_too_large",
+                    "Python runtime maps exceed their metadata budget",
+                )
+            chunks.append(chunk)
+    finally:
+        os.close(descriptor)
+    return b"".join(chunks).decode("utf-8", "surrogateescape")
+
+
+def _running_shared_runtime_libraries(
+    *, maximum_bytes: int, maximum_maps_bytes: int
+) -> tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, int, int, int], ...]]:
+    """Coverage, libraries and held files for THIS process, without a probe.
+
+    For an owner that certifies the interpreter it is running in and must not
+    start a process. ``maximum_maps_bytes`` is the caller's remaining metadata
+    budget for the maps text; ``maximum_bytes`` bounds each held library read.
+    Over-budget maps, too many libraries or an oversized path are refused
+    before any library is opened. Without a ``/proc`` view it reports
+    ``unobserved``.
+    """
+
+    for name, value in (
+        ("maximum_bytes", maximum_bytes),
+        ("maximum_maps_bytes", maximum_maps_bytes),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    maps = _read_bounded_proc_maps(f"{_PROC_ROOT}/self/maps", maximum_maps_bytes)
+    if maps is None:
+        return SHARED_RUNTIME_LIBRARIES_UNOBSERVED, (), ()
+    coverage, paths = _shared_runtime_library_paths(maps)
+    if len(paths) > _MAX_SHARED_RUNTIME_LIBRARIES or any(
+        len(os.fsencode(path)) > _MAX_MAPPED_PATH_BYTES for path in paths
+    ):
+        raise BuildError(
+            "builder.python_version_failed",
+            "Python runtime maps name too many or oversized shared runtime libraries",
+        )
+    libraries, files = _held_shared_runtime_libraries(
+        paths, maximum_bytes=maximum_bytes
+    )
+    return coverage, libraries, files
 
 
 def _probe_python_command(
@@ -740,6 +1029,7 @@ def _probe_python_command(
         "executable",
         "implementation",
         "shared_libraries",
+        "shared_library_coverage",
         "version",
         "version_info",
     }:
@@ -783,6 +1073,9 @@ def _probe_python_command(
             "builder.python_toolchain_unavailable",
             "Python candidate's runtime executable is not a regular file",
         )
+    libraries, library_files = _probe_shared_runtime_libraries(
+        raw["shared_libraries"], raw["shared_library_coverage"]
+    )
     return _PythonProbe(
         runtime_executable=str(runtime),
         runtime_digest=executable_file_digest(runtime),
@@ -790,9 +1083,9 @@ def _probe_python_command(
         version=raw["version"],
         version_info=tuple(raw_version),
         cache_tag=raw["cache_tag"],
-        shared_runtime_libraries=_probe_shared_runtime_libraries(
-            raw["shared_libraries"]
-        ),
+        shared_runtime_libraries=libraries,
+        shared_runtime_library_coverage=raw["shared_library_coverage"],
+        shared_runtime_library_files=library_files,
     )
 
 
@@ -991,6 +1284,8 @@ def discover_python_toolchain(
                 version_info=probe.version_info,
                 cache_tag=probe.cache_tag,
                 shared_runtime_libraries=probe.shared_runtime_libraries,
+                shared_runtime_library_coverage=probe.shared_runtime_library_coverage,
+                shared_runtime_library_files=probe.shared_runtime_library_files,
             )
         except BuildError as exc:
             if explicit is not None:
@@ -2186,11 +2481,17 @@ def _require_toolchain_runtime(
             _SUBJECT_CHANGED, "Probe child runtime differs from the toolchain"
         )
     shared = tuple(
-        (image.path, image.file.digest)
-        for image in images
-        if Path(image.path).name.startswith("libpython")
+        image for image in images if Path(image.path).name.startswith("libpython")
     )
-    if shared != toolchain.shared_runtime_libraries:
+    if (
+        tuple((image.path, image.file.digest) for image in shared)
+        != toolchain.shared_runtime_libraries
+        or tuple(
+            (image.path, image.file.device, image.file.inode, image.file.size)
+            for image in shared
+        )
+        != toolchain.shared_runtime_library_files
+    ):
         raise BuildError(
             _SUBJECT_CHANGED,
             "Probe child shared runtime library differs from the toolchain",
@@ -2352,9 +2653,13 @@ class GuardedPythonBuilder:
                 "Python bytecode output is not authorized",
             )
         if request.toolchain_digest != self.toolchain.identity:
+            # A request authorized against a v1 toolchain identity lands here
+            # too: v1 never equals v2, so it must be re-authorized.
             raise BuildError(
                 "builder.toolchain_mismatch",
-                "Build request selected another Python toolchain",
+                "Build request selected another Python toolchain or a toolchain "
+                "identity schema other than "
+                f"{PYTHON_TOOLCHAIN_IDENTITY_SCHEMA}; re-authorize the build",
             )
         environment = controlled_python_environment(dict(os.environ))
         self.toolchain.require_unchanged(environment)
@@ -2548,7 +2853,13 @@ __all__ = [
     "BuildArtifact",
     "BuildError",
     "GuardedPythonBuilder",
+    "PYTHON_TOOLCHAIN_IDENTITY_SCHEMA",
+    "PYTHON_TOOLCHAIN_IDENTITY_SCHEMAS",
+    "PYTHON_TOOLCHAIN_IDENTITY_V1",
+    "PYTHON_TOOLCHAIN_IDENTITY_V2",
     "PythonToolchain",
+    "SHARED_RUNTIME_LIBRARIES_OBSERVED",
+    "SHARED_RUNTIME_LIBRARIES_UNOBSERVED",
     "UNSANDBOXED_HOST_BUILD_PRIVILEGES",
     "UNSANDBOXED_HOST_BUILD_PROFILE",
     "canonical_tree_digest",

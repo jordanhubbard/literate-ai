@@ -44,6 +44,10 @@ class StandardPythonProjectionTests(unittest.TestCase):
                             contract.locked_build_authority_identity, target.identity
                         )
                         self.assertEqual(
+                            target.identity_document()["schema"],
+                            "literate-ai/standard-python-wheel-target@2",
+                        )
+                        self.assertEqual(
                             contract.language_runtime_identity,
                             target.python_toolchain_identity,
                         )

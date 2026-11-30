@@ -35,9 +35,11 @@ from literate_ai.adapters.lifecycle.python_libraries import (
     verify_python_library_materialization,
 )
 from literate_ai.adapters.lifecycle.standard_python import (
+    TARGET_SCHEMAS,
     StandardPythonBuildBinding,
     StandardPythonTarget,
     reopen_standard_python_dependency_records,
+    require_current_python_toolchain_identity,
 )
 from literate_ai.contracts import (
     ArtifactExport,
@@ -57,7 +59,12 @@ INPUT_SCHEMA = "literate-ai/python-build-inputs@1"
 
 
 def reopen_python_target_selection(reader, identity):
-    """Decode the selection pinned by the original command contract."""
+    """Decode the selection pinned by the original command contract.
+
+    Both target schemas stay readable. ``standard-python-wheel-target@1``
+    decodes with toolchain identity schema v1, which a current decision must
+    refuse (``require_current_python_toolchain_identity``).
+    """
 
     raw = reader.read_json(identity)
     identity_fields = {
@@ -92,12 +99,20 @@ def reopen_python_target_selection(reader, identity):
         or not isinstance(raw["python_command"], list)
     ):
         raise ValueError("Python target selection record has foreign fields")
+    toolchain_schemas = [
+        toolchain
+        for toolchain, schema in TARGET_SCHEMAS.items()
+        if schema == raw["schema"]
+    ]
+    if len(toolchain_schemas) != 1:
+        raise ValueError("Python target selection record has an unknown schema")
     target = StandardPythonTarget(
         **{name: ContentIdentity.parse_uri(raw[name]) for name in identity_fields},
         manifest=raw["manifest"],
         lockfile=raw["lockfile"],
         python_command=tuple(raw["python_command"]),
         source_projection=raw.get("source_projection"),
+        python_toolchain_identity_schema=toolchain_schemas[0],
     )
     if (
         canonical_json_bytes(raw) != canonical_json_bytes(target.identity_document())
@@ -548,6 +563,10 @@ def verify_python_build_inputs(
         target = reopen_python_target_selection(
             reader, command.locked_build_authority_identity
         )
+        if current_commands is not None:
+            # Compared with independently current commands, this is a current
+            # qualification: a historical v1 selection must be requalified.
+            require_current_python_toolchain_identity(target)
         if (
             target.component_revision != plan.component_revision
             or target.build_system_resolver_identity
@@ -574,6 +593,7 @@ def verify_python_build_inputs(
             target.packaging_flavor_revision_identity,
             target.packaging_profile_identity,
             target.python_toolchain_identity,
+            target.python_toolchain_identity_schema,
         )
         reopen_python_runtime_records(
             reader,

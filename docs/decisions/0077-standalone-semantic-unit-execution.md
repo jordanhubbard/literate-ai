@@ -125,3 +125,37 @@ before it, both by digest.
   Bound or SKIP. Transient loader activity and unmapped native reads stay
   unobserved; the supported-runtime entry and loader inputs are not bound here.
   The fresh-only unit stays the parity oracle and fallback.
+
+## Addendum: Python toolchain identity v2 (TEST-CACHE-001 correction E)
+
+- Status: identity and record migration only; closes no residual and grants no
+  reuse authority
+
+`PythonToolchain.identity` v1 omitted the shared `libpython`, so a toolchain
+reselected after a library replacement kept its identity. v2
+(`literate-ai/python-toolchain-identity@2`) is the digest of an explicit
+document: the v1 launcher, runtime and version facts, the library coverage,
+and each held library's path, device, inode, size and digest.
+
+- **Coverage.** `proc-self-maps` when the probe child read its own maps (an
+  empty list is then a static runtime); `unobserved` on macOS, Windows or a
+  Linux without `/proc`. `unobserved` binds no library and never equals an
+  observed identity. Those builds keep working, and v2 claims no shared
+  library coverage there. The retained running-interpreter observation reads
+  its own maps without a child, within a share of its metadata budget.
+- **Custody, by design.** The same bytes on a new inode or at another path are
+  another identity and must requalify. A reboot, remount or container that
+  renumbers the device also requalifies. This fails closed and never matches
+  falsely.
+- **Compatibility.** Target, binding and dependency evidence records name the
+  schema their digests use (`standard-python-wheel-target@2`,
+  `standard-python-dependency-evidence@2`). v1 records stay readable as history.
+  Every current decision refuses v1 with `StalePythonToolchainIdentity`
+  (requalify). Records without a schema field refuse v1 by mismatch: the v2
+  document names its schema, so a v1 digest can never equal it. Nothing
+  computes v1 for selection or comparison.
+- **Relock and requalification.** No checked-in lock carries a Python
+  toolchain identity. Host-local command contracts, tool bindings, closures,
+  caches and qualification records under `OBJ_DIR` must be relocked
+  (`litai lock`, `litai plan`) and rebuilt. Qualification evidence recorded
+  under v1 must be requalified on each platform.

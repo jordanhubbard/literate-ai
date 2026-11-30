@@ -416,20 +416,306 @@ class ExecutionSubjectUnitTests(unittest.TestCase):
             with self.subTest(major=major, minor=minor):
                 self.assertEqual(_linux_makedev(major, minor), os.makedev(major, minor))
 
-    def test_toolchain_identity_excludes_shared_runtime_libraries(self) -> None:
-        # Correction E: the public identity schema is unchanged. Standard Python
-        # target records keep omitting libpython until a coherent migration.
+    def test_toolchain_identity_v2_folds_shared_runtime_library_coverage(self) -> None:
+        # Correction E: identity v2 binds each held libpython and the coverage.
         original = _fake_toolchain()
+        fields = {
+            name: getattr(original, name)
+            for name in original.__dataclass_fields__
+            if name
+            not in {
+                "identity",
+                "shared_runtime_libraries",
+                "shared_runtime_library_coverage",
+                "shared_runtime_library_files",
+            }
+        }
+        library = "/opt/python/lib/libpython3.12.so"
         with_library = python_builder_module.PythonToolchain(
-            **{
-                name: getattr(original, name)
-                for name in original.__dataclass_fields__
-                if name not in {"identity", "shared_runtime_libraries"}
-            },
-            shared_runtime_libraries=(("/opt/python/lib/libpython3.12.so", _DIGEST),),
+            **fields,
+            shared_runtime_libraries=((library, _DIGEST),),
+            shared_runtime_library_coverage="proc-self-maps",
+            shared_runtime_library_files=((library, 7, 11, 13),),
         )
-        self.assertEqual(with_library.identity, original.identity)
-        self.assertNotEqual(with_library, original)
+        static = python_builder_module.PythonToolchain(
+            **fields, shared_runtime_library_coverage="proc-self-maps"
+        )
+        self.assertEqual(
+            original.identity_document()["schema"],
+            python_builder_module.PYTHON_TOOLCHAIN_IDENTITY_V2,
+        )
+        self.assertEqual(
+            original.identity_document()["shared_runtime_libraries"],
+            {"coverage": "unobserved", "files": []},
+        )
+        self.assertEqual(
+            with_library.identity_document()["shared_runtime_libraries"],
+            {
+                "coverage": "proc-self-maps",
+                "files": [
+                    {
+                        "device": 7,
+                        "digest": _DIGEST,
+                        "inode": 11,
+                        "path": library,
+                        "size": 13,
+                    }
+                ],
+            },
+        )
+        # Unobserved, observed-static and observed-shared are three identities.
+        self.assertEqual(
+            len({original.identity, static.identity, with_library.identity}), 3
+        )
+        for changed in (
+            ((library, 8, 11, 13),),
+            ((library, 7, 12, 13),),
+            ((library, 7, 11, 14),),
+        ):
+            with self.subTest(files=changed):
+                self.assertNotEqual(
+                    python_builder_module.PythonToolchain(
+                        **fields,
+                        shared_runtime_libraries=((library, _DIGEST),),
+                        shared_runtime_library_coverage="proc-self-maps",
+                        shared_runtime_library_files=changed,
+                    ).identity,
+                    with_library.identity,
+                )
+
+    def test_identity_v1_never_equals_v2(self) -> None:
+        """A v1 digest of the very same facts is never a v2 identity."""
+
+        for toolchain in (_fake_toolchain(), discover_python_toolchain()):
+            with self.subTest(command=toolchain.command):
+                legacy = python_builder_module._python_toolchain_identity_v1(
+                    command=toolchain.command,
+                    launcher_executable=toolchain.launcher_executable,
+                    launcher_digest=toolchain.launcher_digest,
+                    runtime_executable=toolchain.runtime_executable,
+                    runtime_digest=toolchain.runtime_digest,
+                    implementation=toolchain.implementation,
+                    version=toolchain.version,
+                    version_info=toolchain.version_info,
+                    cache_tag=toolchain.cache_tag,
+                )
+                self.assertNotEqual(legacy, toolchain.identity)
+
+    def test_shared_runtime_library_records_must_be_coherent(self) -> None:
+        original = _fake_toolchain()
+        fields = {
+            name: getattr(original, name)
+            for name in original.__dataclass_fields__
+            if name
+            not in {
+                "identity",
+                "shared_runtime_libraries",
+                "shared_runtime_library_coverage",
+                "shared_runtime_library_files",
+            }
+        }
+        library = "/opt/python/lib/libpython3.12.so"
+        for invalid in (
+            # Libraries cannot be recorded without coverage.
+            {
+                "shared_runtime_libraries": ((library, _DIGEST),),
+                "shared_runtime_library_files": ((library, 1, 2, 3),),
+            },
+            # A library needs its held file facts, at the same path.
+            {
+                "shared_runtime_libraries": ((library, _DIGEST),),
+                "shared_runtime_library_coverage": "proc-self-maps",
+            },
+            {
+                "shared_runtime_libraries": ((library, _DIGEST),),
+                "shared_runtime_library_coverage": "proc-self-maps",
+                "shared_runtime_library_files": (("/elsewhere", 1, 2, 3),),
+            },
+            {
+                "shared_runtime_libraries": ((library, _DIGEST),),
+                "shared_runtime_library_coverage": "proc-self-maps",
+                "shared_runtime_library_files": ((library, -1, 2, 3),),
+            },
+            {"shared_runtime_library_coverage": "assumed"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                python_builder_module.PythonToolchain(**fields, **invalid)
+        with self.assertRaises(BuildError):
+            python_builder_module._probe_shared_runtime_libraries(
+                [library], "unobserved"
+            )
+
+    def test_running_process_maps_use_the_probe_rule(self) -> None:
+        maps = "\n".join(
+            (
+                "aaaa-bbbb r-xp 00000000 103:02 10 /usr/bin/python3.12",
+                "bbbb-cccc r--p 00000000 103:02 11 /lib/libpython3.12.so.1.0",
+                "cccc-dddd r-xp 00001000 103:02 11 /lib/libpython3.12.so.1.0",
+                "dddd-eeee r-xp 00000000 00:00 0 [vdso]",
+            )
+        )
+        self.assertEqual(
+            python_builder_module._shared_runtime_library_paths(maps),
+            ("proc-self-maps", ("/lib/libpython3.12.so.1.0",)),
+        )
+        self.assertEqual(
+            python_builder_module._shared_runtime_library_paths(
+                "dddd-eeee r-xp 00000000 00:00 0 [vdso]"
+            ),
+            ("unobserved", ()),
+        )
+        self.assertEqual(
+            python_builder_module._shared_runtime_library_paths(""),
+            ("unobserved", ()),
+        )
+
+
+class RunningSharedRuntimeLibraryBoundTests(unittest.TestCase):
+    """The no-child maps reader stays inside the caller's metadata budget.
+
+    A private proc root stands in for ``/proc``; a spy on ``os.read`` shows
+    that no read asks past the budget and that every descriptor is closed.
+    """
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "proc" / "self").mkdir(parents=True)
+        self.maps = self.root / "proc" / "self" / "maps"
+        self.library = self.root / "lib" / "libpython3.99.so.1.0"
+        self.library.parent.mkdir()
+        self.library.write_bytes(b"\x7fELF private library bytes")
+        patcher = patch.object(
+            python_builder_module, "_PROC_ROOT", str(self.root / "proc")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _write_maps(self, *paths: str, padding: int = 0) -> bytes:
+        lines = ["aaaa-bbbb r-xp 00000000 103:02 10 /usr/bin/python3.99"]
+        lines += [f"bbbb-cccc r-xp 00001000 103:02 11 {path}" for path in paths]
+        lines += ["cccc-dddd rw-p 00000000 00:00 0 " + "x" * padding] if padding else []
+        content = ("\n".join(lines) + "\n").encode()
+        self.maps.write_bytes(content)
+        return content
+
+    def _observe(self, maximum_maps_bytes: int, *, hashing_allowed: bool):
+        opened, reads, closed = [], [], []
+        active: set[int] = set()
+        real_open, real_read, real_close = os.open, os.read, os.close
+
+        def spy_open(path, *args, **kwargs):
+            descriptor = real_open(path, *args, **kwargs)
+            if str(path) == str(self.maps):
+                opened.append(descriptor)
+                active.add(descriptor)
+            return descriptor
+
+        def spy_read(descriptor, size):
+            data = real_read(descriptor, size)
+            if descriptor in active:
+                reads.append((size, len(data)))
+            return data
+
+        def spy_close(descriptor):
+            if descriptor in active:
+                active.discard(descriptor)
+                closed.append(descriptor)
+            return real_close(descriptor)
+
+        hashing = (
+            contextlib.nullcontext()
+            if hashing_allowed
+            else patch.object(
+                python_builder_module,
+                "_held_path_identity",
+                side_effect=AssertionError("library hashed before maps were bounded"),
+            )
+        )
+        with (
+            patch.object(os, "open", spy_open),
+            patch.object(os, "read", spy_read),
+            patch.object(os, "close", spy_close),
+            hashing,
+        ):
+            try:
+                result = python_builder_module._running_shared_runtime_libraries(
+                    maximum_bytes=1024, maximum_maps_bytes=maximum_maps_bytes
+                )
+            except BuildError as error:
+                result = error
+        return result, (opened, reads, closed)
+
+    def _assert_bounded(self, budget: int, spies) -> None:
+        opened, reads, closed = spies
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(closed, opened)
+        self.assertTrue(reads)
+        consumed = 0
+        for requested, received in reads:
+            # Each request asks only for what is left before budget + 1.
+            self.assertGreater(requested, 0)
+            self.assertLessEqual(requested, budget + 1 - consumed)
+            consumed += received
+        self.assertLessEqual(consumed, budget + 1)
+
+    def test_maps_within_budget_hold_the_library(self) -> None:
+        content = self._write_maps(str(self.library))
+        result, spies = self._observe(len(content), hashing_allowed=True)
+        coverage, libraries, files = result
+        facts = self.library.stat()
+        self.assertEqual(coverage, "proc-self-maps")
+        self.assertEqual(
+            libraries,
+            (
+                (
+                    str(self.library),
+                    "sha256:" + hashlib.sha256(self.library.read_bytes()).hexdigest(),
+                ),
+            ),
+        )
+        self.assertEqual(
+            files, ((str(self.library), facts.st_dev, facts.st_ino, facts.st_size),)
+        )
+        self._assert_bounded(len(content), spies)
+
+    def test_over_budget_maps_are_refused_before_any_library_is_hashed(self) -> None:
+        content = self._write_maps(str(self.library), padding=200_000)
+        for budget in (len(content) - 1, 4096, 0):
+            with self.subTest(budget=budget):
+                error, spies = self._observe(budget, hashing_allowed=False)
+                self.assertIsInstance(error, BuildError)
+                self.assertEqual(error.code, "builder.python_maps_too_large")
+                self._assert_bounded(budget, spies)
+
+    def test_too_many_or_oversized_libraries_are_refused_before_hashing(self) -> None:
+        for paths in (
+            [f"/lib/libpython3.{index}.so" for index in range(5)],
+            ["/" + "d" * 4100 + "/libpython3.99.so"],
+        ):
+            with self.subTest(count=len(paths)):
+                content = self._write_maps(*paths)
+                error, spies = self._observe(len(content), hashing_allowed=False)
+                self.assertIsInstance(error, BuildError)
+                self.assertEqual(error.code, "builder.python_version_failed")
+                self._assert_bounded(len(content), spies)
+
+    def test_missing_maps_are_unobserved_without_hashing(self) -> None:
+        result, (opened, reads, closed) = self._observe(1024, hashing_allowed=False)
+        self.assertEqual(result, ("unobserved", (), ()))
+        self.assertEqual((opened, reads, closed), ([], [], []))
+
+    def test_budget_must_be_explicit_and_non_negative(self) -> None:
+        for arguments in (
+            {"maximum_bytes": 1, "maximum_maps_bytes": -1},
+            {"maximum_bytes": -1, "maximum_maps_bytes": 1},
+            {"maximum_bytes": 1, "maximum_maps_bytes": True},
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                python_builder_module._running_shared_runtime_libraries(**arguments)
+        with self.assertRaises(TypeError):
+            python_builder_module._running_shared_runtime_libraries(maximum_bytes=1)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
@@ -483,6 +769,117 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         self.assertEqual(subject.bytecode_cache, "empty-prefix")
         self.assertFalse(subject.complete)
         self._subject(toolchain).require_matches(subject)
+
+    # Identity v2 diagnostic controls (correction E). Every mutation is on the
+    # private copy; the real interpreter and libpython are only ever read.
+
+    def _held_file(self, path: Path) -> tuple[str, int, int, int]:
+        facts = path.stat()
+        return (str(path), facts.st_dev, facts.st_ino, facts.st_size)
+
+    def test_identity_v2_is_identical_for_an_unchanged_runtime(self) -> None:
+        first = self._toolchain()
+        second = self._toolchain()
+        self.assertEqual(first.shared_runtime_library_coverage, "proc-self-maps")
+        self.assertEqual(
+            first.shared_runtime_library_files,
+            (self._held_file(self.runtime.library),),
+        )
+        self.assertEqual(second.identity_document(), first.identity_document())
+        self.assertEqual(second.identity, first.identity)
+        first.require_unchanged(self.environment)
+
+    def test_identity_v2_changes_with_libpython_flip_with_restored_mtime(self) -> None:
+        toolchain = self._toolchain()
+        before = self.runtime.library.stat()
+        flip_last_byte(self.runtime.library)
+        after = self.runtime.library.stat()
+        self.assertEqual(
+            (after.st_mtime_ns, after.st_ino, after.st_size),
+            (before.st_mtime_ns, before.st_ino, before.st_size),
+        )
+        reselected = self._toolchain()
+        # Same path, inode and size: only the held bytes moved the identity.
+        self.assertEqual(
+            reselected.shared_runtime_library_files,
+            toolchain.shared_runtime_library_files,
+        )
+        self.assertNotEqual(
+            reselected.shared_runtime_libraries, toolchain.shared_runtime_libraries
+        )
+        self.assertNotEqual(reselected.identity, toolchain.identity)
+
+    def test_identity_v2_changes_with_libpython_rename_replacement(self) -> None:
+        toolchain = self._toolchain()
+        content = bytearray(self.runtime.library.read_bytes())
+        content[-1] ^= 0xFF
+        rename_replace(self.runtime.library, bytes(content))
+        reselected = self._toolchain()
+        self.assertNotEqual(reselected.identity, toolchain.identity)
+
+    def test_identical_libpython_bytes_on_a_new_inode_change_identity(self) -> None:
+        """Design: identity v2 binds custody (device/inode), not bytes alone."""
+
+        toolchain = self._toolchain()
+        rename_replace(self.runtime.library, self.runtime.library.read_bytes())
+        reselected = self._toolchain()
+        self.assertEqual(
+            reselected.shared_runtime_libraries, toolchain.shared_runtime_libraries
+        )
+        self.assertNotEqual(
+            reselected.shared_runtime_library_files,
+            toolchain.shared_runtime_library_files,
+        )
+        self.assertNotEqual(reselected.identity, toolchain.identity)
+        for check in (
+            lambda: toolchain.require_unchanged(self.environment),
+            toolchain._require_files_unchanged,
+        ):
+            with self.assertRaises(BuildError) as error:
+                check()
+            self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+        reselected.require_unchanged(self.environment)
+
+    def test_identical_libpython_at_another_custody_path_changes_identity(
+        self,
+    ) -> None:
+        """Design: the same libpython bytes at another path are another identity.
+
+        The private copy gets a RUNPATH so a loader path can move its libpython
+        without changing the executable: launcher, runtime and digest stay equal.
+        """
+
+        self.runtime.use_runpath()
+        toolchain = self._toolchain()
+        moved = self.root / "moved-lib"
+        moved.mkdir()
+        shutil.copyfile(self.runtime.library, moved / self.runtime.library.name)
+        environment = {**self.environment, "LD_LIBRARY_PATH": str(moved)}
+        relocated = discover_python_toolchain(environment, minimum_version=(3, 0))
+        self.assertEqual(
+            [path for path, _digest in relocated.shared_runtime_libraries],
+            [str(moved / self.runtime.library.name)],
+        )
+        self.assertEqual(
+            [digest for _path, digest in relocated.shared_runtime_libraries],
+            [digest for _path, digest in toolchain.shared_runtime_libraries],
+        )
+        self.assertEqual(
+            (
+                relocated.launcher_digest,
+                relocated.runtime_executable,
+                relocated.runtime_digest,
+            ),
+            (
+                toolchain.launcher_digest,
+                toolchain.runtime_executable,
+                toolchain.runtime_digest,
+            ),
+        )
+        self.assertNotEqual(relocated.identity, toolchain.identity)
+        with self.assertRaises(BuildError) as error:
+            toolchain.require_unchanged(environment)
+        self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
 
     def _assert_startup_inventory(self, subject, accounted=None) -> None:
         """Require every startup module to be required or accounted, privately.
@@ -625,6 +1022,8 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
             [digest for _path, digest in redirected.shared_runtime_libraries],
             [digest for _path, digest in toolchain.shared_runtime_libraries],
         )
+        # Same bytes, another custody path: identity v2 differs.
+        self.assertNotEqual(redirected.identity, toolchain.identity)
         with self.assertRaises(BuildError) as error:
             toolchain.require_unchanged(hostile)
         self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
@@ -665,8 +1064,8 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
             error.exception.code, "builder.python_execution_subject_changed"
         )
         reselected = self._toolchain()
-        # Correction E, documented: the legacy identity does not move with libpython.
-        self.assertEqual(reselected.identity, toolchain.identity)
+        # Correction E: identity v2 moves with the replaced libpython.
+        self.assertNotEqual(reselected.identity, toolchain.identity)
         self.assertNotEqual(
             reselected.shared_runtime_libraries, toolchain.shared_runtime_libraries
         )

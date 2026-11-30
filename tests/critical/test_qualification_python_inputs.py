@@ -8,13 +8,21 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from literate_ai.adapters.builders.python import (
+    PYTHON_TOOLCHAIN_IDENTITY_V1,
+    PYTHON_TOOLCHAIN_IDENTITY_V2,
+)
 from literate_ai.adapters.dependencies.python_target import PythonWheelTarget
 from literate_ai.adapters.dependencies.types import DependencyObservationError
 from literate_ai.adapters.lifecycle.python_libraries import (
     is_python_import_contract,
     requires_python_build_inputs,
 )
-from literate_ai.adapters.lifecycle.standard_python import StandardPythonTarget
+from literate_ai.adapters.lifecycle.standard_python import (
+    StalePythonToolchainIdentity,
+    StandardPythonTarget,
+    require_current_python_toolchain_identity,
+)
 from literate_ai.adapters.qualification_capture import QualificationEvidenceReader
 from literate_ai.adapters.qualification_python import (
     reopen_python_target_selection,
@@ -199,6 +207,44 @@ class QualificationPythonInputTests(unittest.TestCase):
         legacy = replace(contract, commands=commands)
         self.assertTrue(is_python_import_contract(legacy))
         self.assertFalse(requires_python_build_inputs(legacy))
+
+    def test_v1_selection_stays_readable_but_requires_requalification(self):
+        """Toolchain identity v2: a historical @1 selection decodes as v1 only."""
+
+        self.assertEqual(
+            self.selection.python_toolchain_identity_schema,
+            PYTHON_TOOLCHAIN_IDENTITY_V2,
+        )
+        self.assertEqual(
+            self.selection.identity_document()["schema"],
+            "literate-ai/standard-python-wheel-target@2",
+        )
+        require_current_python_toolchain_identity(self.selection)
+        historical = replace(
+            self.selection,
+            python_toolchain_identity_schema=PYTHON_TOOLCHAIN_IDENTITY_V1,
+        )
+        v1_document = historical.identity_document()
+        self.assertEqual(
+            v1_document,
+            {
+                **self.selection.identity_document(),
+                "schema": "literate-ai/standard-python-wheel-target@1",
+            },
+        )
+        self.assertNotEqual(historical.identity, self.selection.identity)
+        reader, identity = reader_for(v1_document)
+        reopened = reopen_python_target_selection(reader, identity)
+        self.assertEqual(reopened, historical)
+        self.assertEqual(reopened.identity, identity)
+        with self.assertRaises(StalePythonToolchainIdentity) as error:
+            require_current_python_toolchain_identity(reopened)
+        self.assertIn("requalify", str(error.exception))
+        # The schema is the only difference: relabelling a record either way
+        # changes its identity, so it can never pass as the other.
+        self.assertNotEqual(canonical_identity(v1_document), self.selection.identity)
+        with self.assertRaises(ValueError):
+            replace(self.selection, python_toolchain_identity_schema="unknown")
 
     def test_missing_original_records_refuse(self):
         reader = QualificationEvidenceReader((), max_bytes=100000, max_records=10)

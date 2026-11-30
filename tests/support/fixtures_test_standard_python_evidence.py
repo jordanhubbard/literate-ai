@@ -38,6 +38,7 @@ class StandardPythonEvidenceTests(unittest.TestCase):
             **{
                 field.name: canonical_identity({"field": field.name})
                 for field in fields(StandardPythonBuildBinding)
+                if field.name != "python_toolchain_identity_schema"
             }
         )
         self.binding = replace(
@@ -107,6 +108,8 @@ class StandardPythonEvidenceTests(unittest.TestCase):
     def test_authorization_build_and_source_binding_drift_rejected(self):
         evidence = self.retain()
         for field in fields(self.binding):
+            if field.name == "python_toolchain_identity_schema":
+                continue
             with (
                 self.subTest(field=field.name),
                 self.assertRaises(DependencyObservationError),

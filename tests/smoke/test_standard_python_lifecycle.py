@@ -11,9 +11,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from literate_ai.adapters.builders.python import (
+    PYTHON_TOOLCHAIN_IDENTITY_V1,
+    PYTHON_TOOLCHAIN_IDENTITY_V2,
+)
 from literate_ai.adapters.dependencies.python_install import PIP_INSTALLER
 from literate_ai.adapters.lifecycle import LocalStandardLifecycleError
 from literate_ai.adapters.lifecycle.standard_local import local_tree_identity
+from literate_ai.adapters.lifecycle.standard_python import (
+    StalePythonToolchainIdentity,
+)
 from literate_ai.adapters.standard_project import (
     assemble_filesystem_standard_project_runtime,
     project_locked_standard_toolchain_closure,
@@ -279,6 +286,34 @@ class StandardPythonLifecycleTests(unittest.TestCase):
         self.assertEqual(reused.exports, output.exports)
         self.assertEqual(self.ports.build_cache_hits, 1)
         self.assertEqual(list((self.root / "objects").glob("standard-python-*")), [])
+
+    def test_v1_python_target_is_refused_before_build_or_cache_reuse(self):
+        """Identity v2: a v1-labelled target never reaches the lifecycle."""
+
+        output = self.build()
+        target = self.closure.python_targets[0]
+        self.assertEqual(
+            target.python_toolchain_identity_schema, PYTHON_TOOLCHAIN_IDENTITY_V2
+        )
+        historical = replace(
+            self.closure,
+            python_targets=(
+                replace(
+                    target,
+                    python_toolchain_identity_schema=PYTHON_TOOLCHAIN_IDENTITY_V1,
+                ),
+            ),
+        )
+        with self.assertRaises(StalePythonToolchainIdentity):
+            assemble_filesystem_standard_project_runtime(
+                generator=mock.Mock(),
+                object_root=self.root / "objects",
+                toolchain_closure=historical,
+                python_wheelhouse=self.wheelhouse,
+            )
+        # The current v2 runtime still reuses its own cache entry.
+        self.assertEqual(self.ports.build(self.plan, ()).exports, output.exports)
+        self.assertEqual(self.ports.build_cache_hits, 1)
 
     def test_changed_installed_payload_rejected_before_execution_and_cache_reuse(self):
         output = self.build()

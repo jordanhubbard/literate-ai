@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 from literate_ai.adapters.action_dispatch_wire import ActionWireError
 from literate_ai.adapters.action_finalize_inputs import FinalizeRuntimeInputs
+from literate_ai.adapters.builders.python import PYTHON_TOOLCHAIN_IDENTITY_SCHEMA
 from literate_ai.adapters.lifecycle.standard_local import (
     LocalProjectPackageCustody,
     LocalStandardLifecyclePorts,
@@ -149,6 +150,9 @@ def bind_finalize_runtime(prepared, ports, *, admission_guard, python_observer=N
             or binding.command_contract_identity != root.inputs.contract.identity
             or binding.python_toolchain_identity
             != root.inputs.contract.language_runtime_identity
+            # A v1 binding omits libpython; finalization never reuses it.
+            or binding.python_toolchain_identity_schema
+            != PYTHON_TOOLCHAIN_IDENTITY_SCHEMA
             or any(
                 item.source_identity != python_observer.expected_identity
                 for item in plan.inputs

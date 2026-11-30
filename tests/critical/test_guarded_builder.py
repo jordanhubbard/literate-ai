@@ -195,6 +195,51 @@ class GuardedPythonBuilderTests(unittest.TestCase):
 
             self.assertEqual(self.python_compile_calls(process_call), [])
 
+    def test_request_with_v1_toolchain_identity_is_refused_before_compile(
+        self,
+    ) -> None:
+        """A request authorized against identity v1 never substitutes for v2."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "hello.py").write_text("value = 42\n", encoding="utf-8")
+            toolchain = discover_python_toolchain()
+            legacy = python_builder_module._python_toolchain_identity_v1(
+                command=toolchain.command,
+                launcher_executable=toolchain.launcher_executable,
+                launcher_digest=toolchain.launcher_digest,
+                runtime_executable=toolchain.runtime_executable,
+                runtime_digest=toolchain.runtime_digest,
+                implementation=toolchain.implementation,
+                version=toolchain.version,
+                version_info=toolchain.version_info,
+                cache_tag=toolchain.cache_tag,
+            )
+            request, authorization = self.request_and_authorization(
+                source, toolchain_digest=legacy
+            )
+            with patch.object(
+                python_builder_module,
+                "_run_bounded_process",
+                wraps=python_builder_module._run_bounded_process,
+            ) as process_call:
+                with self.assertRaises(BuildError) as error:
+                    GuardedPythonBuilder(
+                        AuthorizationRevocationSet(), toolchain=toolchain
+                    ).build(
+                        request,
+                        authorization,
+                        source_root=source,
+                        artifact_store=root / "artifacts",
+                        now=NOW + timedelta(minutes=1),
+                    )
+            self.assertEqual(error.exception.code, "builder.toolchain_mismatch")
+            self.assertIn("python-toolchain-identity@2", str(error.exception))
+            self.assertEqual(self.python_compile_calls(process_call), [])
+            self.assertFalse((root / "artifacts").exists())
+
 
 class GuardedCppBuilderTests(unittest.TestCase):
     @staticmethod
