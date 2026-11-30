@@ -8846,13 +8846,17 @@ def project_test_receipt(
         )
     from literate_ai.application.sample_conformance_binding import (
         sample_test_subject_members,
+        sample_test_suite_members,
     )
 
     # The framework-owned consumer recomputes this subject from the report; any
     # divergence between the two constructions refuses here, in every real run.
-    if sample_test_subject_members(report) != subject_members:
+    if (
+        sample_test_subject_members(report) != subject_members
+        or sample_test_suite_members(report) != suite_members
+    ):
         raise SampleFailure(
-            "conformance subject members diverge from the framework subject owner"
+            "conformance subject or suite members diverge from the framework owner"
         )
     suite_identity = canonical_identity(
         {"schema": "literate-ai/sample-test-suite@1", "members": suite_members}

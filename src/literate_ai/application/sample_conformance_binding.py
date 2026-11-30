@@ -48,6 +48,7 @@ DURABLE_SPLIT_SERVICE_EXECUTION_REPORT_SCHEMA = (
     "literate-ai/durable-split-service-execution@1"
 )
 SAMPLE_TEST_SUBJECT_SCHEMA = "literate-ai/sample-test-subject@1"
+SAMPLE_TEST_SUITE_SCHEMA = "literate-ai/sample-test-suite@1"
 SAMPLE_CONFORMANCE_CONSUMER = canonical_identity(
     {
         "schema": "literate-ai/sample-conformance-binding-consumer@1",
@@ -111,11 +112,26 @@ def _samples(report: Mapping[str, object]) -> list[Mapping[str, object]]:
     samples = report.get("samples")
     if not isinstance(samples, list) or not samples:
         _error("conformance.report_invalid", "conformance report has no samples")
+    sample_ids = []
     for sample in samples:
         if not isinstance(sample, Mapping) or sample.get("passed") is not True:
             _error("conformance.report_invalid", "a sample did not pass")
         if not isinstance(sample.get("executions"), list) or not sample["executions"]:
             _error("conformance.report_invalid", "a sample has no executions")
+        sample_ids.append(sample.get("sample_id"))
+        for execution in sample["executions"]:
+            if not isinstance(execution, Mapping):
+                _error("conformance.report_invalid", "an execution is not an object")
+            schema = execution.get("schema")
+            if schema == DURABLE_SPLIT_SERVICE_EXECUTION_REPORT_SCHEMA:
+                continue  # its proof and both roots are checked when expanded
+            if execution.get("passed") is not True:
+                _error(
+                    "conformance.execution_failed",
+                    "a failed execution cannot be a conformance member",
+                )
+    if len(set(sample_ids)) != len(sample_ids):
+        _error("conformance.report_invalid", "a sample appears twice")
     return samples
 
 
@@ -169,6 +185,57 @@ def sample_test_subject_members(
                 }
             )
     return members
+
+
+def sample_test_suite_members(
+    report: Mapping[str, object],
+) -> list[dict[str, object]]:
+    """The exact ``sample-test-suite@1`` members the driver's receipt binds."""
+
+    members: list[dict[str, object]] = []
+    for sample in _samples(report):
+        for execution in sample["executions"]:
+            standard = standard_execution_reports(execution)
+            if standard:
+                for standard_report in standard:
+                    sample_id = standard_report.get("sample_id")
+                    if not isinstance(sample_id, str):
+                        sample_id = sample.get("sample_id")
+                    for node in _nodes(standard_report):
+                        members.append(
+                            {
+                                "sample": sample_id,
+                                "variant": standard_report["variant_id"],
+                                "generated": node.get(
+                                    "generated_test_evidence_identity"
+                                ),
+                                "acceptance": node.get("acceptance_evidence_identity"),
+                                "assertions": sample.get("assertions"),
+                                "lifecycle": "standard",
+                            }
+                        )
+                continue
+            members.append(
+                {
+                    "sample": sample.get("sample_id"),
+                    "variant": execution.get("execution_variant"),
+                    "generated": execution.get("generated_test_suite_identity"),
+                    "acceptance": execution.get("acceptance_contract_identity"),
+                    "oracle": execution.get("acceptance_oracle_identity"),
+                    "probe": execution.get("post_build_runtime_probe_case_id"),
+                    "assertions": sample.get("assertions"),
+                }
+            )
+    return members
+
+
+def sample_test_suite_identity(report: Mapping[str, object]) -> ContentIdentity:
+    return canonical_identity(
+        {
+            "schema": SAMPLE_TEST_SUITE_SCHEMA,
+            "members": sample_test_suite_members(report),
+        }
+    )
 
 
 def sample_test_subject_identity(
@@ -268,6 +335,24 @@ class StandardRootExpectation:
     runner_identity: ContentIdentity
     lifecycle_policy_identity: ContentIdentity
     receipt_policy_identity: ContentIdentity
+    # The root's own Standard receipt chain, issued by the original verification
+    # owner from that root's independently selected current evidence.
+    authenticated: object = None
+
+
+def _authenticated_root(prepared) -> tuple[object, TestedPinBinding]:
+    from literate_ai.contracts.testing import ProjectTestReceiptFinalizedCandidate
+
+    from .standard_tested_pin_admission import _binding_named, _named, _objects
+
+    objects = _objects(prepared)
+    content = objects.get(prepared.current.receipt.identity)
+    if content is None:
+        _error("conformance.root_unauthenticated", "root receipt bytes are absent")
+    candidate = ProjectTestReceiptFinalizedCandidate.from_dict(json.loads(content))
+    if content != canonical_json_bytes(candidate.to_dict()) + b"\n":
+        _error("conformance.root_unauthenticated", "root receipt is not canonical")
+    return candidate, _binding_named(objects, _named(candidate))
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +423,25 @@ def expected_root_bindings(
                         "conformance.plan_mismatch",
                         "root plan is not the expected plan",
                     )
+                if context.authenticated is None:
+                    _error(
+                        "conformance.root_unauthenticated",
+                        "every Standard root needs its own authenticated receipt",
+                    )
+                root_candidate, authenticated = _authenticated_root(
+                    context.authenticated
+                )
+                aggregate = _uri(
+                    standard_report.get("aggregate_receipt_identity"), "aggregate"
+                )
+                if (
+                    root_candidate.component_lock_identities != (lock,)
+                    or root_candidate.receipt.subject_identity != aggregate
+                ):
+                    _error(
+                        "conformance.root_mismatch",
+                        "the report root is not the authenticated root receipt",
+                    )
                 roots[key] = standard_root_binding_from_members(
                     revisions=revisions,
                     aggregate_receipt_identity=_uri(
@@ -361,6 +465,23 @@ def expected_root_bindings(
                     lifecycle_command_identity=context.lifecycle_command_identity,
                     runner_identity=context.runner_identity,
                 )
+                if roots[key] != authenticated:
+                    _error(
+                        "conformance.root_mismatch",
+                        "report exports, SBOMs or context differ from the "
+                        "authenticated root binding",
+                    )
+                try:
+                    require_tested_pin_binding(
+                        root_candidate.receipt,
+                        authenticated,
+                        subject_correspondence=(authenticated.subject_correspondence),
+                        aggregate_receipt_identity=aggregate,
+                    )
+                except ValueError as exc:
+                    raise StandardTestedPinBindingError(
+                        "conformance.root_mismatch", str(exc)
+                    ) from exc
     if set(roots) != set(expectation.roots):
         _error(
             "conformance.not_member",
@@ -538,6 +659,34 @@ def require_sample_conformance_binding(
         _error("conformance.project_mismatch", "receipt names another project")
     if receipt.project_revision_identity != expectation.project_revision_identity:
         _error("conformance.revision_mismatch", "receipt binds another revision")
+    policy = expectation.receipt_policy
+    total = report.get("test_count")
+    if (
+        receipt.outcome != "passed"
+        or receipt.suite.kind != "test-suite"
+        or receipt.suite.identifier != policy.suite_id
+        or receipt.suite.version != policy.suite_version
+        or receipt.suite.content_identity != sample_test_suite_identity(report)
+    ):
+        _error(
+            "conformance.suite_mismatch",
+            "receipt suite is not the policy suite recomputed from the report",
+        )
+    if (
+        type(total) is not int
+        or total < max(1, policy.minimum_test_count)
+        or (
+            receipt.summary.total,
+            receipt.summary.passed,
+            receipt.summary.failed,
+            receipt.summary.skipped,
+        )
+        != (total, total, 0, 0)
+    ):
+        _error(
+            "conformance.count_mismatch",
+            "receipt summary is not the report's complete passing count",
+        )
     expected, roots = sample_conformance_binding(receipt, report, expectation)
     if dict(root_bindings) != roots:
         _error(
@@ -631,5 +780,7 @@ __all__ = [
     "sample_conformance_binding",
     "sample_test_subject_identity",
     "sample_test_subject_members",
+    "sample_test_suite_identity",
+    "sample_test_suite_members",
     "standard_execution_reports",
 ]

@@ -252,6 +252,12 @@ class SampleConformanceHandoff:
             raise TypeError("binding must be a TestedPinBinding")
         receipt = self.candidate.receipt
         if (
+            not isinstance(self.report, bytes)
+            or not self.report
+            or len(self.report) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES
+        ):
+            _error("standard_handoff.invalid", "conformance report bytes are invalid")
+        if (
             _named(self.candidate) != self.binding.identity
             or self.binding.consumer_contract_identity != SAMPLE_CONFORMANCE_CONSUMER
         ):
@@ -294,7 +300,7 @@ class SampleConformanceHandoff:
         return dict(self.roots)
 
     def to_bytes(self) -> bytes:
-        return (
+        content = (
             canonical_json_bytes(
                 {
                     "schema": SAMPLE_CONFORMANCE_HANDOFF_SCHEMA,
@@ -314,11 +320,22 @@ class SampleConformanceHandoff:
             )
             + b"\n"
         )
+        if len(content) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES:
+            _error("standard_handoff.too_large", "handoff exceeds its bound")
+        return content
 
     @classmethod
     def from_bytes(
         cls, content: bytes, candidate: ProjectTestReceiptFinalizedCandidate
     ) -> SampleConformanceHandoff:
+        """Read exact canonical bytes back; the size bound applies before parsing."""
+
+        if (
+            not isinstance(content, bytes)
+            or not content
+            or len(content) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES
+        ):
+            _error("standard_handoff.invalid", "handoff bytes are invalid")
         try:
             value = json.loads(content)
             if (
