@@ -2726,6 +2726,7 @@ def _observe_mediated_child(
         if report["executable"] != toolchain.runtime_executable:
             raise BuildError(_SUBJECT_UNKNOWN, "Mediated child reports another runtime")
         child.require_running_loader()
+        child.verify_loader_guards()
         agree(
             "ready",
             policy_identity=mediation.mediation_policy_identity(),
@@ -2771,6 +2772,7 @@ def _observe_mediated_child(
                 _SUBJECT_UNKNOWN, "Observed child result is not recognized"
             )
         child.require_running_loader()
+        child.verify_loader_guards()
         agree(
             "result",
             policy_identity=mediation.mediation_policy_identity(),

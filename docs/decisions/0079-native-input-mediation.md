@@ -293,19 +293,40 @@ authority, before the archive and the owned directory are released.
   path finish. The same filter kills raw and library spawn controls that
   succeed without it.
 
+### S4d-3 (A6): enforceable bindings of kernel inputs
+
+These turn former kernel inputs into enforced policy facts in the policy
+identity. Each is checked in every run.
+
+- **Process identifiers.** `getpid`, `getppid`, `gettid` and `set_tid_address`
+  are answered with reviewed constants.
+- **getrandom.** It is answered from a reviewed SHA-256 counter stream in call
+  order (one task), with flags and per-call size bounded.
+- **Address layout.** The stage sets `ADDR_NO_RANDOMIZE` for the owned child
+  only, and the inherited-state check requires exactly that personality. Host
+  settings are untouched.
+- **AT_RANDOM.** At the first post-exec notification the supervisor overwrites
+  the child's 16 `AT_RANDOM` bytes with reviewed constants. At ready and at
+  result, the S1 mediated branch requires the loader's exported
+  `__stack_chk_guard` and `__pointer_chk_guard` to equal the values derived
+  from them, which proves the overwrite preceded the loader's security
+  initialization. Any other value is Unknown.
+- **CPU identity.** The per-CPU `MIDR_EL1` identification registers join the
+  kernel-inputs identity.
+
+Still unbound, and the only reason `kernel-provided-inputs` stays open:
+- clocks through the vDSO, which seccomp cannot see;
+- timing and scheduling;
+- kernel-enforced failures.
+
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual. The bound and normalized
-facts above narrow it, but `getrandom`, `AT_RANDOM`, clocks and the vDSO,
-process identifiers, address-space layout, CPU microarchitecture, timing and
-scheduling, and kernel-enforced failures are passed through. Equal outcomes of
-repeated runs are controls, not proof that they are irrelevant: a counterfactual
-child that prints the time and random bytes produces different output under
-equal bound identities and stays Unknown. The kernel,
-root, LSMs, binfmt handlers and same-uid ancestors that may trace the child are
-trusted. The namespace is a model: `..` is accepted only across bound
-directories, host intermediate symbolic links are resolved at bind, and stat
-facts and listings are normalized.
+Kernel-provided inputs stay an open, named residual. The bound, normalized
+and enforced facts above narrow it to clocks and the vDSO, timing and
+scheduling, and kernel-enforced failures, which are passed through. Equal
+outcomes of repeated runs are controls, not proof that these are irrelevant: a
+counterfactual child that prints the time produces different output under equal
+bound identities and stays Unknown.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

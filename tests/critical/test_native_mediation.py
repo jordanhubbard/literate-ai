@@ -1553,6 +1553,7 @@ class KernelInputTests(unittest.TestCase):
             "uname": ["Linux", "7.0", "#1", "aarch64"],
             "auxv": [["AT_HWCAP", 1], ["AT_PLATFORM", "aarch64"]],
             "limits": [["Max stack size", "8388608", "8388608", "bytes"]],
+            "cpu": ["0x00000000410fd851"],
         }
         first = m.kernel_inputs_identity(facts)
         self.assertEqual(first, m.kernel_inputs_identity(dict(facts)))
@@ -1560,6 +1561,7 @@ class KernelInputTests(unittest.TestCase):
             ("uname", ["Linux", "7.1", "#1", "aarch64"]),
             ("auxv", [["AT_HWCAP", 3], ["AT_PLATFORM", "aarch64"]]),
             ("limits", [["Max stack size", "8388608", "unlimited", "bytes"]]),
+            ("cpu", ["0x00000000410fd871"]),
         ):
             with self.subTest(name=name):
                 self.assertNotEqual(
@@ -2209,6 +2211,73 @@ class S4d2MediatedTests(_Mediated):
             self.assertTrue(run.unknown)
             self.assertIn("kernel-provided-inputs", run.open_residuals)
 
+    # -- A6: enforceable bindings of former kernel inputs ------------------
+
+    def test_ids_randomness_and_layout_are_bound_policy_facts(self) -> None:
+        code = (
+            "import os, threading\n"
+            "print(os.getpid(), os.getppid(), threading.get_native_id())\n"
+            "print(os.urandom(16).hex())\n"
+            "print(hex(id(object())), hex(id([])))\n"
+        )
+        runs = []
+        for _ in range(2):
+            with self.namespace(code) as namespace:
+                runs.append(
+                    m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", code],
+                        environment=_ENVIRONMENT,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                )
+        first, second = runs
+        self.assertEqual(first.refusals, (), first.refusals)
+        lines = first.stdout.decode().splitlines()
+        ids = dict(policy.EMULATED_PROCESS_IDS)
+        self.assertEqual(lines[0], f"{ids['pid']} {ids['ppid']} {ids['tid']}")
+        served = bytes.fromhex(lines[1])
+        self.assertIn(served, m._random_stream(0, 4096))
+        # Same bound inputs: identical randomness and identical addresses.
+        self.assertEqual(first.stdout, second.stdout)
+
+    def test_loader_guards_derive_from_the_bound_at_random(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            child = self.launch(authority.namespace, authority=authority)
+            child.read_line(64)
+            child.verify_loader_guards()
+            child.close()
+            # Without the overwrite the loader keeps the kernel's bytes.
+            with patch.object(m, "_overwrite_at_random", lambda pid, raw: None):
+                child = self.launch(authority.namespace, authority=authority)
+                child.read_line(64)
+                with self.assertRaises(m.MediationUnknown) as refused:
+                    child.verify_loader_guards()
+            self.assertEqual(
+                refused.exception.reason, "guard-unbound:__stack_chk_guard"
+            )
+            child.close()
+
+    def test_getrandom_and_identity_handlers(self) -> None:
+        self.assertEqual(
+            m._random_stream(0, 64), m._random_stream(0, 10) + m._random_stream(10, 54)
+        )
+        self.assertNotEqual(m._random_stream(0, 32), m._random_stream(32, 32))
+        self.assertEqual(len(m.AT_RANDOM_BYTES), 16)
+        loader = [
+            path for kind, path in self.seed if kind == "image" and path != self.runtime
+        ]
+        with open(loader[0], "rb") as stream:
+            data = stream.read()
+        read = lambda offset, size: data[offset : offset + size]  # noqa: E731
+        for symbol, *_rest in policy.AT_RANDOM_GUARD_SYMBOLS:
+            self.assertIsNotNone(m._elf_dynamic_symbol(read, symbol), symbol)
+        self.assertIsNone(m._elf_dynamic_symbol(read, "no_such_symbol"))
+        with self.assertRaises(m.MediationUnknown):
+            m._overwrite_at_random(os.getpid(), _auxv((6, 4096)))
+
 
 # ---------------------------------------------------------------------------
 # Inherited-state negative controls: every check refuses (Unknown) on its own
@@ -2278,7 +2347,7 @@ class InheritedStateTests(unittest.TestCase):
                 "SigIgn": "0000000000000000",
                 "Umask": "0022",
             },
-            "personality": b"00000000\n",
+            "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
             "pipes": {"0": 100, "1": 101, "2": 102},
             "cwd": os.fstat(self.namespace.entries[policy.OWNED_CWD_KEY].dirfd),
@@ -2323,8 +2392,11 @@ class InheritedStateTests(unittest.TestCase):
             patch.object(m, "_proc_read", side_effect=fake_read),
             patch.object(m.os, "stat", fake_stat),
             patch.object(m.os, "listdir", fake_listdir),
+            patch.object(m, "_cpu_identity", return_value=["0x00000000410fd851"]),
+            patch.object(m, "_overwrite_at_random") as overwrite,
         ):
             self.supervisor.check_inherited_state(self.PID)
+        overwrite.assert_called_once_with(self.PID, facts["auxv"])
         return self.supervisor.kernel_facts
 
     def refused(self, reason: str, **changes) -> None:
@@ -2334,7 +2406,8 @@ class InheritedStateTests(unittest.TestCase):
 
     def test_positive_path_binds_kernel_facts(self) -> None:
         facts = self.check()
-        self.assertEqual(set(facts), {"uname", "auxv", "limits"})
+        self.assertEqual(set(facts), {"uname", "auxv", "limits", "cpu"})
+        self.assertTrue(self.supervisor.at_random_bound)
         self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
         self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
 
@@ -2362,7 +2435,9 @@ class InheritedStateTests(unittest.TestCase):
             self.refused("inherited-Threads", status=status)
 
     def test_personality_descriptors_stdio_and_cwd_refuse(self) -> None:
-        self.refused("inherited-personality", personality=b"00040000\n")
+        self.refused("inherited-personality", personality=b"00000000\n")
+        self.refused("inherited-personality", personality=b"00440000\n")
+        self.refused("inherited-personality", personality=b"junk\n")
         self.refused("inherited-descriptors", fds=["0", "1", "2", "7"])
         self.refused("inherited-descriptors", fds=["0", "1"])
         many = [str(n) for n in range(policy.MAX_TARGET_DESCRIPTORS + 1)]
@@ -2443,8 +2518,8 @@ class InheritedStateNativeTests(_Mediated):
                 'os.fchdir(s["cwd"]); os.chdir("/")',
             ),
             "inherited-personality": (
-                "if libc.prctl(L(38)",
-                "libc.personality(L(0x0040000))\nif libc.prctl(L(38)",
+                'libc.personality(L(s["personality"]))',
+                "libc.personality(L(0))",
             ),
             "inherited-limit:RLIMIT_NOFILE": (
                 'for resource, soft, hard in s["limits"]:',

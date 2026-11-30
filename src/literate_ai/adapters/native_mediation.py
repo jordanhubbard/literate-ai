@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import select
 import stat
@@ -1598,6 +1599,8 @@ for resource, soft, hard in s["limits"]:
     limit = (ctypes.c_uint64 * 2)(soft, hard)
     if sc(L(261), L(0), L(resource), ctypes.byref(limit), None) != 0:
         os._exit(117)
+if libc.personality(L(s["personality"])) == -1:
+    os._exit(116)
 os.fchdir(s["cwd"])
 if s["exec"] != 3:
     os.dup2(s["exec"], 3, inheritable=False)
@@ -1703,6 +1706,9 @@ class _Supervisor:
     executable_images: list[str] = field(default_factory=list)
     # Bound kernel inputs read at the inherited-state check.
     kernel_facts: dict[str, object] | None = None
+    # Bytes of the reviewed getrandom stream already served (call order).
+    random_offset: int = 0
+    at_random_bound: bool = False
     notifications: int = 0
     exec_done: bool = False
     state_checked: bool = False
@@ -2099,6 +2105,31 @@ class _Supervisor:
             raise _Emulated(-errno.EFAULT) from exc
         raise _Emulated(len(value))
 
+    def h_process_id(self, number: int) -> str:
+        ids = dict(policy.EMULATED_PROCESS_IDS)
+        name = {96: "tid", 172: "pid", 173: "ppid", 178: "tid"}[number]
+        raise _Emulated(ids[name])
+
+    def h_getrandom(self, pid: int, identifier: int, args: list[int]) -> str:
+        """The reviewed deterministic stream, in call order; never kernel entropy."""
+
+        address, count, flags = args[0], args[1], args[2]
+        if flags >> 32 or flags & ~policy.GETRANDOM_FLAGS:
+            raise _Refusal(errno.EINVAL, "getrandom-flags", f"{flags:#x}")
+        if count > policy.MAX_GETRANDOM_BYTES:
+            raise _Refusal(errno.EINVAL, "getrandom-bound", str(count))
+        if count == 0:
+            raise _Emulated(0)
+        data = _random_stream(self.random_offset, count)
+        if not self.valid(identifier):
+            raise _Emulated(-errno.ESRCH)
+        try:
+            _write_memory(pid, address, data)
+        except OSError as exc:
+            raise _Emulated(-errno.EFAULT) from exc
+        self.random_offset += count
+        raise _Emulated(count)
+
     def h_sysinfo(self, pid: int, identifier: int, args: list[int]) -> str:
         self.write_answer(pid, identifier, args[0], _SYSINFO_ANSWER)
         return "sysinfo"
@@ -2256,6 +2287,10 @@ class _Supervisor:
             return self.h_uname(pid, identifier, args)
         if number == 17:
             return self.h_getcwd(pid, identifier, args)
+        if number in {96, 172, 173, 178}:
+            return self.h_process_id(number)
+        if number == 278:
+            return self.h_getrandom(pid, identifier, args)
         if number == 179:
             return self.h_sysinfo(pid, identifier, args)
         if number == 261:
@@ -2291,7 +2326,11 @@ class _Supervisor:
         if status.get("Umask") != "0022":
             raise MediationUnknown("inherited-umask")
         personality = _proc_read(f"/proc/{pid}/personality", 64).strip()
-        if int(personality or b"1", 16) != 0:
+        try:
+            persona = int(personality, 16)
+        except ValueError as exc:
+            raise MediationUnknown("inherited-personality") from exc
+        if persona != policy.CHILD_PERSONALITY:
             raise MediationUnknown("inherited-personality")
         descriptors = os.listdir(f"/proc/{pid}/fd")
         if len(descriptors) > policy.MAX_TARGET_DESCRIPTORS:
@@ -2322,13 +2361,111 @@ class _Supervisor:
         for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
             if applied.get(label) != (str(soft), str(hard)):
                 raise MediationUnknown(f"inherited-limit:{resource}")
-        auxv = _auxv_facts(pid, _proc_read(f"/proc/{pid}/auxv", 65536))
+        raw_auxv = _proc_read(f"/proc/{pid}/auxv", 65536)
+        auxv = _auxv_facts(pid, raw_auxv)
+        # Bind AT_RANDOM: overwrite the 16 bytes before the loader's security
+        # initialization; the loader guards are verified against them later.
+        _overwrite_at_random(pid, raw_auxv)
+        self.at_random_bound = True
         sysname, _node, release, version, machine = self.namespace.utsname
         self.kernel_facts = {
             "uname": [sysname, release, version, machine],
             "auxv": auxv,
             "limits": [list(row) for row in limits],
+            "cpu": _cpu_identity(),
         }
+
+
+AT_RANDOM_BYTES = hashlib.sha256(policy.AT_RANDOM_SEED.encode("ascii")).digest()[:16]
+
+
+def _random_stream(offset: int, count: int) -> bytes:
+    """Bytes [offset, offset+count) of the reviewed SHA-256 counter stream."""
+
+    seed = policy.GETRANDOM_SEED.encode("ascii")
+    first, last = offset // 32, (offset + count - 1) // 32
+    blocks = b"".join(
+        hashlib.sha256(seed + index.to_bytes(8, "little")).digest()
+        for index in range(first, last + 1)
+    )
+    start = offset - first * 32
+    return blocks[start : start + count]
+
+
+def _overwrite_at_random(pid: int, raw: bytes) -> None:
+    """Write AT_RANDOM_BYTES over the child's 16 AT_RANDOM bytes; else Unknown."""
+
+    pointers = [
+        value
+        for offset in range(0, len(raw) - 15, 16)
+        for kind, value in [struct.unpack_from("<QQ", raw, offset)]
+        if kind == 25
+    ]
+    if len(pointers) != 1 or not pointers[0]:
+        raise MediationUnknown("inherited-auxv-random")
+    try:
+        _write_memory(pid, pointers[0], AT_RANDOM_BYTES)
+        if _read_memory(pid, pointers[0], 16) != AT_RANDOM_BYTES:
+            raise MediationUnknown("inherited-auxv-random")
+    except OSError as exc:
+        raise MediationUnknown("inherited-auxv-random") from exc
+
+
+def _cpu_identity() -> list[str]:
+    """The sorted per-CPU MIDR_EL1 values (a host fact); else Unknown."""
+
+    import glob
+
+    paths = sorted(glob.glob(policy.CPU_IDENTITY_GLOB))
+    if not paths or len(paths) > 4096:
+        raise MediationUnknown("cpu-identity-unavailable")
+    values = []
+    for path in paths:
+        try:
+            value = _proc_read(path, 64).strip().decode("ascii")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise MediationUnknown("cpu-identity-unavailable") from exc
+        if not re.fullmatch(r"0x[0-9a-f]{16}", value):
+            raise MediationUnknown("cpu-identity-unavailable")
+        values.append(value)
+    return sorted(values)
+
+
+def _elf_dynamic_symbol(read, name: str) -> int | None:
+    """st_value of a named .dynsym symbol of a little-endian ELF64; bounded."""
+
+    header = read(0, 64)
+    if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        return None
+    (shoff,) = struct.unpack_from("<Q", header, 0x28)
+    entsize, count = struct.unpack_from("<HH", header, 0x3A)
+    if entsize < 64 or not 0 < count <= 1024:
+        return None
+    sections = read(shoff, entsize * count)
+    if len(sections) != entsize * count:
+        return None
+    rows = [
+        struct.unpack_from("<IIQQQQIIQQ", sections, index * entsize)
+        for index in range(count)
+    ]
+    for _name, kind, _f, _a, offset, size, link, _i, _al, symsize in rows:
+        if kind != 11 or symsize != 24 or not 0 < size <= 4 * 1024 * 1024:
+            continue
+        if not 0 <= link < count:
+            return None
+        strtab = rows[link]
+        strings = read(strtab[4], min(strtab[5], 4 * 1024 * 1024))
+        table = read(offset, size)
+        wanted = name.encode("ascii")
+        for index in range(len(table) // 24):
+            st_name, _info, _other, _shndx, value, _size = struct.unpack_from(
+                "<IBBHQQ", table, index * 24
+            )
+            end = strings.find(b"\0", st_name)
+            if end >= 0 and strings[st_name:end] == wanted:
+                return value
+        return None
+    return None
 
 
 def _limits_table(raw: bytes) -> tuple[tuple[str, str, str, str], ...]:
@@ -2420,14 +2557,15 @@ def kernel_inputs_identity(facts: Mapping[str, object]) -> str:
     (``policy.UNBOUND_KERNEL_INPUTS``) are not in it and stay a residual.
     """
 
-    if set(facts) != {"uname", "auxv", "limits"}:
-        raise ValueError("kernel-input facts are uname, auxv and limits")
+    if set(facts) != {"uname", "auxv", "limits", "cpu"}:
+        raise ValueError("kernel-input facts are uname, auxv, limits and cpu")
     return canonical_identity(
         {
-            "schema": "literate-ai/native-mediation-kernel-inputs@1",
+            "schema": "literate-ai/native-mediation-kernel-inputs@2",
             "uname": list(facts["uname"]),
             "auxv": [list(item) for item in facts["auxv"]],
             "limits": [list(item) for item in facts["limits"]],
+            "cpu": list(facts["cpu"]),
         }
     ).uri
 
@@ -2803,6 +2941,7 @@ class MediatedChild:
                     [number, soft, hard]
                     for number, _name, _label, soft, hard in policy.RESOURCE_LIMITS
                 ],
+                "personality": policy.CHILD_PERSONALITY,
                 "filter": filter_bytes(mediation_filter_program()).hex(),
                 "flags": _FILTER_FLAGS,
             }
@@ -3165,6 +3304,52 @@ class MediatedChild:
         if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
             raise self._fail("proc-exe-not-loader")
 
+    def verify_loader_guards(self) -> None:
+        """The loader's guards must derive from the bound AT_RANDOM bytes.
+
+        Proves the AT_RANDOM overwrite happened before the loader's security
+        initialization consumed the kernel's bytes: each exported guard in the
+        sealed loader (``AT_RANDOM_GUARD_SYMBOLS``) is read from the child and
+        compared with its value derived from ``AT_RANDOM_BYTES``. Anything else
+        (a missing symbol, an unreadable page, a different value) is Unknown.
+        """
+
+        self._require_active("guards")
+        if not self._supervisor.at_random_bound:
+            raise self._fail("at-random-unbound")
+        loader = self._loader
+        key = loader.memfd_key
+        base = None
+        try:
+            raw = _proc_read(f"/proc/{self._process.pid}/maps")
+        except OSError as exc:
+            raise self._fail("maps-unreadable") from exc
+        for line in raw.decode("ascii", "replace").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) >= 5 and _map_key(parts) == key and int(parts[2], 16) == 0:
+                start = int(parts[0].split("-")[0], 16)
+                base = start if base is None else min(base, start)
+        if base is None:
+            raise self._fail("guard-loader-unmapped")
+
+        def read(offset, size):
+            return os.pread(loader.memfd, size, offset)
+
+        for symbol, first, last, mask in policy.AT_RANDOM_GUARD_SYMBOLS:
+            value = _elf_dynamic_symbol(read, symbol)
+            if value is None:
+                raise self._fail(f"guard-symbol-unavailable:{symbol}")
+            try:
+                observed = int.from_bytes(
+                    _read_memory(self._process.pid, base + value, 8), "little"
+                )
+            except OSError as exc:
+                raise self._fail(f"guard-unreadable:{symbol}") from exc
+            expected = int.from_bytes(AT_RANDOM_BYTES[first:last], "little") & mask
+            if observed != expected:
+                raise self._fail(f"guard-unbound:{symbol}")
+        self._deadline.require("guards")
+
     def current_mappings(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """(executable image keys, data file keys) mapped in the child NOW.
 
@@ -3494,6 +3679,7 @@ def kernel_projection(namespace: BoundNamespace, executable: str) -> dict[str, o
         "uname": [sysname, release, version, machine],
         "auxv": auxv,
         "limits": limits,
+        "cpu": _cpu_identity(),
     }
 
 

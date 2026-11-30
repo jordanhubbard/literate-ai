@@ -108,7 +108,6 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (69, "preadv"),
     (93, "exit"),
     (94, "exit_group"),
-    (96, "set_tid_address"),
     (98, "futex"),
     (99, "set_robust_list"),
     (113, "clock_gettime"),
@@ -118,17 +117,13 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (135, "rt_sigprocmask"),
     (139, "rt_sigreturn"),
     (169, "gettimeofday"),
-    (172, "getpid"),
-    (173, "getppid"),
     (174, "getuid"),
     (175, "geteuid"),
     (176, "getgid"),
     (177, "getegid"),
-    (178, "gettid"),
     (214, "brk"),
     (215, "munmap"),
     (233, "madvise"),
-    (278, "getrandom"),
     (293, "rseq"),
     (436, "close_range"),
 )
@@ -199,15 +194,24 @@ EMULATED: tuple[tuple[int, str], ...] = (
     (48, "faccessat"),
     (56, "openat"),
     (61, "getdents64"),
+    # Process identifiers: reviewed constants (EMULATED_PROCESS_IDS), never the
+    # live ones. set_tid_address registers nothing in the kernel; a single-task
+    # child never relies on the exit-time clear of its tid word.
+    (96, "set_tid_address"),
     (78, "readlinkat"),
     (79, "newfstatat"),
     (80, "fstat"),
     (160, "uname"),
+    (172, "getpid"),
+    (173, "getppid"),
+    (178, "gettid"),
     # A reviewed normalized struct sysinfo (NORMALIZED_SYSINFO): a policy fact.
     (179, "sysinfo"),
     # Queries only, of the reviewed RESOURCE_LIMITS the stage set; every other
     # resource, any change and any other process are refused.
     (261, "prlimit64"),
+    # A reviewed deterministic stream (GETRANDOM_SEED), never kernel entropy.
+    (278, "getrandom"),
     (291, "statx"),
     (439, "faccessat2"),
 )
@@ -436,16 +440,48 @@ AUXV_FROM_LOADER_IMAGE: tuple[tuple[int, str], ...] = (
 # The identity domain of the zero-child input projection (S4d-3).
 MEDIATED_PROJECTION_SCHEMA = "literate-ai/mediated-input-projection@1"
 
+# Enforceable bindings of former kernel inputs (S4d-3, A6). Each is a policy
+# fact, so changing one changes the policy identity:
+# - process identifiers are answered from EMULATED_PROCESS_IDS;
+# - getrandom bytes are the SHA-256 counter stream of GETRANDOM_SEED, consumed
+#   in call order (one task), at most MAX_GETRANDOM_BYTES per call, flags
+#   within GETRANDOM_FLAGS;
+# - the stage sets CHILD_PERSONALITY (ADDR_NO_RANDOMIZE: no stack, mmap, brk or
+#   vDSO randomization for the owned child only) and the inherited-state check
+#   requires exactly it;
+# - at the first post-exec notification, before the loader's security
+#   initialization, the 16 AT_RANDOM bytes are overwritten with AT_RANDOM_BYTES;
+#   the loader's exported __stack_chk_guard and __pointer_chk_guard must then
+#   equal the values derived from them (AT_RANDOM_GUARD_SYMBOLS), or the run is
+#   Unknown;
+# - the per-CPU MIDR_EL1 identification registers (CPU_IDENTITY_GLOB) are bound
+#   into the kernel-inputs identity.
+EMULATED_PROCESS_IDS: tuple[tuple[str, int], ...] = (
+    ("pid", 2),
+    ("ppid", 1),
+    ("tid", 2),
+)
+GETRANDOM_SEED = "literate-ai/native-mediation-getrandom@1"
+GETRANDOM_FLAGS = 0x1 | 0x2 | 0x4  # GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE
+MAX_GETRANDOM_BYTES = 64 * 1024
+CHILD_PERSONALITY = 0x0040000  # ADDR_NO_RANDOMIZE
+AT_RANDOM_SEED = "literate-ai/native-mediation-at-random@1"
+# (symbol, byte range of the 16 AT_RANDOM bytes, low-byte mask): glibc derives
+# the stack guard from bytes 0..8 with the low byte cleared (little endian) and
+# the pointer guard from bytes 8..16.
+AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
+    ("__stack_chk_guard", 0, 8, 0xFFFFFFFFFFFFFF00),
+    ("__pointer_chk_guard", 8, 16, 0xFFFFFFFFFFFFFFFF),
+)
+CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
+
 # Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
 # proof that these are irrelevant; each keeps kernel-provided-inputs open.
 UNBOUND_KERNEL_INPUTS = (
-    "getrandom bytes (kernel-allowed)",
-    "AT_RANDOM bytes",
-    "clocks: clock_gettime, gettimeofday, clock_getres and the vDSO",
-    "process identifiers: getpid, getppid, gettid, set_tid_address",
-    "address-space layout: brk, mmap and stack placement",
-    "CPU microarchitecture beyond hwcaps, timing and scheduling",
-    "kernel-enforced limits and failures (memory pressure, signals)",
+    "clocks: clock_gettime, gettimeofday and clock_getres through the vDSO, "
+    "which seccomp cannot see (the syscall forms are kernel-allowed too)",
+    "timing and scheduling (one task; no timing-dependent branch is proven)",
+    "kernel-enforced failures (memory pressure, signals)",
 )
 
 # Standard input. ``pipe-payload-then-eof`` binds one payload given up front.
@@ -498,10 +534,11 @@ REQUIRED_KERNEL_FEATURES = (
 NOT_CLAIMED = (
     "no residual is closed: S1/S4b residual lists and gates are unchanged",
     "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
-    "strings and the limits table are bound into the kernel-inputs identity "
-    "and sysinfo, resource limits and stdio pipe facts are normalized policy "
-    "facts, but UNBOUND_KERNEL_INPUTS (getrandom, AT_RANDOM, clocks and the "
-    "vDSO, process identifiers, layout, hardware) are passed through",
+    "strings, the limits table and the CPU identification registers are bound "
+    "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
+    "facts, process identifiers, getrandom, AT_RANDOM and the address layout "
+    "are enforced policy facts; but UNBOUND_KERNEL_INPUTS (clocks and the "
+    "vDSO, timing and scheduling, kernel-enforced failures) are passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -585,6 +622,19 @@ def native_mediation_policy_document() -> dict[str, object]:
         },
         "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "bound_kernel_inputs": {
+            "process_ids": [list(item) for item in EMULATED_PROCESS_IDS],
+            "getrandom": [GETRANDOM_SEED, GETRANDOM_FLAGS, MAX_GETRANDOM_BYTES],
+            "personality": CHILD_PERSONALITY,
+            "at_random": [
+                AT_RANDOM_SEED,
+                [
+                    [symbol, first, last, f"{mask:#018x}"]
+                    for symbol, first, last, mask in AT_RANDOM_GUARD_SYMBOLS
+                ],
+            ],
+            "cpu_identity": CPU_IDENTITY_GLOB,
+        },
         "stdin": {
             "modes": list(STDIN_MODES),
             "frame_kinds": list(EXCHANGE_FRAME_KINDS),
