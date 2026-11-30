@@ -74,9 +74,10 @@ DISTRIBUTION = InstalledFrameworkDistribution(
     ),
 )
 DRIVER = StandardProjectLifecycleDriver(DISTRIBUTION.identity, POLICY.identity)
-BINDING = ResolvedStandardProjectLifecycleDriver(
-    DRIVER, DISTRIBUTION, POLICY, lambda: DISTRIBUTION, lambda: POLICY
-)
+WRITERS = {
+    "receipt-writer": "_update_project_test_receipt_bytes",
+    "candidate-writer": "_write_standard_candidate",
+}
 ROOTS = ("litai/components/alpha", "litai/components/beta", "litai/components/shared")
 
 # A CodeGraph-protocol provider. Once armed, its next synchronization performs
@@ -253,6 +254,47 @@ def _template(root: Path, *, native: bool) -> Path:
     return root
 
 
+def _apply(plan) -> None:
+    for operation in plan:
+        if operation["op"] == "copy":
+            temporary = operation["dst"] + ".binding"
+            shutil.copyfile(operation["src"], temporary)
+            os.replace(temporary, operation["dst"])
+        else:
+            os.unlink(operation["dst"])
+
+
+class _DistributionObserver:
+    """The installed-binding callback; once armed it mutates exactly once.
+
+    ``after-members`` fires at the first binding observation after every member
+    ran. A writer name fires only inside that publication owner's own callback.
+    """
+
+    def __init__(self, control: Path, mutator: str, plan) -> None:
+        self.control, self.mutator, self.plan = control, mutator, plan
+        self.fired = False
+
+    def __call__(self):
+        if (
+            not self.fired
+            and self.mutator != "provider"
+            and (self.control / "armed").exists()
+            and (self.mutator == "after-members" or self._inside_writer())
+        ):
+            self.fired = True
+            _apply(self.plan)
+        return DISTRIBUTION
+
+    def _inside_writer(self) -> bool:
+        frame = sys._getframe()
+        while frame is not None:
+            if frame.f_code.co_name == WRITERS[self.mutator]:
+                return True
+            frame = frame.f_back
+        return False
+
+
 class StandardRootProviderMutationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -267,7 +309,14 @@ class StandardRootProviderMutationTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._directory.cleanup()
 
-    def run_case(self, *, native: bool, variant: str):
+    def run_case(
+        self,
+        *,
+        native: bool,
+        variant: str,
+        mutator: str = "provider",
+        update_receipt: bool = True,
+    ):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve() / "case"
@@ -296,7 +345,13 @@ class StandardRootProviderMutationTests(unittest.TestCase):
                 {"op": "delete", "dst": str(components / "beta/component.lock.json")}
             ],
         }[variant]
-        (control / "mutation.json").write_text(json.dumps(plan))
+        (control / "mutation.json").write_text(
+            json.dumps(plan if mutator == "provider" else [])
+        )
+        observer = _DistributionObserver(control, mutator, plan)
+        binding = ResolvedStandardProjectLifecycleDriver(
+            DRIVER, DISTRIBUTION, POLICY, observer, lambda: POLICY
+        )
         before = current_project_component_lock_identities(load_project(project))
         members = []
 
@@ -368,7 +423,7 @@ class StandardRootProviderMutationTests(unittest.TestCase):
             _Path(control),
             patch(
                 "literate_ai.cli.rebuild.resolve_standard_project_lifecycle_driver",
-                return_value=BINDING,
+                return_value=binding,
             ),
             patch(
                 "literate_ai.cli.rebuild._standard_rebuild_one_component",
@@ -381,7 +436,7 @@ class StandardRootProviderMutationTests(unittest.TestCase):
                 "--project",
                 str(project),
                 "--allow-host-execution",
-                "--update-receipt",
+                *(("--update-receipt",) if update_receipt else ()),
                 "--candidate-receipt",
                 str(candidate),
             )
@@ -394,6 +449,9 @@ class StandardRootProviderMutationTests(unittest.TestCase):
         # The provider synchronized after every member ran, and mutated then.
         self.assertIn({"argv": ["sync"], "armed": True}, calls)
         self.assertTrue((control / "done").exists())
+        self.assertEqual(observer.fired, mutator != "provider")
+        tracked = project / "litai/verification/current.json"
+        self.assertEqual([p.name for p in tracked.parent.glob(".current.json.*")], [])
         if variant == "none":
             self.assertEqual(after, before)
         else:
@@ -437,6 +495,37 @@ class StandardRootProviderMutationTests(unittest.TestCase):
                     self.assertEqual(envelope["error"]["code"], code)
                     self.assertFalse(tracked.exists())
                     self.assertFalse(candidate.exists())
+
+    def test_binding_callback_mutation_is_refused_at_each_commit_owner(self):
+        codes = {
+            "rewrite-shared": "component_lock.changed_during_lifecycle",
+            "remove-root": "component_lock.missing",
+            "add-root": "rebuild.standard_lock_set_changed",
+        }
+        # Direct: the finalization's own effectful binding probe, both paths.
+        cases = [
+            (native, "after-members", "rewrite-shared", True)
+            for native in (False, True)
+        ]
+        # Nested: only a native live run calls back inside a publication owner;
+        # the ordinary writers run no effectful callback of their own.
+        cases += [
+            (True, writer, variant, writer == "receipt-writer")
+            for writer in WRITERS
+            for variant in codes
+        ]
+        for native, mutator, variant, update_receipt in cases:
+            with self.subTest(native=native, mutator=mutator, variant=variant):
+                status, envelope, tracked, candidate, _after = self.run_case(
+                    native=native,
+                    variant=variant,
+                    mutator=mutator,
+                    update_receipt=update_receipt,
+                )
+                self.assertNotEqual(status, 0, envelope)
+                self.assertEqual(envelope["error"]["code"], codes[variant])
+                self.assertFalse(tracked.exists())
+                self.assertFalse(candidate.exists())
 
 
 if __name__ == "__main__":

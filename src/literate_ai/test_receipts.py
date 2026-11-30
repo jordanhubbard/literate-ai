@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from literate_ai.application.native_root_run import current_native_root_run
@@ -752,8 +753,13 @@ def update_project_test_receipt_finalized_value(
     finalized: ProjectTestReceiptFinalizedCandidate,
     *,
     project_revision_identity: ContentIdentity,
+    require_current: Callable[[], None] | None = None,
 ) -> dict[str, object]:
-    """Commit one in-memory receipt with its exact outer finalization context."""
+    """Commit one in-memory receipt with its exact outer finalization context.
+
+    ``require_current`` is the caller's local-only finalization guard. It runs
+    after this owner's last effectful callback, immediately before the commit.
+    """
 
     receipt = validate_project_test_receipt_finalized_value(
         project,
@@ -765,6 +771,7 @@ def update_project_test_receipt_finalized_value(
         receipt,
         finalized,
         _canonical_finalized_candidate_bytes(finalized),
+        require_current=require_current,
     )
 
 
@@ -773,6 +780,8 @@ def _update_project_test_receipt_bytes(
     receipt: ProjectTestReceipt,
     finalized: ProjectTestReceiptFinalizedCandidate | None,
     candidate: bytes,
+    *,
+    require_current: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     owner = current_native_root_run()
     target = _target(project, create_parent=True)
@@ -801,6 +810,8 @@ def _update_project_test_receipt_bytes(
         if before == candidate:
             if owner is not None:
                 owner.require_current()
+            if require_current is not None:
+                require_current()
             return {
                 "path": target.relative_to(project.root).as_posix(),
                 "identity": receipt.identity.uri,
@@ -838,6 +849,8 @@ def _update_project_test_receipt_bytes(
             )
         if owner is not None:
             owner.require_current()
+        if require_current is not None:
+            require_current()
         os.replace(temporary, target)
     except BaseException:
         temporary.unlink(missing_ok=True)

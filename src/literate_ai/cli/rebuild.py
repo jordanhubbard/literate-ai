@@ -352,8 +352,17 @@ def _resolve_standard_binding(
         raise CliFailure(code, exc.message) from exc
 
 
-def _write_standard_candidate(path: Path, finalized: object) -> None:
-    """Write the finalized in-process Standard receipt to one new external path."""
+def _write_standard_candidate(
+    path: Path,
+    finalized: object,
+    *,
+    require_current: Callable[[], None] | None = None,
+) -> None:
+    """Write the finalized in-process Standard receipt to one new external path.
+
+    ``require_current`` is the caller's local-only finalization guard. It runs
+    after this owner's last effectful callback; a refusal removes the file.
+    """
 
     content = canonical_json_bytes(finalized.to_dict()) + b"\n"
     require_scoped_runtime_candidate(path)
@@ -367,7 +376,7 @@ def _write_standard_candidate(path: Path, finalized: object) -> None:
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
             0o600,
         )
-        if owner is not None:
+        if owner is not None or require_current is not None:
             created = os.fstat(descriptor)
         with os.fdopen(descriptor, "wb") as stream:
             descriptor = -1
@@ -376,6 +385,8 @@ def _write_standard_candidate(path: Path, finalized: object) -> None:
             os.fsync(stream.fileno())
             if owner is not None:
                 owner.require_current()
+            if require_current is not None:
+                require_current()
     except BaseException as exc:
         if descriptor >= 0:
             os.close(descriptor)
@@ -690,13 +701,20 @@ def _standard_rebuild_from_args(
                 if getattr(args, "update_receipt", False):
                     require_finalization_current()
                     receipt_update = update_project_test_receipt_finalized_value(
-                        project, finalized, project_revision_identity=validated
+                        project,
+                        finalized,
+                        project_revision_identity=validated,
+                        require_current=require_finalization_current,
                     )
                 if candidate_path is not None:
                     if live_run is not None:
                         live_run.require_current()
                     require_finalization_current()
-                    _write_standard_candidate(candidate_path, finalized)
+                    _write_standard_candidate(
+                        candidate_path,
+                        finalized,
+                        require_current=require_finalization_current,
+                    )
                 aggregated.update(
                     project_revision_identity=project_revision.uri,
                     validated_project_authority_identity=validated.uri,
