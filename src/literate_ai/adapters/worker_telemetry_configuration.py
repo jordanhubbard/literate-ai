@@ -8,12 +8,10 @@ its own ACL-backed implementation; Unix mode bits are not treated as a DACL.
 from __future__ import annotations
 
 import os
-import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from literate_ai._filesystem import require_safe_directory
 from literate_ai.contracts._validation import contract_fields, string_value
 from literate_ai.contracts.execution_dispatch import ExecutionWorkerCatalog
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
@@ -23,6 +21,7 @@ from literate_ai.security.evidence.ed25519 import Ed25519EvidenceSigner
 
 from .action_capabilities import receiver_code_identity
 from .action_dispatch_wire import ActionDispatchDeadline, record_identity
+from .private_inputs import PrivateInputUnsafeError, private_input_guard
 from .user_paths import resolve_user_paths
 from .worker_telemetry_issuance import ObservationIssuance
 from .worker_telemetry_native_binding import (
@@ -52,31 +51,10 @@ def _path(value: object) -> Path:
 def _file_guard(path: Path, *, private: bool) -> tuple:
     # PinnedInputClosure separately rejects every symlink in the configured path.
     # These guards also bind the file/parent inode and its actual access policy.
-    require_safe_directory(path.parent)
-    parent = path.parent.lstat()
-    node = path.lstat()
-    if (
-        not stat.S_ISREG(node.st_mode)
-        or node.st_nlink != 1
-        or node.st_uid != os.geteuid()
-        or parent.st_uid != os.geteuid()
-        or stat.S_IMODE(node.st_mode) & (0o077 if private else 0o022)
-        or stat.S_IMODE(parent.st_mode) & (0o077 if private else 0o022)
-    ):
+    try:
+        return private_input_guard(path, private=private)
+    except PrivateInputUnsafeError:
         _refuse("private_input_unsafe")
-    return (
-        node.st_dev,
-        node.st_ino,
-        node.st_mode,
-        node.st_uid,
-        node.st_gid,
-        node.st_nlink,
-        parent.st_dev,
-        parent.st_ino,
-        parent.st_mode,
-        parent.st_uid,
-        parent.st_gid,
-    )
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True, repr=False)

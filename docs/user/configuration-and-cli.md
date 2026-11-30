@@ -217,6 +217,7 @@ litai perf show
 litai perf chart
 litai profile
 litai cache publish
+litai development-evidence key create --acknowledge-development-key
 litai skills evaluate
 litai prompt translate
 litai version check

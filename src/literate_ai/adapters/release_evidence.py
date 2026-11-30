@@ -1,6 +1,7 @@
 """Fresh release receipt authentication from independently pinned policy inputs."""
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from literate_ai.application.current_evidence import verify_current_evidence
 from literate_ai.application.evidence_resolution import ConfiguredEvidenceResolver
 from literate_ai.contracts import ContentIdentity
 from literate_ai.contracts.paths import canonical_relative_posix_path
-from literate_ai.projects import discover_project
+from literate_ai.projects import PROJECT_FILENAME, PinnedInputClosure, discover_project
 from literate_ai.security.evidence.graph import EvidenceVerificationState
 from literate_ai.security.evidence.plan import EvidenceVerificationPlan
 from literate_ai.security.evidence.records import _name
@@ -181,3 +182,90 @@ def verify_release_current_evidence(root: Path, binding):
     ):
         raise ValueError("release evidence current map changed")
     return checked.current.identity.uri
+
+
+class ReleaseSignerIsolation:
+    """Release receipt signer keys captured from held, exact release inputs.
+
+    The closure holds the bytes or proven absence of both project manifest
+    placements, both release policy placements, the selected policy and, when an
+    authenticated receipt is configured, its pinned trust policy. Every path
+    component must be a direct, unlinked directory or file. ``require_unchanged``
+    re-observes only those captured inputs; it never reloads or reselects a policy.
+    """
+
+    __slots__ = ("public_keys", "_closure")
+
+    def __init__(self, public_keys: frozenset[bytes], closure: PinnedInputClosure):
+        self.public_keys = public_keys
+        self._closure = closure
+
+    @property
+    def closure(self) -> PinnedInputClosure:
+        return self._closure
+
+    def require_unchanged(self) -> None:
+        self._closure.require_unchanged()
+
+
+def capture_release_signer_isolation(root: Path) -> ReleaseSignerIsolation:
+    """Capture the project's release receipt signer keys and the inputs behind them.
+
+    A project without a release policy, or whose policy names no authenticated
+    receipt, trusts no release key; that absence is held too. Placement is
+    selected by the release-policy owner and must be one of the held candidates.
+    Any unreadable, linked, ambiguous or changed input raises so a caller refusing
+    key reuse fails closed.
+    """
+
+    from literate_ai.project_releases import (
+        RELEASE_POLICY_FILE,
+        ReleasePolicy,
+        _release_policy_path,
+    )
+
+    root = Path(os.path.abspath(root))
+    closure = PinnedInputClosure(
+        maximum_files=8,
+        maximum_file_bytes=4 * 1024 * 1024,
+        maximum_total_bytes=16 * 1024 * 1024,
+    )
+    candidates = {
+        root / PROJECT_FILENAME: "project-manifest",
+        root / "litai" / PROJECT_FILENAME: "contained-project-manifest",
+        root / RELEASE_POLICY_FILE: "release-policy",
+        root / "litai" / RELEASE_POLICY_FILE: "contained-release-policy",
+    }
+    selected = Path(os.path.abspath(_release_policy_path(root)))
+    candidates.setdefault(selected, "selected-release-policy")
+    contents = {}
+    for path, label in candidates.items():
+        if os.path.lexists(path):
+            contents[path] = closure.pin(path, boundary=root, label=label)
+        else:
+            closure.pin_absent(path, boundary=root, label=label)
+    keys = frozenset()
+    raw = contents.get(selected)
+    if raw is not None:
+        policy = ReleasePolicy.from_dict(
+            json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs)
+        )
+        binding = policy.authenticated_receipt
+        if binding is not None:
+            binding = validate_release_evidence_policy(binding)
+            trust_path = _path(root, binding["policy_path"])
+            trust = EvidenceTrustPolicy.from_dict(
+                json.loads(
+                    closure.pin(
+                        trust_path, boundary=root, label="release-trust-policy"
+                    ).decode("utf-8"),
+                    object_pairs_hook=_pairs,
+                )
+            )
+            if trust.identity.uri != binding["policy_identity"]:
+                raise ValueError("release evidence pinned input changed")
+            keys = frozenset(rule.public_key for rule in trust.signers)
+    closure.require_unchanged()
+    if Path(os.path.abspath(_release_policy_path(root))) != selected:
+        raise ValueError("release evidence policy placement changed")
+    return ReleaseSignerIsolation(keys, closure)

@@ -106,6 +106,7 @@ _TOP_LEVEL_COMMANDS = frozenset(
         "prompt",
         "flavor",
         "design",
+        "development-evidence",
         "shadow",
         "video",
     }
@@ -173,6 +174,7 @@ SDLC catalog (verbs unchanged; grouped for flow):
     litai perf show | chart
     litai profile
     litai cache publish
+    litai development-evidence key create --acknowledge-development-key
     litai skills evaluate
     litai prompt translate
     litai version check
@@ -248,6 +250,10 @@ def _handle(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         from .design import design_from_args
 
         return design_from_args(args)
+    if args.command == "development-evidence":
+        from .development_evidence import development_evidence_from_args
+
+        return development_evidence_from_args(args)
     if args.command == "shadow":
         from .shadow import (
             apply_shadow_sync,
@@ -603,6 +609,7 @@ def _parser() -> JsonArgumentParser:
     from literate_ai.contracts.known_test_failures import KnownTestFailureCause
 
     from .design import add_design_parser
+    from .development_evidence import add_development_evidence_parser
     from .execution_workers import add_execution_worker_arguments
     from .flavor import add_flavor_parser
     from .package import add_package_parser
@@ -835,6 +842,7 @@ def _parser() -> JsonArgumentParser:
     onboard_adopt.add_argument("--baseline-diagnostic-chars", type=int)
     onboard_adopt.add_argument("--harness-workspace-link", action="append", default=[])
     add_design_parser(commands)
+    add_development_evidence_parser(commands)
     add_shadow_parser(commands)
     add_release_parser(commands)
     add_package_parser(commands)
@@ -3533,6 +3541,7 @@ def _command_name(arguments: Sequence[str]) -> str:
         "prompt",
         "skills",
         "design",
+        "development-evidence",
     }:
         return f"{positional[0]}.{positional[1]}"
     return positional[0] if positional else "unknown"
