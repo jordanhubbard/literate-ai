@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import os
@@ -9,8 +10,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from literate_ai import projects
 from literate_ai.contracts.identity import canonical_identity
 from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
+
+
+class _NonPosixOs:
+    """Delegate to the real os module while reporting a Windows os.name."""
+
+    name = "nt"
+
+    def __getattr__(self, attribute):
+        return getattr(os, attribute)
 
 
 class PinnedInputClosureTests(unittest.TestCase):
@@ -574,7 +585,7 @@ class PinnedAbsenceTests(unittest.TestCase):
         again.pin_absent(self.root / "policy.json", boundary=self.root, label="p")
         self.assertEqual(again.identity, leaf.identity)
 
-    def test_fork_include_and_stamps_carry_absences(self):
+    def absence_closures(self):
         authority = self.root / "skill.json"
         authority.write_bytes(b"exact")
         source = PinnedInputClosure()
@@ -585,17 +596,53 @@ class PinnedAbsenceTests(unittest.TestCase):
         merged.include(source)
         self.assertEqual(copied.identity, source.identity)
         self.assertEqual(merged.identity, source.identity)
-        guard = source.capture_current_stamps()
-        guard()
+        return source, copied, merged
+
+    def test_fork_and_include_carry_absences(self):
+        # Portable on every platform: no change timestamps are involved.
+        source, copied, merged = self.absence_closures()
+        for check in (
+            source.require_unchanged,
+            copied.require_unchanged,
+            merged.require_unchanged,
+        ):
+            check()
         (self.root / "policy.json").write_bytes(b"{}")
         for check in (
-            guard,
             source.require_unchanged,
             copied.require_unchanged,
             merged.require_unchanged,
         ):
             self.refuses("inputs.closure_changed", check)
         self.refuses("inputs.closure_changed", PinnedInputClosure().include, source)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX change timestamps")
+    def test_stamps_carry_absences(self):
+        source, _copied, _merged = self.absence_closures()
+        guard = source.capture_current_stamps()
+        guard()
+        (self.root / "policy.json").write_bytes(b"{}")
+        self.refuses("inputs.closure_changed", guard)
+
+    def test_stamps_refuse_explicitly_without_posix_change_timestamps(self):
+        source, _copied, _merged = self.absence_closures()
+        if os.name == "posix":
+            # Linux/macOS simulation of the Windows contract: only the owner
+            # module sees a non-POSIX os.name, for the capture call alone.
+            platform = patch.object(projects, "os", _NonPosixOs())
+        else:
+            # Real Windows behaviour, asserted rather than skipped.
+            platform = contextlib.nullcontext()
+        with platform, self.assertRaises(ValueError) as caught:
+            source.capture_current_stamps()
+        self.assertEqual(
+            str(caught.exception),
+            "live pinned files require POSIX change timestamps",
+        )
+        # The refusal is not a stamp guard and leaves byte custody intact.
+        source.require_unchanged()
+        (self.root / "policy.json").write_bytes(b"{}")
+        self.refuses("inputs.closure_changed", source.require_unchanged)
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX change timestamps")
     def test_stamps_reject_absences_added_after_capture(self):
