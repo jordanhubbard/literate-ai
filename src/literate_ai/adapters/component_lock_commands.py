@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from literate_ai.adapters.component_lock_operations import (
@@ -35,6 +37,11 @@ from literate_ai.adapters.component_locks import (
 from literate_ai.adapters.component_resolution_audits import (
     ComponentResolutionAuditStore,
     ComponentResolutionAuditStoreError,
+)
+from literate_ai.adapters.lifecycle_lock import (
+    ProjectLifecycleLockError,
+    project_lifecycle_lock,
+    require_lifecycle_owner,
 )
 from literate_ai.adapters.standard_lifecycle_binding import (
     StandardLifecycleBindingError,
@@ -71,6 +78,34 @@ _LARGE_REVIEW_POLICY_IDENTITY = canonical_identity(
 )
 
 
+@contextmanager
+def _lifecycle_writer_scope(
+    selected_root: Path, *, writes: bool, lifecycle_owned: bool, operation: str
+) -> Iterator[None]:
+    """Hold, or validate, the project lifecycle lock around a lock writer.
+
+    Read-only modes and standalone Component data (no project coordinate) take
+    nothing. Contention refuses immediately; this command never waits.
+    """
+    if not writes:
+        yield
+        return
+    project = discover_project(selected_root)
+    if project is None:
+        yield
+        return
+    try:
+        if lifecycle_owned:
+            require_lifecycle_owner(project.root)
+            scope = nullcontext()
+        else:
+            scope = project_lifecycle_lock(project.root, operation=operation)
+        with scope:
+            yield
+    except ProjectLifecycleLockError as exc:
+        raise LockCommandError(exc.code, exc.message) from exc
+
+
 def component_lock_from_args(args) -> tuple[dict[str, object], int]:
     """Pre-plan the complete selection, then update or verify lock artifacts."""
     from .repository_lock_commands import (
@@ -84,78 +119,92 @@ def component_lock_from_args(args) -> tuple[dict[str, object], int]:
     return _component_locks_from_args(args)
 
 
-def _component_locks_from_args(args, *, allow_empty: bool = False):
-    """Resolve Components; allow_empty selects declared repository catalogs only."""
+def _component_locks_from_args(
+    args, *, allow_empty: bool = False, lifecycle_owned: bool = False
+):
+    """Resolve Components; allow_empty selects declared repository catalogs only.
+
+    Writing modes hold the project lifecycle lock from before planning until
+    every lock and audit is committed. ``lifecycle_owned`` is the explicit
+    caller contract that the caller already holds it; it grants nothing until
+    the live original owner is validated.
+    """
 
     selected = Path(args.component)
     selected_root = selected.resolve(strict=True)
     large_review = getattr(args, "large_review", None)
     if large_review is not None:
         return _component_lock_review_from_args(args, selected_root, large_review)
-    project_mode = allow_empty or not (selected_root / "component.md").is_file()
-    flavor_roots = tuple(Path(item) for item in args.flavor_root)
-    explicit_flavors = tuple(args.flavor)
-    try:
-        components = _component_roots(selected, allow_empty=allow_empty)
-        project = discover_project(selected_root)
+    with _lifecycle_writer_scope(
+        selected_root,
+        writes=not (args.check or args.diff),
+        lifecycle_owned=lifecycle_owned,
+        operation="lock",
+    ):
+        project_mode = allow_empty or not (selected_root / "component.md").is_file()
+        flavor_roots = tuple(Path(item) for item in args.flavor_root)
+        explicit_flavors = tuple(args.flavor)
+        try:
+            components = _component_roots(selected, allow_empty=allow_empty)
+            project = discover_project(selected_root)
 
-        def flavors_for(component: Path) -> tuple[str, ...]:
-            return (
-                explicit_flavors
-                if project is None
-                else project.flavor_selectors_for(component, explicit_flavors)
+            def flavors_for(component: Path) -> tuple[str, ...]:
+                return (
+                    explicit_flavors
+                    if project is None
+                    else project.flavor_selectors_for(component, explicit_flavors)
+                )
+
+            planner = FilesystemComponentLockPlanner()
+            prepared = tuple(
+                (
+                    _prepare_component_lock(
+                        component,
+                        target=args.target,
+                        flavors=flavors_for(component),
+                        flavor_roots=flavor_roots,
+                        planner=planner,
+                        reuse_lineage_catalog=bool(args.check or args.diff),
+                    ),
+                    flavors_for(component),
+                )
+                for component in components
             )
-
-        planner = FilesystemComponentLockPlanner()
-        prepared = tuple(
-            (
-                _prepare_component_lock(
-                    component,
+            completed = tuple(
+                _one_component_lock(
+                    item,
                     target=args.target,
-                    flavors=flavors_for(component),
+                    flavors=flavors,
                     flavor_roots=flavor_roots,
                     planner=planner,
-                    reuse_lineage_catalog=bool(args.check or args.diff),
-                ),
-                flavors_for(component),
+                    check=args.check,
+                    difference=args.diff,
+                )
+                for item, flavors in prepared
             )
-            for component in components
-        )
-        completed = tuple(
-            _one_component_lock(
-                item,
-                target=args.target,
-                flavors=flavors,
-                flavor_roots=flavor_roots,
-                planner=planner,
-                check=args.check,
-                difference=args.diff,
-            )
-            for item, flavors in prepared
-        )
-    except (
-        GenerationPreparationError,
-        PinnedInputClosureError,
-        ComponentLockPlanningError,
-        ComponentLockResolutionError,
-        ComponentLockStoreError,
-        ComponentLockReviewError,
-        ComponentResolutionAuditStoreError,
-        StandardLifecycleBindingError,
-    ) as exc:
-        raise LockCommandError(exc.code, str(exc)) from exc
-    reports = [item[0] for item in completed]
-    statuses = [item[1] for item in completed]
-    if len(reports) == 1 and not project_mode:
-        return reports[0], statuses[0]
-    return {
-        "schema": "literate-ai/project-component-lock-command@1",
-        "project": str(selected_root),
-        "target": args.target,
-        "mode": "diff" if args.diff else "check" if args.check else "update",
-        "current": all(status == 0 for status in statuses),
-        "components": reports,
-    }, max(statuses, default=0)
+        except (
+            GenerationPreparationError,
+            PinnedInputClosureError,
+            ComponentLockPlanningError,
+            ComponentLockResolutionError,
+            ComponentLockStoreError,
+            ComponentLockReviewError,
+            ComponentResolutionAuditStoreError,
+            StandardLifecycleBindingError,
+        ) as exc:
+            raise LockCommandError(exc.code, str(exc)) from exc
+        reports = [item[0] for item in completed]
+        statuses = [item[1] for item in completed]
+        if len(reports) == 1 and not project_mode:
+            return reports[0], statuses[0]
+        return {
+            "schema": "literate-ai/project-component-lock-command@1",
+            "project": str(selected_root),
+            "target": args.target,
+            "mode": "diff" if args.diff else "check" if args.check else "update",
+            "current": all(status == 0 for status in statuses),
+            "components": reports,
+        }, max(statuses, default=0)
 
 
 def _component_lock_review_from_args(
@@ -197,129 +246,17 @@ def _component_lock_review_from_args(
                 "--page-identity is valid only for large-review acknowledge",
             )
 
-        review_store = ComponentLockReviewStore(project.root)
-        if operation == "cleanup":
-            assert transaction_id is not None
-            component = selected_root.relative_to(project.root).as_posix()
-            return review_store.cleanup(transaction_id, component=component), 0
-
-        flavor_roots = tuple(Path(item) for item in args.flavor_root)
-        flavors = project.flavor_selectors_for(selected_root, tuple(args.flavor))
-        planner = FilesystemComponentLockPlanner()
-        prepared = _prepare_component_lock(
+        # Only apply writes the Component lock; the other review operations
+        # stay available while a lifecycle mutation holds the project.
+        with _lifecycle_writer_scope(
             selected_root,
-            target=args.target,
-            flavors=flavors,
-            flavor_roots=flavor_roots,
-            planner=planner,
-        )
-        lock_store = ComponentLockStore(selected_root)
-
-        def current_review():
-            current = _prepare_component_lock(
-                selected_root,
-                target=args.target,
-                flavors=flavors,
-                flavor_roots=flavor_roots,
-                planner=planner,
+            writes=operation == "apply",
+            lifecycle_owned=False,
+            operation="lock.large-review.apply",
+        ):
+            return _component_lock_review_locked(
+                args, selected_root, operation, project, transaction_id, page_identity
             )
-            if (
-                current.plan.identity != prepared.plan.identity
-                or current.result.lock.identity != prepared.result.lock.identity
-                or current.result.catalog_audit.identity
-                != prepared.result.catalog_audit.identity
-            ):
-                raise ComponentLockPlanningError(
-                    "component_lock.inputs_changed",
-                    "Component or catalog inputs changed during large lock review",
-                )
-            first_check = lock_store.review(
-                prepared.result.lock,
-                authorings=prepared.result.lock.authorings,
-            )
-            first_snapshot = lock_store.snapshot()
-            check = lock_store.review(
-                prepared.result.lock,
-                authorings=prepared.result.lock.authorings,
-            )
-            snapshot = lock_store.snapshot()
-            if (
-                first_check.to_dict() != check.to_dict()
-                or first_snapshot.content != snapshot.content
-            ):
-                raise ComponentLockReviewError(
-                    "component_lock.concurrent_change",
-                    "Component lock changed while its large review was prepared",
-                )
-            if check.state != "stale":
-                raise ComponentLockReviewError(
-                    "component_lock.review_stale_lock_required",
-                    "Large review requires one existing stale Component lock",
-                )
-            assert snapshot.content is not None
-            binding = _large_review_binding(
-                prepared,
-                project_root=project.root,
-                project_definition_identity=project.definition.identity.uri,
-                target=args.target,
-                flavors=flavors,
-                flavor_roots=flavor_roots,
-                current_identity=check.current_identity,
-                current_bytes=snapshot.content,
-            )
-            return check, binding
-
-        with lock_store.operation():
-            check, binding = current_review()
-            if operation == "start":
-                report = review_store.start(
-                    binding=binding,
-                    differences=check.differences,
-                )
-            elif operation == "status":
-                assert transaction_id is not None
-                report = review_store.status(
-                    transaction_id,
-                    binding=binding,
-                    differences=check.differences,
-                )
-            elif operation == "acknowledge":
-                assert transaction_id is not None and page_identity is not None
-                report = review_store.acknowledge(
-                    transaction_id,
-                    page_identity,
-                    binding=binding,
-                    differences=check.differences,
-                )
-            elif operation == "apply":
-                assert transaction_id is not None
-                review_store.require_ready(
-                    transaction_id,
-                    binding=binding,
-                    differences=check.differences,
-                )
-                report = _apply_large_review(
-                    prepared,
-                    target=args.target,
-                    lock_store=lock_store,
-                    planner=planner,
-                    flavors=flavors,
-                    flavor_roots=flavor_roots,
-                    review_store=review_store,
-                    transaction_id=transaction_id,
-                    binding=binding,
-                    differences=check.differences,
-                )
-            else:
-                raise ComponentLockReviewError(
-                    "component_lock.review_operation_invalid",
-                    "Unknown Component lock large-review operation",
-                )
-        return {
-            **report,
-            "component": str(selected_root),
-            "target": args.target,
-        }, 0
     except (
         ComponentLockPlanningError,
         ComponentLockResolutionError,
@@ -329,6 +266,134 @@ def _component_lock_review_from_args(
         StandardLifecycleBindingError,
     ) as exc:
         raise LockCommandError(exc.code, str(exc)) from exc
+
+
+def _component_lock_review_locked(
+    args, selected_root, operation, project, transaction_id, page_identity
+):
+    review_store = ComponentLockReviewStore(project.root)
+    if operation == "cleanup":
+        assert transaction_id is not None
+        component = selected_root.relative_to(project.root).as_posix()
+        return review_store.cleanup(transaction_id, component=component), 0
+
+    flavor_roots = tuple(Path(item) for item in args.flavor_root)
+    flavors = project.flavor_selectors_for(selected_root, tuple(args.flavor))
+    planner = FilesystemComponentLockPlanner()
+    prepared = _prepare_component_lock(
+        selected_root,
+        target=args.target,
+        flavors=flavors,
+        flavor_roots=flavor_roots,
+        planner=planner,
+    )
+    lock_store = ComponentLockStore(selected_root)
+
+    def current_review():
+        current = _prepare_component_lock(
+            selected_root,
+            target=args.target,
+            flavors=flavors,
+            flavor_roots=flavor_roots,
+            planner=planner,
+        )
+        if (
+            current.plan.identity != prepared.plan.identity
+            or current.result.lock.identity != prepared.result.lock.identity
+            or current.result.catalog_audit.identity
+            != prepared.result.catalog_audit.identity
+        ):
+            raise ComponentLockPlanningError(
+                "component_lock.inputs_changed",
+                "Component or catalog inputs changed during large lock review",
+            )
+        first_check = lock_store.review(
+            prepared.result.lock,
+            authorings=prepared.result.lock.authorings,
+        )
+        first_snapshot = lock_store.snapshot()
+        check = lock_store.review(
+            prepared.result.lock,
+            authorings=prepared.result.lock.authorings,
+        )
+        snapshot = lock_store.snapshot()
+        if (
+            first_check.to_dict() != check.to_dict()
+            or first_snapshot.content != snapshot.content
+        ):
+            raise ComponentLockReviewError(
+                "component_lock.concurrent_change",
+                "Component lock changed while its large review was prepared",
+            )
+        if check.state != "stale":
+            raise ComponentLockReviewError(
+                "component_lock.review_stale_lock_required",
+                "Large review requires one existing stale Component lock",
+            )
+        assert snapshot.content is not None
+        binding = _large_review_binding(
+            prepared,
+            project_root=project.root,
+            project_definition_identity=project.definition.identity.uri,
+            target=args.target,
+            flavors=flavors,
+            flavor_roots=flavor_roots,
+            current_identity=check.current_identity,
+            current_bytes=snapshot.content,
+        )
+        return check, binding
+
+    with lock_store.operation():
+        check, binding = current_review()
+        if operation == "start":
+            report = review_store.start(
+                binding=binding,
+                differences=check.differences,
+            )
+        elif operation == "status":
+            assert transaction_id is not None
+            report = review_store.status(
+                transaction_id,
+                binding=binding,
+                differences=check.differences,
+            )
+        elif operation == "acknowledge":
+            assert transaction_id is not None and page_identity is not None
+            report = review_store.acknowledge(
+                transaction_id,
+                page_identity,
+                binding=binding,
+                differences=check.differences,
+            )
+        elif operation == "apply":
+            assert transaction_id is not None
+            review_store.require_ready(
+                transaction_id,
+                binding=binding,
+                differences=check.differences,
+            )
+            report = _apply_large_review(
+                prepared,
+                target=args.target,
+                lock_store=lock_store,
+                planner=planner,
+                flavors=flavors,
+                flavor_roots=flavor_roots,
+                review_store=review_store,
+                transaction_id=transaction_id,
+                binding=binding,
+                differences=check.differences,
+            )
+        else:
+            raise ComponentLockReviewError(
+                "component_lock.review_operation_invalid",
+                "Unknown Component lock large-review operation",
+            )
+    return {
+        **report,
+        "component": str(selected_root),
+        "target": args.target,
+    }, 0
 
 
 def _large_review_binding(
