@@ -17,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -330,6 +331,178 @@ class RewriteSecurityTests(unittest.TestCase):
         self.assertEqual(step_module.producer_identity(), before)
         framework._bindings()
         catalog._bindings()
+
+
+def _guarded(divisor):
+    try:
+        return 1 // divisor
+    except ZeroDivisionError:
+        return "handled"
+
+
+class CodeFingerprintTests(unittest.TestCase):
+    """The semantic code fingerprint covers every execution-relevant field."""
+
+    def test_exception_table_alone_changes_the_fingerprint(self):
+        # Codex exception-table counter: the SAME co_code without its
+        # exception table runs differently and must not fingerprint equal.
+        code = _guarded.__code__
+        self.assertTrue(code.co_exceptiontable)
+        stripped = code.replace(co_exceptiontable=b"")
+        self.assertEqual(stripped.co_code, code.co_code)
+        changed = types.FunctionType(stripped, globals())
+        self.assertEqual(_guarded(0), "handled")
+        with self.assertRaises(ZeroDivisionError):
+            changed(0)
+        self.assertNotEqual(
+            security.code_fingerprint(stripped), security.code_fingerprint(code)
+        )
+
+    def test_each_semantic_field_changes_the_fingerprint_with_same_co_code(self):
+        code = _guarded.__code__
+        constant = next(v for v in code.co_consts if v == "handled")
+        for field, value in (
+            ("co_exceptiontable", b""),
+            (
+                "co_consts",
+                tuple("other" if v is constant else v for v in code.co_consts),
+            ),
+            ("co_names", tuple("ValueError" for _ in code.co_names)),
+            ("co_varnames", tuple(n + "_" for n in code.co_varnames)),
+            ("co_flags", code.co_flags | 0x20),
+            ("co_stacksize", code.co_stacksize + 1),
+            ("co_argcount", 0),
+            ("co_kwonlyargcount", {"co_argcount": 0, "co_kwonlyargcount": 1}),
+            ("co_posonlyargcount", 1),
+        ):
+            with self.subTest(field=field):
+                changes = value if type(value) is dict else {field: value}
+                changed = code.replace(**changes)
+                self.assertEqual(changed.co_code, code.co_code)
+                self.assertNotEqual(
+                    security.code_fingerprint(changed),
+                    security.code_fingerprint(code),
+                )
+        # Nested code constants are fingerprinted recursively.
+        outer = compile("def f():\n    return 'inner'\n", "<probe>", "exec")
+        nested = next(c for c in outer.co_consts if isinstance(c, types.CodeType))
+        replaced = outer.replace(
+            co_consts=tuple(
+                nested.replace(
+                    co_consts=tuple(
+                        "x" if v == "inner" else v for v in nested.co_consts
+                    )
+                )
+                if c is nested
+                else c
+                for c in outer.co_consts
+            )
+        )
+        self.assertEqual(replaced.co_code, outer.co_code)
+        self.assertNotEqual(
+            security.code_fingerprint(replaced), security.code_fingerprint(outer)
+        )
+
+    def test_diagnostic_fields_and_warm_up_do_not_change_the_fingerprint(self):
+        code = _guarded.__code__
+        moved = code.replace(co_filename="elsewhere.py", co_firstlineno=1)
+        self.assertEqual(
+            security.code_fingerprint(moved), security.code_fingerprint(code)
+        )
+        # Specialization rewrites only ``_co_code_adaptive``; identity is stable.
+        before = step_module.producer_identity()
+        for index in range(4000):
+            security.rewrite_policy({"kind": "posix", "mode": index}, 0o600)
+            _guarded(index % 2)
+        self.assertEqual(step_module.producer_identity(), before)
+
+    def test_function_fingerprint_covers_defaults_kwdefaults_and_cells(self):
+        def make(value):
+            def inner(a, b=1, *, c=2):
+                return a + b + c + value
+
+            return inner
+
+        base = make(3)
+        reference = security.function_fingerprint(base)
+        self.assertEqual(security.function_fingerprint(make(3)), reference)
+        self.assertNotEqual(security.function_fingerprint(make(4)), reference)
+        other = make(3)
+        other.__defaults__ = (5,)
+        self.assertNotEqual(security.function_fingerprint(other), reference)
+        other = make(3)
+        other.__kwdefaults__ = {"c": 5}
+        self.assertNotEqual(security.function_fingerprint(other), reference)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX renewal owners")
+class InvokedClosureFingerprintCounters(unittest.TestCase):
+    """Real producer/closure functions: an execution-relevant change that
+    keeps ``co_code`` changes the producer identity (and the pinned closure
+    refuses it)."""
+
+    def test_stripped_exception_table_in_the_closure_changes_identity_and_refuses(
+        self,
+    ):
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        function = security.create_owned_staging
+        original = function.__code__
+        self.assertTrue(original.co_exceptiontable)
+        before = step_module.producer_identity()
+        function.__code__ = original.replace(co_exceptiontable=b"")
+        try:
+            self.assertEqual(function.__code__.co_code, original.co_code)
+            self.assertNotEqual(step_module.producer_identity(), before)
+            for owner in (framework, catalog):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    owner._bindings()
+        finally:
+            function.__code__ = original
+        self.assertEqual(step_module.producer_identity(), before)
+        framework._bindings()
+        catalog._bindings()
+
+    def test_changed_default_in_the_closure_changes_identity_and_refuses(self):
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        function = security.secured_filesystem.write_migration_file
+        original = function.__defaults__
+        before = step_module.producer_identity()
+        function.__defaults__ = (0o644,)
+        try:
+            self.assertNotEqual(step_module.producer_identity(), before)
+            for owner in (framework, catalog):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    owner._bindings()
+        finally:
+            function.__defaults__ = original
+        self.assertEqual(step_module.producer_identity(), before)
+
+    def test_producer_function_kwdefaults_and_closure_cells_change_identity(self):
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+        from literate_ai.adapters import project_layout_pair_publication as pub
+
+        before = step_module.producer_identity()
+        original = catalog._guard.__kwdefaults__
+        catalog._guard.__kwdefaults__ = {**original, "recovering": True}
+        try:
+            self.assertNotEqual(step_module.producer_identity(), before)
+        finally:
+            catalog._guard.__kwdefaults__ = original
+        self.assertEqual(step_module.producer_identity(), before)
+        # A closure cell of the invoked publisher (its error type).
+        cell = next(
+            c
+            for c in pub.publish_prepared_pair.__closure__
+            if c.cell_contents is ProjectLayoutPlanError
+        )
+        cell.cell_contents = ValueError
+        try:
+            self.assertNotEqual(step_module.producer_identity(), before)
+        finally:
+            cell.cell_contents = ProjectLayoutPlanError
+        self.assertEqual(step_module.producer_identity(), before)
 
 
 if __name__ == "__main__":
