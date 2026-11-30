@@ -288,9 +288,27 @@ authority, before the archive and the owned directory are released.
   graph verification.
 - **Rechecks.** `recheck_subject` is a fresh zero-child rebind that must give
   the same P, plus a re-pin; `require_current` re-observes owned inputs only.
+- **Consumer-subject binding (S4d item 3, partial).** Before rebuilding the
+  pin, the consumer requires each S field it can establish to equal its own
+  derivation:
+  - the exact key set, `complete` false, a PASS outcome and its own mediation
+    section;
+  - the startup archive: its sealed digest and the reviewed modules;
+  - the runtime report: the profile's version, cache tag and reviewed flags;
+  - the served unit modules, exactly the replayed served-stdlib closure, the
+    archive modules and `__main__`;
+  - every other module built-in or frozen with no origin;
+  - residuals within the reviewed set and including the required-open ones,
+    and `open_residuals` exactly derived from them.
+  S's identity is a pin role, so a rebuilt pin binds only such an S. The
+  producer child's execution subject is carried only as the digest
+  `subject_observation`, and the built-in and frozen module names are its
+  behaviour; neither is established, so `consumer-subject-not-observed` stays
+  open.
 - **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
   documents carry `consumer-subject-not-observed`, so the production gate
-  always misses. The publication-side hint writer is not enabled.
+  always misses. The producer writes the hint (ADR 0078) only after an empty
+  residual gate, so in production none is written.
 - **Proof.** A kernel filter that kills clone, clone3, execve and execveat,
   installed before any selection import, lets the complete signed consumer
   path finish. The same filter kills raw and library spawn controls that

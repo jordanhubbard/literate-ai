@@ -254,6 +254,117 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
         )
         self.assertRuns(native)
 
+    def test_key_gate_requires_the_purpose_bound_signer_for_its_scope(self):
+        # S4d item 4: a validated document is not enough; the producer must
+        # hold the purpose-bound signer for exactly its own scope, and a raw
+        # signer of the same key (usable for release statements) is refused.
+        from dataclasses import replace as replace_field
+
+        from literate_ai.adapters.development_evidence_key import (
+            PurposeBoundDevelopmentSigner,
+        )
+
+        held = owner.load_development_evidence_configuration(
+            role="producer",
+            project_id=self.inputs.project_id,
+            project_root=self.project.root,
+            workflow=CONSUMER_CONTRACT,
+            target=RUNTIME_TARGET,
+            path=self.inputs.path,
+        )
+        self.assertIs(type(held.signer), PurposeBoundDevelopmentSigner)
+        self.assertEqual(
+            held.signer.scope(),
+            (held.repository, held.workflow, held.target, held.store_id),
+        )
+        self.assertEqual(owner.production_key_purpose_gate(held), frozenset())
+        from tests.support.development_evidence_fixtures import TEST_SEED as raw_seed
+
+        raw = Ed25519EvidenceSigner(raw_seed)
+        self.assertEqual(raw.public_key, held.signer.public_key)
+        from literate_ai.adapters.development_evidence_key import (
+            development_evidence_key_document,
+            parse_development_evidence_key,
+        )
+
+        other_scope = parse_development_evidence_key(
+            development_evidence_key_document(raw_seed)
+        ).signer(
+            repository=held.repository,
+            workflow=RUNTIME_TARGET,
+            target=RUNTIME_TARGET,
+            store_id=held.store_id,
+        )
+        for name, value in {
+            "raw signer": raw,
+            "no signer": None,
+            "foreign scope": other_scope,
+        }.items():
+            with self.subTest(case=name):
+                self.assertEqual(
+                    owner.production_key_purpose_gate(
+                        replace_field(held, signer=value)
+                    ),
+                    owner.KEY_PURPOSE_RESIDUALS_PENDING_REVIEW,
+                )
+
+        def raw_signer(**kwargs):
+            loaded = owner.load_development_evidence_configuration(**kwargs)
+            return None if loaded is None else replace_field(loaded, signer=raw)
+
+        with mock.patch.object(
+            Ed25519EvidenceSigner, "sign", side_effect=AssertionError("signed")
+        ):
+            production = self.produce(
+                key_purpose_gate=owner.production_key_purpose_gate,
+                load_configuration=raw_signer,
+            )
+        self.assertNotPublished(production, "development_evidence.key_purpose_unproven")
+        consumer = owner.load_development_evidence_configuration(
+            role="consumer",
+            project_id=self.inputs.project_id,
+            project_root=self.project.root,
+            workflow=CONSUMER_CONTRACT,
+            target=RUNTIME_TARGET,
+            path=self.inputs.path,
+        )
+        self.assertEqual(owner.production_key_purpose_gate(consumer), frozenset())
+        self.assertEqual(
+            owner.production_key_purpose_gate(replace_field(consumer, signer=raw)),
+            owner.KEY_PURPOSE_RESIDUALS_PENDING_REVIEW,
+        )
+
+    def test_native_gate_leaves_only_through_the_reviewed_contract(self):
+        # S4d item 4 (native review): emptying the S4c native constant, or
+        # closing a residual in the contract alone, never empties the gate.
+        from types import SimpleNamespace
+
+        from literate_ai.contracts import roadmap_unit as contract
+
+        closed = SimpleNamespace(open_residuals=frozenset())
+        gate = owner.production_residual_gate(closed)
+        self.assertEqual(gate, owner.NATIVE_RESIDUALS_PENDING_REVIEW)
+        self.assertNotIn(owner.NATIVE_POLICY_MISMATCH_RESIDUAL, gate)
+        with mock.patch.object(owner, "NATIVE_RESIDUALS_PENDING_REVIEW", frozenset()):
+            self.assertEqual(
+                owner.production_residual_gate(closed),
+                frozenset({owner.NATIVE_POLICY_MISMATCH_RESIDUAL}),
+            )
+        with mock.patch.object(
+            contract,
+            "CLOSED_BY_CONTRACT",
+            frozenset({"unmapped-native-file-reads"}),
+        ):
+            self.assertIn(
+                owner.NATIVE_POLICY_MISMATCH_RESIDUAL,
+                owner.production_residual_gate(closed),
+            )
+        with mock.patch.object(contract, "REQUIRED_OPEN_RESIDUALS", ()):
+            self.assertIn(
+                owner.NATIVE_POLICY_MISMATCH_RESIDUAL,
+                owner.production_residual_gate(closed),
+            )
+
     def test_key_material_never_reaches_published_objects_or_reports(self):
         from tests.support.development_evidence_fixtures import TEST_SEED
 
@@ -486,6 +597,28 @@ class ClockAndDeadlineTests(DevelopmentEvidenceTestCase):
         # maximum_run_age_seconds 1000 after finish at 100.
         self.assertIs(self.decide(clock=_Clock(1100)).action, DispatchAction.SKIP)
         self.assertRuns(self.decide(clock=_Clock(1101)))
+
+    def test_no_gate_callback_runs_after_the_final_currentness_tail(self):
+        # Codex post-trust control: a residual-gate callback after the final
+        # clock/trust/deadline tail could advance the clock past maximum age
+        # and still return SKIP. The SKIP check now reads the held tail result.
+        self.assertPublished(self.produce(clock=_Clock(100, 100, 120, 120, 120, 120)))
+        clock = _Clock(150)
+        calls = []
+
+        def gate(documents):
+            calls.append(clock.values[0])
+            if len(calls) >= 3:
+                clock.values[:] = [1101]
+            return frozenset()
+
+        decision = self.decide(clock=clock, residual_gate=gate)
+        self.assertEqual(len(calls), 2)
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        # Every gate call precedes the final clock sample: the decision is the
+        # one a fresh decide at the clock's final value gives.
+        fresh = self.decide(clock=_Clock(clock.values[0]))
+        self.assertIs(fresh.action, decision.action)
 
     def current_revocations(self):
         self.inputs.write_revocations(
@@ -1018,3 +1151,120 @@ class ExceptionTranslationTests(DevelopmentEvidenceTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
+    """S4d item 6: the row-9 harness measures cold, warm and release separately.
+
+    COMPONENT ISOLATION, S4a DOUBLES: this proves the harness's accounting
+    only; the real measurement runs the mediated producer and the zero-child
+    consumer (recorded outside the suite).
+    """
+
+    def measure(self, **changes):
+        from tests.support.development_evidence_measurement import (
+            measure_development_evidence_cycle,
+        )
+
+        arguments = dict(
+            project_id=self.inputs.project_id,
+            project_root=self.project.root,
+            observe=self.doubles.observe,
+            run_unit=self.doubles.run_unit,
+            configuration_path=self.inputs.path,
+            residual_gate=_TEST_GATE,
+            key_purpose_gate=_TEST_KEY_GATE,
+            gates="test",
+            repetitions=2,
+            revision=lambda root, deadline: _REVISION,
+        )
+        arguments.update(changes)
+        return measure_development_evidence_cycle(**arguments)
+
+    def test_paths_are_measured_separately_with_their_job_counts(self):
+        record = self.measure()
+        self.assertFalse(record["qualified"])
+        self.assertEqual(record["gates"], "test")
+        self.assertTrue(all(record["checks"].values()), record["checks"])
+        paths = [item["path"] for item in record["samples"]]
+        self.assertEqual(
+            paths,
+            ["cold"] + ["warm", "fresh", "production-consumer"] * 2,
+        )
+        cold, warm, fresh, consumer = record["samples"][:4]
+        self.assertEqual((cold["action"], cold["unit_runs"]), ("run", 1))
+        self.assertTrue(cold["published"])
+        self.assertEqual((warm["action"], warm["unit_runs"]), ("skip", 0))
+        # Fresh always executes the unit and never consults the consumer.
+        self.assertEqual((fresh["unit_runs"], fresh["observations"]), (1, 0))
+        self.assertFalse(fresh["published"])
+        self.assertEqual(fresh["reason"], "development_evidence.residual_open")
+        self.assertEqual((consumer["action"], consumer["unit_runs"]), ("run", 0))
+        for item in record["samples"]:
+            self.assertEqual(item["duplicate_jobs"], 0)
+            self.assertEqual(item["runner_occupancy"], "unknown")
+            self.assertNotIn("manual_interventions", item)
+            self.assertGreaterEqual(item["unaccounted_seconds"], 0)
+        self.assertEqual(
+            record["manual_interventions"], {"observed": "unknown", "attestation": None}
+        )
+        self.assertTrue(record["runner_occupancy"].startswith("unknown"))
+        self.assertIsNotNone(record["saving"])
+
+    def test_fresh_path_executes_even_when_the_cache_would_skip(self):
+        # The fresh path is the fresh-execution owner, never the reuse call:
+        # with valid warm evidence and EMPTY gates it still runs the unit.
+        from tests.support.development_evidence_measurement import (
+            measure_cycle_path,
+        )
+
+        self.measure(repetitions=1)
+        arguments = dict(
+            project_id=self.inputs.project_id,
+            project_root=self.project.root,
+            observe=self.doubles.observe,
+            run_unit=self.doubles.run_unit,
+            configuration_path=self.inputs.path,
+            residual_gate=_TEST_GATE,
+            key_purpose_gate=_TEST_KEY_GATE,
+            revision=lambda root, deadline: _REVISION,
+        )
+        self.assertEqual(measure_cycle_path("warm", **arguments).action, "skip")
+        fresh = measure_cycle_path("fresh", **arguments)
+        self.assertEqual((fresh.unit_runs, fresh.observations), (1, 0))
+
+    def test_unattended_attestation_is_recorded_not_inferred(self):
+        record = self.measure(
+            repetitions=1, unattended_attestation="fixture: no operator present"
+        )
+        self.assertEqual(
+            record["manual_interventions"],
+            {"observed": "unknown", "attestation": "fixture: no operator present"},
+        )
+        with self.assertRaises(ValueError):
+            self.measure(repetitions=1, unattended_attestation="")
+
+    def test_gates_must_be_named_truthfully(self):
+        for gates, residual, key in (
+            ("production", _TEST_GATE, _TEST_KEY_GATE),
+            ("test", owner.production_residual_gate, owner.production_key_purpose_gate),
+            ("other", _TEST_GATE, _TEST_KEY_GATE),
+        ):
+            with self.subTest(gates=gates):
+                with self.assertRaises(ValueError):
+                    self.measure(
+                        gates=gates, residual_gate=residual, key_purpose_gate=key
+                    )
+        self.assertEqual(self.index_files(), [])
+
+    def test_production_gates_never_skip_in_any_path(self):
+        record = self.measure(
+            gates="production",
+            residual_gate=owner.production_residual_gate,
+            key_purpose_gate=owner.production_key_purpose_gate,
+            repetitions=1,
+        )
+        self.assertEqual({item["action"] for item in record["samples"]}, {"run"})
+        self.assertFalse(record["checks"]["warm_skipped_without_unit_run"])
+        self.assertIsNone(record["saving"])
+        self.assertEqual(self.index_files(), [])
