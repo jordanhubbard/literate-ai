@@ -1228,15 +1228,22 @@ class ParentContentStepTests(_Parent):
             planned.blockers[0]["code"], "project.layout.update_option_unsupported"
         )
 
-    def test_composite_merges_through_one_journal_with_the_real_validator(self):
-        step = self.step()  # the composite's real validator (no sync writes)
+    def test_composite_merges_through_one_journal(self):
+        """Merge acceptance with an injected PASSING validator: after the
+        metadata step alone the tree is partial (the framework owner has not
+        moved framework docs), so the real validator cannot pass here; see
+        ``test_real_validator_refusal_rolls_the_composite_back_exactly``."""
+        step = self.step(validator=lambda root: None)
         planned = self.planned(step)
         self.apply_metadata()
         with self.held(), content_inputs(
             content_decisions(), None, provider=self.provider
         ):
             result = step.apply_bound(
-                self.root, planned.to_dict(), {}, {"content_decisions": content_decisions()}
+                self.root,
+                planned.to_dict(),
+                {},
+                {"content_decisions": content_decisions()},
             )
         self.assertIn(_PARENT_FLAVOR, result["applied"])
         merged = (self.root / _PARENT_FLAVOR).read_bytes()
@@ -1244,6 +1251,45 @@ class ParentContentStepTests(_Parent):
         self.assertTrue(merged.endswith(b"Local policy\n"))
         assert_effects_published(self, self.root, planned.effects)
         self.assertTrue(step.applied(self.root, planned.plan_identity))
+
+    def test_real_validator_refusal_rolls_the_composite_back_exactly(self):
+        """The REAL composite validator (no sync writes) refuses the partial
+        metadata-only tree; the journal restores every pre-image exactly."""
+        step = self.step()
+        planned = self.planned(step)
+        self.apply_metadata()
+        before = census(self.root)
+        with self.held(), content_inputs(
+            content_decisions(), None, provider=self.provider
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                step.apply_bound(
+                    self.root,
+                    planned.to_dict(),
+                    {},
+                    {"content_decisions": content_decisions()},
+                )
+        self.assertEqual(raised.exception.code, "project.layout.content_refused")
+        self.assertIn("project.documentation_link_missing", raised.exception.message)
+        self.assert_restored(before, planned.plan_identity)
+
+    def assert_restored(self, before, identity):
+        journal = journal_path(self.root, identity)
+        prefix = journal.relative_to(self.root).as_posix()
+
+        def outside(rows):
+            # The journal is retained evidence; the lineage writer's lock is
+            # the lineage owner's own coordination endpoint.
+            return {
+                key: row
+                for key, row in rows.items()
+                if key != prefix
+                and not key.startswith(prefix + "/")
+                and not key.endswith("repository-lineage.lock")
+            }
+
+        self.assertEqual(outside(census(self.root)), outside(before))
+        self.assertTrue(os.path.lexists(journal / "rolled-back"))
 
     def test_composite_validator_is_check_only_on_this_fixture(self):
         """PROVED on this fixture, not assumed: the composite validator (no
@@ -1282,19 +1328,7 @@ class ParentContentStepTests(_Parent):
                     {"content_decisions": content_decisions()},
                 )
         self.assertEqual(raised.exception.code, "project.layout.content_refused")
-        journal = journal_path(self.root, planned.plan_identity)
-
-        def outside(rows):
-            prefix = journal.relative_to(self.root).as_posix()
-            return {
-                key: row
-                for key, row in rows.items()
-                if key != prefix and not key.startswith(prefix + "/")
-                and not key.endswith("repository-lineage.lock")
-            }
-
-        self.assertEqual(outside(census(self.root)), outside(before))
-        self.assertTrue(os.path.lexists(journal / "rolled-back"))
+        self.assert_restored(before, planned.plan_identity)
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
