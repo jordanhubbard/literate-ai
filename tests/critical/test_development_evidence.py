@@ -183,11 +183,44 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
             "_run_bound_in_outer_pass",
         }
         offenders = []
-        for path in _SOURCE.rglob("*.py"):
-            if path.name in ("development_evidence.py", "roadmap_unit_bridge.py"):
+        # Row 9 front door (P3): exactly ONE reviewed opt-in call site outside
+        # src, inside ``_qualified`` of the roadmap subgate script, reached only
+        # when the routing hint is engaged. Everything else in src AND scripts
+        # is still refused, including any other use in that script.
+        scripts = _SOURCE.parents[1] / "scripts"
+        allowed_path = scripts / "check_roadmap_dependencies.py"
+        allowed_names = {"run_or_reuse_roadmap_unit", "BoundUnitBridge"}
+        allowed_seen = set()
+        for path in [*_SOURCE.rglob("*.py"), *scripts.rglob("*.py")]:
+            if path.parent == _SOURCE / "adapters" and path.name in (
+                "development_evidence.py",
+                "roadmap_unit_bridge.py",
+            ):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
+            allowed_nodes = set()
+            if path == allowed_path:
+                (qualified,) = [
+                    item
+                    for item in tree.body
+                    if isinstance(item, ast.FunctionDef) and item.name == "_qualified"
+                ]
+                allowed_nodes = {id(item) for item in ast.walk(qualified)}
+                calls = [
+                    item
+                    for item in ast.walk(tree)
+                    if isinstance(item, ast.Call)
+                    and isinstance(item.func, ast.Name)
+                    and item.func.id == "_qualified"
+                ]
+                self.assertEqual(len(calls), 1, "one opt-in route to the owner")
             for node in ast.walk(tree):
+                if id(node) in allowed_nodes:
+                    name = getattr(node, "id", None) or getattr(node, "attr", None)
+                    name = name or getattr(node, "name", None)
+                    if name in allowed_names:
+                        allowed_seen.add(name)
+                        continue
                 if isinstance(node, ast.keyword) and node.arg in (
                     "residual_gate",
                     "key_purpose_gate",
@@ -200,6 +233,7 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                 if isinstance(node, ast.alias) and node.name in entry_points:
                     offenders.append((path, node.name))
         self.assertEqual(offenders, [])
+        self.assertEqual(allowed_seen, allowed_names, "the allowlist is not stale")
 
     def unvalidated(self, **kwargs):
         """The real reader's result with an unvalidated key-purpose record."""
