@@ -288,23 +288,37 @@ authority, before the archive and the owned directory are released.
   graph verification.
 - **Rechecks.** `recheck_subject` is a fresh zero-child rebind that must give
   the same P, plus a re-pin; `require_current` re-observes owned inputs only.
-- **Consumer-subject binding (S4d item 3, partial).** Before rebuilding the
-  pin, the consumer requires each S field it can establish to equal its own
-  derivation:
-  - the exact key set, `complete` false, a PASS outcome and its own mediation
-    section;
-  - the startup archive: its sealed digest and the reviewed modules;
-  - the runtime report: the profile's version, cache tag and reviewed flags;
+- **Consumer-subject binding (S4d item 3).** A mediated S also carries
+  `subject_sections`: exactly the payload the execution-subject identity
+  hashes. Before rebuilding the pin, the consumer requires each S field to
+  equal its own derivation:
+  - the exact key set, `complete` false, a PASS outcome and its own
+    mediation section;
+  - the startup archive and the runtime report;
   - the served unit modules, exactly the replayed served-stdlib closure, the
     archive modules and `__main__`;
-  - every other module built-in or frozen with no origin;
-  - residuals within the reviewed set and including the required-open ones,
-    and `open_residuals` exactly derived from them.
-  S's identity is a pin role, so a rebuilt pin binds only such an S. The
-  producer child's execution subject is carried only as the digest
-  `subject_observation`, and the built-in and frozen module names are its
-  behaviour; neither is established, so `consumer-subject-not-observed` stays
-  open.
+  - built-in and frozen modules within the reviewed inventory of the pinned
+    runtime (`contracts/mediated_consumer_inventory.py`, bound to the approved
+    libpython digest); a reviewed alias is accepted only with its frozen
+    target and its installing stdlib module;
+  - residuals: the mediated policy's closed names absent, and
+    `open_residuals` exactly derived.
+  It also recomputes `subject_observation` from the sections and binds each
+  section:
+  - exact: flags, environment, bytecode mode, the empty native, startup and
+    data sections, the interpreter-configuration absences in its own
+    namespace, and the startup archive;
+  - equal to the reviewed record of the runtime, which must agree with the
+    supported-runtime contract: the runtime facts and the toolchain identity;
+  - equal to its own P: the policy, namespace, launch, kernel inputs and
+    projection;
+  - within its own namespace at the same sealed digest and size: the loader,
+    images and history;
+  - within the reviewed inventory: the import-system modules.
+  Which bounded images and modules the child used, and that it computed R, is
+  the child's behaviour, which only the signed S carries. So
+  `consumer-subject-not-observed` stays open; its removal is a separate
+  residual review.
 - **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
   documents carry `consumer-subject-not-observed`, so the production gate
   always misses. The producer writes the hint (ADR 0078) only after an empty
