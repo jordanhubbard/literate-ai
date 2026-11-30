@@ -503,6 +503,71 @@ class ProjectConfigurationSnapshot:
 _LAYOUT_ACQUIRED_LEASE_KEY = object()
 
 
+_MANIFEST_OPEN_FLAG_NAMES = (
+    "O_WRONLY",
+    "O_RDWR",
+    "O_CLOEXEC",
+    "O_NOFOLLOW",
+    "O_BINARY",
+    "O_NONBLOCK",
+    "O_NOINHERIT",
+)
+
+
+def _native_open_error() -> int | None:
+    """The C runtime's Win32 error for the last failed open on this thread.
+
+    ``os.open`` reports only the mapped errno; the C runtime maps every Win32
+    error it does not know to EINVAL. Diagnostics only; None when unavailable.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        value = ctypes.c_ulong()
+        if ctypes.CDLL("ucrtbase")._get_doserrno(ctypes.byref(value)) != 0:
+            return None
+        return value.value
+    except Exception:
+        return None
+
+
+def _manifest_open_phase(before: os.stat_result | None) -> str:
+    if before is None:
+        return "lstat"
+    return "open" if stat.S_ISREG(before.st_mode) else "not-regular"
+
+
+def _manifest_open_diagnostic(
+    path: Path,
+    flags: int,
+    before: os.stat_result | None,
+    error: OSError,
+    native: int | None,
+) -> str:
+    """Describe a refused manifest open for logs; it never decides the outcome."""
+    names = [
+        name
+        for name in _MANIFEST_OPEN_FLAG_NAMES
+        if getattr(os, name, 0) and flags & getattr(os, name)
+    ]
+    text = (
+        f"project manifest open diagnostic: phase={_manifest_open_phase(before)}"
+        f" path={str(path)!r} flags={flags:#x} ({'|'.join(['O_RDONLY', *names])})"
+        f" errno={error.errno} winerror={getattr(error, 'winerror', None)}"
+        f" crt_doserrno={native} strerror={error.strerror!r}"
+    )
+    if before is not None:
+        text += (
+            f" before: mode={before.st_mode:#o} size={before.st_size}"
+            f" nlink={before.st_nlink} mtime_ns={before.st_mtime_ns}"
+            f" attributes={getattr(before, 'st_file_attributes', None)}"
+            f" reparse_tag={getattr(before, 'st_reparse_tag', None)}"
+        )
+    return text
+
+
 class ProjectConfigurationStore:
     """Atomic project manifest storage using exact-byte compare-and-swap."""
 
@@ -976,16 +1041,27 @@ class ProjectConfigurationStore:
             | getattr(os, "O_BINARY", 0)
             | getattr(os, "O_NONBLOCK", 0)
         )
+        before = None
         try:
             before = path.lstat()
             if not stat.S_ISREG(before.st_mode):
                 raise OSError("manifest is not a regular file")
             descriptor = os.open(path, flags)
         except OSError as exc:
-            raise ProjectError(
+            # Read the C runtime's error first, and only for a refused open.
+            native = (
+                _native_open_error()
+                if before is not None and stat.S_ISREG(before.st_mode)
+                else None
+            )
+            failure = ProjectError(
                 "project.manifest_unavailable",
                 f"project root must contain {PROJECT_FILENAME}",
-            ) from exc
+            )
+            failure.add_note(
+                _manifest_open_diagnostic(path, flags, before, exc, native)
+            )
+            raise failure from exc
         try:
             opened = os.fstat(descriptor)
             observed = path.lstat()

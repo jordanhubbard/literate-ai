@@ -53,6 +53,37 @@ def _fail(message):
     raise RemoteCleanupError("remote cleanup: " + message)
 
 
+def _fact_differences(expected, current):
+    """Each differing fact as (field, expected, current), in field order."""
+    if not isinstance(expected, dict) or not isinstance(current, dict):
+        return [("facts", expected, current)]
+    return [
+        (name, expected.get(name), current.get(name))
+        for name in sorted(set(expected) | set(current))
+        if expected.get(name) != current.get(name)
+    ]
+
+
+def _changed(message, root, relative, phase, expected, current):
+    """Refuse through ``_fail(message)``; notes name the phase, entry and facts.
+
+    The notes are diagnostics only. The refusal, its type and its message are
+    exactly those ``_fail(message)`` raises.
+    """
+    try:
+        _fail(message)
+    except RemoteCleanupError as error:
+        error.add_note(
+            f"remote cleanup diagnostic: phase={phase} root={root} entry={relative}"
+        )
+        for name, before, after in _fact_differences(expected, current):
+            error.add_note(
+                f"remote cleanup diagnostic: {name}: "
+                f"expected={before!r} current={after!r}"
+            )
+        raise
+
+
 def _boundary(phase):
     """Fault boundary for original process-exit controls; grants no authority."""
 
@@ -480,7 +511,14 @@ def _remove_entry(root, relative, expected, entries, guard):
         access.current()
         current = _entry(access, (parts[-1],))
         if current != expected:
-            _fail("entry changed before retirement; preserved")
+            _changed(
+                "entry changed before retirement; preserved",
+                root,
+                relative,
+                "before-retirement",
+                expected,
+                current,
+            )
         directory = stat.S_ISDIR(int(expected["mode"]))
         if isinstance(access, _PosixAccess):
             descriptor = access.directory(())
@@ -510,8 +548,16 @@ def _remove_entry(root, relative, expected, entries, guard):
                     os.close(opened)
             else:
                 guard()
-                if _entry(access, (parts[-1],)) != expected:
-                    _fail("leaf changed before unlink; preserved")
+                leaf = _entry(access, (parts[-1],))
+                if leaf != expected:
+                    _changed(
+                        "leaf changed before unlink; preserved",
+                        root,
+                        relative,
+                        "before-unlink",
+                        expected,
+                        leaf,
+                    )
                 os.unlink(parts[-1], dir_fd=descriptor)
         elif isinstance(access, _WindowsAccess):
             from .windows_cleanup import remove_windows_entry
