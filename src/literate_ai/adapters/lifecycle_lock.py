@@ -160,6 +160,24 @@ def require_lifecycle_owner(project_root: Path) -> LifecycleLockOwner:
     return owner
 
 
+def held_lifecycle_descriptor(owner: LifecycleLockOwner) -> int:
+    """The live owner's private custody descriptor, for READ-ONLY metadata
+    (fstat, security) of the held lock file. The caller must not read, seek,
+    write, lock or close it: its offset is the custody marker."""
+
+    if not _owner_live(owner):
+        raise ProjectLifecycleLockError(
+            "lifecycle.owner_required", "the lifecycle owner is not live"
+        )
+    with _ACTIVE_CUSTODY_GUARD:
+        custody = _ACTIVE_CUSTODY.get(owner._token)
+    if custody is None or custody.owner is not owner:
+        raise ProjectLifecycleLockError(
+            "lifecycle.owner_required", "the lifecycle owner is not live"
+        )
+    return custody.descriptor
+
+
 def require_lifecycle_owner_of_generations(project_root: Path) -> LifecycleLockOwner:
     """Refuse unless this context holds the project's lifecycle coordinate of
     EITHER layout generation (legacy at the root, or contained in ``litai``).

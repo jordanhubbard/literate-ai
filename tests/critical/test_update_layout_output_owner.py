@@ -444,20 +444,26 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
         (self.root / "litai" / "logs").mkdir()
         self.assertIn(("target_occupied", "logs"), self.codes(self.plan()))
 
-    def test_held_cache_lock_refuses_live_before_the_journal(self):
+    def test_held_cache_lock_refuses_live_before_any_effect(self):
         self.contain()
         plan = self.plan()
         _legacy, contained = cache_root_lock_coordinates(
             self.root, self.root / "_build", (self.root, self.root / "litai")
         )
+        before = self.snapshot()
         with exclusive_cache_lock(contained):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.apply(plan)
         self.assertEqual(raised.exception.code, "project.layout.live_state")
-        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
+        self.assert_untouched(plan, before)
 
     def assert_untouched(self, plan, snapshot):
-        self.assertFalse(owner.applied_output_config(self.root, plan["plan_identity"]))
+        """Refused before any user/config effect. The owner's journal (G8:
+        it exists before any gate or stage) holds intent and custody only."""
+        journal = owner.journal_path(self.root, plan["plan_identity"])
+        if journal.exists():
+            self.assertFalse((journal / "completed").exists())
+            self.assertFalse(any((journal / "retired").iterdir()))
         self.assertEqual(self.snapshot(), snapshot)
 
     def snapshot(self):
@@ -480,6 +486,7 @@ class OutputOwnerBlockerTests(OutputOwnerFixture):
                     ".literate-layout.write.lock",
                     "litai/.litai",
                     "litai/codegraph.lock",
+                    "litai/.literate/output-config-",
                 )
             )
             and p.name not in {"lifecycle.lock"}
