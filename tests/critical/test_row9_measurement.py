@@ -19,6 +19,7 @@ from literate_ai.row9_measurement import (
     ESTIMATE,
     InterventionLog,
     QualificationObserver,
+    RunIdentity,
     compare_runs,
     external_module_timing,
     job_leases,
@@ -212,12 +213,101 @@ class FreshReleaseConsumerTests(unittest.TestCase):
 
     def test_comparison_stays_open_while_anything_is_unknown(self):
         ledger = _recorded_ledger("pass")
-        cold = measure_run("cold", ledger)
-        warm = measure_run("warm", ledger)
-        compared = compare_runs(cold, warm)
-        self.assertIsNone(compared["reductions"]["warm_vs_cold_runner_occupancy"])
+        compared = compare_runs(
+            measure_run("cold", ledger), measure_run("warm", ledger)
+        )
+        result = compared["reductions"]["warm_vs_cold_runner_occupancy"]
+        self.assertEqual((result["status"], result["value"]), ("unknown", None))
+        self.assertIn("first.missing_identity", result["reasons"])
         self.assertEqual(compared["acceptance"], "open")
-        self.assertTrue(compared["open_reasons"])
+        self.assertEqual(compared["integration"], "open")
+
+
+def _identity(role, **changes):
+    values = dict(
+        role=role,
+        candidate_head="a" * 40,
+        pipeline_identity="sha256:" + "1" * 64,
+        test_policy_identity="sha256:" + "2" * 64,
+        scope_identity="sha256:" + "3" * 64,
+        cells=("linux/conformance/g0", "macos/qualification/g1"),
+        plan_identity="sha256:" + "4" * 64,
+    )
+    values.update(changes)
+    return RunIdentity(**values)
+
+
+def _wired():
+    log = InterventionLog(("a",), wired=frozenset({"a"}))
+    return log
+
+
+def _identified(ledger):
+    identified = copy.deepcopy(ledger)
+    for node in identified["nodes"]:
+        node["runner_id"] = "runner-a"
+    return identified
+
+
+class ComparabilityTests(unittest.TestCase):
+    """Codex: never compare a full-matrix run with a smaller, unrelated one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cold_ledger = _identified(_recorded_ledger("import time; time.sleep(0.2)"))
+        cls.warm_ledger = _identified(_recorded_ledger("import time; time.sleep(0.02)"))
+
+    def run_pair(self, cold_identity, warm_identity, *, warm_ledger=None):
+        cold = measure_run(
+            "cold", self.cold_ledger, interventions=_wired(), identity=cold_identity
+        )
+        warm = measure_run(
+            "warm",
+            warm_ledger or self.warm_ledger,
+            interventions=_wired(),
+            identity=warm_identity,
+        )
+        return compare_runs(cold, warm)["reductions"]["warm_vs_cold_runner_occupancy"]
+
+    def test_a_compatible_pair_yields_a_number(self):
+        result = self.run_pair(_identity("cold"), _identity("warm"))
+        self.assertEqual(result["status"], "measured", result["reasons"])
+        self.assertGreater(result["value"], 0)
+
+    def test_mismatched_identities_are_unknown_with_reasons(self):
+        for field, value in (
+            ("candidate_head", "b" * 40),
+            ("pipeline_identity", "sha256:" + "9" * 64),
+            ("test_policy_identity", "sha256:" + "9" * 64),
+            ("scope_identity", "sha256:" + "9" * 64),
+            ("cells", ("linux/conformance/g0",)),
+            ("plan_identity", "sha256:" + "9" * 64),
+        ):
+            with self.subTest(field=field):
+                result = self.run_pair(
+                    _identity("cold"), _identity("warm", **{field: value})
+                )
+                self.assertEqual((result["status"], result["value"]), ("unknown", None))
+                self.assertIn(f"identity_mismatch.{field}", result["reasons"])
+        # A run of another role in the warm slot.
+        result = self.run_pair(_identity("cold"), _identity("cold"))
+        self.assertIn("second.identity_role_mismatch", result["reasons"])
+
+    def test_missing_identity_is_unknown(self):
+        result = self.run_pair(_identity("cold"), None)
+        self.assertIn("second.missing_identity", result["reasons"])
+        result = self.run_pair(_identity("cold"), _identity("warm", plan_identity=""))
+        self.assertIn("second.missing_plan_identity", result["reasons"])
+        self.assertIsNone(result["value"])
+
+    def test_ambiguous_timing_is_unknown(self):
+        ambiguous = copy.deepcopy(self.warm_ledger)
+        ambiguous["nodes"].append(copy.deepcopy(ambiguous["nodes"][0]))
+        result = self.run_pair(
+            _identity("cold"), _identity("warm"), warm_ledger=ambiguous
+        )
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("second.timing_ambiguous", result["reasons"])
 
 
 if __name__ == "__main__":

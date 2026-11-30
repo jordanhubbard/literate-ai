@@ -1,8 +1,13 @@
-"""Row 9 (TEST-CACHE-001) full-scope PR-cycle measurement, diagnostic only.
+"""Row 9 (TEST-CACHE-001) measurement and accounting, diagnostic only.
 
-Reduces evidence that the existing owners already record into one honest account
+This is a measurement/accounting module. It does not integrate anything: the
+end-to-end route (a reviewed cold/warm PR front door, the release-qualify observer
+hook, runner identity on ledger nodes, wired intervention points) is open, and every
+report says so (``integration: "open"``).
+
+It reduces evidence that the existing owners already record into one honest account
 per measured run (``cold``, ``warm`` or ``fresh-release``), and compares runs only
-when every compared figure is measured:
+when they are comparable and every compared figure is measured:
 
 * **Recorded intervals.** Process and step intervals come only from evidence-ledger
   nodes (``step_harness.run_step`` → ``evidence_ledger.record_subprocess`` and the
@@ -26,6 +31,13 @@ when every compared figure is measured:
 * **Fresh release.** The fresh-release run is a consumer of the real
   ``litai release qualify`` orchestration: :class:`QualificationObserver` receives the
   real platform x action matrix plan and each gate run it starts.
+
+* **Comparability.** A comparison needs owner-supplied identities for both runs
+  (:class:`RunIdentity`: candidate head, pipeline and test-policy identity, selected
+  scope, cell set, plan identity, run role). A missing or mismatched identity, or a
+  timing issue that makes the interval set ambiguous, makes the result ``unknown``
+  with an explicit reason code, never a number. Ledger ids never imply
+  comparability.
 
 Nothing here admits, qualifies or closes anything: every report carries
 ``acceptance: "open"`` until the combined measurement is reviewed.
@@ -304,6 +316,48 @@ class QualificationObserver:
         )
 
 
+# --- owner-supplied identities ------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RunIdentity:
+    """What one run measured, as its owners state it (never inferred from ledgers).
+
+    ``candidate_head`` is the exact commit; ``pipeline_identity`` and
+    ``test_policy_identity`` are the pipeline and test-policy identities the run
+    executed under; ``scope_identity`` and ``cells`` are the selected scope and the
+    exact cell set; ``plan_identity`` is the executed plan; ``role`` is the run kind.
+    """
+
+    role: str
+    candidate_head: str
+    pipeline_identity: str
+    test_policy_identity: str
+    scope_identity: str
+    cells: tuple[str, ...]
+    plan_identity: str
+
+    def missing(self) -> list[str]:
+        return [name for name in self.__dataclass_fields__ if not getattr(self, name)]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            **{name: getattr(self, name) for name in self.__dataclass_fields__},
+            "cells": list(self.cells),
+        }
+
+
+# Fields two runs must share before their figures are comparable.
+COMPARABLE_FIELDS = (
+    "candidate_head",
+    "pipeline_identity",
+    "test_policy_identity",
+    "scope_identity",
+    "cells",
+    "plan_identity",
+)
+
+
 # --- one measured run ---------------------------------------------------------------
 
 
@@ -315,11 +369,18 @@ def measure_run(
     interventions: InterventionLog | None = None,
     external: Sequence[Mapping[str, object]] = (),
     observer: QualificationObserver | None = None,
+    identity: RunIdentity | None = None,
 ) -> dict[str, object]:
-    """The honest account of one cold, warm or fresh-release run."""
+    """The honest account of one cold, warm or fresh-release run.
+
+    ``identity`` is supplied by the run's owners; without it the run is still
+    accounted for but can never be compared.
+    """
 
     if kind not in RUN_KINDS:
         raise ValueError(f"run kind must be one of {sorted(RUN_KINDS)}")
+    if identity is not None and not isinstance(identity, RunIdentity):
+        raise TypeError("identity must be a RunIdentity")
     if kind == "fresh-release" and (observer is None or observer.plan is None):
         raise ValueError(
             "a fresh-release run is measured only as a consumer of the real "
@@ -353,49 +414,101 @@ def measure_run(
             if observer is not None
             else None
         ),
+        "identity": identity.to_dict() if identity is not None else None,
         "timing_issues": timing["issues"],
+        "integration": "open",
         "acceptance": "open",
     }
 
 
+def comparability(
+    first: Mapping[str, object] | None,
+    second: Mapping[str, object] | None,
+    *,
+    roles: tuple[str, str],
+) -> list[str]:
+    """Reason codes that make two runs incomparable; empty when comparable."""
+
+    reasons: list[str] = []
+    for label, run, role in (("first", first, roles[0]), ("second", second, roles[1])):
+        if run is None:
+            reasons.append(f"{label}.missing_run")
+            continue
+        if run.get("kind") != role:
+            reasons.append(f"{label}.role_mismatch")
+        identity = run.get("identity")
+        if not isinstance(identity, Mapping):
+            reasons.append(f"{label}.missing_identity")
+            continue
+        if identity.get("role") != run.get("kind"):
+            reasons.append(f"{label}.identity_role_mismatch")
+        missing = [field for field in COMPARABLE_FIELDS if not identity.get(field)]
+        reasons.extend(f"{label}.missing_{field}" for field in missing)
+        if run.get("timing_issues"):
+            reasons.append(f"{label}.timing_ambiguous")
+        if run.get("runner_occupancy_seconds") is None:
+            reasons.append(f"{label}.runner_occupancy_unknown")
+        if run["right_censored"]["count"] or run.get("unknown_nodes"):
+            reasons.append(f"{label}.intervals_unresolved")
+        if run["interventions"]["total_observed"] is None:
+            reasons.append(f"{label}.interventions_unknown")
+    if not reasons:
+        a, b = first["identity"], second["identity"]
+        reasons.extend(
+            f"identity_mismatch.{field}"
+            for field in COMPARABLE_FIELDS
+            if a.get(field) != b.get(field)
+        )
+    return reasons
+
+
 def compare_runs(cold: Mapping[str, object], warm: Mapping[str, object], fresh=None):
-    """PR-cycle reduction, only from fully measured figures; otherwise unknown."""
+    """PR-cycle reduction, only between comparable, fully measured runs.
 
-    def resolved(run: Mapping[str, object] | None) -> bool:
-        return bool(
-            run is not None
-            and run["runner_occupancy_seconds"] is not None
-            and run["right_censored"]["count"] == 0
-            and not run["unknown_nodes"]
-            and run["interventions"]["total_observed"] is not None
-        )
+    Any missing or mismatched owner identity, ambiguous timing or unresolved figure
+    makes the result ``unknown`` with reason codes, never a number.
+    """
 
-    reductions: dict[str, object] = {}
-    if resolved(cold) and resolved(warm) and cold["runner_occupancy_seconds"]:
-        reductions["warm_vs_cold_runner_occupancy"] = 1 - (
-            warm["runner_occupancy_seconds"] / cold["runner_occupancy_seconds"]
-        )
+    reasons = comparability(cold, warm, roles=("cold", "warm"))
+    if reasons or not cold["runner_occupancy_seconds"]:
+        warm_vs_cold = {
+            "status": "unknown",
+            "value": None,
+            "reasons": reasons or ["first.zero_occupancy"],
+        }
     else:
-        reductions["warm_vs_cold_runner_occupancy"] = None
+        warm_vs_cold = {
+            "status": "measured",
+            "value": 1
+            - (warm["runner_occupancy_seconds"] / cold["runner_occupancy_seconds"]),
+            "reasons": [],
+        }
+    fresh_reasons = (
+        ["fresh.missing_run"]
+        if fresh is None
+        else [
+            reason.replace("second.", "fresh.")
+            for reason in comparability(cold, fresh, roles=("cold", "fresh-release"))
+            if reason.startswith("second.")
+        ]
+    )
     return {
         "schema": SCHEMA,
-        "reductions": reductions,
-        "fresh_release_resolved": resolved(fresh) if fresh is not None else None,
-        "open_reasons": [
-            reason
-            for reason, missing in (
-                ("cold run unresolved", not resolved(cold)),
-                ("warm run unresolved", not resolved(warm)),
-                ("fresh-release run missing or unresolved", not resolved(fresh)),
-            )
-            if missing
-        ],
+        "reductions": {"warm_vs_cold_runner_occupancy": warm_vs_cold},
+        "fresh_release": {
+            "status": "unknown" if fresh_reasons else "measured",
+            "reasons": fresh_reasons,
+        },
+        "integration": "open",
         "acceptance": "open",
     }
 
 
 __all__ = [
+    "COMPARABLE_FIELDS",
     "DEFAULT_INTERVENTION_POINTS",
+    "RunIdentity",
+    "comparability",
     "ESTIMATE",
     "SCHEMA",
     "InterventionLog",
