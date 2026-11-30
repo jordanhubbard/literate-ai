@@ -9,17 +9,23 @@ For one exact release-gate job of one exact run attempt, the coordinator:
 2. mints one single-use runner through the repository JIT endpoint
    (``POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig``) under a
    unique name, with the public per-run routing label;
-3. writes the protected minted record (0600, created exclusively, never
-   overwritten) where the host's admission hook reads it, outside any job;
+3. delivers the protected minted record (0600, created exclusively, never
+   overwritten) to where the runner host's admission hook reads it, outside any
+   job, through a record sink: :class:`LocalRecordSink` on this host, or the
+   custodian receiver over SSH
+   (:mod:`literate_ai.adapters.release_runner_record_delivery`);
 4. hands the JIT config to the runner launcher through an injected callable;
 5. after the job, confirms through the API that exactly the minted job ran on
    exactly the minted runner id and concluded;
 6. on EVERY exit (success, refusal, error, interrupt) deletes the runner if it is
-   still registered and removes the record.
+   still registered and removes its record by exact runner name.
 
-Credentials: the API token and the JIT config are credentials. The token is
-passed in explicitly by the caller (the existing ``GITHUB_TOKEN`` owner of
-``scripts/receipt_evidence.py``); the JIT config is held in :class:`JitConfig`,
+Credentials: the API token and the JIT config are credentials. Minting needs a
+repository-ADMIN caller: a classic token with the ``repo`` scope, or a
+fine-grained token with Administration: write on this repository. The workflow
+``GITHUB_TOKEN`` CANNOT mint runners, so this runs only on the coordinator, with
+the coordinator's own credential passed in explicitly; no job and no runner host
+ever holds it. The JIT config is held in :class:`JitConfig`,
 whose ``repr``/``str`` are redacted, and leaves this module only through the
 ``deliver`` callable. Neither is printed, logged, put in an error message, a
 record or a command line. Nothing here runs today: no runner is registered and no
@@ -202,30 +208,120 @@ def unique_runner_name(request: MintRequest) -> str:
     return f"{request.label}-{secrets.token_hex(8)}"
 
 
+MAX_RECORD_BYTES = 8192
+SLOT_LOCK_SECONDS = 30.0
+
+
+@contextmanager
+def _slot_lock(path: Path) -> Iterator[None]:
+    """Serialize every put and remove of one slot across processes.
+
+    The existing same-host advisory lock owner (``exclusive_cache_lock``) holds
+    ``<slot>.lock`` beside the slot, so a remove's compare and unlink are atomic
+    with respect to every other put or remove of that slot.
+    """
+
+    from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
+
+    lock = Path(path).absolute().with_name(Path(path).name + ".lock")
+    try:
+        with exclusive_cache_lock(lock, timeout_seconds=SLOT_LOCK_SECONDS):
+            yield
+    except CacheLockError as exc:
+        raise ReceiptEvidencePipelineError(
+            "runner.record_locked", "the minted-record slot lock is unavailable"
+        ) from exc
+
+
+def _require_record_directory(parent: Path) -> None:
+    if not parent.is_dir() or parent.is_symlink():
+        _error("runner.record_invalid", "the record directory must exist")
+    if os.name == "posix":
+        status = parent.stat()
+        if status.st_mode & 0o077:
+            _error("runner.record_invalid", "the record directory must be private")
+        if status.st_uid != os.geteuid():
+            _error("runner.record_invalid", "the record directory is not ours")
+
+
 def write_minted_record(path: Path, minted: MintedRunner) -> None:
     """Create the protected record exclusively (0600); never overwrite one."""
 
     path = Path(path)
-    parent = path.parent
-    if not parent.is_dir() or parent.is_symlink():
-        _error("runner.record_invalid", "the record directory must exist")
-    if os.name == "posix" and parent.stat().st_mode & 0o077:
-        _error("runner.record_invalid", "the record directory must be private")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags, 0o600)
-    except FileExistsError:
-        _error("runner.record_exists", "a minted record already exists there")
-    # This call created the file exclusively, so it alone owns (and on any
-    # failure removes) the partial record; a pre-existing file is never touched.
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(minted.to_dict(), stream, sort_keys=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+    _require_record_directory(path.parent)
+    with _slot_lock(path):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            _error("runner.record_exists", "a minted record already exists there")
+        # This call created the file exclusively, so it alone owns (and on any
+        # failure removes) the partial record; a pre-existing file is never
+        # touched.
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(minted.to_dict(), stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+
+def remove_minted_record(path: Path, runner_name: str) -> str:
+    """Remove the slot only if it is exactly ``runner_name``'s valid record.
+
+    Under the slot lock, returns ``removed``, ``absent`` or ``foreign`` (a VALID
+    record of another runner, which is preserved). A slot that cannot be read as
+    one bounded regular file holding a valid record is an UNKNOWN state: it is
+    never removed and raises ``runner.record_unknown``, so no caller can report
+    it as cleaned up.
+    """
+
+    from literate_ai.projects import ProjectError
+    from literate_ai.test_receipts import _read_bounded
+
+    path = Path(path)
+    _require_record_directory(path.parent)
+    with _slot_lock(path):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return "absent"
+        try:
+            # The existing bounded regular-file reader: O_NOFOLLOW|O_NONBLOCK,
+            # fstat before any read, stable identity after it.
+            content = _read_bounded(
+                path,
+                code="runner.record_unknown",
+                label="minted record",
+                maximum_bytes=MAX_RECORD_BYTES,
+            )
+            minted = MintedRunner.from_dict(json.loads(content))
+        except (ProjectError, ValueError, ReceiptEvidencePipelineError) as exc:
+            raise ReceiptEvidencePipelineError(
+                "runner.record_unknown", "the slot holds no readable minted record"
+            ) from exc
+        if minted.runner_name != runner_name:
+            return "foreign"
+        path.unlink()
+        return "removed"
+
+
+class LocalRecordSink:
+    """The minted record on THIS host's custodian directory (single slot)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def __str__(self) -> str:
+        return f"local {self.path}"
+
+    def put(self, minted: MintedRunner) -> None:
+        write_minted_record(self.path, minted)
+
+    def remove(self, runner_name: str) -> str:
+        return remove_minted_record(self.path, runner_name)
 
 
 def _require_run(api: GitHubRunnerApi, request: MintRequest) -> None:
@@ -277,7 +373,8 @@ def minted_runner(
     api: GitHubRunnerApi,
     request: MintRequest,
     *,
-    record_path: Path,
+    record_path: Path | None = None,
+    record_sink=None,
     deliver: Callable[[JitConfig], None],
     runner_group_id: int = DEFAULT_RUNNER_GROUP_ID,
 ) -> Iterator[MintedRunner]:
@@ -291,11 +388,16 @@ def minted_runner(
 
     if not isinstance(api, GitHubRunnerApi):
         _error("runner.mint_invalid", "an explicit runner API is required")
+    if (record_path is None) == (record_sink is None):
+        _error("runner.mint_invalid", "exactly one record path or record sink")
+    sink = LocalRecordSink(record_path) if record_sink is None else record_sink
     _require_run(api, request)
     name = unique_runner_name(request)
     runner_id: str | None = None
-    record_written = False
-    record_path = Path(record_path)
+    # Once delivery was attempted, teardown removes the record by exact name:
+    # a remote put can fail after the write, and only this runner's record is
+    # ever removed.
+    record_attempted = False
     try:
         try:
             runner_id, minted_name, encoded = api.generate_jitconfig(
@@ -332,18 +434,24 @@ def minted_runner(
             workflow_blob=request.workflow_blob,
             job_name=request.job_name,
         )
-        write_minted_record(record_path, minted)
-        record_written = True
+        record_attempted = True
+        try:
+            sink.put(minted)
+        except ReceiptEvidencePipelineError as exc:
+            if exc.code == "runner.record_exists":
+                # Definitely not written: the slot holds another mint.
+                record_attempted = False
+            raise
         deliver(config)
         del config
         yield minted
     except BaseException as original:
-        failure = _retire(api, runner_id, record_path if record_written else None)
+        failure = _retire(api, runner_id, sink if record_attempted else None, name)
         if failure is not None:
             original.add_note(failure)
         raise
     else:
-        failure = _retire(api, runner_id, record_path)
+        failure = _retire(api, runner_id, sink, name)
         if failure is not None:
             _error("runner.retire_failed", failure)
 
@@ -356,7 +464,7 @@ def _unknown_registration(name: str) -> str:
 
 
 def _retire(
-    api: GitHubRunnerApi, runner_id: str | None, record: Path | None
+    api: GitHubRunnerApi, runner_id: str | None, sink, runner_name: str
 ) -> str | None:
     """Retire the runner and record; return a sanitized failure, or None.
 
@@ -375,11 +483,17 @@ def _retire(
                 f"runner {runner_id} may still be registered ({code}); "
                 "delete it through the repository runner API"
             )
-    if record is not None:
+    if sink is not None:
         try:
-            record.unlink(missing_ok=True)
-        except OSError as exc:
-            failures.append(f"minted record {record} not removed ({exc.errno})")
+            outcome = sink.remove(runner_name)
+            if outcome not in ("removed", "absent", "foreign"):
+                _error("runner.record_unknown", "the slot removal is unconfirmed")
+        except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+            code = getattr(exc, "code", None) or getattr(exc, "errno", None)
+            failures.append(
+                f"minted record of runner {runner_name} on {sink} not confirmed "
+                f"removed ({code or type(exc).__name__}); reconcile that slot"
+            )
     return "release runner cleanup failed: " + "; ".join(failures) if failures else None
 
 
@@ -399,9 +513,11 @@ __all__ = [
     "DEFAULT_RUNNER_GROUP_ID",
     "GitHubRunnerApi",
     "JitConfig",
+    "LocalRecordSink",
     "MintRequest",
     "confirm_minted_job",
     "minted_runner",
+    "remove_minted_record",
     "runner_api",
     "unique_runner_name",
     "write_minted_record",
