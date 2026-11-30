@@ -728,6 +728,7 @@ class PythonToolchain:
         result_limit_bytes: int = DEFAULT_OBSERVED_RESULT_LIMIT_BYTES,
         mediation: object | None = None,
         mediation_deadline: object | None = None,
+        mediation_projection: object | None = None,
     ) -> ObservedPythonExecution | PythonExecutionSubjectUnsupported:
         """Run ``code`` in ONE child and observe that same child twice.
 
@@ -776,6 +777,7 @@ class PythonToolchain:
                 direct_runtime=direct_runtime,
                 result_prefix=result_prefix,
                 result_limit=result_limit_bytes,
+                projection=mediation_projection,
             )
         subject, exchanged = _observe_child(
             self,
@@ -1740,6 +1742,9 @@ class PythonMediation:
     images: tuple[tuple[str, str, int], ...]
     history: tuple[str, ...]
     data: tuple[str, ...]
+    # The zero-child input projection this child agreed with (S4d-3a), or None
+    # for an observation made without one.
+    projection: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2605,6 +2610,7 @@ def _observe_mediated_child(
     direct_runtime: bool,
     result_prefix: bytes,
     result_limit: int,
+    projection: object | None = None,
 ) -> ObservedPythonExecution:
     """The mediated counterpart of ``_observe_child`` for ONE exchange (S4d-2b).
 
@@ -2667,13 +2673,41 @@ def _observe_mediated_child(
         _require_startup_archive(startup_archive)
     except mediation.MediationUnknown as exc:
         raise BuildError(_SUBJECT_UNKNOWN, f"Mediation refused: {exc.reason}") from exc
-    child_environment = dict(configured)
-    child_environment[_STARTUP_ARCHIVE_VARIABLE] = key
+    if projection is not None and (
+        type(projection) is not mediation.MediatedInputProjection
+    ):
+        raise TypeError("mediation projection must be a MediatedInputProjection")
+    arguments, child_environment = mediated_launch_inputs(selected, configured, code)
     configured[_STARTUP_ARCHIVE_VARIABLE] = _STARTUP_ARCHIVE_PLACEHOLDER
+
+    def agree(phase: str, *, policy_identity, namespace_identity, launch, kernel):
+        """Every bound identity of this child equals the projection (S4d-3a)."""
+
+        if projection is None:
+            return
+        observed = (policy_identity, namespace_identity, launch, kernel)
+        expected = (
+            projection.policy,
+            projection.namespace,
+            projection.launch,
+            projection.kernel_inputs,
+        )
+        for name, value, wanted in zip(
+            ("policy", "namespace", "launch", "kernel_inputs"),
+            observed,
+            expected,
+            strict=True,
+        ):
+            if value != wanted:
+                raise BuildError(
+                    _SUBJECT_UNKNOWN,
+                    f"Mediated projection disagrees at {phase}: {name}",
+                )
+
     child = mediation.MediatedChild.launch(
         namespace,
         executable=toolchain.runtime_executable,
-        arguments=[*selected, "-c", code],
+        arguments=arguments,
         environment=child_environment,
         deadline=deadline,
         stage_python=toolchain.runtime_executable,
@@ -2692,6 +2726,13 @@ def _observe_mediated_child(
         if report["executable"] != toolchain.runtime_executable:
             raise BuildError(_SUBJECT_UNKNOWN, "Mediated child reports another runtime")
         child.require_running_loader()
+        agree(
+            "ready",
+            policy_identity=mediation.mediation_policy_identity(),
+            namespace_identity=namespace.identity,
+            launch=child.launch_identity,
+            kernel=child.kernel_inputs_identity,
+        )
         executable, data = child.current_mappings()
         history = set(child.executable_images)
         if child.loader_key not in executable or not set(executable) <= history:
@@ -2730,6 +2771,13 @@ def _observe_mediated_child(
                 _SUBJECT_UNKNOWN, "Observed child result is not recognized"
             )
         child.require_running_loader()
+        agree(
+            "result",
+            policy_identity=mediation.mediation_policy_identity(),
+            namespace_identity=namespace.identity,
+            launch=child.launch_identity,
+            kernel=child.kernel_inputs_identity,
+        )
         if child.current_mappings() != (executable, data):
             raise BuildError(_SUBJECT_CHANGED, "Observed child mappings changed")
         history = tuple(sorted(child.executable_images))
@@ -2761,6 +2809,7 @@ def _observe_mediated_child(
                 images=images,
                 history=history,
                 data=data,
+                projection=None if projection is None else projection.identity,
             ),
         )
         if data:
@@ -2781,12 +2830,42 @@ def _observe_mediated_child(
         )
     if tuple(sorted(run.executable_images)) != history:
         raise BuildError(_SUBJECT_UNKNOWN, "Mediated image history changed at exit")
+    agree(
+        "exit",
+        policy_identity=run.policy_identity,
+        namespace_identity=run.namespace_identity,
+        launch=run.launch_identity,
+        kernel=run.kernel_inputs_identity,
+    )
     return ObservedPythonExecution(
         subject,
         result.removeprefix(result_prefix),
         (ready, result),
         mediation_witness=witness,
     )
+
+
+def mediated_launch_inputs(
+    flags: Sequence[str], environment: Mapping[str, str], code: str
+) -> tuple[list[str], dict[str, str]]:
+    """(arguments, child environment) of a mediated child: the ONE construction.
+
+    ``code`` is the complete child program (subject report included). The
+    archive is named by its virtual key. A zero-child projection uses exactly
+    this, so it cannot drift from the launched child.
+    """
+
+    from literate_ai.contracts import native_mediation as mediation_policy
+
+    selected = _execution_subject_flags(flags)
+    if _STARTUP_ARCHIVE_VARIABLE in environment:
+        raise ValueError(
+            "Python execution subject environment cannot set PYTHONPATH "
+            "beside a startup archive"
+        )
+    child_environment = dict(environment)
+    child_environment[_STARTUP_ARCHIVE_VARIABLE] = mediation_policy.STARTUP_ARCHIVE_KEY
+    return [*selected, "-c", code], child_environment
 
 
 def _require_mediated_runtime(

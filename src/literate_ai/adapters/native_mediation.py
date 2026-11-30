@@ -2752,22 +2752,10 @@ class MediatedChild:
             return _unknown_run(f"unsupported:{support.reason}", namespace)
         if deadline.expired():
             return _unknown_run("deadline:support", namespace)
-        program = namespace.entries.get(executable)
-        if program is None or program.kind != "image":
-            return _unknown_run("executable-not-image", namespace)
-        interpreter_key = elf_interpreter_of_descriptor(program.memfd)
-        if interpreter_key is None:
-            return _unknown_run("executable-without-interpreter", namespace)
-        loader = namespace.entries.get(interpreter_key)
-        for _depth in range(policy.MAX_LINK_DEPTH):
-            if loader is None or not loader.is_link:
-                break
-            target = loader.target or ""
-            if not target.startswith("/"):
-                target = loader.path.rsplit("/", 1)[0] + "/" + target
-            loader = namespace.entries.get(_normalize(target))
-        if loader is None or loader.kind != "image":
-            return _unknown_run("interpreter-not-image", namespace)
+        try:
+            program, interpreter_key, loader = _resolve_launch(namespace, executable)
+        except MediationUnknown as exc:
+            return _unknown_run(exc.reason, namespace)
         if deadline.expired():
             return _unknown_run("deadline:resolve", namespace)
         if exchange:
@@ -2792,27 +2780,19 @@ class MediatedChild:
                 "size": len(stdin),
                 "digest": "sha256:" + hashlib.sha256(stdin).hexdigest(),
             }
-        argv = [interpreter_key, "--argv0", executable, executable, *arguments]
-        env = [f"{key}={value}" for key, value in sorted(environment.items())]
-        if sum(
-            len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env
-        ) > (policy.MAX_ARGUMENT_BYTES):
-            return _unknown_run("argument-bound", namespace)
-        launch_identity = canonical_identity(
-            {
-                "mode": policy.LAUNCH_MODE,
-                "interpreter": interpreter_key,
-                "interpreter_digest": loader.digest,
-                "executable": executable,
-                "executable_digest": program.digest,
-                "arguments": list(arguments),
-                "environment": env,
-                "cwd": namespace.cwd,
-                # The payload is an input: its delivery mode, size and digest
-                # are bound; an exchange binds its frames in the transcript.
-                "stdin": stdin_document,
-            }
-        ).uri
+        try:
+            argv, env, launch_identity = _launch_identity(
+                namespace,
+                program,
+                interpreter_key,
+                loader,
+                executable=executable,
+                arguments=arguments,
+                environment=environment,
+                stdin_document=stdin_document,
+            )
+        except MediationUnknown as exc:
+            return _unknown_run(exc.reason, namespace)
         spec = json.dumps(
             {
                 "exec": loader.memfd,
@@ -3370,6 +3350,205 @@ class MediatedChild:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _resolve_launch(namespace: BoundNamespace, executable: str):
+    """(runtime image, PT_INTERP key, sealed loader image); else Unknown.
+
+    The ONE resolution both a launch and a zero-child projection use.
+    """
+
+    program = namespace.entries.get(executable)
+    if program is None or program.kind != "image":
+        raise MediationUnknown("executable-not-image")
+    interpreter_key = elf_interpreter_of_descriptor(program.memfd)
+    if interpreter_key is None:
+        raise MediationUnknown("executable-without-interpreter")
+    loader = namespace.entries.get(interpreter_key)
+    for _depth in range(policy.MAX_LINK_DEPTH):
+        if loader is None or not loader.is_link:
+            break
+        target = loader.target or ""
+        if not target.startswith("/"):
+            target = loader.path.rsplit("/", 1)[0] + "/" + target
+        loader = namespace.entries.get(_normalize(target))
+    if loader is None or loader.kind != "image":
+        raise MediationUnknown("interpreter-not-image")
+    return program, interpreter_key, loader
+
+
+def _launch_identity(
+    namespace: BoundNamespace,
+    program: _Entry,
+    interpreter_key: str,
+    loader: _Entry,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    stdin_document: Mapping[str, object],
+) -> tuple[list[str], list[str], str]:
+    """(argv, env, launch identity): the ONE identity a launch and a projection use."""
+
+    argv = [interpreter_key, "--argv0", executable, executable, *arguments]
+    env = [f"{key}={value}" for key, value in sorted(environment.items())]
+    if sum(len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env) > (
+        policy.MAX_ARGUMENT_BYTES
+    ):
+        raise MediationUnknown("argument-bound")
+    identity = canonical_identity(
+        {
+            "mode": policy.LAUNCH_MODE,
+            "interpreter": interpreter_key,
+            "interpreter_digest": loader.digest,
+            "executable": executable,
+            "executable_digest": program.digest,
+            "arguments": list(arguments),
+            "environment": env,
+            "cwd": namespace.cwd,
+            # The payload is an input: its delivery mode, size and digest are
+            # bound; an exchange binds its frames in the transcript.
+            "stdin": dict(stdin_document),
+        }
+    ).uri
+    return argv, env, identity
+
+
+def exchange_launch_identity(
+    namespace: BoundNamespace,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+) -> str:
+    """The launch identity an exchange-mode child WOULD have; no child, no process.
+
+    Computed by exactly the resolution and identity helpers ``launch`` uses.
+    """
+
+    namespace.require_open()
+    program, interpreter_key, loader = _resolve_launch(namespace, executable)
+    return _launch_identity(
+        namespace,
+        program,
+        interpreter_key,
+        loader,
+        executable=executable,
+        arguments=arguments,
+        environment=environment,
+        stdin_document={"mode": _STDIN_EXCHANGE},
+    )[2]
+
+
+def _elf_program_header_facts(read) -> tuple[int, int]:
+    """(e_phentsize, e_phnum) of a little-endian ELF64 image; else Unknown."""
+
+    header = read(0, 64)
+    if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        raise MediationUnknown("projection-loader-not-elf")
+    entry_size, count = struct.unpack_from("<HH", header, 0x36)
+    return entry_size, count
+
+
+def kernel_projection(namespace: BoundNamespace, executable: str) -> dict[str, object]:
+    """The kernel-input facts a child of ``executable`` WOULD bind; no child.
+
+    From the projecting process itself: its uname as bound by the namespace,
+    its reviewed auxv values and strings (``_auxv_facts`` rules, AT_SECURE 0),
+    and its limits table. Then exactly what differs in the child: the
+    ``AUXV_FROM_LOADER_IMAGE`` values come from the sealed loader's ELF header
+    (the child executes the loader), and the stage's ``RESOURCE_LIMITS``
+    replace their rows. Any unreviewed auxv type is Unknown, as in a child.
+    """
+
+    namespace.require_open()
+    _program, _interpreter_key, loader = _resolve_launch(namespace, executable)
+    entry_size, count = _elf_program_header_facts(
+        lambda offset, size: os.pread(loader.memfd, size, offset)
+    )
+    image = {"AT_PHENT": entry_size, "AT_PHNUM": count, "AT_FLAGS": 0}
+    names = {name for _number, name in policy.AUXV_FROM_LOADER_IMAGE}
+    if set(image) != names:
+        raise MediationUnknown("projection-loader-fields")
+    own = _auxv_facts(os.getpid(), _proc_read("/proc/self/auxv", 65536))
+    auxv = sorted(
+        [[name, image[name] if name in names else value] for name, value in own],
+        key=lambda item: str(item[0]),
+    )
+    present = {name for name, _value in auxv}
+    if not names <= present:
+        raise MediationUnknown("projection-loader-fields")
+    stage = {
+        label: (str(soft), str(hard))
+        for _n, _r, label, soft, hard in (policy.RESOURCE_LIMITS)
+    }
+    limits = []
+    for name, soft, hard, units in _limits_table(
+        _proc_read("/proc/self/limits", 65536)
+    ):
+        if name in stage:
+            soft, hard = stage[name]
+        limits.append([name, soft, hard, units])
+    sysname, _node, release, version, machine = namespace.utsname
+    return {
+        "uname": [sysname, release, version, machine],
+        "auxv": auxv,
+        "limits": limits,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedInputProjection:
+    """The zero-child projection of one mediated launch's bound inputs (S4d-3a)."""
+
+    policy: str
+    namespace: str
+    launch: str
+    kernel_inputs: str
+    runtime_namespace: str
+
+    @property
+    def identity(self) -> str:
+        return canonical_identity(
+            {
+                "schema": policy.MEDIATED_PROJECTION_SCHEMA,
+                "policy": self.policy,
+                "namespace": self.namespace,
+                "launch": self.launch,
+                "kernel_inputs": self.kernel_inputs,
+                "runtime_namespace": self.runtime_namespace,
+            }
+        ).uri
+
+
+def mediated_input_projection(
+    namespace: BoundNamespace,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    runtime_namespace: str,
+) -> MediatedInputProjection:
+    """Policy, namespace, launch and kernel-input identities; no child, no process.
+
+    It starts nothing: no probe, canary, toolchain discovery or support check.
+    ``runtime_namespace`` is the caller's reviewed shape identity.
+    """
+
+    if type(runtime_namespace) is not str or not runtime_namespace:
+        raise ValueError("projection needs the reviewed runtime-namespace identity")
+    return MediatedInputProjection(
+        policy=mediation_policy_identity(),
+        namespace=namespace.identity,
+        launch=exchange_launch_identity(
+            namespace,
+            executable=executable,
+            arguments=arguments,
+            environment=environment,
+        ),
+        kernel_inputs=kernel_inputs_identity(kernel_projection(namespace, executable)),
+        runtime_namespace=runtime_namespace,
+    )
 
 
 def run_mediated(
