@@ -187,6 +187,15 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   suite, plan, artifact and SBOM substitution at an unchanged result identity,
   including the reviewer's probe. No package or release consumer calls the
   admission helper yet.
+  - A typed `TestedPinBinding` document (`contracts/testing.py`) and an optional
+    `tested-pin-binding` receipt evidence kind now exist. The binding names the
+    consumer contract, pin kind, coordinate and ordered plan, project revision,
+    every participant pin with its lock, the policy, runner, request and command
+    identities, and the artifact and resolved-SBOM sets. Native-step coverage
+    can only be `unknown`. Receipts without the evidence stay valid. No policy
+    can require it, and no producer emits it or consumer reads it yet. Naming a
+    binding identity is not a signature or attestation; the signed producer
+    remains open.
 - **Trust at decision time (contract only).** `PinDispatchService._decide` skips
   on a stored receipt only when its binding is trusted at decision time. When a
   receipt exists for the exact pin and plan but is not trusted now (expired,
