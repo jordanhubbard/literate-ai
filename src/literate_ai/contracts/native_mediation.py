@@ -33,7 +33,7 @@ from .identity import canonical_identity
 NATIVE_MEDIATION_POLICY_SCHEMA = "literate-ai/native-mediation-policy@1"
 # Version of the namespace model: path resolution, entry kinds and the
 # normalization of served stat facts and directory listings.
-NAMESPACE_EMULATION_VERSION = "literate-ai/native-mediation-namespace@1"
+NAMESPACE_EMULATION_VERSION = "literate-ai/native-mediation-namespace@2"
 
 SUPPORTED_PLATFORM = "linux"
 SUPPORTED_MACHINE = "aarch64"
@@ -97,7 +97,6 @@ MREMAP_FIXED = 2
 
 # Kernel-allowed calls (aarch64 asm-generic numbers).
 KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
-    (17, "getcwd"),
     (23, "dup"),
     (24, "dup3"),
     (57, "close"),
@@ -126,9 +125,6 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (176, "getgid"),
     (177, "getegid"),
     (178, "gettid"),
-    # Kernel-provided input (memory totals), measured in CPython 3.15 startup;
-    # named under the open kernel-provided-inputs residual.
-    (179, "sysinfo"),
     (214, "brk"),
     (215, "munmap"),
     (233, "madvise"),
@@ -193,12 +189,13 @@ KERNEL_ALLOW_IF: tuple[tuple[int, str, tuple[ArgumentCondition, ...]], ...] = (
             ),
         ),
     ),
-    # Only queries: new_limit == NULL.
-    (261, "prlimit64", (ArgumentCondition(2, "zero"),)),
 )
 
 # Answered by the supervisor from bound facts or descriptor injection.
 EMULATED: tuple[tuple[int, str], ...] = (
+    # The child sees the owned working directory's VIRTUAL key, never the
+    # physical path the supervisor holds.
+    (17, "getcwd"),
     (48, "faccessat"),
     (56, "openat"),
     (61, "getdents64"),
@@ -206,6 +203,11 @@ EMULATED: tuple[tuple[int, str], ...] = (
     (79, "newfstatat"),
     (80, "fstat"),
     (160, "uname"),
+    # A reviewed normalized struct sysinfo (NORMALIZED_SYSINFO): a policy fact.
+    (179, "sysinfo"),
+    # Queries only, of the reviewed RESOURCE_LIMITS the stage set; every other
+    # resource, any change and any other process are refused.
+    (261, "prlimit64"),
     (291, "statx"),
     (439, "faccessat2"),
 )
@@ -328,6 +330,122 @@ SYNTHETIC_ANSWERS: tuple[tuple[str, str, str | None], ...] = (
     ("/proc/sys/vm/overcommit_memory", "synthetic-absent", None),
 )
 
+# Owner-held objects that have no stable host path. Each is keyed by a fixed
+# VIRTUAL key, so the child, the namespace identity and the launch identity
+# never see an incidental physical path or descriptor number. The supervisor
+# keeps the physical object (directory descriptor, sealed memfd) and verifies
+# its custody separately; the served facts are the normalized ones below.
+VIRTUAL_ROOT = "/.litai-mediated"
+# The owned, empty working directory: served as an empty directory with this
+# mode, mtime 0 and uid/gid 0. getcwd answers this key.
+OWNED_CWD_KEY = VIRTUAL_ROOT + "/cwd"
+OWNED_DIRECTORY_MODE = 0o040700
+# The S1b sealed startup archive (only a SealedStartupArchive may be bound
+# here): served as a new open description of the sealed memfd.
+STARTUP_ARCHIVE_KEY = VIRTUAL_ROOT + "/startup-archive.zip"
+HELD_ARCHIVE_MODE = 0o100444
+
+# Normalized facts for the three supervisor-owned stdio pipes (fstat of 0, 1, 2
+# or a duplicate of one): constant device, inode PIPE_INODE_BASE + stdio index,
+# S_IFIFO|0600, uid/gid 0, size 0, mtime 0. The real pipes are verified by inode
+# at the inherited-state check, separately. Any other FIFO or character device
+# is refused.
+PIPE_MODE = 0o010600
+PIPE_INODE_BASE = 0x10000
+
+# uname: sysname, release, version and machine are bound kernel inputs (see
+# kernel_inputs_identity in the adapter); the host name is not served.
+NORMALIZED_NODENAME = "litai-mediated"
+NORMALIZED_DOMAINNAME = "(none)"
+
+# sysinfo: one reviewed normalized answer, a policy fact (never the host's).
+NORMALIZED_SYSINFO = (
+    ("uptime", 0),
+    ("loads", (0, 0, 0)),
+    ("totalram", 8 * 1024 * 1024 * 1024),
+    ("freeram", 4 * 1024 * 1024 * 1024),
+    ("sharedram", 0),
+    ("bufferram", 0),
+    ("totalswap", 0),
+    ("freeswap", 0),
+    ("procs", 1),
+    ("totalhigh", 0),
+    ("freehigh", 0),
+    ("mem_unit", 1),
+)
+
+# Resource limits: the stage SETS each (soft, hard) before installing the
+# filter; the inherited-state check requires exactly these values; prlimit64
+# queries (new_limit NULL, own process) of these resources are answered from
+# this table. A query of any other resource, a change and a query of another
+# process are refused. The whole /proc/<pid>/limits table is also bound into
+# the kernel-inputs identity.
+RESOURCE_LIMITS: tuple[tuple[int, str, str, int, int], ...] = (
+    (3, "RLIMIT_STACK", "Max stack size", 8 * 1024 * 1024, 8 * 1024 * 1024),
+    (4, "RLIMIT_CORE", "Max core file size", 0, 0),
+    (7, "RLIMIT_NOFILE", "Max open files", 1024, 1024),
+)
+
+# Auxiliary vector, read once from /proc/<pid>/auxv after the bootstrap exec.
+# BOUND values and dereferenced BOUND_STRINGS enter the kernel-inputs identity;
+# PROCESS_SPECIFIC values are addresses or per-exec data, never bound into a
+# stable identity (AT_RANDOM bytes stay an unbound kernel input). Any other
+# type is Unknown. AT_SECURE must be 0.
+AUXV_BOUND: tuple[tuple[int, str], ...] = (
+    (4, "AT_PHENT"),
+    (5, "AT_PHNUM"),
+    (6, "AT_PAGESZ"),
+    (8, "AT_FLAGS"),
+    (11, "AT_UID"),
+    (12, "AT_EUID"),
+    (13, "AT_GID"),
+    (14, "AT_EGID"),
+    (16, "AT_HWCAP"),
+    (17, "AT_CLKTCK"),
+    (23, "AT_SECURE"),
+    (26, "AT_HWCAP2"),
+    (27, "AT_RSEQ_FEATURE_SIZE"),
+    (28, "AT_RSEQ_ALIGN"),
+    (29, "AT_HWCAP3"),
+    (30, "AT_HWCAP4"),
+    (51, "AT_MINSIGSTKSZ"),
+)
+AUXV_BOUND_STRINGS: tuple[tuple[int, str], ...] = (
+    (15, "AT_PLATFORM"),
+    (24, "AT_BASE_PLATFORM"),
+)
+AUXV_PROCESS_SPECIFIC: tuple[tuple[int, str], ...] = (
+    (0, "AT_NULL"),
+    (3, "AT_PHDR"),
+    (7, "AT_BASE"),
+    (9, "AT_ENTRY"),
+    (25, "AT_RANDOM"),
+    (31, "AT_EXECFN"),
+    (33, "AT_SYSINFO_EHDR"),
+)
+MAX_AUXV_STRING_BYTES = 64
+
+# Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
+# proof that these are irrelevant; each keeps kernel-provided-inputs open.
+UNBOUND_KERNEL_INPUTS = (
+    "getrandom bytes (kernel-allowed)",
+    "AT_RANDOM bytes",
+    "clocks: clock_gettime, gettimeofday, clock_getres and the vDSO",
+    "process identifiers: getpid, getppid, gettid, set_tid_address",
+    "address-space layout: brk, mmap and stack placement",
+    "CPU microarchitecture beyond hwcaps, timing and scheduling",
+    "kernel-enforced limits and failures (memory pressure, signals)",
+)
+
+# Standard input. ``pipe-payload-then-eof`` binds one payload given up front.
+# ``exchange`` binds the ordered LOGICAL frames written (kind, size, sha256;
+# never the bytes) and whether end-of-file was delivered; transport chunk
+# boundaries are scheduling and never bound. MAX_STDIN_BYTES applies across all
+# frames and is checked before any copy or hash.
+STDIN_MODES = ("pipe-payload-then-eof", "exchange")
+EXCHANGE_FRAME_KINDS = ("payload", "release")
+MAX_EXCHANGE_FRAMES = 16
+
 # Resource bounds. Exceeding any bound is a sticky Unknown.
 MAX_NAMESPACE_ENTRIES = 4096
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -368,9 +486,13 @@ REQUIRED_KERNEL_FEATURES = (
 # What a mediated run does not establish. Each item keeps results Unknown.
 NOT_CLAIMED = (
     "no residual is closed: S1/S4b residual lists and gates are unchanged",
-    "kernel-provided-inputs stay open: getrandom, clocks, sysinfo, the vDSO, "
-    "auxv (hwcaps, AT_RANDOM), resource limits and live stdio pipe facts are "
-    "kernel inputs that are observed or passed through, not bound",
+    "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
+    "strings and the limits table are bound into the kernel-inputs identity "
+    "and sysinfo, resource limits and stdio pipe facts are normalized policy "
+    "facts, but UNBOUND_KERNEL_INPUTS (getrandom, AT_RANDOM, clocks and the "
+    "vDSO, process identifiers, layout, hardware) are passed through",
+    "a live mediation witness proves only that this process issued it for one "
+    "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
     "ptrace the child are trusted",
     "the namespace is a model: '..' only across bound directories, host "
@@ -426,6 +548,35 @@ def native_mediation_policy_document() -> dict[str, object]:
         "normalized_device": [NORMALIZED_DEVICE_MAJOR, NORMALIZED_DEVICE_MINOR],
         "normalized_block_size": NORMALIZED_BLOCK_SIZE,
         "synthetic_answers": [list(item) for item in SYNTHETIC_ANSWERS],
+        "virtual_keys": {
+            "root": VIRTUAL_ROOT,
+            "owned_cwd": OWNED_CWD_KEY,
+            "owned_directory_mode": OWNED_DIRECTORY_MODE,
+            "startup_archive": STARTUP_ARCHIVE_KEY,
+            "held_archive_mode": HELD_ARCHIVE_MODE,
+        },
+        "pipe": {"mode": PIPE_MODE, "inode_base": PIPE_INODE_BASE},
+        "uname": {
+            "nodename": NORMALIZED_NODENAME,
+            "domainname": NORMALIZED_DOMAINNAME,
+        },
+        "sysinfo": [
+            [name, list(value) if isinstance(value, tuple) else value]
+            for name, value in NORMALIZED_SYSINFO
+        ],
+        "resource_limits": [list(item) for item in RESOURCE_LIMITS],
+        "auxv": {
+            "bound": [list(item) for item in AUXV_BOUND],
+            "bound_strings": [list(item) for item in AUXV_BOUND_STRINGS],
+            "process_specific": [list(item) for item in AUXV_PROCESS_SPECIFIC],
+            "string_bytes": MAX_AUXV_STRING_BYTES,
+        },
+        "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "stdin": {
+            "modes": list(STDIN_MODES),
+            "frame_kinds": list(EXCHANGE_FRAME_KINDS),
+            "frames": MAX_EXCHANGE_FRAMES,
+        },
         "bounds": {
             "namespace_entries": MAX_NAMESPACE_ENTRIES,
             "file_bytes": MAX_FILE_BYTES,
