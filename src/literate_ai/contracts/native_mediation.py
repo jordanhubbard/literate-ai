@@ -65,7 +65,14 @@ class ArgumentCondition:
     def __post_init__(self) -> None:
         if self.argument not in range(6):
             raise ValueError("syscall argument index must be 0..5")
-        if self.kind not in {"high-zero", "low-clear", "low-in", "nonzero", "zero"}:
+        if self.kind not in {
+            "high-zero",
+            "low-clear",
+            "low-in",
+            "low-nonzero",
+            "nonzero",
+            "zero",
+        }:
             raise ValueError(f"unknown argument condition: {self.kind}")
         if self.kind == "low-clear" and not 0 < self.mask <= 0xFFFFFFFF:
             raise ValueError("low-clear needs a 32-bit mask")
@@ -97,12 +104,8 @@ MREMAP_FIXED = 2
 
 # Kernel-allowed calls (aarch64 asm-generic numbers).
 KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
-    (23, "dup"),
-    (24, "dup3"),
     (57, "close"),
-    (63, "read"),
     (64, "write"),
-    (65, "readv"),
     (66, "writev"),
     (67, "pread64"),
     (69, "preadv"),
@@ -132,12 +135,22 @@ F_DUPFD, F_GETFD, F_SETFD, F_GETFL = 0, 1, 2, 3
 F_DUPFD_CLOEXEC, F_GET_SEALS = 1030, 1034
 TCGETS, TIOCGWINSZ, FIONCLEX, FIOCLEX = 0x5401, 0x5413, 0x5450, 0x5451
 
+# The stdin pipe is descriptor 0 (low 32 bits, as the kernel reads it). Reads
+# of it are served by the supervisor (STDIN_DELIVERY); duplicating it is
+# refused; fcntl on it is notified and only the query commands continue.
+_NOT_STDIN = (ArgumentCondition(0, "low-nonzero"),)
+
 # ALLOW only when every condition holds; otherwise the supervisor refuses.
 KERNEL_ALLOW_IF: tuple[tuple[int, str, tuple[ArgumentCondition, ...]], ...] = (
+    (23, "dup", _NOT_STDIN),
+    (24, "dup3", (*_NOT_STDIN, ArgumentCondition(1, "low-nonzero"))),
+    (63, "read", _NOT_STDIN),
+    (65, "readv", _NOT_STDIN),
     (
         25,
         "fcntl",
         (
+            *_NOT_STDIN,
             ArgumentCondition(
                 1,
                 "low-in",
@@ -231,6 +244,12 @@ CHECKED: tuple[tuple[int, str], ...] = (
     (281, "execveat"),
     # Continued only under MAPPING_RULES when PROT_EXEC is requested.
     (222, "mmap"),
+    # Notified only on the stdin pipe (descriptor 0): read and readv are
+    # continued after the supervisor's STDIN_DELIVERY write; fcntl only for
+    # F_GETFD, F_SETFD, F_GETFL and F_GET_SEALS.
+    (25, "fcntl"),
+    (63, "read"),
+    (65, "readv"),
 )
 
 # Named refusals (errno, reason). Every other number takes the default branch.
@@ -513,6 +532,28 @@ EXEC_STOP_MAX_ENVIRONMENT = 8192
 EXEC_STOP_MAX_AUXV = 64
 EXEC_STOP_UNMAPPED = ("[vdso]", "[vvar]", "[vvar_vclock]")
 EXEC_STOP_SYSCALL_INSTRUCTION = 0xD4000001  # svc #0
+# After the unmap, the former [vdso] range is reserved PROT_NONE (an anonymous
+# MAP_FIXED_NOREPLACE mapping made the same way). libc does not set
+# SA_RESTORER on aarch64, so a signal handler returns through the vDSO
+# trampoline address: that return now always faults, so an asynchronous
+# signal that reaches a handler ends the run (Unknown) instead of resuming at
+# a scheduling-dependent point, and nothing else can be mapped there by
+# address-space reuse.
+EXEC_STOP_SIGRETURN_GUARD = "[vdso]"
+
+# Kernel-enforced allocation failures (S4d-3). Under overcommit modes 0 and 1
+# an anonymous mapping or brk fails only on the bound limits table, the
+# deterministic layout, vm.max_map_count, or (mode 0) a request larger than
+# MemTotal + SwapTotal; these are bound into the kernel-inputs identity. Mode 2
+# depends on every process's commit and is Unknown. A page that cannot be
+# supplied at fault time is an OOM kill (a signal: the run is Unknown).
+MEMORY_FACTS = (
+    ("overcommit_memory", "/proc/sys/vm/overcommit_memory"),
+    ("max_map_count", "/proc/sys/vm/max_map_count"),
+    ("MemTotal", "/proc/meminfo"),
+    ("SwapTotal", "/proc/meminfo"),
+)
+OVERCOMMIT_MODES = (0, 1)
 
 # Counter-reading instructions (S4d-3, D36). With the vDSO unmapped, no
 # executable anonymous or writable memory (MAPPING_RULES) and only sealed
@@ -545,11 +586,54 @@ CLOCK_BASES: tuple[tuple[int, str, int], ...] = (
 CLOCK_STEP_NS = 1_000
 CLOCK_RESOLUTION_NS = 1
 
-# Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
-# proof that these are irrelevant; each keeps kernel-provided-inputs open.
-UNBOUND_KERNEL_INPUTS = (
-    "timing and scheduling (one task; no timing-dependent branch is proven)",
-    "kernel-enforced failures (memory pressure, signals)",
+# Kernel inputs that are NOT bound; each keeps kernel-provided-inputs open.
+UNBOUND_KERNEL_INPUTS: tuple[str, ...] = (
+    "kernel allocation failure inside allowed syscalls: after the overcommit "
+    "admission test, fallible GFP allocations (anonymous and brk pages and "
+    "VMAs, page tables, pipe buffers for stdout and stderr writes) can fail "
+    "under host memory pressure or memory-cgroup limits; no mechanism here "
+    "binds or observes them",
+)
+
+# The exact kernel behaviour each binding relies on (named, not a blanket
+# trust of the kernel), with the control that exercises it.
+KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
+    (
+        "stdin-read",
+        "a blocking pipe read with bytes queued returns min(requested, queued) "
+        "at once; with no writer and nothing queued it returns 0",
+        "STDIN_DELIVERY; test_stdin_reads_return_exactly_the_read_shaped_delivery",
+    ),
+    (
+        "nonblocking",
+        "O_NONBLOCK changes only through F_SETFL, FIONBIO or a new open; the "
+        "stdio descriptions are created blocking",
+        "F_SETFL and FIONBIO refused; inherited-nonblocking-stdio check",
+    ),
+    (
+        "signals",
+        "the owner stays the child's ptrace tracer (no syscall stops), so every "
+        "signal delivery except SIGKILL first stops the child for the tracer, "
+        "even an ignored one; PTRACE_GETSIGINFO names its origin. Only a fault "
+        "of the child's own instruction or a signal it sent itself is "
+        "delivered; every other one is suppressed and the run is Unknown, "
+        "whatever a handler would have done (return, _exit(0), siglongjmp)",
+        "test_an_asynchronous_signal_is_unknown_even_with_a_native_exit_0; "
+        "SIGKILL and terminating signals end the run",
+    ),
+    (
+        "notification-wait",
+        "a USER_NOTIF wait under WAIT_KILLABLE_RECV is not interrupted by a "
+        "non-fatal signal once received",
+        "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV in the filter flags",
+    ),
+    (
+        "overcommit-admission",
+        "only the admission test of an anonymous mapping or brk: mode 1 always "
+        "passes; mode 0 fails only above MemTotal + SwapTotal "
+        "(__vm_enough_memory); later allocations are NOT covered",
+        "MEMORY_FACTS in the kernel-inputs identity; overcommit-mode refusal",
+    ),
 )
 
 # Standard input. ``pipe-payload-then-eof`` binds one payload given up front.
@@ -558,6 +642,17 @@ UNBOUND_KERNEL_INPUTS = (
 # boundaries are scheduling and never bound. MAX_STDIN_BYTES applies across all
 # frames and is checked before any copy or hash.
 STDIN_MODES = ("pipe-payload-then-eof", "exchange")
+# Read-shaped delivery (S4d-3, timing): the supervisor writes stdin bytes into
+# the pipe only while the child is in a notified read or readv of it, and only
+# min(requested, STDIN_DELIVERY_CHUNK) bytes of the CURRENT frame (a payload is
+# one frame), into the empty pipe, before continuing that read. So every read
+# returns exactly that many bytes, never bytes of two frames and never a count
+# that depends on when the caller wrote; with no frame pending the read waits
+# (it is never EAGAIN: F_SETFL is refused and the stdio descriptions are
+# blocking), and after close and the last frame it returns end of file.
+STDIN_DELIVERY = "read-shaped@1"
+STDIN_DELIVERY_CHUNK = 64 * 1024
+MAX_READV_SEGMENTS = 1024
 EXCHANGE_FRAME_KINDS = ("payload", "release")
 MAX_EXCHANGE_FRAMES = 16
 
@@ -610,8 +705,10 @@ NOT_CLAIMED = (
     "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
     "the libc clock syscalls (vDSO unadvertised and unmapped at the exec stop, "
     "no counter-reading instruction in any executable image) are enforced "
-    "policy facts; but UNBOUND_KERNEL_INPUTS (timing and scheduling, "
-    "kernel-enforced failures) are passed through",
+    "policy facts; stdin reaches the child only as read-shaped deliveries and "
+    "every signal from outside the child makes the run Unknown "
+    "(KERNEL_SEMANTICS); but UNBOUND_KERNEL_INPUTS (kernel allocation failure "
+    "inside allowed syscalls) is passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -695,6 +792,7 @@ def native_mediation_policy_document() -> dict[str, object]:
         },
         "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "kernel_semantics": [list(item) for item in KERNEL_SEMANTICS],
         "bound_kernel_inputs": {
             "process_ids": [list(item) for item in EMULATED_PROCESS_IDS],
             "getrandom": [GETRANDOM_SEED, GETRANDOM_FLAGS, MAX_GETRANDOM_BYTES],
@@ -720,7 +818,12 @@ def native_mediation_policy_document() -> dict[str, object]:
                 ],
                 "unmapped": list(EXEC_STOP_UNMAPPED),
                 "syscall_instruction": f"{EXEC_STOP_SYSCALL_INSTRUCTION:#010x}",
+                "sigreturn_guard": EXEC_STOP_SIGRETURN_GUARD,
             },
+            "memory": [
+                [list(item) for item in MEMORY_FACTS],
+                list(OVERCOMMIT_MODES),
+            ],
             "counter_read_encodings": [
                 [label, f"{mask:#010x}", f"{value:#010x}"]
                 for label, mask, value in COUNTER_READ_ENCODINGS
@@ -732,6 +835,7 @@ def native_mediation_policy_document() -> dict[str, object]:
             },
         },
         "stdin": {
+            "delivery": [STDIN_DELIVERY, STDIN_DELIVERY_CHUNK, MAX_READV_SEGMENTS],
             "modes": list(STDIN_MODES),
             "frame_kinds": list(EXCHANGE_FRAME_KINDS),
             "frames": MAX_EXCHANGE_FRAMES,
