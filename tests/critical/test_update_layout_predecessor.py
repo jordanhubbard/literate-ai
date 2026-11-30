@@ -273,6 +273,90 @@ class PlannedPredecessorTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "project.layout.foreign_state")
         self.assertEqual(lock.read_bytes(), b"foreign\n")  # preserved
 
+    def test_lock_custody_record_is_decoded_not_trusted(self):
+        """Codex counter (lock-custody-record): a forged row hiding an
+        unplanned file, and variants, refuse before any exemption."""
+        import json
+
+        from literate_ai.adapters.project_layout_migration import (
+            LOCK_CUSTODY,
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        value, plan = self.issue()
+        scopes = ("litai", "SKILL.md")
+        bound, _ = _capture(self.root, selected_scopes=scopes, predecessor=value)
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        journal, intent = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        record_path = journal / LOCK_CUSTODY
+        original = json.loads(record_path.read_text())
+        foreign = self.root / "litai/.literate/codex-foreign-unplanned.txt"
+        foreign.write_text("foreign\n")
+        node = foreign.lstat()
+        forged_row = {
+            "node": [node.st_dev, node.st_ino, node.st_mode & 0o7777],
+            "kind": "file",
+            "security": native_security_identity(foreign),
+        }
+
+        def attempt(record):
+            os.chmod(record_path, 0o600)
+            record_path.write_text(json.dumps(record))
+            live, _ = _capture(self.root, selected_scopes=scopes)
+            declared = {
+                **predecessor.metadata_declarations(self.root, intent),
+                **predecessor.metadata_lock_declarations(self.root, journal),
+            }
+            return predecessor.normalize_declared(live, bound, declared)
+
+        some_key = sorted(original["rows"])[0]
+        variants = {
+            "codex-foreign-row": {
+                **original,
+                "rows": {
+                    **original["rows"],
+                    "litai/.literate/codex-foreign-unplanned.txt": forged_row,
+                },
+            },
+            "extra-key-outside-set": {
+                **original,
+                "rows": {**original["rows"], "litai/other.lock": forged_row},
+            },
+            "escaping-path": {
+                **original,
+                "rows": {**original["rows"], "litai/../outside.lock": forged_row},
+            },
+            "non-canonical-path": {
+                **original,
+                "rows": {**original["rows"], "litai//x.lock": forged_row},
+            },
+            "wrong-project": {**original, "project": str(self.root.parent)},
+            "wrong-plan": {**original, "plan_identity": "sha256:" + "1" * 64},
+            "malformed-row": {
+                **original,
+                "rows": {**original["rows"], some_key: {"node": "x"}},
+            },
+            "extra-field": {**original, "extra": 1},
+        }
+        for name, record in variants.items():
+            with self.subTest(variant=name):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    attempt(record)
+        self.assertEqual(foreign.read_text(), "foreign\n")  # preserved
+
     def test_require_current_reruns_the_issuing_owner(self):
         value, _ = self.issue()
         value.require_current()

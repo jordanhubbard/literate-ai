@@ -611,29 +611,77 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
 def metadata_lock_declarations(root: Path, journal: Path) -> dict:
     """The owner's lock coordinates, ONLY as its journal recorded them held.
 
-    The metadata owner records each lock file and lock parent's native node,
-    kind and security identity while its reservation still holds them
-    (``lock-custody.json``). A later normalization exempts such a row only
-    when the live node, kind, mode and security equal that proof; a
-    substituted or foreign lock is never waived by its name.
+    The record is DECODED, never trusted as a raw map: exact schema; the
+    journal's own validated project and plan binding (``_load_journal``);
+    keys canonical, relative, confined and inside the owner's CLOSED finite
+    lock coordinate set (``lock_custody_coordinates``); exact bounded row
+    shapes. Only then is a live security identity read, and only for those
+    coordinates. A later normalization exempts a lock row only when the live
+    node, kind, mode and security equal the recorded proof.
     """
     import json
 
-    from literate_ai.adapters.project_layout_migration import LOCK_CUSTODY, _file
+    from literate_ai.adapters.project_layout_migration import (
+        LOCK_CUSTODY,
+        LOCK_CUSTODY_SCHEMA,
+        _file,
+        _load_journal,
+        layout_coordination,
+        lock_custody_coordinates,
+    )
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+    from literate_ai.contracts.paths import canonical_relative_posix_path
+
+    root = Path(root)
+
+    def invalid(message):
+        raise ProjectLayoutPlanError("foreign_state", f"lock custody record: {message}")
 
     try:
-        rows = json.loads(_file(Path(journal) / LOCK_CUSTODY)[1])
+        record = json.loads(_file(Path(journal) / LOCK_CUSTODY)[1])
     except (OSError, ValueError) as exc:
         raise ProjectLayoutPlanError(
             "closure_changed", "the owner's lock custody record is unavailable"
         ) from exc
-    from literate_ai.adapters.project_layout_native_security import (
-        native_security_identity,
+    if (
+        type(record) is not dict
+        or set(record) != {"schema", "project", "plan_identity", "rows"}
+        or record["schema"] != LOCK_CUSTODY_SCHEMA
+        or record["project"] != str(root)
+        or type(record["plan_identity"]) is not str
+        or type(record["rows"]) is not dict
+    ):
+        invalid("schema or project binding differs")
+    _, intent = _load_journal(
+        layout_coordination(root), record["plan_identity"], Path(journal)
     )
-
+    if intent["plan"]["project"] != str(root):
+        invalid("journal project differs")
+    allowed = lock_custody_coordinates(root, intent["plan"])
     declared = {}
-    for path, row in rows.items():
-        live = Path(root) / path
+    for path, row in record["rows"].items():
+        try:
+            canonical = canonical_relative_posix_path(
+                path, label="lock custody"
+            ).as_posix()
+        except (TypeError, ValueError):
+            invalid("non-canonical coordinate")
+        if canonical != path or path not in allowed:
+            invalid(f"coordinate outside the owner's lock set: {path!r}")
+        if (
+            type(row) is not dict
+            or set(row) != {"node", "kind", "security"}
+            or type(row["node"]) is not list
+            or len(row["node"]) != 3
+            or any(type(value) is not int for value in row["node"])
+            or row["kind"] not in {"file", "directory"}
+            or type(row["security"]) is not dict
+            or len(row["security"]) > 16
+        ):
+            invalid(f"malformed row: {path}")
+        live = root / path
         declared[path] = {
             "kind": "owner-lock",
             "node": row["node"],

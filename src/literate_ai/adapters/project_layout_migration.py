@@ -1397,33 +1397,52 @@ def _journal(
 LOCK_CUSTODY = "lock-custody.json"
 
 
+LOCK_CUSTODY_SCHEMA = "literate-ai/layout-lock-custody@1"
+
+
+def lock_custody_coordinates(root: Path, plan: dict) -> frozenset[str]:
+    """The CLOSED, FINITE coordinate set of this owner's lock custody.
+
+    The known lock endpoints under ``litai/`` plus their exact lock-only
+    parents, excluding every directory the placement itself creates.
+    """
+    root = Path(root)
+    created = {root / path for path in created_directory_sources(plan)}
+    coordinates = set()
+    for lock in _known_locks(root, root / "litai"):
+        coordinates.add(lock.relative_to(root).as_posix())
+        parent = lock.parent
+        while parent != root / "litai" and parent not in created:
+            coordinates.add(parent.relative_to(root).as_posix())
+            parent = parent.parent
+    return frozenset(coordinates)
+
+
 def _lock_custody(root: Path, plan: dict) -> dict:
     """Native custody of this owner's held lock files and their lock-only
     parents (directories the placement itself creates are declared, and
-    validated, as created directories instead)."""
+    validated, as created directories instead), bound to project and plan."""
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity,
     )
 
     rows = {}
-    created = {root / path for path in created_directory_sources(plan)}
-    for lock in _known_locks(root, root / "litai"):
-        paths = [lock]
-        parent = lock.parent
-        while parent != root / "litai" and parent not in created:
-            paths.append(parent)
-            parent = parent.parent
-        for path in paths:
-            relative = path.relative_to(root).as_posix()
-            if relative in rows or not os.path.lexists(path):
-                continue
-            node = path.lstat()
-            rows[relative] = {
-                "node": [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)],
-                "kind": "directory" if stat.S_ISDIR(node.st_mode) else "file",
-                "security": native_security_identity(path),
-            }
-    return rows
+    for relative in sorted(lock_custody_coordinates(root, plan)):
+        path = root / relative
+        if not os.path.lexists(path):
+            continue
+        node = path.lstat()
+        rows[relative] = {
+            "node": [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)],
+            "kind": "directory" if stat.S_ISDIR(node.st_mode) else "file",
+            "security": native_security_identity(path),
+        }
+    return {
+        "schema": LOCK_CUSTODY_SCHEMA,
+        "project": str(root),
+        "plan_identity": plan["plan_identity"],
+        "rows": rows,
+    }
 
 
 def created_directory_sources(plan: dict) -> dict[str, str]:
