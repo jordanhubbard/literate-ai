@@ -40,6 +40,13 @@ def _toolchain():
     return discover_python_toolchain({}, pinned_command=(sys.executable,))
 
 
+def _expired_after_entry():
+    """A clock at 100 on entry and 102 afterwards, as after module pinning."""
+
+    readings = iter((100.0,))
+    return lambda: next(readings, 102.0)
+
+
 def _copy_unit(target: Path) -> Path:
     for approved in APPROVED_UNIT_MODULES:
         destination = target / approved.relative_path
@@ -341,8 +348,6 @@ class RoadmapUnitUnknownControlTests(unittest.TestCase):
     def test_budget_spent_before_discovery_is_unknown_without_any_process(self):
         import literate_ai.adapters.builders._process as process
 
-        ticks = iter((100.0, 102.0))  # entry, then after module pinning
-
         with (
             patch.object(runner, "_default_toolchain") as discovery,
             patch.object(process, "run_bounded_process") as child,
@@ -351,12 +356,23 @@ class RoadmapUnitUnknownControlTests(unittest.TestCase):
                 {}.get,
                 framework_directory=None,
                 timeout_seconds=1.0,
-                clock=lambda: next(ticks),
+                clock=_expired_after_entry(),
             )
         self.assertEqual(observation.reason, "deadline_expired")
         self.assertEqual(observation.child_runs, 0)
         discovery.assert_not_called()
         child.assert_not_called()
+
+    def test_budget_spent_before_real_discovery_is_unknown_not_an_error(self):
+        # Unmocked default discovery: an expired budget must never reach it.
+        observation = run_roadmap_unit(
+            {}.get,
+            framework_directory=None,
+            timeout_seconds=1.0,
+            clock=_expired_after_entry(),
+        )
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertEqual(observation.child_runs, 0)
 
     def test_non_positive_budget_is_refused(self):
         with self.assertRaises(ValueError):
