@@ -967,6 +967,63 @@ MEDIATED_RUNTIME_NAMESPACES = (
 )
 
 
+# Reviewed consumer profiles of the mediated bound unit (S4d-3). A consumer's
+# held configuration names exactly one profile; nothing from a candidate
+# statement selects the profile, its runtime or the expected digests. The
+# producer must show that its toolchain target equals the profile target.
+MEDIATED_CONSUMER_PROFILE_SCHEMA = "literate-ai/roadmap-mediated-consumer-profile@1"
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedConsumerProfile:
+    """One reviewed (runtime, unit, bootstrap, flags, environment) profile."""
+
+    name: str
+    runtime: str
+    projection_schema: str
+
+
+MEDIATED_CONSUMER_PROFILES = (
+    MediatedConsumerProfile(
+        name="roadmap-bound-unit-homebrew-3.15.2-linux-aarch64",
+        runtime="homebrew-python-3.15.2-linux-aarch64-shared",
+        projection_schema="literate-ai/mediated-input-projection@1",
+    ),
+)
+
+
+def mediated_consumer_profile(name: str) -> MediatedConsumerProfile | None:
+    matches = [item for item in MEDIATED_CONSUMER_PROFILES if item.name == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def mediated_consumer_profile_for_runtime(
+    runtime: SupportedRuntime,
+) -> MediatedConsumerProfile | None:
+    matches = [
+        item for item in MEDIATED_CONSUMER_PROFILES if item.runtime == runtime.name
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def mediated_consumer_profile_document(
+    profile: MediatedConsumerProfile, runtime: SupportedRuntime
+) -> dict[str, object]:
+    """The profile with every fixed input it names, as reviewed contract bytes."""
+
+    return {
+        "schema": MEDIATED_CONSUMER_PROFILE_SCHEMA,
+        "name": profile.name,
+        "runtime": supported_runtime_identity(runtime),
+        "unit_contract": roadmap_unit_contract_identity(),
+        "bound_contract": roadmap_bound_unit_contract_identity(),
+        "flags": list(INTERPRETER_FLAGS),
+        "environment": [list(item) for item in BOUND_ENVIRONMENT],
+        "startup_archive_modules": [list(item) for item in STARTUP_ARCHIVE_MODULES],
+        "projection_schema": profile.projection_schema,
+    }
+
+
 def mediated_runtime_namespace(
     runtime: SupportedRuntime,
 ) -> MediatedRuntimeNamespace | None:

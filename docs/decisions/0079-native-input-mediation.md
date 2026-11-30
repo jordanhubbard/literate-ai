@@ -225,19 +225,149 @@ local checks verify the final witness, the documents are built (a later slice's
 signing would happen here), and only then does its outermost `finally` close the
 authority, before the archive and the owned directory are released.
 
+### S4d-3a: the shared input projection and producer agreement (spec)
+
+- **Projection.** `mediated_input_projection` is a pure, zero-child function of
+  bound facts only. Its canonical document, under domain
+  `literate-ai/mediated-input-projection@1`, holds:
+  - the policy identity;
+  - the bound namespace identity;
+  - the exchange-mode launch identity, from the same helpers
+    `MediatedChild.launch` uses;
+  - the kernel-inputs identity;
+  - the reviewed mediated runtime-namespace identity.
+- **Kernel facts, from the projecting process.** The kernel-inputs part reads the
+  projecting process's own uname, reviewed auxv values and strings, and limits
+  table, with two adjustments:
+  - the auxv values that describe the executed program (`AUXV_FROM_LOADER_IMAGE`:
+    `AT_PHENT`, `AT_PHNUM`, `AT_FLAGS`) are taken from the sealed loader image's
+    ELF header, because the child executes the loader directly;
+  - the stage's `RESOURCE_LIMITS` replace their limits rows.
+- **Producer agreement.** The mediated bound unit computes this projection once,
+  after binding and before its first child, under the same authority and
+  deadline. Every child must then agree with it at ready, at result and at its
+  clean exit, in launch, kernel-input, namespace and policy identity. Any
+  difference is Unknown. The projection is recorded in the subject's mediation
+  section, the S document and the consumer identity, and is folded into the pin
+  as a new role, `mediated-input-projection`, present only when mediated.
+- **Profile.** `MEDIATED_CONSUMER_PROFILES` names the one reviewed profile
+  (runtime, unit and bound contracts, flags, environment, startup members,
+  projection schema). The producer requires its toolchain target to equal the
+  profile's contract-derived target.
+- **Scope.** This closes nothing. The zero-child consumer (S4d-3b) and every
+  residual decision are separate reviews.
+
+### S4d-3b: the zero-child consumer (inactive)
+
+- **Observer.** `MediatedInputObserver` is an S4c `observe` that never runs
+  the unit or starts a process.
+- **Bootstrap.** It reads the operator-named profile from the held
+  configuration (a bootstrap read that grants nothing). It then selects the
+  reviewed runtime, holds its files by descriptor at their approved digests,
+  and computes the target T, the project observation, the unit and startup
+  closures, the sealed archive, the mediated namespace, the projection P and
+  the consumer contract C.
+- **Full configuration.** It loads the configuration in full, scoped to C and
+  T, and requires its identity to equal the bootstrap read.
+- **Untrusted hints.** A selection key K computed from these facts finds an
+  untrusted, bounded hint naming a candidate pin and plan. The existing index
+  entry and its documents are hints too:
+  - every document is decoded only after a streaming shape prescan;
+  - every closure entry is checked against its owner's count and byte limits,
+    and every label against a typed coordinate table, before any read;
+  - the producer's data and stdlib coordinates are replayed exactly at their
+    recorded digests.
+- **Reconstruction.** M, R and B are rebuilt with the producer's own
+  constructions and must be byte-equal. All thirteen pin roles are rebuilt and
+  the pin must be equal.
+- **S.** S, the producer's observed outputs, must carry this consumer's exact
+  mediation section, including P. It stays untrusted until the unchanged S4c
+  graph verification.
+- **Rechecks.** `recheck_subject` is a fresh zero-child rebind that must give
+  the same P, plus a re-pin; `require_current` re-observes owned inputs only.
+- **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
+  documents carry `consumer-subject-not-observed`, so the production gate
+  always misses. The publication-side hint writer is not enabled.
+- **Proof.** A kernel filter that kills clone, clone3, execve and execveat,
+  installed before any selection import, lets the complete signed consumer
+  path finish. The same filter kills raw and library spawn controls that
+  succeed without it.
+
+### S4d-3 (A6): enforceable bindings of kernel inputs
+
+These turn former kernel inputs into enforced policy facts in the policy
+identity. Each is checked in every run.
+
+- **Process identifiers.** `getpid`, `getppid`, `gettid` and `set_tid_address`
+  are answered with reviewed constants.
+- **getrandom.** It is answered from a reviewed SHA-256 counter stream in call
+  order (one task), with flags and per-call size bounded.
+- **Address layout.** The stage sets `ADDR_NO_RANDOMIZE` for the owned child
+  only, and the inherited-state check requires exactly that personality. Host
+  settings are untouched.
+- **AT_RANDOM.** At the exec stop (below) the supervisor overwrites the
+  child's 16 `AT_RANDOM` bytes with reviewed constants. At ready and at
+  result, the S1 mediated branch requires the loader's exported
+  `__stack_chk_guard` and `__pointer_chk_guard` to equal the values derived
+  from them, which proves the overwrite preceded the loader's security
+  initialization. Any other value is Unknown.
+- **CPU identity.** The per-CPU `MIDR_EL1` identification registers join the
+  kernel-inputs identity.
+
+- **Exec stop (D36).** The stage requests `PTRACE_TRACEME` and stops itself
+  with `SIGSTOP` before its filter, so the owner thread that spawned it is its
+  only tracer. The owner sets `PTRACE_O_TRACEEXEC`, `TRACESYSGOOD` and
+  `EXITKILL`, then continues it without the signal. The continued bootstrap
+  `execveat` must report `PTRACE_EVENT_EXEC` for this child. The next stop
+  must be the `execveat`'s own syscall-exit stop, classified with
+  `PTRACE_GET_SYSCALL_INFO` (exit, value 0), whose instruction pointer is
+  `AT_ENTRY`. That shows the loader has run no instruction. At that stop the
+  supervisor:
+  - walks the initial stack within reviewed bounds;
+  - rewrites `AT_SYSINFO_EHDR` to `AT_IGNORE` and writes the `AT_RANDOM`
+    bytes, then reads both back;
+  - runs `munmap` on the stopped child for every `[vdso]` and `[vvar]` mapping,
+    at the first `svc #0` of the sealed loader's executable mapping. Entry and
+    exit stops are classified, and the mappings must then equal the previous
+    ones minus exactly those;
+  - restores and re-reads the saved registers, then detaches without a signal.
+
+  The inherited-state check requires the stop record, `TracerPid 0`, the same
+  `AT_RANDOM` pointer and no vDSO mapping. `current_mappings` refuses one too.
+  A legacy `SIGTRAP`, any other stop, a notification or exit first, or any
+  failed step is Unknown. A host without `PTRACE_TRACEME`, found by the
+  support canary, is Unsupported. No host setting changes.
+- **Clocks.** Because the loader never learns of the vDSO, libc takes the
+  `clock_gettime`, `clock_getres` and `gettimeofday` syscalls. These are now
+  `EMULATED`: the n-th read returns a reviewed base plus n times a reviewed
+  step. Other clock ids are refused.
+- **Counter instructions.** With the vDSO unmapped, the only executable bytes
+  are sealed images. `MAPPING_RULES` already rule out anonymous, writable or
+  `mprotect`-made executable memory. Each image is scanned in full, at every
+  4-aligned offset, when it is first mapped executable: the loader at the
+  exec stop, and every other image at its checked `mmap`. Any generic-timer or
+  PMU `MRS` (`CNTVCT_EL0`, `CNTPCT_EL0` and the rest) is a fatal Unknown. On
+  the pinned host runtime (loader, libc, libm, libpython and every
+  `lib-dynload` module), a whole-file scan finds no such word, while the
+  host's vDSO has ten.
+
+- **rseq.** It is answered `ENOSYS`. A registered rseq area would carry the
+  kernel's current CPU number into the child with no syscall, which is a
+  scheduling input. libc treats `ENOSYS` as rseq being unavailable.
+
+Still unbound, and the only reason `kernel-provided-inputs` stays open:
+- timing and scheduling: for example, how stdin bytes split across `read`
+  calls, which transport scheduling decides;
+- kernel-enforced failures.
+
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual. The bound and normalized
-facts above narrow it, but `getrandom`, `AT_RANDOM`, clocks and the vDSO,
-process identifiers, address-space layout, CPU microarchitecture, timing and
-scheduling, and kernel-enforced failures are passed through. Equal outcomes of
-repeated runs are controls, not proof that they are irrelevant: a counterfactual
-child that prints the time and random bytes produces different output under
-equal bound identities and stays Unknown. The kernel,
-root, LSMs, binfmt handlers and same-uid ancestors that may trace the child are
-trusted. The namespace is a model: `..` is accepted only across bound
-directories, host intermediate symbolic links are resolved at bind, and stat
-facts and listings are normalized.
+Kernel-provided inputs stay an open, named residual. The bound, normalized
+and enforced facts above narrow it to timing and scheduling, and
+kernel-enforced failures, which are passed through. Equal outcomes of repeated runs are controls, not proof that these are
+irrelevant. A child that prints the time now prints the reviewed clock. A
+different reviewed clock changes both the policy identity and the output, and
+the run stays Unknown.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

@@ -38,8 +38,10 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import select
+import signal
 import stat
 import struct
 import subprocess
@@ -513,6 +515,8 @@ class P(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 fp = P(len(prog) // 8, ctypes.addressof(buf))
 os.closerange(3, 65536)
+if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:
+    os._exit(12)
 if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
     os._exit(10)
 listener = sc(L(277), L(1), L(int(sys.argv[2])), ctypes.byref(fp))
@@ -657,7 +661,9 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         pidfd = os.pidfd_open(process.pid)
         listener = _acquire_listener(process, pidfd, 3, deadline)
         if listener < 0:
-            return "canary-listener"
+            # The canary requests PTRACE_TRACEME first, as the stage does: a
+            # host without it cannot take the exec stop and is Unsupported.
+            return "ptrace-traceme" if process.poll() == 12 else "canary-listener"
         notice = _receive(listener, deadline)
         if notice is None:
             return "canary-receive"
@@ -1598,6 +1604,8 @@ for resource, soft, hard in s["limits"]:
     limit = (ctypes.c_uint64 * 2)(soft, hard)
     if sc(L(261), L(0), L(resource), ctypes.byref(limit), None) != 0:
         os._exit(117)
+if libc.personality(L(s["personality"])) == -1:
+    os._exit(116)
 os.fchdir(s["cwd"])
 if s["exec"] != 3:
     os.dup2(s["exec"], 3, inheritable=False)
@@ -1621,6 +1629,11 @@ a281, a3, aempty = L(281), L(3), L(0x1000)
 fpref = ctypes.byref(fp)
 if sc(L(436), L(4), L(0xFFFFFFFF), L(0)) != 0:
     os._exit(119)
+# The owner thread that spawned this stage becomes its tracer; it sets the
+# exec-event options at this SIGSTOP and continues without the signal.
+if libc.ptrace(L(0), L(0), L(0), L(0)) != 0:
+    os._exit(115)
+os.kill(os.getpid(), signal.SIGSTOP)
 if libc.prctl(L(38), L(1), L(0), L(0), L(0)) != 0:
     os._exit(118)
 # Nothing between installing the filter and exec: a failed install never execs.
@@ -1703,6 +1716,16 @@ class _Supervisor:
     executable_images: list[str] = field(default_factory=list)
     # Bound kernel inputs read at the inherited-state check.
     kernel_facts: dict[str, object] | None = None
+    # Bytes of the reviewed getrandom stream already served (call order).
+    random_offset: int = 0
+    at_random_bound: bool = False
+    # The exec-stop record (D36): set only after the stop was taken, the
+    # auxv cleared and bound, read back, and the child detached.
+    exec_stop: dict[str, int] | None = None
+    # Answered clock reads (call order; one task).
+    clock_reads: int = 0
+    # Image keys whose every word was scanned for counter reads.
+    counter_scanned: list[str] = field(default_factory=list)
     notifications: int = 0
     exec_done: bool = False
     state_checked: bool = False
@@ -2099,9 +2122,79 @@ class _Supervisor:
             raise _Emulated(-errno.EFAULT) from exc
         raise _Emulated(len(value))
 
+    def h_process_id(self, number: int) -> str:
+        ids = dict(policy.EMULATED_PROCESS_IDS)
+        name = {96: "tid", 172: "pid", 173: "ppid", 178: "tid"}[number]
+        raise _Emulated(ids[name])
+
+    def h_getrandom(self, pid: int, identifier: int, args: list[int]) -> str:
+        """The reviewed deterministic stream, in call order; never kernel entropy."""
+
+        address, count, flags = args[0], args[1], args[2]
+        if flags >> 32 or flags & ~policy.GETRANDOM_FLAGS:
+            raise _Refusal(errno.EINVAL, "getrandom-flags", f"{flags:#x}")
+        if count > policy.MAX_GETRANDOM_BYTES:
+            raise _Refusal(errno.EINVAL, "getrandom-bound", str(count))
+        if count == 0:
+            raise _Emulated(0)
+        data = _random_stream(self.random_offset, count)
+        if not self.valid(identifier):
+            raise _Emulated(-errno.ESRCH)
+        try:
+            _write_memory(pid, address, data)
+        except OSError as exc:
+            raise _Emulated(-errno.EFAULT) from exc
+        self.random_offset += count
+        raise _Emulated(count)
+
     def h_sysinfo(self, pid: int, identifier: int, args: list[int]) -> str:
         self.write_answer(pid, identifier, args[0], _SYSINFO_ANSWER)
         return "sysinfo"
+
+    def h_clock(self, pid: int, identifier: int, args: list[int], number: int) -> str:
+        """Reviewed clocks (CLOCK_BASES): base + n * CLOCK_STEP_NS, in call order."""
+
+        if number == 169:
+            # gettimeofday: CLOCK_REALTIME in microseconds; a zero timezone.
+            base = dict((nr, b) for nr, _name, b in policy.CLOCK_BASES)[0]
+        else:
+            clock = _int32(args[0])
+            bases = {nr: b for nr, _name, b in policy.CLOCK_BASES}
+            if clock not in bases:
+                raise _Refusal(errno.EINVAL, "clock-refused", str(clock))
+            base = bases[clock]
+            if number == 114:
+                if not args[1]:
+                    raise _Emulated(0)
+                self.write_answer(
+                    pid,
+                    identifier,
+                    args[1],
+                    struct.pack("<qq", 0, policy.CLOCK_RESOLUTION_NS),
+                )
+        self.clock_reads += 1
+        now = base * 1_000_000_000 + self.clock_reads * policy.CLOCK_STEP_NS
+        seconds, nanoseconds = divmod(now, 1_000_000_000)
+        if number == 113:
+            self.write_answer(
+                pid, identifier, args[1], struct.pack("<qq", seconds, nanoseconds)
+            )
+        if args[1]:
+            if not self.valid(identifier):
+                raise _Emulated(-errno.ESRCH)
+            try:
+                _write_memory(pid, args[1], bytes(8))
+            except OSError as exc:
+                raise _Emulated(-errno.EFAULT) from exc
+        if not args[0]:
+            raise _Emulated(0)
+        self.write_answer(
+            pid,
+            identifier,
+            args[0],
+            struct.pack("<qq", seconds, nanoseconds // 1_000),
+        )
+        return "clock"  # pragma: no cover - write_answer always raises
 
     def h_prlimit(self, pid: int, identifier: int, args: list[int]) -> str:
         target, resource, new_limit, old_limit = (
@@ -2145,20 +2238,41 @@ class _Supervisor:
             raise _Refusal(errno.EBADF, "executable-mapping-descriptor") from exc
         try:
             facts = os.fstat(duplicate)
+            entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
+            if entry is None:
+                raise _Refusal(errno.EACCES, "executable-mapping-unbound")
+            if entry.kind != "image":
+                if not (self.discover and entry.kind == "file"):
+                    raise _Refusal(
+                        errno.EACCES, "executable-mapping-not-image", entry.path
+                    )
+                entry.kind = "image"
+                self.discovered.append(("image", entry.path))
+                self.refuse("discovered-image", entry.path)
+            self.scan_counter_reads(entry.path, duplicate)
         finally:
             os.close(duplicate)
-        entry = self.namespace.by_memfd.get((facts.st_dev, facts.st_ino))
-        if entry is None:
-            raise _Refusal(errno.EACCES, "executable-mapping-unbound")
-        if entry.kind != "image":
-            if not (self.discover and entry.kind == "file"):
-                raise _Refusal(errno.EACCES, "executable-mapping-not-image", entry.path)
-            entry.kind = "image"
-            self.discovered.append(("image", entry.path))
-            self.refuse("discovered-image", entry.path)
         if entry.path not in self.executable_images:
             self.executable_images.append(entry.path)
         return f"continue image {entry.path}"
+
+    def scan_counter_reads(self, key: str, descriptor: int) -> None:
+        """Every 4-aligned word of a sealed image, before it first executes.
+
+        A counter-reading instruction (``policy.COUNTER_READ_ENCODINGS``) is a
+        fatal Unknown: the child could read the time without a syscall.
+        """
+
+        if key in self.counter_scanned:
+            return
+        sites = _counter_read_sites(descriptor)
+        if sites:
+            label, offset = sites[0]
+            reason = f"counter-instruction:{key}@{offset:#x}:{label}"
+            self.refuse(reason, fatal=True)
+            raise MediationUnknown(reason)
+        self.counter_scanned.append(key)
+        self.record("counter-scan", "clean", key)
 
     def h_exec(self, pid: int, identifier: int, args: list[int], number: int) -> str:
         if self.exec_done or number != 281 or pid != self.process.pid:
@@ -2169,8 +2283,12 @@ class _Supervisor:
             raise _Refusal(errno.EPERM, "bootstrap-exec-path")
         if not _same_file(pid, self.exec_memfd, _STAGE_EXEC_FD):
             raise _Refusal(errno.EPERM, "bootstrap-exec-image")
-        if _status_fields(pid).get("Threads") != "1":
+        status = _status_fields(pid)
+        if status.get("Threads") != "1":
             raise _Refusal(errno.EPERM, "bootstrap-not-single-task")
+        # The exec stop needs this owner thread as the stage's only tracer.
+        if status.get("TracerPid") != str(threading.get_native_id()):
+            raise _Refusal(errno.EPERM, "exec-stop-untraced")
         self.exec_done = True
         if self.loader_key and self.loader_key not in self.executable_images:
             self.executable_images.append(self.loader_key)
@@ -2236,6 +2354,11 @@ class _Supervisor:
             self.record(name, "continued", detail)
             if self.valid(identifier):
                 self.respond(identifier, 0, cont=True)
+            if detail == "continue bootstrap":
+                try:
+                    self.bind_exec_stop(pid)
+                except MediationUnknown as exc:
+                    self.refuse(exc.reason, fatal=True)
             return
         raise AssertionError(f"handler returned {detail!r}")  # pragma: no cover
 
@@ -2256,8 +2379,16 @@ class _Supervisor:
             return self.h_uname(pid, identifier, args)
         if number == 17:
             return self.h_getcwd(pid, identifier, args)
+        if number in {96, 172, 173, 178}:
+            return self.h_process_id(number)
+        if number == 278:
+            return self.h_getrandom(pid, identifier, args)
         if number == 179:
             return self.h_sysinfo(pid, identifier, args)
+        if number in {113, 114, 169}:
+            return self.h_clock(pid, identifier, args, number)
+        if number == 293:
+            raise _Emulated(-errno.ENOSYS)
         if number == 261:
             return self.h_prlimit(pid, identifier, args)
         if number == 222:
@@ -2273,15 +2404,113 @@ class _Supervisor:
 
     # -- inherited state ---------------------------------------------------
 
+    def bind_exec_stop(self, pid: int) -> None:
+        """At the continued bootstrap exec, before any loader instruction.
+
+        Requires PTRACE_EVENT_EXEC for this child and then the execveat's own
+        syscall-exit stop at AT_ENTRY. There it rewrites every
+        EXEC_STOP_CLEARED_AUXV entry of the initial stack to (AT_IGNORE, 0),
+        writes AT_RANDOM_BYTES, reads both back, scans the loader for counter
+        reads, unmaps every EXEC_STOP_UNMAPPED mapping through the loader's
+        first ``svc #0``, requires exactly those mappings gone, restores the
+        saved registers and detaches without a signal. Anything else is Unknown.
+        """
+
+        deadline = self.deadline
+        status = _wait_traced(self.process, deadline, self.listener)
+        if not os.WIFSTOPPED(status) or status >> 8 != (
+            signal.SIGTRAP | _PTRACE_EVENT_EXEC << 8
+        ):
+            raise MediationUnknown("exec-stop-event")
+        try:
+            former = ctypes.c_ulong()
+            _ptrace(_PTRACE_GETEVENTMSG, pid, 0, ctypes.addressof(former))
+            if former.value != pid:
+                raise MediationUnknown("exec-stop-event")
+            loader = os.fstat(self.exec_memfd)
+            running = os.stat(f"/proc/{pid}/exe")
+            if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
+                raise MediationUnknown("exec-stop-image")
+            # The next stop must be the execveat's own syscall exit, returning
+            # to the loader's entry: no loader instruction has run.
+            info = _syscall_stop(self.process, deadline, self.listener)
+            if info[0] != _SYSCALL_EXIT or info[4:6] != (0, 0):
+                raise MediationUnknown("exec-stop-not-exec-exit")
+            saved = _get_registers(pid)
+            pc, sp = saved[32], saved[31]
+            if info[2:4] != (pc, sp):
+                raise MediationUnknown("exec-stop-not-exec-exit")
+            entries = _initial_auxv(pid, sp)
+            maps = _executable_layout(pid)
+        except OSError as exc:
+            raise MediationUnknown("exec-stop-unreadable") from exc
+        kinds = [kind for _slot, kind, _value in entries]
+        entry = [value for _slot, kind, value in entries if kind == 9]
+        if entry != [pc]:
+            raise MediationUnknown("exec-stop-not-at-entry")
+        cleared = []
+        for number, _name in policy.EXEC_STOP_CLEARED_AUXV:
+            slots = [slot for slot, kind, _value in entries if kind == number]
+            if len(slots) > 1:
+                raise MediationUnknown("exec-stop-auxv-duplicate")
+            cleared.extend(slots)
+        if kinds.count(25) != 1:
+            raise MediationUnknown("exec-stop-auxv-random")
+        pointer = next(value for _slot, kind, value in entries if kind == 25)
+        self.scan_counter_reads(self.loader_key or "loader", self.exec_memfd)
+        try:
+            for slot in cleared:
+                _clear_auxv_entry(pid, slot)
+            _bind_at_random(pid, pointer)
+            ignored = struct.pack("<QQ", policy.AT_IGNORE, 0)
+            if any(_read_memory(pid, slot, 16) != ignored for slot in cleared):
+                raise MediationUnknown("exec-stop-auxv-not-cleared")
+            if _read_memory(pid, pointer, 16) != AT_RANDOM_BYTES:
+                raise MediationUnknown("exec-stop-random-unbound")
+            svc = _loader_syscall_instruction(pid, maps, loader, self.exec_memfd)
+            removed = [row for row in maps if row[6] in policy.EXEC_STOP_UNMAPPED]
+            for start, end, *_rest in removed:
+                result = _inject_munmap(
+                    self.process, saved, svc, start, end - start, deadline
+                )
+                if result != 0:
+                    raise MediationUnknown(f"exec-stop-unmap:{-result}")
+            after = _executable_layout(pid)
+            if after != [row for row in maps if row not in removed] or any(
+                row[6] in policy.EXEC_STOP_UNMAPPED for row in after
+            ):
+                raise MediationUnknown("exec-stop-vdso-mapped")
+            _set_registers(pid, saved)
+            if _get_registers(pid) != saved:
+                raise MediationUnknown("exec-stop-registers")
+            _ptrace(_PTRACE_DETACH, pid, 0, 0)
+        except OSError as exc:
+            raise MediationUnknown("exec-stop-write") from exc
+        self.exec_stop = {
+            "entry": pc,
+            "cleared": len(cleared),
+            "random": pointer,
+            "unmapped": len(removed),
+        }
+        self.at_random_bound = True
+        self.record(
+            "exec-stop",
+            "bound",
+            f"cleared={len(cleared)} random=1 unmapped={len(removed)}",
+        )
+
     def check_inherited_state(self, pid: int) -> None:
         """At the first post-exec notification: what the child inherited."""
 
+        if self.exec_stop is None:
+            raise MediationUnknown("exec-stop-missing")
         status = _status_fields(pid)
         for name, expected in (
             ("NoNewPrivs", "1"),
             ("Seccomp", "2"),
             ("Seccomp_filters", "1"),
             ("Threads", "1"),
+            ("TracerPid", "0"),
         ):
             if status.get(name) != expected:
                 raise MediationUnknown(f"inherited-{name}")
@@ -2291,7 +2520,11 @@ class _Supervisor:
         if status.get("Umask") != "0022":
             raise MediationUnknown("inherited-umask")
         personality = _proc_read(f"/proc/{pid}/personality", 64).strip()
-        if int(personality or b"1", 16) != 0:
+        try:
+            persona = int(personality, 16)
+        except ValueError as exc:
+            raise MediationUnknown("inherited-personality") from exc
+        if persona != policy.CHILD_PERSONALITY:
             raise MediationUnknown("inherited-personality")
         descriptors = os.listdir(f"/proc/{pid}/fd")
         if len(descriptors) > policy.MAX_TARGET_DESCRIPTORS:
@@ -2306,29 +2539,377 @@ class _Supervisor:
         if (cwd.st_dev, cwd.st_ino) != (held.st_dev, held.st_ino):
             raise MediationUnknown("inherited-cwd")
         loader = os.fstat(self.exec_memfd)
-        for line in (
-            _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace").splitlines()
-        ):
+        maps_text = _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace")
+        for line in maps_text.splitlines():
             parts = line.split(None, 5)
             if len(parts) < 5 or "x" not in parts[1]:
                 continue
-            label = parts[5].strip() if len(parts) == 6 else ""
-            if label == "[vdso]":
-                continue
             if _map_key(parts) != (loader.st_dev, loader.st_ino):
                 raise MediationUnknown("inherited-executable-mapping")
+        for line in maps_text.splitlines():
+            parts = line.split(None, 5)
+            if len(parts) == 6 and parts[5].strip() in policy.EXEC_STOP_UNMAPPED:
+                raise MediationUnknown("inherited-vdso")
         limits = _limits_table(_proc_read(f"/proc/{pid}/limits", 65536))
         applied = {name: (soft, hard) for name, soft, hard, _units in limits}
         for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
             if applied.get(label) != (str(soft), str(hard)):
                 raise MediationUnknown(f"inherited-limit:{resource}")
-        auxv = _auxv_facts(pid, _proc_read(f"/proc/{pid}/auxv", 65536))
+        raw_auxv = _proc_read(f"/proc/{pid}/auxv", 65536)
+        auxv = _auxv_facts(pid, raw_auxv)
+        # AT_RANDOM was bound and AT_SYSINFO_EHDR cleared at the exec stop, on
+        # the initial stack the loader reads; /proc/<pid>/auxv is the kernel's
+        # saved copy and still lists the kernel's values. The pointer must be
+        # the one bound there.
+        if [
+            value
+            for offset in range(0, len(raw_auxv) - 15, 16)
+            for kind, value in [struct.unpack_from("<QQ", raw_auxv, offset)]
+            if kind == 25
+        ] != [self.exec_stop["random"]]:
+            raise MediationUnknown("inherited-auxv-random")
         sysname, _node, release, version, machine = self.namespace.utsname
         self.kernel_facts = {
             "uname": [sysname, release, version, machine],
             "auxv": auxv,
             "limits": [list(row) for row in limits],
+            "cpu": _cpu_identity(),
         }
+
+
+AT_RANDOM_BYTES = hashlib.sha256(policy.AT_RANDOM_SEED.encode("ascii")).digest()[:16]
+
+
+def _random_stream(offset: int, count: int) -> bytes:
+    """Bytes [offset, offset+count) of the reviewed SHA-256 counter stream."""
+
+    seed = policy.GETRANDOM_SEED.encode("ascii")
+    first, last = offset // 32, (offset + count - 1) // 32
+    blocks = b"".join(
+        hashlib.sha256(seed + index.to_bytes(8, "little")).digest()
+        for index in range(first, last + 1)
+    )
+    start = offset - first * 32
+    return blocks[start : start + count]
+
+
+_PTRACE_CONT = 7
+_PTRACE_DETACH = 17
+_PTRACE_SYSCALL = 24
+_PTRACE_SETOPTIONS = 0x4200
+_PTRACE_GETEVENTMSG = 0x4201
+_PTRACE_GETREGSET = 0x4204
+_PTRACE_SETREGSET = 0x4205
+_PTRACE_GET_SYSCALL_INFO = 0x420E
+# TRACESYSGOOD | TRACEEXEC | EXITKILL
+_PTRACE_OPTIONS = 0x1 | 0x10 | 0x100000
+_PTRACE_EVENT_EXEC = 4
+_SYSCALL_ENTRY, _SYSCALL_EXIT = 1, 2
+_NT_PRSTATUS = 1
+_WALL = 0x40000000
+
+
+def _counter_read_sites(descriptor: int) -> list[tuple[str, int]]:
+    """(label, offset) of every 4-aligned counter-reading word of an image."""
+
+    encodings = policy.COUNTER_READ_ENCODINGS
+    if any(mask != 0xFFFFF000 for _label, mask, _value in encodings):
+        raise MediationUnknown("counter-encoding-unsupported")  # pragma: no cover
+    # mask 0xFFFFF000: bytes 3 and 2 fixed, the high nibble of byte 1 fixed.
+    pattern = re.compile(
+        b"|".join(
+            b"["
+            + re.escape(bytes([(value >> 8) & 0xF0]))
+            + b"-"
+            + re.escape(bytes([(value >> 8) & 0xF0 | 0x0F]))
+            + b"]"
+            + re.escape(bytes([(value >> 16) & 0xFF, value >> 24]))
+            for _label, _mask, value in encodings
+        ),
+        re.DOTALL,
+    )
+    size = os.fstat(descriptor).st_size
+    if size > policy.MAX_FILE_BYTES:
+        raise MediationUnknown("counter-scan-bound")
+    sites = []
+    chunk = 4 * 1024 * 1024
+    for base in range(0, size, chunk):
+        # Exact bytes for every range: a short read or early end of file is
+        # Unknown, never a silently unscanned hole.
+        want = min(chunk, size - base)
+        data = os.pread(descriptor, want, base)
+        if len(data) != want:
+            raise MediationUnknown("counter-scan-short-read")
+        for match in pattern.finditer(data):
+            offset = match.start() - 1
+            if offset < 0 or offset % 4:
+                continue
+            (word,) = struct.unpack_from("<I", data, offset)
+            for label, mask, value in encodings:
+                if word & mask == value:
+                    sites.append((label, base + offset))
+    if os.pread(descriptor, 1, size):
+        raise MediationUnknown("counter-scan-size")
+    return sites
+
+
+def _ptrace(request: int, pid: int, address: int, data: int) -> int:
+    libc = _libc()
+    libc.ptrace.restype = ctypes.c_long
+    result = libc.ptrace(
+        ctypes.c_long(request),
+        ctypes.c_long(pid),
+        ctypes.c_void_p(address),
+        ctypes.c_void_p(data),
+    )
+    if result == -1:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return int(result)
+
+
+def _wait_traced(process, deadline, listener: int = -1) -> int:
+    """The owned child's next wait status, bounded by ``deadline``.
+
+    With a listener, a pending notification first means the child ran on
+    without the expected stop: Unknown. An exit is reaped here, so its status
+    is handed to ``process`` (never lost to a later poll).
+    """
+
+    poller = None
+    if listener >= 0:
+        poller = select.poll()
+        poller.register(listener, select.POLLIN)
+    while True:
+        try:
+            waited, status = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED | _WALL)
+        except ChildProcessError as exc:
+            raise MediationUnknown("exec-stop-missing") from exc
+        if waited == process.pid:
+            if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+                process.returncode = os.waitstatus_to_exitcode(status)
+                raise MediationUnknown("exec-stop-missing")
+            return status
+        if poller is not None and poller.poll(0):
+            raise MediationUnknown("exec-stop-missing")
+        if _remaining(deadline) <= 0:
+            raise MediationUnknown("deadline:exec-stop")
+        time.sleep(0.0002)
+
+
+def _set_exec_options(process, deadline) -> None:
+    """At the stage's own SIGSTOP: the exec-event options, then continue."""
+
+    status = _wait_traced(process, deadline)
+    if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGSTOP:
+        raise MediationUnknown("exec-stop-prestop")
+    try:
+        _ptrace(_PTRACE_SETOPTIONS, process.pid, 0, _PTRACE_OPTIONS)
+        _ptrace(_PTRACE_CONT, process.pid, 0, 0)
+    except OSError as exc:
+        raise MediationUnknown("exec-stop-options") from exc
+
+
+def _get_registers(pid: int) -> list[int]:
+    """The ptrace-stopped child's aarch64 user_pt_regs (x0..x30, sp, pc, pstate)."""
+
+    registers = (ctypes.c_uint64 * 34)()
+    vector = _IOVec(ctypes.addressof(registers), ctypes.sizeof(registers))
+    _ptrace(_PTRACE_GETREGSET, pid, _NT_PRSTATUS, ctypes.addressof(vector))
+    if vector.length != ctypes.sizeof(registers):
+        raise OSError(errno.EIO, "short register set")
+    return [int(value) for value in registers]
+
+
+def _set_registers(pid: int, values: Sequence[int]) -> None:
+    registers = (ctypes.c_uint64 * 34)(*values)
+    vector = _IOVec(ctypes.addressof(registers), ctypes.sizeof(registers))
+    _ptrace(_PTRACE_SETREGSET, pid, _NT_PRSTATUS, ctypes.addressof(vector))
+
+
+def _syscall_stop(process, deadline, listener: int = -1) -> tuple[int, ...]:
+    """Resume to the next syscall stop; (op, nr-or-0, ip, sp, value, is_error).
+
+    The stop must be a TRACESYSGOOD syscall stop of this child; for an entry
+    stop ``value`` holds the first argument and ``is_error`` the second.
+    """
+
+    pid = process.pid
+    _ptrace(_PTRACE_SYSCALL, pid, 0, 0)
+    status = _wait_traced(process, deadline, listener)
+    if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTRAP | 0x80:
+        raise MediationUnknown("exec-stop-unexpected-stop")
+    buffer = ctypes.create_string_buffer(88)
+    _ptrace(_PTRACE_GET_SYSCALL_INFO, pid, 88, ctypes.addressof(buffer))
+    op, arch, ip, sp = struct.unpack_from("<B3xIQQ", buffer.raw, 0)
+    if arch != policy.AUDIT_ARCH_AARCH64:
+        raise MediationUnknown("exec-stop-unexpected-stop")
+    if op == _SYSCALL_ENTRY:
+        number, first, second = struct.unpack_from("<QQQ", buffer.raw, 24)
+        return (op, number, ip, sp, first, second)
+    if op == _SYSCALL_EXIT:
+        value, is_error = struct.unpack_from("<qB", buffer.raw, 24)
+        return (op, 0, ip, sp, value, is_error)
+    raise MediationUnknown("exec-stop-unexpected-stop")
+
+
+def _executable_layout(pid: int) -> list[tuple]:
+    """Every /proc/<pid>/maps row as (start, end, perms, offset, dev, ino, label)."""
+
+    rows = []
+    for line in _proc_read(f"/proc/{pid}/maps").decode("ascii", "replace").splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            raise MediationUnknown("maps-malformed")
+        start, end = (int(value, 16) for value in parts[0].split("-"))
+        label = parts[5].strip() if len(parts) == 6 else ""
+        rows.append((start, end, parts[1], int(parts[2], 16), *_map_key(parts), label))
+    return rows
+
+
+def _loader_syscall_instruction(
+    pid: int, maps: list[tuple], loader: os.stat_result, memfd: int
+) -> int:
+    """Address of the first ``svc #0`` in the sealed loader's executable mapping."""
+
+    word = struct.pack("<I", policy.EXEC_STOP_SYSCALL_INSTRUCTION)
+    for start, end, perms, offset, device, inode, _label in maps:
+        if "x" not in perms or (device, inode) != (loader.st_dev, loader.st_ino):
+            continue
+        data = os.pread(memfd, end - start, offset)
+        position = data.find(word)
+        while position >= 0 and position % 4:
+            position = data.find(word, position + 1)
+        if position >= 0:
+            address = start + position
+            if _read_memory(pid, address, 4) != word:
+                raise MediationUnknown("exec-stop-syscall-instruction")
+            return address
+    raise MediationUnknown("exec-stop-syscall-instruction")
+
+
+def _inject_munmap(
+    process, saved: list[int], svc: int, start: int, length: int, deadline
+) -> int:
+    """Run munmap(start, length) on the stopped child at ``svc``; its result."""
+
+    registers = list(saved)
+    registers[0], registers[1], registers[8], registers[32] = start, length, 215, svc
+    _set_registers(process.pid, registers)
+    entry = _syscall_stop(process, deadline)
+    if entry[0] != _SYSCALL_ENTRY or entry[1] != 215 or entry[4:6] != (start, length):
+        raise MediationUnknown("exec-stop-unmap-entry")
+    exit_ = _syscall_stop(process, deadline)
+    if exit_[0] != _SYSCALL_EXIT:
+        raise MediationUnknown("exec-stop-unmap-exit")
+    return exit_[4]
+
+
+def _initial_auxv(pid: int, sp: int) -> list[tuple[int, int, int]]:
+    """(slot address, type, value) of each auxv entry on the initial stack."""
+
+    pages: dict[int, bytes] = {}
+
+    def word(address: int) -> int:
+        page = address & ~0xFFF
+        if page not in pages:
+            if len(pages) >= policy.EXEC_STOP_MAX_STACK_PAGES:
+                raise MediationUnknown("exec-stop-stack-bound")
+            pages[page] = _read_memory(pid, page, 4096)
+        return struct.unpack_from("<Q", pages[page], address - page)[0]
+
+    argc = word(sp)
+    if argc > policy.EXEC_STOP_MAX_ARGUMENTS:
+        raise MediationUnknown("exec-stop-stack-bound")
+    cursor = sp + 8 + 8 * argc
+    if word(cursor) != 0:
+        raise MediationUnknown("exec-stop-stack-shape")
+    cursor += 8
+    for _index in range(policy.EXEC_STOP_MAX_ENVIRONMENT + 1):
+        cursor += 8
+        if word(cursor - 8) == 0:
+            break
+    else:
+        raise MediationUnknown("exec-stop-stack-bound")
+    entries = []
+    for _index in range(policy.EXEC_STOP_MAX_AUXV + 1):
+        kind, value = word(cursor), word(cursor + 8)
+        if kind == 0:
+            return entries
+        entries.append((cursor, kind, value))
+        cursor += 16
+    raise MediationUnknown("exec-stop-stack-bound")
+
+
+def _clear_auxv_entry(pid: int, slot: int) -> None:
+    """Rewrite one initial-stack auxv entry to (AT_IGNORE, 0)."""
+
+    _write_memory(pid, slot, struct.pack("<QQ", policy.AT_IGNORE, 0))
+
+
+def _bind_at_random(pid: int, pointer: int) -> None:
+    """Write AT_RANDOM_BYTES over the child's 16 AT_RANDOM bytes."""
+
+    if not pointer:
+        raise MediationUnknown("exec-stop-auxv-random")
+    _write_memory(pid, pointer, AT_RANDOM_BYTES)
+
+
+def _cpu_identity() -> list[str]:
+    """The sorted per-CPU MIDR_EL1 values (a host fact); else Unknown."""
+
+    import glob
+
+    paths = sorted(glob.glob(policy.CPU_IDENTITY_GLOB))
+    if not paths or len(paths) > 4096:
+        raise MediationUnknown("cpu-identity-unavailable")
+    values = []
+    for path in paths:
+        try:
+            value = _proc_read(path, 64).strip().decode("ascii")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise MediationUnknown("cpu-identity-unavailable") from exc
+        if not re.fullmatch(r"0x[0-9a-f]{16}", value):
+            raise MediationUnknown("cpu-identity-unavailable")
+        values.append(value)
+    return sorted(values)
+
+
+def _elf_dynamic_symbol(read, name: str) -> int | None:
+    """st_value of a named .dynsym symbol of a little-endian ELF64; bounded."""
+
+    header = read(0, 64)
+    if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        return None
+    (shoff,) = struct.unpack_from("<Q", header, 0x28)
+    entsize, count = struct.unpack_from("<HH", header, 0x3A)
+    if entsize < 64 or not 0 < count <= 1024:
+        return None
+    sections = read(shoff, entsize * count)
+    if len(sections) != entsize * count:
+        return None
+    rows = [
+        struct.unpack_from("<IIQQQQIIQQ", sections, index * entsize)
+        for index in range(count)
+    ]
+    for _name, kind, _f, _a, offset, size, link, _i, _al, symsize in rows:
+        if kind != 11 or symsize != 24 or not 0 < size <= 4 * 1024 * 1024:
+            continue
+        if not 0 <= link < count:
+            return None
+        strtab = rows[link]
+        strings = read(strtab[4], min(strtab[5], 4 * 1024 * 1024))
+        table = read(offset, size)
+        wanted = name.encode("ascii")
+        for index in range(len(table) // 24):
+            st_name, _info, _other, _shndx, value, _size = struct.unpack_from(
+                "<IBBHQQ", table, index * 24
+            )
+            end = strings.find(b"\0", st_name)
+            if end >= 0 and strings[st_name:end] == wanted:
+                return value
+        return None
+    return None
 
 
 def _limits_table(raw: bytes) -> tuple[tuple[str, str, str, str], ...]:
@@ -2420,14 +3001,15 @@ def kernel_inputs_identity(facts: Mapping[str, object]) -> str:
     (``policy.UNBOUND_KERNEL_INPUTS``) are not in it and stay a residual.
     """
 
-    if set(facts) != {"uname", "auxv", "limits"}:
-        raise ValueError("kernel-input facts are uname, auxv and limits")
+    if set(facts) != {"uname", "auxv", "limits", "cpu"}:
+        raise ValueError("kernel-input facts are uname, auxv, limits and cpu")
     return canonical_identity(
         {
-            "schema": "literate-ai/native-mediation-kernel-inputs@1",
+            "schema": "literate-ai/native-mediation-kernel-inputs@2",
             "uname": list(facts["uname"]),
             "auxv": [list(item) for item in facts["auxv"]],
             "limits": [list(item) for item in facts["limits"]],
+            "cpu": list(facts["cpu"]),
         }
     ).uri
 
@@ -2752,22 +3334,10 @@ class MediatedChild:
             return _unknown_run(f"unsupported:{support.reason}", namespace)
         if deadline.expired():
             return _unknown_run("deadline:support", namespace)
-        program = namespace.entries.get(executable)
-        if program is None or program.kind != "image":
-            return _unknown_run("executable-not-image", namespace)
-        interpreter_key = elf_interpreter_of_descriptor(program.memfd)
-        if interpreter_key is None:
-            return _unknown_run("executable-without-interpreter", namespace)
-        loader = namespace.entries.get(interpreter_key)
-        for _depth in range(policy.MAX_LINK_DEPTH):
-            if loader is None or not loader.is_link:
-                break
-            target = loader.target or ""
-            if not target.startswith("/"):
-                target = loader.path.rsplit("/", 1)[0] + "/" + target
-            loader = namespace.entries.get(_normalize(target))
-        if loader is None or loader.kind != "image":
-            return _unknown_run("interpreter-not-image", namespace)
+        try:
+            program, interpreter_key, loader = _resolve_launch(namespace, executable)
+        except MediationUnknown as exc:
+            return _unknown_run(exc.reason, namespace)
         if deadline.expired():
             return _unknown_run("deadline:resolve", namespace)
         if exchange:
@@ -2792,27 +3362,19 @@ class MediatedChild:
                 "size": len(stdin),
                 "digest": "sha256:" + hashlib.sha256(stdin).hexdigest(),
             }
-        argv = [interpreter_key, "--argv0", executable, executable, *arguments]
-        env = [f"{key}={value}" for key, value in sorted(environment.items())]
-        if sum(
-            len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env
-        ) > (policy.MAX_ARGUMENT_BYTES):
-            return _unknown_run("argument-bound", namespace)
-        launch_identity = canonical_identity(
-            {
-                "mode": policy.LAUNCH_MODE,
-                "interpreter": interpreter_key,
-                "interpreter_digest": loader.digest,
-                "executable": executable,
-                "executable_digest": program.digest,
-                "arguments": list(arguments),
-                "environment": env,
-                "cwd": namespace.cwd,
-                # The payload is an input: its delivery mode, size and digest
-                # are bound; an exchange binds its frames in the transcript.
-                "stdin": stdin_document,
-            }
-        ).uri
+        try:
+            argv, env, launch_identity = _launch_identity(
+                namespace,
+                program,
+                interpreter_key,
+                loader,
+                executable=executable,
+                arguments=arguments,
+                environment=environment,
+                stdin_document=stdin_document,
+            )
+        except MediationUnknown as exc:
+            return _unknown_run(exc.reason, namespace)
         spec = json.dumps(
             {
                 "exec": loader.memfd,
@@ -2823,6 +3385,7 @@ class MediatedChild:
                     [number, soft, hard]
                     for number, _name, _label, soft, hard in policy.RESOURCE_LIMITS
                 ],
+                "personality": policy.CHILD_PERSONALITY,
                 "filter": filter_bytes(mediation_filter_program()).hex(),
                 "flags": _FILTER_FLAGS,
             }
@@ -2870,6 +3433,7 @@ class MediatedChild:
             )
             child._ownership.bind(child._process.pid)
             child._pidfd = os.pidfd_open(child._process.pid)
+            _set_exec_options(child._process, deadline)
             child._listener = _acquire_listener(
                 child._process, child._pidfd, _STAGE_LISTENER, deadline
             )
@@ -3185,12 +3749,59 @@ class MediatedChild:
         if (running.st_dev, running.st_ino) != (loader.st_dev, loader.st_ino):
             raise self._fail("proc-exe-not-loader")
 
+    def verify_loader_guards(self) -> None:
+        """The loader's guards must derive from the bound AT_RANDOM bytes.
+
+        Proves the exec-stop AT_RANDOM write happened before the loader's security
+        initialization consumed the kernel's bytes: each exported guard in the
+        sealed loader (``AT_RANDOM_GUARD_SYMBOLS``) is read from the child and
+        compared with its value derived from ``AT_RANDOM_BYTES``. Anything else
+        (a missing symbol, an unreadable page, a different value) is Unknown.
+        """
+
+        self._require_active("guards")
+        if not self._supervisor.at_random_bound:
+            raise self._fail("at-random-unbound")
+        loader = self._loader
+        key = loader.memfd_key
+        base = None
+        try:
+            raw = _proc_read(f"/proc/{self._process.pid}/maps")
+        except OSError as exc:
+            raise self._fail("maps-unreadable") from exc
+        for line in raw.decode("ascii", "replace").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) >= 5 and _map_key(parts) == key and int(parts[2], 16) == 0:
+                start = int(parts[0].split("-")[0], 16)
+                base = start if base is None else min(base, start)
+        if base is None:
+            raise self._fail("guard-loader-unmapped")
+
+        def read(offset, size):
+            return os.pread(loader.memfd, size, offset)
+
+        for symbol, first, last, mask in policy.AT_RANDOM_GUARD_SYMBOLS:
+            value = _elf_dynamic_symbol(read, symbol)
+            if value is None:
+                raise self._fail(f"guard-symbol-unavailable:{symbol}")
+            try:
+                observed = int.from_bytes(
+                    _read_memory(self._process.pid, base + value, 8), "little"
+                )
+            except OSError as exc:
+                raise self._fail(f"guard-unreadable:{symbol}") from exc
+            expected = int.from_bytes(AT_RANDOM_BYTES[first:last], "little") & mask
+            if observed != expected:
+                raise self._fail(f"guard-unbound:{symbol}")
+        self._deadline.require("guards")
+
     def current_mappings(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """(executable image keys, data file keys) mapped in the child NOW.
 
         Several VMA ranges of one image are one key. Every executable mapping
-        must be a sealed namespace image or ``[vdso]``; every file-backed data
-        mapping must be a namespace file. Anything else is Unknown.
+        must be a sealed namespace image (the exec stop unmapped the vDSO);
+        every file-backed data mapping must be a namespace file. Anything else
+        is Unknown.
         """
 
         self._require_active("maps")
@@ -3205,9 +3816,11 @@ class MediatedChild:
             if len(parts) < 5:
                 raise self._fail("maps-malformed")
             label = parts[5].strip() if len(parts) == 6 else ""
+            if label in policy.EXEC_STOP_UNMAPPED:
+                raise self._fail("maps-vdso")
             key = _map_key(parts)
             if key[1] == 0:
-                if "x" in parts[1] and label != "[vdso]":
+                if "x" in parts[1]:
                     raise self._fail("maps-anonymous-executable")
                 continue
             entry = self._namespace.by_memfd.get(key)
@@ -3370,6 +3983,206 @@ class MediatedChild:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _resolve_launch(namespace: BoundNamespace, executable: str):
+    """(runtime image, PT_INTERP key, sealed loader image); else Unknown.
+
+    The ONE resolution both a launch and a zero-child projection use.
+    """
+
+    program = namespace.entries.get(executable)
+    if program is None or program.kind != "image":
+        raise MediationUnknown("executable-not-image")
+    interpreter_key = elf_interpreter_of_descriptor(program.memfd)
+    if interpreter_key is None:
+        raise MediationUnknown("executable-without-interpreter")
+    loader = namespace.entries.get(interpreter_key)
+    for _depth in range(policy.MAX_LINK_DEPTH):
+        if loader is None or not loader.is_link:
+            break
+        target = loader.target or ""
+        if not target.startswith("/"):
+            target = loader.path.rsplit("/", 1)[0] + "/" + target
+        loader = namespace.entries.get(_normalize(target))
+    if loader is None or loader.kind != "image":
+        raise MediationUnknown("interpreter-not-image")
+    return program, interpreter_key, loader
+
+
+def _launch_identity(
+    namespace: BoundNamespace,
+    program: _Entry,
+    interpreter_key: str,
+    loader: _Entry,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    stdin_document: Mapping[str, object],
+) -> tuple[list[str], list[str], str]:
+    """(argv, env, launch identity): the ONE identity a launch and a projection use."""
+
+    argv = [interpreter_key, "--argv0", executable, executable, *arguments]
+    env = [f"{key}={value}" for key, value in sorted(environment.items())]
+    if sum(len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env) > (
+        policy.MAX_ARGUMENT_BYTES
+    ):
+        raise MediationUnknown("argument-bound")
+    identity = canonical_identity(
+        {
+            "mode": policy.LAUNCH_MODE,
+            "interpreter": interpreter_key,
+            "interpreter_digest": loader.digest,
+            "executable": executable,
+            "executable_digest": program.digest,
+            "arguments": list(arguments),
+            "environment": env,
+            "cwd": namespace.cwd,
+            # The payload is an input: its delivery mode, size and digest are
+            # bound; an exchange binds its frames in the transcript.
+            "stdin": dict(stdin_document),
+        }
+    ).uri
+    return argv, env, identity
+
+
+def exchange_launch_identity(
+    namespace: BoundNamespace,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+) -> str:
+    """The launch identity an exchange-mode child WOULD have; no child, no process.
+
+    Computed by exactly the resolution and identity helpers ``launch`` uses.
+    """
+
+    namespace.require_open()
+    program, interpreter_key, loader = _resolve_launch(namespace, executable)
+    return _launch_identity(
+        namespace,
+        program,
+        interpreter_key,
+        loader,
+        executable=executable,
+        arguments=arguments,
+        environment=environment,
+        stdin_document={"mode": _STDIN_EXCHANGE},
+    )[2]
+
+
+def _elf_program_header_facts(read) -> tuple[int, int]:
+    """(e_phentsize, e_phnum) of a little-endian ELF64 image; else Unknown."""
+
+    header = read(0, 64)
+    if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        raise MediationUnknown("projection-loader-not-elf")
+    entry_size, count = struct.unpack_from("<HH", header, 0x36)
+    return entry_size, count
+
+
+def kernel_projection(namespace: BoundNamespace, executable: str) -> dict[str, object]:
+    """The kernel-input facts a child of ``executable`` WOULD bind; no child.
+
+    From the projecting process itself: its uname as bound by the namespace,
+    its reviewed auxv values and strings (``_auxv_facts`` rules, AT_SECURE 0),
+    and its limits table. Then exactly what differs in the child: the
+    ``AUXV_FROM_LOADER_IMAGE`` values come from the sealed loader's ELF header
+    (the child executes the loader), and the stage's ``RESOURCE_LIMITS``
+    replace their rows. Any unreviewed auxv type is Unknown, as in a child.
+    """
+
+    namespace.require_open()
+    _program, _interpreter_key, loader = _resolve_launch(namespace, executable)
+    entry_size, count = _elf_program_header_facts(
+        lambda offset, size: os.pread(loader.memfd, size, offset)
+    )
+    image = {"AT_PHENT": entry_size, "AT_PHNUM": count, "AT_FLAGS": 0}
+    names = {name for _number, name in policy.AUXV_FROM_LOADER_IMAGE}
+    if set(image) != names:
+        raise MediationUnknown("projection-loader-fields")
+    own = _auxv_facts(os.getpid(), _proc_read("/proc/self/auxv", 65536))
+    auxv = sorted(
+        [[name, image[name] if name in names else value] for name, value in own],
+        key=lambda item: str(item[0]),
+    )
+    present = {name for name, _value in auxv}
+    if not names <= present:
+        raise MediationUnknown("projection-loader-fields")
+    stage = {
+        label: (str(soft), str(hard))
+        for _n, _r, label, soft, hard in (policy.RESOURCE_LIMITS)
+    }
+    limits = []
+    for name, soft, hard, units in _limits_table(
+        _proc_read("/proc/self/limits", 65536)
+    ):
+        if name in stage:
+            soft, hard = stage[name]
+        limits.append([name, soft, hard, units])
+    sysname, _node, release, version, machine = namespace.utsname
+    return {
+        "uname": [sysname, release, version, machine],
+        "auxv": auxv,
+        "limits": limits,
+        "cpu": _cpu_identity(),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedInputProjection:
+    """The zero-child projection of one mediated launch's bound inputs (S4d-3a)."""
+
+    policy: str
+    namespace: str
+    launch: str
+    kernel_inputs: str
+    runtime_namespace: str
+
+    @property
+    def identity(self) -> str:
+        return canonical_identity(
+            {
+                "schema": policy.MEDIATED_PROJECTION_SCHEMA,
+                "policy": self.policy,
+                "namespace": self.namespace,
+                "launch": self.launch,
+                "kernel_inputs": self.kernel_inputs,
+                "runtime_namespace": self.runtime_namespace,
+            }
+        ).uri
+
+
+def mediated_input_projection(
+    namespace: BoundNamespace,
+    *,
+    executable: str,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    runtime_namespace: str,
+) -> MediatedInputProjection:
+    """Policy, namespace, launch and kernel-input identities; no child, no process.
+
+    It starts nothing: no probe, canary, toolchain discovery or support check.
+    ``runtime_namespace`` is the caller's reviewed shape identity.
+    """
+
+    if type(runtime_namespace) is not str or not runtime_namespace:
+        raise ValueError("projection needs the reviewed runtime-namespace identity")
+    return MediatedInputProjection(
+        policy=mediation_policy_identity(),
+        namespace=namespace.identity,
+        launch=exchange_launch_identity(
+            namespace,
+            executable=executable,
+            arguments=arguments,
+            environment=environment,
+        ),
+        kernel_inputs=kernel_inputs_identity(kernel_projection(namespace, executable)),
+        runtime_namespace=runtime_namespace,
+    )
 
 
 def run_mediated(

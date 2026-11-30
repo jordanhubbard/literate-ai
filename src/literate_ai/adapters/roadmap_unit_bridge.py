@@ -271,6 +271,9 @@ class BoundUnitBridge:
     toolchain: object = None
     package_root: Path | None = None
     additional_queue: str | None = None
+    # S4d-3 (inactive): run the bound unit under native-input mediation. The
+    # default stays the reviewed unmediated bound unit.
+    mediation: bool = False
 
     def _observe(self, deadline, handoff, *, journal: bool):
         deadline = _require_deadline(deadline)
@@ -283,6 +286,7 @@ class BoundUnitBridge:
             additional_queue=self.additional_queue,
             toolchain=self.toolchain,
             package_root=self.package_root,
+            mediation=self.mediation,
         )
         if outcome.built is None:
             raise _unknown(outcome.reason)

@@ -1448,6 +1448,7 @@ def _run_bound_in_outer_pass(
     additional_queue: str | None = None,
     toolchain=None,
     package_root: Path | None = None,
+    mediation: bool = False,
 ) -> _OuterBoundResult:
     """INTERNAL bound entry for the S4a/S4c bridge only.
 
@@ -1492,6 +1493,8 @@ def _run_bound_in_outer_pass(
             return unknown("bootstrap_unapproved")
         if additional_queue is not None and type(additional_queue) is not str:
             return unknown("unsupported_argument")
+        if type(mediation) is not bool:
+            return unknown("unsupported_argument")
         state = _BoundState(
             root=Path(os.path.abspath(root)),
             deadline=expiry,
@@ -1499,6 +1502,7 @@ def _run_bound_in_outer_pass(
             outer_deadline=deadline,
         )
         state.toolchain = toolchain
+        state.mediation = mediation
         kept = False
         try:
             state.remaining()
@@ -1578,6 +1582,7 @@ class _BoundState:
     runtime: object = None
     authority: object = None
     mediation_deadline: object = None
+    projection: object = None
 
     def remaining(self) -> float:
         limit = self.deadline
@@ -1872,7 +1877,105 @@ def _bound_mediated_namespace(state: _BoundState) -> Path:
     except RuntimeInputsUnknown as exc:
         raise _BoundUnknown(f"mediation:{exc.reason}", child_runs=state.runs) from exc
     state.remaining()
+    state.projection = _bound_projection(state, runtime, namespace)
+    state.remaining()
     return stdlib_path
+
+
+def roadmap_mediated_profile_target_identity(runtime):
+    """The runtime target (``T``) a reviewed profile names: contract fields only.
+
+    The same document as ``roadmap_bound_unit_target_identity`` with every
+    value taken from the S4b entry and this host's platform and machine, so a
+    zero-child consumer can derive it without a probe.
+    """
+
+    import platform
+
+    return _identity(
+        {
+            "schema": _BOUND_TARGET_SCHEMA,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "runtime_executable": runtime.runtime_executable,
+            "runtime_digest": runtime.runtime_digest,
+            "shared_runtime_libraries": [
+                list(item) for item in runtime.shared_runtime_libraries
+            ],
+            "version": runtime.version,
+            "cache_tag": runtime.cache_tag,
+        }
+    )
+
+
+def _bound_project_observation(context, snapshot, shape):
+    """The project-observation identity: the ONE construction (producer, consumer)."""
+
+    binding = context.directory_binding
+    return _identity(
+        {
+            "schema": "literate-ai/roadmap-bound-project-observation@1",
+            "context": [
+                str(context.root),
+                str(context.framework_root),
+                None if binding is None else [list(item) for item in binding],
+            ],
+            "manifest": snapshot.content_identity.uri,
+            "shape": shape,
+        }
+    )
+
+
+def roadmap_mediated_launch_inputs() -> tuple[list[str], dict[str, str]]:
+    """(arguments, environment) of every mediated bound child: one construction."""
+
+    from literate_ai.adapters.builders.python import (
+        _EXECUTION_SUBJECT_REPORT,
+        mediated_launch_inputs,
+    )
+
+    return mediated_launch_inputs(
+        INTERPRETER_FLAGS,
+        dict(CONSTRUCTED_ENVIRONMENT),
+        _EXECUTION_SUBJECT_REPORT + ROADMAP_BOUND_UNIT_BOOTSTRAP,
+    )
+
+
+def _bound_projection(state: _BoundState, runtime, namespace):
+    """S4d-3a: the zero-child input projection, computed once before any child.
+
+    The producer's toolchain target must equal the reviewed profile's target,
+    then the projection is computed from the bound namespace and this process,
+    under the call's one deadline, with exactly the launch inputs every child
+    will use. Every child must agree with it (``observed_execution``).
+    """
+
+    from literate_ai.adapters import native_mediation as mediation
+    from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
+    from literate_ai.contracts.roadmap_unit import (
+        mediated_consumer_profile_for_runtime,
+    )
+
+    profile = mediated_consumer_profile_for_runtime(runtime)
+    if profile is None:
+        raise _BoundUnknown("mediation:profile_unlisted", child_runs=state.runs)
+    if roadmap_bound_unit_target_identity(
+        state.toolchain
+    ) != roadmap_mediated_profile_target_identity(runtime):
+        raise _BoundUnknown("mediation:target_profile_mismatch", child_runs=state.runs)
+    arguments, environment = roadmap_mediated_launch_inputs()
+    try:
+        return mediation.mediated_input_projection(
+            namespace,
+            executable=runtime.runtime_executable,
+            arguments=arguments,
+            environment=environment,
+            runtime_namespace=mediated_namespace_identity(runtime),
+        )
+    except mediation.MediationUnknown as exc:
+        raise _BoundUnknown(
+            f"mediation:projection:{exc.reason}", child_runs=state.runs
+        ) from exc
 
 
 def _bound_mediation_final_checks(state: _BoundState) -> None:
@@ -1936,6 +2039,7 @@ def _bound_runs(state, modules, stdlib_dir, framework_directory, additional_queu
             {
                 "mediation": state.authority,
                 "mediation_deadline": state.mediation_deadline,
+                "mediation_projection": state.projection,
             }
             if state.mediation
             else {}
@@ -2098,6 +2202,203 @@ class _BoundDocumentSet:
     documents: Mapping[str, bytes] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class _BoundPinDocuments:
+    """Pin, plan, R/B objects and the canonical R/B/M/S bytes of one bound PASS."""
+
+    pin: object
+    plan: object
+    receipt: object
+    binding: object
+    documents: Mapping[str, bytes]
+
+
+def _bound_manifests_document(
+    *, data, units, stdlib, startup, archive, mediation_section
+) -> dict[str, object]:
+    """The M document: the ONE construction a producer and a consumer use."""
+
+    manifests = {
+        "schema": "literate-ai/roadmap-bound-unit-closures@1",
+        "data": data.to_dict(),
+        "units": units.to_dict(),
+        "stdlib": stdlib.to_dict(),
+        "startup": startup.to_dict(),
+        "startup_archive": {
+            "digest": archive.digest,
+            "size": archive.size,
+            "members": [list(item) for item in archive.members],
+        },
+        # The loader inputs of design section 2.3 are bound in S4b.
+        "loader_inputs": None,
+    }
+    if mediation_section is not None:
+        manifests["mediated_namespace"] = mediation_section["runtime_namespace"]
+    return manifests
+
+
+def _bound_pin_documents(
+    *,
+    project_id,
+    project_observation,
+    closure_identities: tuple[str, str, str, str],
+    archive_digest: str,
+    subject_observation: str,
+    observation_document: Mapping[str, object],
+    manifests: Mapping[str, object],
+    consumer,
+    target,
+    environment,
+    mediation_section: Mapping[str, object] | None,
+    remaining: Callable[[], float],
+) -> _BoundPinDocuments:
+    """The pin (every role), plan, R and B, and the R/B/M/S bytes.
+
+    The ONE construction a producer (from its observed subject) and a
+    zero-child consumer (from its own facts plus an untrusted S) use, so the
+    two can never drift. Nothing here observes or runs anything.
+    """
+
+    from literate_ai.application.pinned_test_dispatch import (
+        Pin,
+        PinKind,
+        pin_closure_identity,
+        pin_plan_identity,
+    )
+    from literate_ai.contracts import canonical_json_bytes
+    from literate_ai.contracts.identity import VersionedContentRef
+    from literate_ai.contracts.roadmap_unit import (
+        ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
+        native_residual_policy_identity,
+    )
+    from literate_ai.contracts.testing import (
+        PROJECT_TEST_SUITE_KIND,
+        TESTED_PIN_BINDING_COVERAGE_UNKNOWN,
+        TESTED_PIN_BINDING_SUBJECT_PIN,
+        ProjectTestEvidence,
+        ProjectTestReceipt,
+        ProjectTestSummary,
+        TestedPinBinding,
+        require_tested_pin_binding,
+    )
+
+    data_identity, units_identity, stdlib_identity, startup_identity = (
+        closure_identities
+    )
+    s_identity = _identity(observation_document)
+    m_identity = _identity(manifests)
+    remaining()
+    pin = Pin(
+        identity=pin_closure_identity(
+            kind=PinKind.DOCUMENTATION_AUTHORITY,
+            coordinate=_BOUND_COORDINATE,
+            own_identity=consumer,
+            dependencies=(
+                _role_identity("project-observation", project_observation.uri),
+                _role_identity("data-closure", data_identity),
+                _role_identity("unit-module-closure", units_identity),
+                _role_identity("served-stdlib-closure", stdlib_identity),
+                _role_identity("startup-source-closure", startup_identity),
+                _role_identity("startup-archive", archive_digest),
+                _role_identity("execution-subject", subject_observation),
+                _role_identity("constructed-environment", environment.uri),
+                _role_identity("semantic-subject", s_identity.uri),
+                _role_identity("closure-manifests", m_identity.uri),
+                _role_identity("runtime-target", target.uri),
+                _role_identity(
+                    "native-residual-policy", native_residual_policy_identity()
+                ),
+                # Present only when mediated, so unmediated pins are unchanged.
+                *(
+                    ()
+                    if mediation_section is None
+                    else (
+                        _role_identity(
+                            "mediated-input-projection",
+                            mediation_section["projection"],
+                        ),
+                    )
+                ),
+            ),
+        ),
+        kind=PinKind.DOCUMENTATION_AUTHORITY,
+        coordinate=_BOUND_COORDINATE,
+        pipeline=(_BOUND_COORDINATE,),
+        declared_inputs=(_BOUND_COORDINATE,),
+        own_identity=consumer,
+    )
+    remaining()
+    plan = pin_plan_identity(pin)
+    binding_document = TestedPinBinding(
+        consumer_contract_identity=consumer,
+        subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN,
+        tested_subject_identity=pin.identity,
+        pin_identity=pin.identity,
+        pin_kind=PinKind.DOCUMENTATION_AUTHORITY.value,
+        pin_coordinate=_BOUND_COORDINATE,
+        plan_identity=plan,
+        project_id=project_id,
+        project_revision_identity=project_observation,
+        participants=(),
+        lifecycle_policy_identity=None,
+        receipt_policy_identity=None,
+        runner_identity=consumer,
+        lifecycle_request_identity=None,
+        lifecycle_command_identity=None,
+        artifact_identities=(),
+        resolved_sbom_identities=(),
+        native_step_coverage=TESTED_PIN_BINDING_COVERAGE_UNKNOWN,
+    )
+    receipt = ProjectTestReceipt(
+        project_id=project_id,
+        project_revision_identity=project_observation,
+        subject_identity=pin.identity,
+        suite=VersionedContentRef(
+            PROJECT_TEST_SUITE_KIND,
+            _BOUND_SUITE,
+            ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
+            consumer,
+        ),
+        outcome="passed",
+        summary=ProjectTestSummary(1, 1, 0, 0),
+        result_identity=_identity(
+            {
+                "contract": consumer.uri,
+                "pin": pin.identity.uri,
+                "plan": plan.uri,
+                "outcome": "pass",
+            }
+        ),
+        evidence=tuple(
+            ProjectTestEvidence(kind, identity)
+            for kind, identity in sorted(
+                (
+                    ("lifecycle-plan", plan),
+                    ("test-report", s_identity),
+                    ("test-runner", consumer),
+                    ("tested-pin-binding", binding_document.identity),
+                ),
+                key=lambda item: (item[0], item[1].uri),
+            )
+        ),
+    )
+    require_tested_pin_binding(
+        receipt, binding_document, subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN
+    )
+    remaining()
+    documents = {}
+    for name, document in (
+        ("R", receipt.to_dict),
+        ("B", binding_document.to_dict),
+        ("M", lambda: manifests),
+        ("S", lambda: observation_document),
+    ):
+        remaining()
+        documents[name] = canonical_json_bytes(document())
+    remaining()
+    return _BoundPinDocuments(pin, plan, receipt, binding_document, documents)
+
+
 def roadmap_bound_unit_consumer_identity(
     *, mediation: Mapping[str, object] | None = None
 ):
@@ -2178,29 +2479,10 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     native residual policy. J is diagnostic and is never folded.
     """
 
-    from literate_ai.application.pinned_test_dispatch import (
-        Pin,
-        PinKind,
-        pin_closure_identity,
-        pin_plan_identity,
-    )
     from literate_ai.contracts import canonical_json_bytes
-    from literate_ai.contracts.identity import VersionedContentRef
     from literate_ai.contracts.roadmap_unit import (
         BOUND_ENVIRONMENT,
         CLOSED_BY_CONTRACT,
-        ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
-        native_residual_policy_identity,
-    )
-    from literate_ai.contracts.testing import (
-        PROJECT_TEST_SUITE_KIND,
-        TESTED_PIN_BINDING_COVERAGE_UNKNOWN,
-        TESTED_PIN_BINDING_SUBJECT_PIN,
-        ProjectTestEvidence,
-        ProjectTestReceipt,
-        ProjectTestSummary,
-        TestedPinBinding,
-        require_tested_pin_binding,
     )
 
     state.remaining()
@@ -2219,22 +2501,16 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
             "launch": subject.mediation.launch,
             "kernel_inputs": subject.mediation.kernel_inputs,
             "runtime_namespace": mediated_namespace_identity(state.runtime),
+            "projection": subject.mediation.projection,
         }
+        if (
+            subject.mediation.projection is None
+            or subject.mediation.projection != state.projection.identity
+        ):
+            raise _BoundUnknown("mediation:projection_missing", child_runs=state.runs)
     open_residuals = tuple(sorted(residuals - set(CLOSED_BY_CONTRACT)))
     context, snapshot = state.context, state.snapshot
-    binding = context.directory_binding
-    project_observation = _identity(
-        {
-            "schema": "literate-ai/roadmap-bound-project-observation@1",
-            "context": [
-                str(context.root),
-                str(context.framework_root),
-                None if binding is None else [list(item) for item in binding],
-            ],
-            "manifest": snapshot.content_identity.uri,
-            "shape": state.shape,
-        }
-    )
+    project_observation = _bound_project_observation(context, snapshot, state.shape)
     state.remaining()
     served = tuple(
         sorted(name for name, kind, _ in state.inventory if kind == "served-stdlib")
@@ -2268,112 +2544,35 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     }
     if mediation_section is not None:
         observation_document["mediation"] = mediation_section
-    s_identity = _identity(observation_document)
-    manifests = {
-        "schema": "literate-ai/roadmap-bound-unit-closures@1",
-        "data": state.data.to_dict(),
-        "units": state.units.to_dict(),
-        "stdlib": state.stdlib_closure.to_dict(),
-        "startup": state.startup.to_dict(),
-        "startup_archive": {
-            "digest": state.archive.digest,
-            "size": state.archive.size,
-            "members": [list(item) for item in state.archive.members],
-        },
-        # The loader inputs of design section 2.3 are bound in S4b.
-        "loader_inputs": None,
-    }
-    if mediation_section is not None:
-        manifests["mediated_namespace"] = mediation_section["runtime_namespace"]
-    m_identity = _identity(manifests)
-    state.remaining()
-    pin = Pin(
-        identity=pin_closure_identity(
-            kind=PinKind.DOCUMENTATION_AUTHORITY,
-            coordinate=_BOUND_COORDINATE,
-            own_identity=consumer,
-            dependencies=(
-                _role_identity("project-observation", project_observation.uri),
-                _role_identity("data-closure", state.data.identity),
-                _role_identity("unit-module-closure", state.units.identity),
-                _role_identity("served-stdlib-closure", state.stdlib_closure.identity),
-                _role_identity("startup-source-closure", state.startup.identity),
-                _role_identity("startup-archive", state.archive.digest),
-                _role_identity("execution-subject", subject.observation_identity),
-                _role_identity("constructed-environment", environment.uri),
-                _role_identity("semantic-subject", s_identity.uri),
-                _role_identity("closure-manifests", m_identity.uri),
-                _role_identity("runtime-target", target.uri),
-                _role_identity(
-                    "native-residual-policy", native_residual_policy_identity()
-                ),
-            ),
-        ),
-        kind=PinKind.DOCUMENTATION_AUTHORITY,
-        coordinate=_BOUND_COORDINATE,
-        pipeline=(_BOUND_COORDINATE,),
-        declared_inputs=(_BOUND_COORDINATE,),
-        own_identity=consumer,
+    manifests = _bound_manifests_document(
+        data=state.data,
+        units=state.units,
+        stdlib=state.stdlib_closure,
+        startup=state.startup,
+        archive=state.archive,
+        mediation_section=mediation_section,
     )
-    state.remaining()
-    plan = pin_plan_identity(pin)
-    project_id = snapshot.definition.project_id
-    binding_document = TestedPinBinding(
-        consumer_contract_identity=consumer,
-        subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN,
-        tested_subject_identity=pin.identity,
-        pin_identity=pin.identity,
-        pin_kind=PinKind.DOCUMENTATION_AUTHORITY.value,
-        pin_coordinate=_BOUND_COORDINATE,
-        plan_identity=plan,
-        project_id=project_id,
-        project_revision_identity=project_observation,
-        participants=(),
-        lifecycle_policy_identity=None,
-        receipt_policy_identity=None,
-        runner_identity=consumer,
-        lifecycle_request_identity=None,
-        lifecycle_command_identity=None,
-        artifact_identities=(),
-        resolved_sbom_identities=(),
-        native_step_coverage=TESTED_PIN_BINDING_COVERAGE_UNKNOWN,
-    )
-    receipt = ProjectTestReceipt(
-        project_id=project_id,
-        project_revision_identity=project_observation,
-        subject_identity=pin.identity,
-        suite=VersionedContentRef(
-            PROJECT_TEST_SUITE_KIND,
-            _BOUND_SUITE,
-            ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
-            consumer,
+    shared = _bound_pin_documents(
+        project_id=snapshot.definition.project_id,
+        project_observation=project_observation,
+        closure_identities=(
+            state.data.identity,
+            state.units.identity,
+            state.stdlib_closure.identity,
+            state.startup.identity,
         ),
-        outcome="passed",
-        summary=ProjectTestSummary(1, 1, 0, 0),
-        result_identity=_identity(
-            {
-                "contract": consumer.uri,
-                "pin": pin.identity.uri,
-                "plan": plan.uri,
-                "outcome": "pass",
-            }
-        ),
-        evidence=tuple(
-            ProjectTestEvidence(kind, identity)
-            for kind, identity in sorted(
-                (
-                    ("lifecycle-plan", plan),
-                    ("test-report", s_identity),
-                    ("test-runner", consumer),
-                    ("tested-pin-binding", binding_document.identity),
-                ),
-                key=lambda item: (item[0], item[1].uri),
-            )
-        ),
+        archive_digest=state.archive.digest,
+        subject_observation=subject.observation_identity,
+        observation_document=observation_document,
+        manifests=manifests,
+        consumer=consumer,
+        target=target,
+        environment=environment,
+        mediation_section=mediation_section,
+        remaining=state.remaining,
     )
-    require_tested_pin_binding(
-        receipt, binding_document, subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN
-    )
+    pin, plan = shared.pin, shared.plan
+    receipt, binding_document = shared.receipt, shared.binding
     state.remaining()
     ready, result = state.final.journal
     try:
@@ -2384,17 +2583,9 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
         }
     except UnicodeError as exc:
         raise _BoundUnknown("child_protocol", child_runs=state.runs) from exc
-    documents = {}
-    for name, document in (
-        ("R", receipt.to_dict),
-        ("B", binding_document.to_dict),
-        ("M", lambda: manifests),
-        ("S", lambda: observation_document),
-        ("J", lambda: journal),
-    ):
-        state.remaining()
-        documents[name] = canonical_json_bytes(document())
-        state.remaining()
+    documents = dict(shared.documents)
+    state.remaining()
+    documents["J"] = canonical_json_bytes(journal)
     state.remaining()
     return _BoundDocumentSet(
         values,

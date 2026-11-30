@@ -133,6 +133,10 @@ class HeldDevelopmentEvidenceConfiguration:
     key_purpose_validated: bool
     _inputs: PinnedInputClosure = field(repr=False)
     _guards: tuple = field(repr=False)
+    # S4d-3 (inactive): the reviewed mediated consumer profile the operator
+    # named, or None. Selecting it grants nothing; the consumer still checks
+    # the reviewed profile table and every owner.
+    mediated_profile: str | None = None
 
     def require_unchanged(self) -> None:
         try:
@@ -173,6 +177,72 @@ def _require_policy(policy, *, repository, workflow, target):
     ):
         _refuse("trust_policy_scope_invalid")
     return rule
+
+
+_MAXIMUM_PROFILE_NAME_BYTES = 128
+
+
+def _mediated_profile(value) -> str | None:
+    """The optional profile name: a short printable ASCII name, or None."""
+
+    name = value.get("mediated_profile")
+    if name is None:
+        return None
+    if (
+        type(name) is not str
+        or not name
+        or len(name.encode("utf-8")) > _MAXIMUM_PROFILE_NAME_BYTES
+        or not name.isascii()
+        or not name.isprintable()
+    ):
+        _refuse("profile_invalid")
+    return name
+
+
+def read_development_evidence_profile(
+    *, path: Path | None = None
+) -> tuple[str, ContentIdentity] | None:
+    """Bootstrap ONLY: the operator-named mediated profile and the raw identity.
+
+    A bounded read of the same private configuration file, under the same
+    private-input guard and byte limit as the full loader; it grants no trust
+    and validates no key, policy or scope. ``None`` when there is no enabled
+    configuration or no profile. The caller must later load the configuration
+    in full (``load_development_evidence_configuration``) and require that its
+    ``configuration_identity`` equals the identity returned here, so the name
+    used to compute the expected workflow and target is the one the full load
+    validated.
+    """
+
+    if os.name != "posix":
+        return None
+    path = development_evidence_configuration_path() if path is None else path
+    try:
+        path = _path(str(path))
+        if not os.path.lexists(path):
+            return None
+        before = private_input_guard(path, private=True)
+        part = PinnedInputClosure(
+            maximum_files=1,
+            maximum_file_bytes=_MAXIMUM_CONFIGURATION_BYTES,
+            maximum_total_bytes=_MAXIMUM_CONFIGURATION_BYTES,
+        )
+        raw = part.pin(path, boundary=path.parent, label="configuration")
+        if private_input_guard(path, private=True) != before:
+            _refuse("configuration_changed")
+        decoded = _decode(raw)
+        if type(decoded) is not dict or decoded.get("enabled") is not True:
+            return None
+        name = _mediated_profile(decoded)
+        if name is None:
+            return None
+        return name, canonical_identity({"configuration": raw.hex()})
+    except DevelopmentEvidenceConfigurationError:
+        raise
+    except PrivateInputUnsafeError:
+        _refuse("private_input_unsafe")
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        _refuse("configuration_unavailable")
 
 
 def load_development_evidence_configuration(
@@ -245,7 +315,9 @@ def load_development_evidence_configuration(
                     "telemetry_scopes",
                 }
             ),
+            optional=frozenset({"mediated_profile"}),
         )
+        mediated_profile = _mediated_profile(value)
         if value["purpose"] != DEVELOPMENT_EVIDENCE_PURPOSE:
             _refuse("purpose_invalid")
         projects = value["projects"]
@@ -354,6 +426,7 @@ def load_development_evidence_configuration(
             True,
             inputs,
             tuple(guards),
+            mediated_profile,
         )
         held.require_unchanged()
         return held
@@ -378,4 +451,5 @@ __all__ = [
     "HeldDevelopmentEvidenceConfiguration",
     "development_evidence_configuration_path",
     "load_development_evidence_configuration",
+    "read_development_evidence_profile",
 ]

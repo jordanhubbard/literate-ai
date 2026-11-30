@@ -108,28 +108,19 @@ KERNEL_ALLOW: tuple[tuple[int, str], ...] = (
     (69, "preadv"),
     (93, "exit"),
     (94, "exit_group"),
-    (96, "set_tid_address"),
     (98, "futex"),
     (99, "set_robust_list"),
-    (113, "clock_gettime"),
-    (114, "clock_getres"),
     (132, "sigaltstack"),
     (134, "rt_sigaction"),
     (135, "rt_sigprocmask"),
     (139, "rt_sigreturn"),
-    (169, "gettimeofday"),
-    (172, "getpid"),
-    (173, "getppid"),
     (174, "getuid"),
     (175, "geteuid"),
     (176, "getgid"),
     (177, "getegid"),
-    (178, "gettid"),
     (214, "brk"),
     (215, "munmap"),
     (233, "madvise"),
-    (278, "getrandom"),
-    (293, "rseq"),
     (436, "close_range"),
 )
 
@@ -199,15 +190,34 @@ EMULATED: tuple[tuple[int, str], ...] = (
     (48, "faccessat"),
     (56, "openat"),
     (61, "getdents64"),
+    # Process identifiers: reviewed constants (EMULATED_PROCESS_IDS), never the
+    # live ones. set_tid_address registers nothing in the kernel; a single-task
+    # child never relies on the exit-time clear of its tid word.
+    (96, "set_tid_address"),
     (78, "readlinkat"),
     (79, "newfstatat"),
     (80, "fstat"),
     (160, "uname"),
+    (172, "getpid"),
+    (173, "getppid"),
+    (178, "gettid"),
     # A reviewed normalized struct sysinfo (NORMALIZED_SYSINFO): a policy fact.
     (179, "sysinfo"),
+    # Reviewed clocks (CLOCK_BASES, CLOCK_STEP_NS): the loader never learns of
+    # the vDSO (EXEC_STOP clears AT_SYSINFO_EHDR), so libc takes these syscall
+    # fallbacks, which the supervisor answers in call order (one task).
+    (113, "clock_gettime"),
+    (114, "clock_getres"),
+    (169, "gettimeofday"),
     # Queries only, of the reviewed RESOURCE_LIMITS the stage set; every other
     # resource, any change and any other process are refused.
     (261, "prlimit64"),
+    # A reviewed deterministic stream (GETRANDOM_SEED), never kernel entropy.
+    (278, "getrandom"),
+    # Answered ENOSYS: a registered rseq area would carry the kernel's current
+    # CPU number into the child on every migration (a scheduling input that no
+    # syscall reveals); libc treats ENOSYS as rseq unavailable.
+    (293, "rseq"),
     (291, "statx"),
     (439, "faccessat2"),
 )
@@ -267,8 +277,8 @@ DEFAULT_REFUSAL = ("ENOSYS", "unexpected-syscall")
 # - shmat, remap_file_pages, map_shadow_stack, personality (READ_IMPLIES_EXEC),
 #   process_vm_writev, ptrace, userfaultfd and io_uring are refused; any opened
 #   /proc file is unlisted, so /proc/self/mem cannot be written.
-# - The first post-exec check requires personality 0 and that every executable
-#   mapping is the sealed loader or [vdso].
+# - The first post-exec check requires CHILD_PERSONALITY, that every executable
+#   mapping is the sealed loader and that no EXEC_STOP_UNMAPPED mapping exists.
 EXECUTABLE_MAP_REQUIRED_FLAGS = MAP_PRIVATE
 EXECUTABLE_MAP_ALLOWED_FLAGS = (
     MAP_PRIVATE | MAP_FIXED | MAP_DENYWRITE | MAP_FIXED_NOREPLACE
@@ -424,17 +434,122 @@ AUXV_PROCESS_SPECIFIC: tuple[tuple[int, str], ...] = (
     (33, "AT_SYSINFO_EHDR"),
 )
 MAX_AUXV_STRING_BYTES = 64
+# The bound auxv values that describe the EXECUTED program, which in the child
+# is the sealed loader (exec'd directly). A zero-child projection computes them
+# from the loader image's ELF header (e_phentsize, e_phnum; flags 0), never
+# from the projecting process's own auxv (S4d-3).
+AUXV_FROM_LOADER_IMAGE: tuple[tuple[int, str], ...] = (
+    (4, "AT_PHENT"),
+    (5, "AT_PHNUM"),
+    (8, "AT_FLAGS"),
+)
+# The identity domain of the zero-child input projection (S4d-3).
+MEDIATED_PROJECTION_SCHEMA = "literate-ai/mediated-input-projection@1"
+
+# Enforceable bindings of former kernel inputs (S4d-3, A6). Each is a policy
+# fact, so changing one changes the policy identity:
+# - process identifiers are answered from EMULATED_PROCESS_IDS;
+# - getrandom bytes are the SHA-256 counter stream of GETRANDOM_SEED, consumed
+#   in call order (one task), at most MAX_GETRANDOM_BYTES per call, flags
+#   within GETRANDOM_FLAGS;
+# - the stage sets CHILD_PERSONALITY (ADDR_NO_RANDOMIZE: no stack, mmap, brk or
+#   vDSO randomization for the owned child only) and the inherited-state check
+#   requires exactly it;
+# - at the owned child's exec stop (EXEC_STOP), before the loader's first
+#   instruction, the 16 AT_RANDOM bytes are overwritten with AT_RANDOM_BYTES;
+#   the loader's exported __stack_chk_guard and __pointer_chk_guard must then
+#   equal the values derived from them (AT_RANDOM_GUARD_SYMBOLS), or the run is
+#   Unknown;
+# - at the same stop the initial stack's AT_SYSINFO_EHDR entry is rewritten to
+#   AT_IGNORE, so the loader never uses the vDSO and every clock read is one of
+#   the EMULATED clock syscalls, answered from CLOCK_BASES and CLOCK_STEP_NS;
+# - the per-CPU MIDR_EL1 identification registers (CPU_IDENTITY_GLOB) are bound
+#   into the kernel-inputs identity.
+EMULATED_PROCESS_IDS: tuple[tuple[str, int], ...] = (
+    ("pid", 2),
+    ("ppid", 1),
+    ("tid", 2),
+)
+GETRANDOM_SEED = "literate-ai/native-mediation-getrandom@1"
+GETRANDOM_FLAGS = 0x1 | 0x2 | 0x4  # GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE
+MAX_GETRANDOM_BYTES = 64 * 1024
+CHILD_PERSONALITY = 0x0040000  # ADDR_NO_RANDOMIZE
+AT_RANDOM_SEED = "literate-ai/native-mediation-at-random@1"
+# (symbol, byte range of the 16 AT_RANDOM bytes, low-byte mask): glibc derives
+# the stack guard from bytes 0..8 with the low byte cleared (little endian) and
+# the pointer guard from bytes 8..16.
+AT_RANDOM_GUARD_SYMBOLS: tuple[tuple[str, int, int, int], ...] = (
+    ("__stack_chk_guard", 0, 8, 0xFFFFFFFFFFFFFF00),
+    ("__pointer_chk_guard", 8, 16, 0xFFFFFFFFFFFFFFFF),
+)
+CPU_IDENTITY_GLOB = "/sys/devices/system/cpu/cpu*/regs/identification/midr_el1"
+
+# The owned child's pre-instruction exec stop (S4d-3, D36). The stage requests
+# PTRACE_TRACEME from the owner thread that spawned it and stops itself with
+# SIGSTOP before its filter; the owner sets PTRACE_O_TRACEEXEC,
+# PTRACE_O_TRACESYSGOOD and PTRACE_O_EXITKILL and continues it without the
+# signal. The continued bootstrap execveat then reports PTRACE_EVENT_EXEC (the
+# former thread id must be the child), and the next stop must be the
+# execveat's own syscall-exit stop (PTRACE_GET_SYSCALL_INFO: exit, value 0)
+# whose instruction pointer is AT_ENTRY: the loader has executed no
+# instruction. At that stop the supervisor walks the initial stack (argc, argv,
+# envp, auxv) within the bounds below, rewrites each EXEC_STOP_CLEARED_AUXV
+# entry to (AT_IGNORE, 0), writes AT_RANDOM_BYTES and reads both back. It then
+# removes every EXEC_STOP_UNMAPPED mapping by running munmap on the stopped
+# child at the first EXEC_STOP_SYSCALL_INSTRUCTION of the sealed loader's
+# executable mapping (entry and exit stops classified), requires the mappings
+# to equal the previous ones minus exactly those, restores and re-reads the
+# saved registers, and detaches without a signal before the inherited-state
+# check, which then requires TracerPid 0 and no such mapping. Any other stop,
+# a notification or exit first, or any failed step is Unknown; a host without
+# PTRACE_TRACEME is Unsupported.
+EXEC_STOP_PROTOCOL = "ptrace-traceme-sigstop-traceexec-syscall-exit@2"
+AT_IGNORE = 1
+EXEC_STOP_CLEARED_AUXV: tuple[tuple[int, str], ...] = ((33, "AT_SYSINFO_EHDR"),)
+EXEC_STOP_BOUND_AUXV: tuple[tuple[int, str], ...] = ((25, "AT_RANDOM"),)
+EXEC_STOP_MAX_STACK_PAGES = 64
+EXEC_STOP_MAX_ARGUMENTS = 4096
+EXEC_STOP_MAX_ENVIRONMENT = 8192
+EXEC_STOP_MAX_AUXV = 64
+EXEC_STOP_UNMAPPED = ("[vdso]", "[vvar]", "[vvar_vclock]")
+EXEC_STOP_SYSCALL_INSTRUCTION = 0xD4000001  # svc #0
+
+# Counter-reading instructions (S4d-3, D36). With the vDSO unmapped, no
+# executable anonymous or writable memory (MAPPING_RULES) and only sealed
+# images mapped executable, every instruction the child can execute is a byte
+# of a sealed image. Each image is scanned in full, at every 4-aligned offset,
+# when it is first mapped executable (the loader at the exec stop, every
+# other image at its CHECKED mmap). A word matching any (label, mask, value)
+# here is Unknown, so CNTVCT_EL0, CNTPCT_EL0 and their self-synchronized forms
+# (and every other generic-timer or PMU MRS) are unreachable in a known run.
+COUNTER_READ_ENCODINGS: tuple[tuple[str, int, int], ...] = (
+    ("mrs-generic-timer: op0=3 op1=3 CRn=14", 0xFFFFF000, 0xD53BE000),
+    ("mrs-pmu: op0=3 op1=3 CRn=9", 0xFFFFF000, 0xD53B9000),
+)
+
+# Reviewed clocks (clock id, name, base seconds). The n-th answered clock read
+# of a run (every clock_gettime and gettimeofday, in call order, n from 1)
+# reports base + n * CLOCK_STEP_NS nanoseconds: monotonic, deterministic, and
+# never the host's time. clock_getres reports CLOCK_RESOLUTION_NS. Any other
+# clock id (including per-process and per-thread CPU clocks by pid) is refused.
+CLOCK_BASES: tuple[tuple[int, str, int], ...] = (
+    (0, "CLOCK_REALTIME", 946_684_800),
+    (1, "CLOCK_MONOTONIC", 1_000),
+    (2, "CLOCK_PROCESS_CPUTIME_ID", 0),
+    (3, "CLOCK_THREAD_CPUTIME_ID", 0),
+    (4, "CLOCK_MONOTONIC_RAW", 1_000),
+    (5, "CLOCK_REALTIME_COARSE", 946_684_800),
+    (6, "CLOCK_MONOTONIC_COARSE", 1_000),
+    (7, "CLOCK_BOOTTIME", 1_000),
+)
+CLOCK_STEP_NS = 1_000
+CLOCK_RESOLUTION_NS = 1
 
 # Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
 # proof that these are irrelevant; each keeps kernel-provided-inputs open.
 UNBOUND_KERNEL_INPUTS = (
-    "getrandom bytes (kernel-allowed)",
-    "AT_RANDOM bytes",
-    "clocks: clock_gettime, gettimeofday, clock_getres and the vDSO",
-    "process identifiers: getpid, getppid, gettid, set_tid_address",
-    "address-space layout: brk, mmap and stack placement",
-    "CPU microarchitecture beyond hwcaps, timing and scheduling",
-    "kernel-enforced limits and failures (memory pressure, signals)",
+    "timing and scheduling (one task; no timing-dependent branch is proven)",
+    "kernel-enforced failures (memory pressure, signals)",
 )
 
 # Standard input. ``pipe-payload-then-eof`` binds one payload given up front.
@@ -480,6 +595,9 @@ REQUIRED_KERNEL_FEATURES = (
     "close_range",
     "memfd_create with sealing, executable memfd (vm.memfd_noexec != 2)",
     "kernel.yama.ptrace_scope == 1",
+    "on the owned child: PTRACE_TRACEME, PTRACE_SETOPTIONS (TRACEEXEC, "
+    "TRACESYSGOOD, EXITKILL), PTRACE_SYSCALL, PTRACE_GET_SYSCALL_INFO, "
+    "PTRACE_GETEVENTMSG, PTRACE_GETREGSET/SETREGSET NT_PRSTATUS, PTRACE_DETACH",
     "/proc/<pid>/{maps,fd,status,auxv,personality,cwd} readable",
 )
 
@@ -487,10 +605,13 @@ REQUIRED_KERNEL_FEATURES = (
 NOT_CLAIMED = (
     "no residual is closed: S1/S4b residual lists and gates are unchanged",
     "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
-    "strings and the limits table are bound into the kernel-inputs identity "
-    "and sysinfo, resource limits and stdio pipe facts are normalized policy "
-    "facts, but UNBOUND_KERNEL_INPUTS (getrandom, AT_RANDOM, clocks and the "
-    "vDSO, process identifiers, layout, hardware) are passed through",
+    "strings, the limits table and the CPU identification registers are bound "
+    "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
+    "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
+    "the libc clock syscalls (vDSO unadvertised and unmapped at the exec stop, "
+    "no counter-reading instruction in any executable image) are enforced "
+    "policy facts; but UNBOUND_KERNEL_INPUTS (timing and scheduling, "
+    "kernel-enforced failures) are passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
@@ -570,8 +691,46 @@ def native_mediation_policy_document() -> dict[str, object]:
             "bound_strings": [list(item) for item in AUXV_BOUND_STRINGS],
             "process_specific": [list(item) for item in AUXV_PROCESS_SPECIFIC],
             "string_bytes": MAX_AUXV_STRING_BYTES,
+            "from_loader_image": [list(item) for item in AUXV_FROM_LOADER_IMAGE],
         },
+        "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
+        "bound_kernel_inputs": {
+            "process_ids": [list(item) for item in EMULATED_PROCESS_IDS],
+            "getrandom": [GETRANDOM_SEED, GETRANDOM_FLAGS, MAX_GETRANDOM_BYTES],
+            "personality": CHILD_PERSONALITY,
+            "at_random": [
+                AT_RANDOM_SEED,
+                [
+                    [symbol, first, last, f"{mask:#018x}"]
+                    for symbol, first, last, mask in AT_RANDOM_GUARD_SYMBOLS
+                ],
+            ],
+            "cpu_identity": CPU_IDENTITY_GLOB,
+            "exec_stop": {
+                "protocol": EXEC_STOP_PROTOCOL,
+                "at_ignore": AT_IGNORE,
+                "cleared_auxv": [list(item) for item in EXEC_STOP_CLEARED_AUXV],
+                "bound_auxv": [list(item) for item in EXEC_STOP_BOUND_AUXV],
+                "bounds": [
+                    EXEC_STOP_MAX_STACK_PAGES,
+                    EXEC_STOP_MAX_ARGUMENTS,
+                    EXEC_STOP_MAX_ENVIRONMENT,
+                    EXEC_STOP_MAX_AUXV,
+                ],
+                "unmapped": list(EXEC_STOP_UNMAPPED),
+                "syscall_instruction": f"{EXEC_STOP_SYSCALL_INSTRUCTION:#010x}",
+            },
+            "counter_read_encodings": [
+                [label, f"{mask:#010x}", f"{value:#010x}"]
+                for label, mask, value in COUNTER_READ_ENCODINGS
+            ],
+            "clocks": {
+                "bases": [list(item) for item in CLOCK_BASES],
+                "step_ns": CLOCK_STEP_NS,
+                "resolution_ns": CLOCK_RESOLUTION_NS,
+            },
+        },
         "stdin": {
             "modes": list(STDIN_MODES),
             "frame_kinds": list(EXCHANGE_FRAME_KINDS),
