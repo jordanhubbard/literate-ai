@@ -1263,6 +1263,56 @@ class MediatedRunTests(_Mediated):
         for run in runs.values():
             self.assertEqual(run.namespace_identity, runs["a"].namespace_identity)
 
+    def test_stdin_preflight_refuses_before_any_copy(self) -> None:
+        class Spy(bytearray):
+            touched: list[str] = []
+
+            def __bytes__(self):
+                Spy.touched.append("bytes")
+                raise AssertionError("copied")
+
+            def __len__(self):
+                Spy.touched.append("len")
+                raise AssertionError("measured")
+
+            def __buffer__(self, flags):
+                Spy.touched.append("buffer")
+                raise AssertionError("exported")
+
+        class Subclass(bytes):
+            pass
+
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        supported = m.MediationSupport(True, "injected")
+        cases = (
+            (Spy(b"abcd"), "stdin-type"),
+            (memoryview(b"abcd"), "stdin-type"),
+            (Subclass(b"abcd"), "stdin-type"),
+            ("abcd", "stdin-type"),
+            (b"abcd", "stdin-bound"),
+        )
+        with (
+            m.bind_namespace(
+                specs, cwd=self.cwd, deadline=time.monotonic() + 60
+            ) as namespace,
+            patch.object(policy, "MAX_STDIN_BYTES", 3),
+            patch.object(m, "mediation_support", return_value=supported),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            for payload, reason in cases:
+                with self.subTest(payload=type(payload).__name__):
+                    run = m.run_mediated(
+                        namespace,
+                        executable=self.runtime,
+                        arguments=["-S", "-c", "pass"],
+                        environment=_ENVIRONMENT,
+                        stdin=payload,
+                        deadline=time.monotonic() + 60,
+                        stage_python=sys.executable,
+                    )
+                    self.assertEqual(run.refusals, (reason,))
+        self.assertEqual(Spy.touched, [])
+
     def test_launch_checks_the_outer_deadline_before_any_launch(self) -> None:
         def targets() -> dict[str, str]:
             found = {}

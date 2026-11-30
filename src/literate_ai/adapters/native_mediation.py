@@ -2045,17 +2045,20 @@ def run_mediated(
         return _unknown_run("interpreter-not-image", namespace)
     if time.monotonic() >= deadline:
         return _unknown_run("deadline:resolve", namespace)
-    if not isinstance(stdin, bytes | bytearray | memoryview):
+    # Strict bytes only, as annotated: no conversion or copy of a mutable
+    # buffer, and the byte cap applies before any hashing of the payload.
+    if type(stdin) is not bytes:
         return _unknown_run("stdin-type", namespace)
-    stdin = bytes(stdin)
+    if len(stdin) > policy.MAX_STDIN_BYTES:
+        return _unknown_run("stdin-bound", namespace)
+    if time.monotonic() >= deadline:
+        return _unknown_run("deadline:stdin", namespace)
     argv = [interpreter_key, "--argv0", executable, executable, *arguments]
     env = [f"{key}={value}" for key, value in sorted(environment.items())]
     if sum(len(item.encode("utf-8", "surrogateescape")) + 1 for item in argv + env) > (
         policy.MAX_ARGUMENT_BYTES
     ):
         return _unknown_run("argument-bound", namespace)
-    if len(stdin) > policy.MAX_STDIN_BYTES:
-        return _unknown_run("stdin-bound", namespace)
     launch_identity = canonical_identity(
         {
             "mode": policy.LAUNCH_MODE,
