@@ -2573,6 +2573,19 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
         observation_document["mediation"] = mediation_section
         if kernel_closure is not None:
             observation_document["kernel_inputs_closure"] = kernel_closure
+        # S4d item 3: the final witnessed child's exact hashed sections, so a
+        # zero-child consumer can recompute and check subject_observation.
+        # Mediated only: the unmediated S stays byte-identical. Fail closed
+        # unless the published sections hash to the subject's own identity.
+        from literate_ai.adapters.builders.python import (
+            subject_observation_identity,
+            subject_observation_payload,
+        )
+
+        sections = subject_observation_payload(subject._sections())
+        if subject_observation_identity(sections) != subject.observation_identity:
+            raise _BoundUnknown("mediation:subject_sections", child_runs=state.runs)
+        observation_document["subject_sections"] = sections
     manifests = _bound_manifests_document(
         data=state.data,
         units=state.units,
