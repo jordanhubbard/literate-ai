@@ -1564,7 +1564,8 @@ class ReleaseGateInputTests(unittest.TestCase):
         steps = {step.get("name"): step for step in job["steps"]}
         self.assertEqual(
             steps[assertion]["run"],
-            "python -m literate_ai.cli project test-receipt require-current --project .",
+            "python -m literate_ai.cli project test-receipt require-current "
+            "--project .",
         )
         # Nothing in the job writes or updates a receipt.
         text = (ROOT / ".github/workflows/ci.yml").read_text()
