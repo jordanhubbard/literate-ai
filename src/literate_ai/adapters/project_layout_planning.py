@@ -64,6 +64,18 @@ _PRODUCERS = {
     "legacy-wrapper-parity.json": "retained parity",
     "legacy-lift-shift.json": "retained layout",
 }
+# Producer records that only conversion writes. Their absence, together with an
+# origin/baseline pair that binds each other, is the generated partition; their
+# partial presence is neither profile and stays blocked.
+_CONVERSION_RECORDS = frozenset(
+    {
+        "conversion-authority.json",
+        "harness-inventory.json",
+        "legacy-harness-baseline.json",
+        "legacy-wrapper-parity.json",
+        "legacy-lift-shift.json",
+    }
+)
 
 
 class ProjectLayoutPlanError(ValueError):
@@ -537,6 +549,16 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         implementation = layout.implementation_directory
     contained = context.framework_root != root
     native = baseline.profile == "native"
+    conversion_records = sorted(
+        name for name in _CONVERSION_RECORDS if prefix + ".literate/" + name in contents
+    )
+    # Generated admission (G2): an initialized generated project has no
+    # conversion producer records. Its application is everything outside the
+    # framework locations; a documentation root may mix product and framework
+    # documents, so a document with no framework provenance is application.
+    generated_partition = (
+        not native and implementation is None and not conversion_records
+    )
     if not contained and any(
         unicodedata.normalize("NFC", name.casefold()) == "litai"
         for name in {path.split("/", 1)[0] for path in observed}
@@ -548,7 +570,7 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
             "project context",
             "catalog/reference continuation requires its explicit reviewed transaction",
         )
-    if not native and implementation is None:
+    if not native and implementation is None and not generated_partition:
         block(
             manifest,
             "retained layout",
@@ -661,6 +683,22 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
                     "typed and embedded references require owner review "
                     "before relocation",
                 )
+        elif (
+            generated_partition
+            and any(
+                path.startswith(documentation + "/")
+                for documentation in snapshot.definition.documentation_roots
+            )
+            and not any(
+                (
+                    provenance["initialization"],
+                    provenance["framework_base"],
+                    provenance["catalog_base"],
+                    provenance["imports"],
+                )
+            )
+        ):
+            role, decision = "application", "keep"
         else:
             role, decision = "unresolved", "owner decision required"
             block(
@@ -750,6 +788,13 @@ def observe_project_layout(start: Path) -> ProjectLayoutObservation:
         "project_id": snapshot.definition.project_id,
         "scope": "legacy containment planning; unresolved transitions block migration",
         "profile": baseline.profile,
+        "application_partition": "generated"
+        if generated_partition
+        else "native"
+        if native
+        else "converted"
+        if implementation is not None
+        else "unsupported",
         "framework_directory": snapshot.definition.framework_directory,
         "target": "litai",
         "manifest": manifest,

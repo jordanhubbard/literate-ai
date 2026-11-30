@@ -36,6 +36,7 @@ from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_calls as _bind_native_identity_calls,
 )
 from literate_ai.adapters.project_layout_planning import (
+    _CONVERSION_RECORDS,
     _MAX_FILE_BYTES,
     _PRODUCERS,
     _SHARED,
@@ -87,6 +88,28 @@ _RECORDS = tuple(".literate/" + name for name in sorted(_PRODUCERS))
 _SOURCES = (*_RECORDS, PROJECT_FILENAME)
 _IMPORTS = ".literate/imports.json"
 _REQUIRED_SOURCES = frozenset(_SOURCES) - {_IMPORTS}
+_CONVERSION_SOURCES = frozenset(".literate/" + name for name in _CONVERSION_RECORDS)
+# A generated project carries no conversion producer records (G2).
+_GENERATED_REQUIRED_SOURCES = _REQUIRED_SOURCES - _CONVERSION_SOURCES
+
+
+def _required_sources(paths) -> frozenset[str]:
+    """Select the producer closure the recorded profile requires.
+
+    Conversion authority is the converted-profile discriminator. Its presence
+    keeps every converted record (and parity) mandatory; its absence admits
+    only the generated closure, and any stray conversion record is refused.
+    """
+    if ".literate/conversion-authority.json" in paths:
+        return _REQUIRED_SOURCES
+    if _CONVERSION_SOURCES & set(paths):
+        _fail(
+            "migration_profile",
+            "conversion producer records exist without conversion authority",
+        )
+    return _GENERATED_REQUIRED_SOURCES
+
+
 _LEGACY_RECEIPT = "verification/current.json"
 _LEGACY_RELEASE_POLICY = "literate.release.json"
 _PRODUCER_LOCKS = (
@@ -386,16 +409,20 @@ def _read_selection(
     if os.path.lexists(git_dir / _JOURNAL):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
-    if not _REQUIRED_SOURCES <= files.keys():
+    required = _required_sources(files)
+    if not required <= files.keys():
         _fail(
             "migration_profile",
             "required retained-project producer records are missing",
         )
     project = load_project(root)
-    state = FilesystemConversionAuthorityStore(root).load_optional()
-    if state is None or state.project_id != snapshot.definition.project_id:
-        _fail("migration_profile", "conversion authority does not own this project")
-    _require_qualified_parity(_load_retained_documents(project))
+    if required is _REQUIRED_SOURCES:
+        state = FilesystemConversionAuthorityStore(root).load_optional()
+        if state is None or state.project_id != snapshot.definition.project_id:
+            _fail("migration_profile", "conversion authority does not own this project")
+        _require_qualified_parity(_load_retained_documents(project))
+    elif inventory.get("application_partition") != "generated":
+        _fail("migration_profile", "generated admission requires its partition")
     parent, lineage = FilesystemRepositoryLineageStore(root).load()
     if _IMPORTS in files:
         _contained_catalog_records(json.loads(_file(root / _IMPORTS)[1]))
@@ -417,16 +444,20 @@ def _read_selection(
     receipt = definition.test_receipt
     if receipt == _LEGACY_RECEIPT:
         policy = definition.test_receipt_policy
-        if policy is None:
+        if policy is None and required is _REQUIRED_SOURCES:
             _fail("migration_profile", "retained receipt requires its producer policy")
         if receipt in files:
             old = _file(root / receipt)[1]
             tracked, envelope = _parse_tracked(
                 old, code="project.layout.receipt_invalid", label="legacy receipt"
             )
+            # A generated receipt moves as history only; it is never re-signed
+            # and binds its project. A declared policy must still match it.
             if (
                 tracked.project_id != definition.project_id
-                or _policy_mismatch(policy, tracked) is not None
+                or (
+                    policy is not None and _policy_mismatch(policy, tracked) is not None
+                )
                 or _canonical_tracked_bytes(tracked, envelope) != old
             ):
                 _fail("receipt_invalid", "legacy receipt does not bind its producer")
@@ -848,7 +879,7 @@ def _load_journal(git_dir: Path, expected: str) -> tuple[Path, dict]:
             or canonical_identity(intent).uri != identity
             or plan["plan_identity"] != expected
             or canonical_identity(comparable).uri != expected
-            or not {*_REQUIRED_SOURCES, *skill_coordinates, *release_paths}
+            or not {*_required_sources(files), *skill_coordinates, *release_paths}
             <= set(files)
             <= expected_paths
             or any(files[path]["from"] != files[path]["to"] for path in release_paths)
