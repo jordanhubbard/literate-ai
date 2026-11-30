@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
 from pathlib import Path
 
 from literate_ai import _atomic_publication as atomic
@@ -28,6 +27,7 @@ from literate_ai.adapters import project_layout_continuation as native
 from literate_ai.adapters import project_layout_framework_transaction as framework
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters import project_layout_pair_publication as publication
+from literate_ai.adapters import project_layout_renewal_security as renewal_security
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
     publish_directory_between_owned_parents_exclusive,
@@ -68,6 +68,8 @@ _SCOPED = atomic._scoped_atomic_writer
 _TRANSITION = project_layout_component_transition.require_original_component_transition
 _SOURCE_IDENTITY = component_namespace.original_component_namespace_identity
 _SOURCE_PHYSICAL = component_namespace.original_component_physical_binding
+_STAGING = renewal_security.create_owned_staging
+_AFTER_IMAGE = renewal_security.stage_after_image
 
 
 def _fail(message):
@@ -400,6 +402,9 @@ def _decode(root, expected, component, target, frame, journal=None):
             if record["schema"] == _SCHEMA:
                 framework._native_witness((row["after_node"], row["after_security"]))
                 framework._native_witness((row["node"], row["before_security"]))
+                # Constraint 4: the bound after-image security IS the
+                # rewrite policy of the recorded predecessor security.
+                renewal_security.require_rewrite_policy(row, _fail)
             if (
                 row["source"] != source
                 or row["destination"] != coordinate
@@ -485,9 +490,16 @@ def _stage(
     journal = _path(root, expected, component["source_root"], target)
     if os.path.lexists(journal):
         _fail("original normal renewal already has an intent; recover it first")
-    incoming = Path(tempfile.mkdtemp(prefix=".framework-renewal-", dir=journal.parent))
-    for name in _DIRECTORIES:
-        (incoming / name).mkdir(mode=0o700)
+    # Constraint 4: held-parent mkdirat/openat staging; witnesses from the
+    # held descriptors (never a later path capture).
+    staging_parent = list(
+        framework._parent_node(root, frame_journal, frame, journal.parent)
+    )
+    incoming, held_parent, held = _STAGING(
+        journal.parent, ".framework-renewal-", _DIRECTORIES, _fail
+    )
+    if held_parent != staging_parent:
+        _fail("normal producer staging parent is not the original custody parent")
     payloads = {
         component["destination_root"] + "/component.lock.json": canonical_json_bytes(
             prepared.result.lock.to_dict()
@@ -514,15 +526,20 @@ def _stage(
         ):
             _fail("normal producer no longer has its original placed preimage")
         before_security = _native_security(root / coordinate)
+        if filesystem._file(root / coordinate)[0] != node:
+            _fail("normal producer placed preimage changed during capture")
         slot = f"{index:05d}"
         payload = payloads[coordinate]
-        witness = filesystem._write_witnessed(
-            incoming / "after" / slot, lambda _node, _security, data=payload: data
+        # Constraint 4: the rewrite keeps its predecessor's owner, group,
+        # mode and ACL, applied through the creating descriptor; a mismatch
+        # refuses before publication.
+        witness = _AFTER_IMAGE(
+            incoming / "after" / slot, payload, before_security, mode, _fail
         )
         after_node, after_bytes, after_mode = filesystem._file(
             incoming / "after" / slot
         )
-        if witness is None or list(witness[0]) != list(after_node):
+        if list(witness[0]) != list(after_node) or after_bytes != payload:
             _fail("normal producer after-image is not its creating node")
         rows[coordinate] = {
             "source": source,
@@ -563,14 +580,12 @@ def _stage(
         "entries": rows,
         "original_directories": parents,
         "new_directories": {},
-        "journal_node": list(directory_node(incoming)),
-        "journal_directories": {
-            name: list(directory_node(incoming / name)) for name in _DIRECTORIES
-        },
+        "journal_node": held["."][0],
+        "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
         "bound": bound,
         "journal_security": {
-            ".": _native_security(incoming),
-            **{name: _native_security(incoming / name) for name in _DIRECTORIES},
+            ".": held["."][1],
+            **{name: held[name][1] for name in _DIRECTORIES},
         },
     }
     # target_names belongs to the original framework Component record. The
@@ -943,6 +958,8 @@ def _slots_current(journal, record):
     """v2: every RETAINED slot is its exact recorded node, bytes and full
     security (before: the placed preimage; after: the staged after-image)."""
     for row in record["entries"].values():
+        # Constraint 4: the bound after-image security is the rewrite policy.
+        renewal_security.require_rewrite_policy(row, _fail)
         for name, node, identity, security in (
             ("before", row["node"], row["from"], row["before_security"]),
             ("after", row["after_node"], row["to"], row["after_security"]),
@@ -1204,6 +1221,21 @@ _ORIGINALS = tuple(
         (component_locks, ("publish_atomic_file_if_scoped",)),
         (component_resolution_audits, ("publish_atomic_file_if_scoped",)),
         (
+            renewal_security,
+            (
+                "create_owned_staging",
+                "stage_after_image",
+                "require_rewrite_policy",
+                "rewrite_policy",
+                "_create_child",
+                "_private_security",
+            ),
+        ),
+        (
+            renewal_security.secured_filesystem,
+            ("write_secured_copy", "_creation_witness"),
+        ),
+        (
             framework,
             (
                 "_decode",
@@ -1256,6 +1288,9 @@ def _bind_original_delegates():
             "_TRANSITION",
             "_SOURCE_IDENTITY",
             "_SOURCE_PHYSICAL",
+            "_STAGING",
+            "_AFTER_IMAGE",
+            "renewal_security",
             "component_namespace",
             "project_layout_component_transition",
             "ProjectConfigurationSnapshot",

@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
 import types
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from literate_ai.adapters import project_layout_catalog_successor as successor_o
 from literate_ai.adapters import project_layout_continuation as native
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters import project_layout_pair_publication as publication
+from literate_ai.adapters import project_layout_renewal_security as renewal_security
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
     move_file_between_owned_parents_exclusive,
@@ -89,6 +89,8 @@ _MARKERS = {
 }
 _ADMIT = operations.require_original_prepared_component_lock
 _OPERATE = operations.operate_component_lock
+_STAGING = renewal_security.create_owned_staging
+_AFTER_IMAGE = renewal_security.stage_after_image
 
 
 def _fail(message):
@@ -217,6 +219,8 @@ def _witnesses_current(root, journal, record, place=None):
     ):
         _fail("normal catalog private directory security changed")
     for coordinate, row in record["entries"].items():
+        # Constraint 4: the bound after-image security is the rewrite policy.
+        renewal_security.require_rewrite_policy(row, _fail)
         before = (row["node"], row["from"], row["before_mode"])
         after = (row["after_node"], row["to"], row["after_mode"])
         for name, view, recorded in (
@@ -489,6 +493,9 @@ def _decode(root, intent, component, target, journal=None):
         if v3:
             _witness((row["after_node"], row["after_security"]))
             _witness((row["node"], row["before_security"]))
+            # Constraint 4: the bound after-image security IS the rewrite
+            # policy of the recorded predecessor security.
+            renewal_security.require_rewrite_policy(row, _fail)
         ContentIdentity.parse_uri(row["to"])
         if type(row["after_mode"]) is not int or row["after_mode"] != stat.S_IMODE(
             row["after_node"][2]
@@ -677,10 +684,14 @@ def _stage(
     parents = {".": native_node(intent["plan"]["root_node"])}
     for coordinate in ("litai/.literate", component["destination_root"]):
         parents[coordinate] = list(directory_node(root / coordinate))
+    # Constraint 4: held-parent mkdirat/openat staging; witnesses from the
+    # held descriptors (never a later path capture).
     with native._parent_scope(namespace, path.parent):
-        incoming = Path(tempfile.mkdtemp(prefix=".catalog-renewal-", dir=path.parent))
-    for name in ("before", "after"):
-        (incoming / name).mkdir(mode=0o700)
+        incoming, held_parent, held = _STAGING(
+            path.parent, ".catalog-renewal-", _DIRECTORIES, _fail
+        )
+    if held_parent != parents["litai/.literate"]:
+        _fail("catalog producer staging parent is not the original custody parent")
     entries = {}
     for index, coordinate in enumerate(sorted(originals)):
         source, original = originals[coordinate]
@@ -693,20 +704,20 @@ def _stage(
         ):
             _fail("catalog producer no longer has exact placed preimage")
         slot = f"{index:05d}"
-        if bound is None:
-            filesystem._write(incoming / "after" / slot, payload)
-        else:
-            before_security = _native_security(root / coordinate)
-            witness = filesystem._write_witnessed(
-                incoming / "after" / slot,
-                lambda _node, _security, data=payload: data,
-            )
+        before_security = _native_security(root / coordinate)
+        if filesystem._file(root / coordinate)[0] != node:
+            _fail("catalog producer placed preimage changed during capture")
+        # Constraint 4 (both @2 and @3): the rewrite keeps its predecessor's
+        # owner, group, mode and ACL, applied through the creating
+        # descriptor; a mismatch refuses before
+        # publication. Only @3 binds the witness into its journal.
+        witness = _AFTER_IMAGE(
+            incoming / "after" / slot, payload, before_security, mode, _fail
+        )
         after_node, after_bytes, after_mode = filesystem._file(
             incoming / "after" / slot
         )
-        if bound is not None and (
-            witness is None or list(witness[0]) != list(after_node)
-        ):
+        if list(witness[0]) != list(after_node) or after_bytes != payload:
             _fail("normal catalog after-image is not its creating node")
         entries[coordinate] = {
             "source": source,
@@ -734,10 +745,8 @@ def _stage(
         },
         "entries": entries,
         "original_directories": parents,
-        "journal_node": list(directory_node(incoming)),
-        "journal_directories": {
-            name: list(directory_node(incoming / name)) for name in ("before", "after")
-        },
+        "journal_node": held["."][0],
+        "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
     }
     record["selection"].update(
         target=target,
@@ -763,8 +772,8 @@ def _stage(
             bound=bound,
             catalog_journal=_journal_identity(intent),
             journal_security={
-                ".": _native_security(incoming),
-                **{name: _native_security(incoming / name) for name in _DIRECTORIES},
+                ".": held["."][1],
+                **{name: held[name][1] for name in _DIRECTORIES},
             },
         )
 
@@ -1263,8 +1272,10 @@ def _bind():
             "json",
             "os",
             "stat",
-            "tempfile",
             "types",
+            "_STAGING",
+            "_AFTER_IMAGE",
+            "renewal_security",
             "canonical_identity",
             "_native_identity_guard",
             "catalog_intent_wire",
@@ -1331,6 +1342,21 @@ def _bind():
                     "_flush",
                     "_require_worktree_members",
                 ),
+            ),
+            (
+                renewal_security,
+                (
+                    "create_owned_staging",
+                    "stage_after_image",
+                    "require_rewrite_policy",
+                    "rewrite_policy",
+                    "_create_child",
+                    "_private_security",
+                ),
+            ),
+            (
+                renewal_security.secured_filesystem,
+                ("write_secured_copy", "_creation_witness"),
             ),
         )
         for name in names

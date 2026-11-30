@@ -77,6 +77,7 @@ def producer_identity() -> str:
     from literate_ai.adapters import project_layout_catalog_renewal as catalog
     from literate_ai.adapters import project_layout_framework_renewal as renewal
     from literate_ai.adapters import project_layout_pair_publication as publication
+    from literate_ai.adapters import project_layout_renewal_security as renewal_security
     from literate_ai.adapters.component_lock_planning import (
         FilesystemComponentLockPlanner,
     )
@@ -107,6 +108,15 @@ def producer_identity() -> str:
         catalog._write_marker,
         catalog._marker_present,
         publication.publish_prepared_pair,
+        # Constraint 4: the rewrite-security staging both owners invoke.
+        renewal_security.create_owned_staging,
+        renewal_security._create_child,
+        renewal_security._private_security,
+        renewal_security.stage_after_image,
+        renewal_security.require_rewrite_policy,
+        renewal_security.rewrite_policy,
+        renewal_security.secured_filesystem.write_secured_copy,
+        renewal_security.secured_filesystem._creation_witness,
     )
     digest = hashlib.sha256()
     for function in functions:
