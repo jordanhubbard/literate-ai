@@ -17,7 +17,9 @@ from literate_ai.application.pinned_test_dispatch import (
     Pin,
     PinKind,
     pin_plan_identity,
-    tested_pin_binding_identity,
+)
+from literate_ai.application.pinned_test_dispatch import (
+    tested_pin_binding_identity as _tested_pin_binding_identity,
 )
 from literate_ai.contracts import (
     PROJECT_TEST_EVIDENCE_KINDS,
@@ -403,7 +405,7 @@ class TestedPinBindingContractTests(unittest.TestCase):
         receipt = _receipt(binding)
         self.assertNotEqual(
             binding.identity,
-            tested_pin_binding_identity(receipt, binding.plan_identity),
+            _tested_pin_binding_identity(receipt, binding.plan_identity),
         )
 
 

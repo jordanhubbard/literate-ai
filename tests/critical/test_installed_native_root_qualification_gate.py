@@ -17,7 +17,9 @@ from literate_ai.application.pinned_test_dispatch import (
     PinDispatchService,
     pin_from_framework_tcb,
     pin_plan_identity,
-    tested_pin_binding_identity,
+)
+from literate_ai.application.pinned_test_dispatch import (
+    tested_pin_binding_identity as _tested_pin_binding_identity,
 )
 from literate_ai.contracts import canonical_identity
 from literate_ai.projects import PinnedInputClosureError
@@ -165,7 +167,7 @@ class InstalledNativeRequiredGateTests(unittest.TestCase):
                 receipts=receipts,
                 trust=ExplicitTestedEvidenceTrust(
                     {
-                        tested_pin_binding_identity(
+                        _tested_pin_binding_identity(
                             dispatch_fixtures._receipt(pin.identity),
                             pin_plan_identity(pin),
                         ).uri: (
