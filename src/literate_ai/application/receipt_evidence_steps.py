@@ -23,6 +23,21 @@ from collections.abc import Mapping, Sequence
 from .standard_tested_pin_binding import StandardTestedPinBindingError
 
 LEDGER_SCHEMA = "literate-ai/evidence-ledger@1"
+# The release gate per platform. POSIX runs the raw E4 gate runner
+# (``make release-check``: RELEASE_GATES under the ``release-check`` suite);
+# Windows runs ``scripts/windows_release_gate.py``, whose reviewed gate sequence
+# is below, each a ledger node under the ``windows-release-gate`` suite. The
+# admitted wheel and test ladder run in parallel there, as one gate.
+POSIX_GATE_SUITE = "release-check"
+WINDOWS_GATE_SUITE = "windows-release-gate"
+WINDOWS_RELEASE_GATES = (
+    "preflight",
+    "environment",
+    "compile",
+    "lint",
+    "openspec",
+    "wheel-and-tests",
+)
 LEDGER_NODE_SCHEMA = "literate-ai/evidence-ledger-node@1"
 MAX_LEDGER_BYTES = 16 * 1024 * 1024
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
@@ -298,6 +313,9 @@ def reviewed_gate_pins(root, suite: str, gates: Sequence[str]) -> dict[str, str]
 
 __all__ = [
     "LEDGER_SCHEMA",
+    "POSIX_GATE_SUITE",
+    "WINDOWS_GATE_SUITE",
+    "WINDOWS_RELEASE_GATES",
     "WHEEL_SMOKE_TOOL",
     "reviewed_gate_pins",
     "reviewed_release_gates",

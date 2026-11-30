@@ -496,6 +496,25 @@ def plan_run(
     return tuple(planned)
 
 
+def _gate_contract(platform: str, root=None) -> tuple[str, tuple[str, ...]]:
+    """The reviewed E4 suite and gate sequence for one release platform.
+
+    POSIX runs the raw E4 gate runner (``make release-check``, RELEASE_GATES);
+    Windows runs ``scripts/windows_release_gate.py`` with its own reviewed gates.
+    """
+
+    from .receipt_evidence_steps import (
+        POSIX_GATE_SUITE,
+        WINDOWS_GATE_SUITE,
+        WINDOWS_RELEASE_GATES,
+        reviewed_release_gates,
+    )
+
+    if platform == "windows":
+        return WINDOWS_GATE_SUITE, tuple(WINDOWS_RELEASE_GATES)
+    return POSIX_GATE_SUITE, (reviewed_release_gates(root) if root is not None else ())
+
+
 def release_action_job(action: str, platform: str) -> PlannedJob:
     """One release action's required job on one platform: the gate runner's E4."""
 
@@ -669,11 +688,11 @@ def ledger_members(
         paths = [str(node.get("path")) for node in value.get("nodes", [])]
         if step and paths == [f"steps/{step}"]:
             found.append(members)
-        elif (
-            gate_suite
-            and paths
-            and all(path.startswith(f"release/gate/{gate_suite}/") for path in paths)
+        elif gate_suite and any(
+            path.startswith(f"release/gate/{gate_suite}/") for path in paths
         ):
+            # The gate runner's run also holds its parent node and the steps its
+            # gates ran; the E4 validator reads only this suite's gate nodes.
             found.append(members)
     if len(found) != 1:
         _error(
@@ -779,7 +798,9 @@ def collect_job(
                 (
                     step.name,
                     E4_RELEASE_GATE,
-                    ledger_members(evidence, gate_suite=GATE_SUITE),
+                    ledger_members(
+                        evidence, gate_suite=_gate_contract(planned.cell)[0]
+                    ),
                 )
             )
     return receipt_evidence_collector_archive(manifest, planned.name, e1, typed)
@@ -824,7 +845,6 @@ def job_requirement(
     )
     from .receipt_evidence_steps import (
         reviewed_gate_pins,
-        reviewed_release_gates,
         reviewed_step_invocations,
     )
     from .receipt_evidence_typed import ReceiptEvidenceTypedStep
@@ -905,13 +925,13 @@ def job_requirement(
                 )
             )
         else:
-            gates = reviewed_release_gates(root)
-            pins = reviewed_gate_pins(root, GATE_SUITE, gates)
+            suite, gates = _gate_contract(planned.cell, root)
+            pins = reviewed_gate_pins(root, suite, gates)
             typed.append(
                 ReceiptEvidenceTypedStep(
                     step.name,
                     E4_RELEASE_GATE,
-                    gate_suite=GATE_SUITE,
+                    gate_suite=suite,
                     gates=tuple((gate, pins[gate]) for gate in gates),
                 )
             )
