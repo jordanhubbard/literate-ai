@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from literate_ai.adapters import component_lock_operations as operations
@@ -21,6 +23,27 @@ from literate_ai.adapters.project_layout_lease import current_layout_lease
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts.paths import canonical_relative_posix_path
 from literate_ai.projects import ProjectConfigurationStore
+
+from .errors import CliFailure
+
+
+@contextmanager
+def _layout_lifecycle(root: Path, operation: str) -> Iterator[None]:
+    """Hold the project lifecycle lock inside the held layout lock.
+
+    Layout publication writes Component locks and audits, which require the
+    live lifecycle owner. Acquisition here never waits while layout_lock is held.
+    """
+    from literate_ai.adapters.lifecycle_lock import (
+        ProjectLifecycleLockError,
+        project_lifecycle_lock,
+    )
+
+    try:
+        with project_lifecycle_lock(root, operation=operation, layout_locked=True):
+            yield
+    except ProjectLifecycleLockError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
 
 
 def renew_framework_from_args(args):
@@ -49,7 +72,10 @@ def renew_framework_from_args(args):
             "framework_migration_profile", "contained framework project required"
         )
     root = snapshot.root
-    with ProjectConfigurationStore.layout_lock(root):
+    with (
+        ProjectConfigurationStore.layout_lock(root),
+        _layout_lifecycle(root, "layout.framework-renew"),
+    ):
         lease = current_layout_lease(root)
         journal, intent = framework._decode(root, args.plan_identity)
         framework._current(root, journal, intent, lease, None)

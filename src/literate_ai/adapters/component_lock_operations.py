@@ -39,7 +39,7 @@ from literate_ai.contracts.component_locking.locks import (
     ComponentLock,
     ComponentResolutionAudit,
 )
-from literate_ai.projects import LoadedProject
+from literate_ai.projects import LoadedProject, discover_project
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True)
@@ -101,6 +101,48 @@ def prepare_component_lock(
 
 
 def operate_component_lock(
+    prepared: PreparedComponentLock,
+    *,
+    target: str,
+    flavors: tuple[str, ...],
+    flavor_roots: tuple[Path, ...],
+    planner: FilesystemComponentLockPlanner,
+    check: bool,
+    difference: bool,
+) -> tuple[dict[str, object], int]:
+    """Verify, or write, one Component's lock and resolution audit.
+
+    A write for a Component of a discoverable project holds the project
+    lifecycle lock across the lock/audit pair and its rollback: borrowed from
+    the caller's live original owner, or acquired without waiting. The check
+    and diff modes write nothing and take nothing.
+    """
+    arguments = {
+        "target": target,
+        "flavors": flavors,
+        "flavor_roots": flavor_roots,
+        "planner": planner,
+        "check": check,
+        "difference": difference,
+    }
+    if check or difference:
+        return _operate_component_lock(prepared, **arguments)
+    project = discover_project(prepared.component_root)
+    if project is None:
+        return _operate_component_lock(prepared, **arguments)
+    from literate_ai.adapters.lifecycle_lock import (
+        ProjectLifecycleLockError,
+        hold_project_lifecycle_lock,
+    )
+
+    try:
+        with hold_project_lifecycle_lock(project.root, operation="component-lock"):
+            return _operate_component_lock(prepared, **arguments)
+    except ProjectLifecycleLockError as exc:
+        raise ComponentLockStoreError(exc.code, exc.message) from exc
+
+
+def _operate_component_lock(
     prepared: PreparedComponentLock,
     *,
     target: str,

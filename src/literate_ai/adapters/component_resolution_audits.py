@@ -24,6 +24,7 @@ from literate_ai.adapters.component_namespace import (
     ComponentNamespaceError,
     bind_component_namespace,
     component_mutation_gate,
+    require_component_lifecycle_owner,
     require_component_mutation_current,
     require_component_physical_current,
 )
@@ -43,6 +44,16 @@ class ComponentResolutionAuditStoreError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _require_lifecycle_owner(store) -> None:
+    """Refuse a project-bound mutation outside the live lifecycle owner."""
+    from literate_ai.adapters.lifecycle_lock import ProjectLifecycleLockError
+
+    try:
+        require_component_lifecycle_owner(store)
+    except ProjectLifecycleLockError as exc:
+        raise ComponentResolutionAuditStoreError(exc.code, exc.message) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,10 +156,12 @@ class ComponentResolutionAuditStore:
         expected = _audit_bytes(expected_current)
         replacement = snapshot.content
         try:
+            _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
                 exclusive_cache_lock(self.write_lock_path),
             ):
+                _require_lifecycle_owner(self)
                 self._require_root_current()
                 if self._read_bytes(required=False) != expected:
                     return False
@@ -207,10 +220,12 @@ class ComponentResolutionAuditStore:
                 "resolution audit exceeds the persisted byte limit",
             )
         try:
+            _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
                 exclusive_cache_lock(self.write_lock_path),
             ):
+                _require_lifecycle_owner(self)
                 self._require_root_current()
                 current = self._read_bytes(required=False)
                 if current == content:
@@ -223,6 +238,7 @@ class ComponentResolutionAuditStore:
                         revalidate()
                     self._require_root_current()
                     require_component_mutation_current(self)
+                    _require_lifecycle_owner(self)
                     if self._read_bytes(required=False) != current:
                         raise ComponentResolutionAuditStoreError(
                             "component_resolution_audit.concurrent_change",

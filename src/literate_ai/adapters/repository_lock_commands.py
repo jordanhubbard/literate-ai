@@ -94,7 +94,7 @@ def _options(args, roots: tuple[Path, ...]) -> None:
         )
 
 
-def _components(args, root: Path, *, readonly: bool):
+def _components(args, root: Path, *, readonly: bool, lifecycle_owned: bool = False):
     from .component_lock_commands import _component_locks_from_args
 
     return _component_locks_from_args(
@@ -107,6 +107,7 @@ def _components(args, root: Path, *, readonly: bool):
             diff=False,
         ),
         allow_empty=True,
+        lifecycle_owned=lifecycle_owned,
     )
 
 
@@ -143,11 +144,26 @@ def _prepared(args, root: Path):
 
 
 def repository_lock_from_args(args, root: Path) -> tuple[dict[str, Any], int]:
-    with _errors():
+    from .component_lock_commands import _lifecycle_writer_scope
+
+    readonly = bool(getattr(args, "check", False) or getattr(args, "diff", False))
+    # A mutating run holds the project lifecycle lock from preparation through
+    # every Component and repository lock write and the final checks; nested
+    # Component writes borrow it. Read-only modes take nothing.
+    with (
+        _errors(),
+        _lifecycle_writer_scope(
+            root,
+            writes=not readonly,
+            lifecycle_owned=False,
+            operation="lock.repository",
+        ) as held,
+    ):
         prepared, store = _prepared(args, root)
-        readonly = bool(getattr(args, "check", False) or getattr(args, "diff", False))
         previous = store.read()
-        components, status = _components(args, root, readonly=readonly)
+        components, status = _components(
+            args, root, readonly=readonly, lifecycle_owned=held
+        )
         updated = False if readonly else store.update(prepared)
         check = store.check(prepared.lock)
         observed = _component_observations(components, root)

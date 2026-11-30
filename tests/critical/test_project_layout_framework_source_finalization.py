@@ -13,6 +13,7 @@ from literate_ai.adapters import project_layout_framework_finalization as finali
 from literate_ai.adapters import project_layout_framework_source_closure as closing
 from literate_ai.adapters import project_layout_framework_transaction as framework
 from literate_ai.adapters.component_locks import ComponentLockStoreError
+from literate_ai.adapters.lifecycle_lock import hold_project_lifecycle_lock
 from literate_ai.projects import ProjectConfigurationStore
 from tests.critical import test_project_layout_framework_producer_renewal as support
 
@@ -54,8 +55,12 @@ class FrameworkSourceFinalizationTests(unittest.TestCase):
                     inode,
                 )
             self.assertEqual(record["source_root"], endpoint.source_root)
-            with self.assertRaises(ComponentLockStoreError):
-                endpoint.original_lock_store.update(prepared.result.lock)
+            # Under the lifecycle owner, so the archived-source refusal is what
+            # fires, not the lifecycle owner requirement.
+            with hold_project_lifecycle_lock(project.root, operation="test-fixture"):
+                with self.assertRaises(ComponentLockStoreError) as refused:
+                    endpoint.original_lock_store.update(prepared.result.lock)
+            self.assertNotEqual(refused.exception.code, "lifecycle.owner_required")
             self.assertFalse((project.root / endpoint.source_root).exists())
         # A separate lease and new real preparations establish restart behavior;
         # original source proof/currentness is never restored from stored data.

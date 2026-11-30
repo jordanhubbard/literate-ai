@@ -12,6 +12,7 @@ from literate_ai.adapters.component_resolution_audits import (
     ComponentResolutionAuditStore,
 )
 from literate_ai.application.component_lock_resolution import ComponentLockResolver
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 
 _SELECTORS = ("+macos", "+python")
 
@@ -34,6 +35,7 @@ def _write_lock(
     result = ComponentLockResolver().resolve(
         plan, expected_input_evidence_identity=plan.identity
     )
-    ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
-    ComponentLockStore(component).update(result.lock)
+    with cooperating_component_writer(component):
+        ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
+        ComponentLockStore(component).update(result.lock)
     return result.lock

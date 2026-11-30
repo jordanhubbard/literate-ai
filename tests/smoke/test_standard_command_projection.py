@@ -41,6 +41,7 @@ from literate_ai.contracts import (
     canonical_identity,
 )
 from literate_ai.contracts.node_sdk import CommonJSModuleDeclaration
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 from tests.support.fixtures_test_component_lock_planning import _fixture
 
 
@@ -345,8 +346,9 @@ def _locked_snapshot(
         plan, expected_input_evidence_identity=plan.identity
     )
     lock = result.lock
-    ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
-    ComponentLockStore(component).update(lock)
+    with cooperating_component_writer(component):
+        ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
+        ComponentLockStore(component).update(lock)
     snapshot = FilesystemLockedGenerationAuthorityReader().read(
         component,
         target_name=target,

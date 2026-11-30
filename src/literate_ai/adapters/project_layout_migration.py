@@ -617,9 +617,18 @@ def _known_locks(root: Path, framework: Path) -> tuple[Path, ...]:
 
 @contextmanager
 def _reserve(root: Path, future: Path):
+    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
     with ExitStack() as held:
         for framework in (root, future):
-            for path in _known_locks(root, framework):
+            lifecycle, *others = _known_locks(root, framework)
+            require_safe_directory(lifecycle.parent, allow_missing=True)
+            # The lifecycle coordinate is held as a live original owner, so the
+            # migration's own nested Component writes can borrow it.
+            held.enter_context(
+                hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
+            )
+            for path in others:
                 require_safe_directory(path.parent, allow_missing=True)
                 held.enter_context(exclusive_cache_lock(path, timeout_seconds=0))
         yield

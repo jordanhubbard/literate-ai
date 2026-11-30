@@ -42,6 +42,7 @@ from tests.support.fixtures_test_retained_harness_receipts import (
     _legacy_project,
     _selectors,
 )
+from tests.support.init_lock_coordinate import normalize_initialized_template_lock
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX staged role acquisition dependency")
@@ -61,6 +62,9 @@ class RetainedLayoutControlRoleTests(unittest.TestCase):
             # profile explicit; contained role/migration qualification stays open.
             _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE,
         )
+        # The template is reused as other roots; drop only its own init-time
+        # lifecycle coordinate before any copy, journal or forest custody.
+        normalize_initialized_template_lock(cls.template)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="layout-role-")

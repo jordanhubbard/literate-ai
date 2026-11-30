@@ -26,6 +26,7 @@ from literate_ai.adapters.generation_preparation import (
 from literate_ai.adapters.lifecycle import LocalStandardLifecycleError
 from literate_ai.adapters.lifecycle_lock import (
     ProjectLifecycleLockError,
+    borrow_project_lifecycle_lock,
     project_lifecycle_lock,
 )
 from literate_ai.adapters.locked_generation_authority import (
@@ -966,6 +967,16 @@ def _standard_rebuild_one_component_impl(
                 node.revision.repository_sources
                 for node in snapshot.authority.lock.nodes
             ):
+                if not hold_lock:
+                    # The caller contract says the outer operation already holds
+                    # the lock; only its validated live original owner grants it.
+                    try:
+                        with borrow_project_lifecycle_lock(
+                            project.root, operation="sdk-acquisition"
+                        ):
+                            return acquisition(snapshot)
+                    except ProjectLifecycleLockError as exc:
+                        raise CliFailure(exc.code, exc.message) from exc
                 with project_lifecycle_lock(project.root, operation="sdk-acquisition"):
                     return acquisition(snapshot)
             return acquisition(snapshot)
