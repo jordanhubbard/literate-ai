@@ -20,12 +20,18 @@ from literate_ai.adapters.project_validation import validated_project_authority_
 from literate_ai.application.current_evidence import prepare_current_evidence
 from literate_ai.application.evidence_resolution import ConfiguredEvidenceResolver
 from literate_ai.application.sample_conformance_binding import (
+    SampleLockAuthority,
     authoritative_report_identity,
     require_sample_conformance_binding,
     require_signed_sample_conformance,
     sample_conformance_binding,
     sample_test_subject_identity,
     sample_test_suite_identity,
+)
+from literate_ai.application.sample_conformance_roots import (
+    StandardRootConfiguration,
+    derived_root_expectations,
+    planned_root_plan,
 )
 from literate_ai.application.standard_tested_pin_binding import (
     StandardTestedPinBindingError,
@@ -122,6 +128,33 @@ def _finalize(receipt, locks, request, command):
         source_cache_decision_identity=_id("decision"),
         source_cache_lifecycle_identity=_id("lifecycle"),
     )
+
+
+class _Lock:
+    def __init__(self, identity):
+        self.identity = identity
+
+
+class _Snapshot:
+    """The planner's input shape: a locked authority that must stay unchanged."""
+
+    def __init__(self, lock):
+        self.authority = type("Authority", (), {"lock": _Lock(lock)})()
+        self.checked = 0
+
+    def require_unchanged(self):
+        self.checked += 1
+
+
+class _Planner:
+    def __init__(self, plans):
+        self.plans = plans
+
+    def plan(self, snapshot):
+        plan = type(
+            "Plan", (), {"identity": self.plans[snapshot.authority.lock.identity]}
+        )
+        return type("Planned", (), {"execution_plan": plan})()
 
 
 class SampleConformanceChainTests(unittest.TestCase):
@@ -487,6 +520,79 @@ class SampleConformanceChainTests(unittest.TestCase):
                 with self.assertRaises(StandardTestedPinBindingError) as caught:
                     self.conformance(value, self.expected())
                 self.assertEqual(caught.exception.code, code)
+
+    # Root expectations from the planner and issued receipts, not the report.
+
+    def derive(self, issued=None, plan=None, samples=None):
+        configuration = StandardRootConfiguration(
+            project_authority_identity=self.root_authority,
+            runner_identity=ROOT_RUNNER,
+            lifecycle_policy_identity=LIFECYCLE_POLICY,
+            receipt_policy_identity=ROOT_POLICY.identity,
+        )
+        samples = samples or [
+            authority
+            for authority in self.expected().samples.values()
+            if authority.sample_id != "native-cli"
+        ]
+        return derived_root_expectations(
+            samples,
+            plan_root=plan or (lambda sample, variant, lock: _root_plan(sample, lock)),
+            issued=self.genuine.values() if issued is None else issued,
+            configuration=configuration,
+        )
+
+    def test_derived_roots_equal_the_configured_roots_and_admit(self):
+        derived = self.derive()
+        self.assertEqual(derived, self.expected().roots)
+        expected = expectation(
+            roots=derived,
+            project_revision_identity=self.revision,
+            receipt_policy=CONFORMANCE_POLICY,
+        )
+        prepared, binding, _ = self.conformance(report(), expected)
+        self.assertEqual(require_signed_sample_conformance(prepared, expected), binding)
+
+    def test_planner_runs_over_the_roots_own_snapshot(self):
+        lock = LOCKS["billing"][0][0]
+        snapshot = _Snapshot(lock)
+        plan = planned_root_plan(
+            _Planner({lock: _root_plan("billing", lock)}), snapshot, lock
+        )
+        self.assertEqual(plan, _root_plan("billing", lock))
+        self.assertEqual(snapshot.checked, 1)
+        other = LOCKS["service-stack"][0][0]
+        with self.assertRaises(StandardTestedPinBindingError) as caught:
+            planned_root_plan(_Planner({}), snapshot, other)
+        self.assertEqual(caught.exception.code, "conformance.plan_mismatch")
+
+    def refuse_derived(self, code, **changes):
+        with self.assertRaises(StandardTestedPinBindingError) as caught:
+            self.derive(**changes)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_missing_foreign_unissued_or_duplicate_roots_refuse(self):
+        genuine = list(self.genuine.values())
+        self.refuse_derived("conformance.root_unauthenticated", issued=genuine[1:])
+        self.refuse_derived(
+            "conformance.root_unauthenticated",
+            plan=lambda sample, variant, lock: _id("another plan", lock.uri),
+        )
+        self.refuse_derived(
+            "conformance.root_unauthenticated",
+            issued=[*genuine, dataclasses.replace(genuine[0])],
+        )
+        forged = report()
+        forged["samples"][0]["executions"][0]["aggregate_receipt_identity"] = _id(
+            "forged aggregate"
+        ).uri
+        rival = next(iter(self.issue_roots(forged).values()))
+        self.refuse_derived("conformance.root_ambiguous", issued=[*genuine, rival])
+        # One issued receipt cannot back two configured roots.
+        twice = SampleLockAuthority(
+            "billing", ("python-bazel", "python-uv"), LOCKS["billing"]
+        )
+        self.refuse_derived("conformance.root_ambiguous", samples=[twice])
 
 
 if __name__ == "__main__":
