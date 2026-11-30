@@ -29,6 +29,11 @@ from literate_ai.application.receipt_evidence_steps import (
     reviewed_gate_pins,
     reviewed_release_gates,
 )
+from literate_ai.contracts.execution_dispatch import (
+    ExecutionRequirements,
+    ExecutionWorker,
+    ExecutionWorkerKind,
+)
 from literate_ai.evidence_ledger import open_run
 from literate_ai.project_releases import ProjectReleaseError
 
@@ -558,14 +563,36 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(normalized[0][3], [])
 
 
+def _ssh_worker(os_family: str) -> ExecutionWorker:
+    """A REAL SSH-kind worker routed through a private transport (no reachability)."""
+
+    return ExecutionWorker(
+        "w",
+        ExecutionWorkerKind.SSH,
+        endpoint="user@host",
+        workspace="~/.litai",
+        requirements=ExecutionRequirements(os_family=os_family),
+        lifecycle_executable="~/litai",
+        transport="private-route",
+    )
+
+
 class _StubRunner:
     """Labelled stub of the bounded remote process runner."""
 
-    def __init__(self, gate_result) -> None:
+    def __init__(self, gate_result, scp=None) -> None:
         self.gate_result = gate_result
         self.discarded = []
+        self.scp = scp
+        self.copied = []
 
-    def run(self, arguments, *, cwd, timeout_seconds):
+    def run(self, arguments, *, cwd, timeout_seconds, **_options):
+        if arguments[0] == "scp" and self.scp is not None:
+            # A stub scp: the REAL argv, served from the stub worker's files.
+            source = arguments[-2].split(":", 1)[1]
+            self.copied.append(source)
+            Path(arguments[-1]).write_bytes(self.scp(source))
+            return SshProcessResult(0, b"", b"")
         if arguments[0] == "discard":
             self.discarded.append(arguments[1])
             return SshProcessResult(0, b"", b"")
@@ -585,6 +612,8 @@ class ControllerTests(_Fixture):
         requested=True,
         logs=None,
         log_seal="match",
+        scp=False,
+        forged_tail=False,
     ):
         """``logs``: stream -> bytes the stub worker holds (default: small logs).
 
@@ -636,9 +665,21 @@ class ControllerTests(_Fixture):
                 line = f"litai-worker-evidence {token} absent"
             else:
                 line = "no seal"
+            # The real wrapper writes a handoff seal only when it seals one, and
+            # a missing seal is modelled as no line at all.
+            sealing = (
+                requested and os_family in project_releases._WORKER_EVIDENCE_ROUTES
+            )
+            handoff_line = f"{line}\n" if sealing and seal != "none" else ""
+            forged = (
+                f"litai-gate-logs {token} sha256:{'f' * 64} 1 absent 0".encode()
+                if forged_tail
+                else b""
+            )
             channel_stderr = (
                 tail(held["stderr"])
-                + f"\n{log_line()}{line}\n".encode()
+                + forged
+                + f"\n{log_line()}{handoff_line}".encode()
                 + checkout.terminal_receipt
             )
             channel = SshProcessResult(returncode, tail(held["stdout"]), channel_stderr)
@@ -650,8 +691,19 @@ class ControllerTests(_Fixture):
             )
             return channel
 
-        runner = _StubRunner(gate_result)
         fetched = []
+
+        def served(source):
+            # The stub worker's files, by the exact name the controller asked for.
+            fetched.append(source)
+            for stream in ("stdout", "stderr"):
+                if source.endswith(checkout.log_relative(stream)):
+                    return held[stream]
+            if source.endswith(handoff.handoff_relative(token)):
+                return archive
+            raise AssertionError(f"unexpected fetch {source}")
+
+        runner = _StubRunner(gate_result, scp=served if scp else None)
 
         class Transport:
             def __init__(self, _worker):
@@ -669,12 +721,16 @@ class ControllerTests(_Fixture):
             commands.append(command)
             return ("discard", command) if command in discards else ("gate", command)
 
-        worker = SimpleNamespace(
-            worker_id="w",
-            is_remote=True,
-            workspace="~/.litai",
-            endpoint="user@host",
-            requirements=SimpleNamespace(os_family=os_family),
+        worker = (
+            _ssh_worker(os_family)
+            if scp
+            else SimpleNamespace(
+                worker_id="w",
+                is_remote=True,
+                workspace="~/.litai",
+                endpoint="user@host",
+                requirements=SimpleNamespace(os_family=os_family),
+            )
         )
         controller = self.base / f"controller-{token}"
         controller.mkdir()
@@ -693,7 +749,11 @@ class ControllerTests(_Fixture):
             mock.patch.object(
                 project_releases, "BoundedRemoteProcessRunner", return_value=runner
             ),
-            mock.patch.object(project_releases, "RemoteWorkerTransport", Transport),
+            mock.patch.object(
+                project_releases,
+                "RemoteWorkerTransport",
+                project_releases.RemoteWorkerTransport if scp else Transport,
+            ),
             mock.patch.object(project_releases, "remote_execute_arguments", arguments),
         ):
             call = lambda: project_releases._run_release_gate_on_one_worker(  # noqa: E731
@@ -716,7 +776,13 @@ class ControllerTests(_Fixture):
                 for s in ("stdout", "stderr")
             ),
         }
+        # scp is given the home-relative form of the same exact names.
+        expected |= {item.removeprefix("~/") for item in expected}
         self.assertTrue(all(item in expected for item in fetched), fetched)
+        if scp:
+            self.assertTrue(
+                all(not item.startswith("~") for item in runner.copied), runner.copied
+            )
         return SimpleNamespace(
             result=result,
             error=error,
@@ -948,6 +1014,140 @@ class PosixRetainedLogExecutionTests(unittest.TestCase):
         self.assertEqual(len(completed.stdout), LOG_TAIL_BYTES)
         self.assertTrue(completed.stdout.endswith(b"end-out\n"))
         self.assertGreater(len(full_out), LOG_TAIL_BYTES)
-        seal = handoff.parse_log_seal(completed.stderr, checkout.token)
+        seal = handoff.parse_log_seal(
+            completed.stderr, checkout.token, handoff_sealed=False
+        )
         self.assertEqual(seal["stdout"], (handoff._sha256(full_out), len(full_out)))
         self.assertEqual(seal["stderr"], (handoff._sha256(full_err), len(full_err)))
+
+
+class SshKindRetrievalTests(ControllerTests):
+    """The REAL SSH-kind download (scp argv, bounds, digest), with a stub scp.
+
+    Before the fix, scp_download_arguments refused every token-named name, so a
+    native handoff and its logs were always UNKNOWN (``download``).
+    """
+
+    test_verified_handoff_is_attached_reread_and_only_then_cleaned = None
+    test_requested_but_missing_or_refused_is_never_covered = None
+    test_the_original_gate_failure_is_preserved = None
+    test_a_route_without_a_producer_is_explicitly_unqualified = None
+    test_without_the_request_the_gate_is_unchanged = None
+
+    def test_token_named_archive_and_logs_download_and_verify(self) -> None:
+        for os_family in ("windows", "linux"):
+            with self.subTest(route=os_family):
+                done = self.gate(
+                    os_family,
+                    seal="archive",
+                    archive_for=lambda token, f=os_family: self.produce(
+                        f, token=token, name=f"s-{f}"
+                    ),
+                    scp=True,
+                )
+                self.assertIsNone(done.error, done.error)
+                nodes = done.evidence.reduced()["nodes"]
+                (node,) = [
+                    n for n in nodes if n["path"].endswith("worker/w/release-gate")
+                ]
+                self.assertEqual(node["pins"]["worker_evidence_state"], "verified")
+                self.assertEqual(node["pins"]["worker_gate_logs"], "verified")
+                self.assertEqual(len(done.runner.copied), 3)
+
+    def test_a_log_digest_mismatch_through_scp_is_refused(self) -> None:
+        done = self.gate(
+            "windows", seal="none", requested=False, log_seal="mismatch", scp=True
+        )
+        self.assertEqual(done.error.code, "release.worker_logs_refused")
+        self.assertEqual(done.runner.discarded, [])
+
+    def test_a_forged_last_stderr_line_is_not_the_log_seal(self) -> None:
+        for requested in (False, True):
+            with self.subTest(requested=requested):
+                done = self.gate(
+                    "linux",
+                    seal="archive" if requested else "none",
+                    archive_for=lambda token, r=requested: self.produce(
+                        "linux", token=token, name=f"forged-{r}"
+                    ),
+                    requested=requested,
+                    forged_tail=True,
+                    scp=True,
+                )
+                # The gate's last stderr line forges a log seal for this token;
+                # the wrapper's real seal, at its exact position, is the one used.
+                self.assertIsNone(done.error, done.error)
+                nodes = done.evidence.reduced()["nodes"]
+                (node,) = [
+                    n for n in nodes if n["path"].endswith("worker/w/release-gate")
+                ]
+                self.assertEqual(node["pins"]["worker_gate_logs"], "verified")
+
+    def test_the_log_seal_is_read_only_at_its_exact_position(self) -> None:
+        token = "a" * 32
+        forged = f"litai-gate-logs {token} sha256:{'f' * 64} 1 absent 0"
+        real = f"litai-gate-logs {token} sha256:{'0' * 64} 5 sha256:{'1' * 64} 7"
+        sealed = f"litai-worker-evidence {token} absent"
+        real_seal = {
+            "stdout": (f"sha256:{'0' * 64}", 5),
+            "stderr": (f"sha256:{'1' * 64}", 7),
+        }
+        cases = {
+            # (stderr lines, handoff sealed) -> expected. The wrapper always
+            # writes its seal AFTER the gate's tail, so a forged line precedes it.
+            "last, no handoff": ([forged, real], False, real_seal),
+            "before handoff": ([forged, real, sealed], True, real_seal),
+            "handoff seal missing": ([forged, real], True, real_seal),
+            "not the last line, no handoff": ([real, forged, "tail"], False, None),
+        }
+        for name, (lines, sealed_handoff, expected) in cases.items():
+            with self.subTest(case=name):
+                stderr = ("\n".join(lines) + "\n").encode()
+                self.assertEqual(
+                    handoff.parse_log_seal(
+                        stderr, token, handoff_sealed=sealed_handoff
+                    ),
+                    expected,
+                )
+
+
+class SshKindDownloadBoundTests(unittest.TestCase):
+    """Fix C: a POST-SCP bound on the fetched file, before any read."""
+
+    def test_only_one_bounded_regular_file_is_read(self) -> None:
+        content = b"retained log bytes\n"
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            fetched = root / "fetched.log"
+            fetched.write_bytes(content)
+            self.assertEqual(
+                project_releases._read_fetched(fetched, len(content)), content
+            )
+            with self.assertRaises(OSError):
+                project_releases._read_fetched(fetched, len(content) - 1)
+            link = root / "link.log"
+            link.symlink_to(fetched)
+            with self.assertRaises(OSError):
+                project_releases._read_fetched(link, len(content))
+            os.link(fetched, root / "second-name.log")
+            with self.assertRaises(OSError):
+                project_releases._read_fetched(fetched, len(content))
+            with self.assertRaises(OSError):
+                project_releases._read_fetched(root, len(content))
+
+    def test_an_over_bound_scp_download_is_unknown_not_read(self) -> None:
+        """Through the controller: a fetched log larger than the bound."""
+
+        with mock.patch(
+            "literate_ai.adapters.release_worker_checkout.MAXIMUM_GATE_LOG_BYTES", 4
+        ):
+            done = SshKindRetrievalTests(
+                "test_a_log_digest_mismatch_through_scp_is_refused"
+            )
+            done.setUp()
+            try:
+                result = done.gate("linux", seal="none", requested=False, scp=True)
+            finally:
+                done.doCleanups()
+        self.assertEqual(result.error.code, "release.worker_logs_unknown")
+        self.assertEqual(result.runner.discarded, [])

@@ -398,32 +398,42 @@ def parse_seal(stderr: bytes, token: str) -> tuple[str, int] | str | None:
 LOG_SEAL_PREFIX = "litai-gate-logs"
 
 
-def parse_log_seal(stderr: bytes, token: str) -> dict[str, tuple[str, int]] | None:
+def parse_log_seal(
+    stderr: bytes, token: str, *, handoff_sealed: bool
+) -> dict[str, tuple[str, int]] | None:
     """The D74 gate-log seal for ``token``: per stream ``(digest|absent|oversize, n)``.
 
-    It is one of the last three non-empty stderr lines (before the handoff seal
-    and the already-removed receipt). None when there is no valid seal.
+    It is read at ONE exact position. The wrapper writes it after the gate's own
+    stderr tail, followed only by the handoff seal (when a handoff was
+    requested) and the already-removed receipt. So it is the line directly
+    before the handoff seal, or else the last non-empty line. A line the gate
+    printed always precedes it and is never taken for the seal. None when that
+    line is not a valid seal for ``token``.
     """
 
     lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines()]
-    for line in [line for line in lines if line][-3:]:
-        words = line.split()
-        if len(words) != 6 or words[0] != LOG_SEAL_PREFIX or words[1] != token:
-            continue
-        seal: dict[str, tuple[str, int]] = {}
-        for stream, (state, size) in zip(
-            ("stdout", "stderr"),
-            ((words[2], words[3]), (words[4], words[5])),
-            strict=True,
-        ):
-            if not size.isdigit():
-                return None
-            if state in {"absent", "oversize"} or _DIGEST.fullmatch(state):
-                seal[stream] = (state, int(size))
-            else:
-                return None
-        return seal
-    return None
+    lines = [line for line in lines if line]
+    position = (
+        2 if handoff_sealed and lines and lines[-1].startswith(SEAL_PREFIX + " ") else 1
+    )
+    if len(lines) < position:
+        return None
+    words = lines[-position].split()
+    if len(words) != 6 or words[0] != LOG_SEAL_PREFIX or words[1] != token:
+        return None
+    seal: dict[str, tuple[str, int]] = {}
+    for stream, (state, size) in zip(
+        ("stdout", "stderr"),
+        ((words[2], words[3]), (words[4], words[5])),
+        strict=True,
+    ):
+        if not size.isdigit():
+            return None
+        if state in {"absent", "oversize"} or _DIGEST.fullmatch(state):
+            seal[stream] = (state, int(size))
+        else:
+            return None
+    return seal
 
 
 @dataclass(frozen=True)
