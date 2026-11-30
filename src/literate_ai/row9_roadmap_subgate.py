@@ -1,11 +1,12 @@
-"""Row 9 front door v2: the roadmap-subgate verdict contract (inactive).
+"""Row 9 front door: the roadmap-subgate verdict contract.
 
 This module is the typed contract for one reviewed front door: the read-only
 roadmap-dependency subgate (``scripts/check_roadmap_dependencies.py``) served
-through the consumer's run-or-reuse operation. It has NO production caller and it
-never calls the consumer owner: the owner's operation, its observers and its
-bound unit are passed in by a caller that does not exist yet. Wiring the script is
-production activation and stays open until it is reviewed.
+through the consumer's run-or-reuse operation. It never calls the consumer owner
+itself: the script's ``_qualified`` (the one call site the inactivity guard
+allows) passes in the owner's operation result, observer and bound unit, and only
+when the operator-private configuration opts in. With no opt-in the script runs
+the canonical check unchanged.
 
 It decides one thing: what the subgate may report from the owner's result.
 
