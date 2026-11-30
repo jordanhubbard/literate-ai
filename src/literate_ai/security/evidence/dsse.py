@@ -46,11 +46,24 @@ def _bytes(value: object, limit: int, code: str) -> bytes:
     return value
 
 
+_URL_SAFE_TO_STANDARD = str.maketrans("-_", "+/")
+
+
 def _decode(value: object, limit: int, code: str) -> bytes:
+    """Decode DSSE base64, standard or URL-safe, mixed alphabets included (D72).
+
+    The accepted language is unchanged: ``-``/``_`` are normalized to ``+``/``/``
+    and the result is decoded STRICTLY in the standard alphabet. This is what
+    ``b64decode(altchars=b"-_", validate=True)`` did before Python deprecated
+    standard characters alongside ``altchars``; the limits and codes are the same.
+    """
+
     if not isinstance(value, str) or len(value) > 4 * ((limit + 2) // 3):
         raise DsseError(code)
     try:
-        content = base64.b64decode(value, altchars=b"-_", validate=True)
+        content = base64.b64decode(
+            value.translate(_URL_SAFE_TO_STANDARD), validate=True
+        )
     except (ValueError, binascii.Error):
         raise DsseError(code) from None
     return _bytes(content, limit, code)

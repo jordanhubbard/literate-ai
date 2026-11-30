@@ -42,6 +42,20 @@ class GateFailure(RuntimeError):
     pass
 
 
+class GateUnknown(GateFailure):
+    """The step's evidence is incomplete: never a pass (and never a failure).
+
+    A pytest step that exited 0 but left no complete JUnit report is UNKNOWN:
+    it stops the gate like a failure, and its E4 node ends ``unavailable``.
+    """
+
+
+_PROFILE_PYTEST = "scripts/profile_pytest.py"
+_FAILURE_LOG = "--failure-log="
+# Facts of every pytest step evaluated during the current E4 gate.
+_PYTEST_FACTS: list[dict[str, object]] = []
+
+
 # The reviewed E4 gate sequence (literate_ai.application.receipt_evidence_steps
 # WINDOWS_RELEASE_GATES); the admitted wheel and test ladder run in parallel, so
 # they are one gate.
@@ -86,15 +100,52 @@ class _Evidence:
         self.run = open_run(ROOT, operation="windows-release-gate")
 
     def gate(self, name: str):
-        from contextlib import nullcontext
+        from contextlib import contextmanager, nullcontext
 
         if self.run is None:
             return nullcontext()
-        return self.run.node(
-            f"release/gate/{self.suite}/{name}",
-            operation="release.gate.checkpoint",
-            pins={"gate": name, "pin": self.pins[name]},
-        )
+
+        @contextmanager
+        def recorded():
+            _PYTEST_FACTS.clear()
+            with self.run.node(
+                f"release/gate/{self.suite}/{name}",
+                operation="release.gate.checkpoint",
+                pins={"gate": name, "pin": self.pins[name]},
+            ) as node:
+
+                def record_facts():
+                    # W3: JUnit completeness is a second fact beside the
+                    # outcome; the flushed failure log travels with the node.
+                    # Recorded BEFORE the node is finalized.
+                    for fact in _PYTEST_FACTS:
+                        node.add_pins(
+                            **{
+                                f"junit_state:{fact['name']}": fact["junit_state"],
+                                f"test_outcome:{fact['name']}": fact["test_outcome"],
+                            }
+                        )
+                        log = Path(str(fact["failure_log"]))
+                        if log.is_file():
+                            node.add_output(
+                                role="pytest-failure-log",
+                                path=log,
+                                media_type="application/x-ndjson",
+                            )
+                    _PYTEST_FACTS.clear()
+
+                try:
+                    yield node
+                except GateUnknown as exc:
+                    record_facts()
+                    node.mark_unavailable(str(exc))
+                    raise
+                except BaseException:
+                    record_facts()
+                    raise
+                record_facts()
+
+        return recorded()
 
     def close(self, passed: bool) -> None:
         if self.run is not None:
@@ -173,16 +224,153 @@ def _native_tool_directories(commands: list[dict[str, object]]) -> list[str]:
     return [str(item) for item in candidates if item.is_dir()]
 
 
+def _pytest_paths(argv: list[str]) -> tuple[Path, Path] | None:
+    """The JUnit report and failure log of a profile_pytest-wrapped step."""
+
+    if len(argv) < 2 or argv[1] != _PROFILE_PYTEST:
+        return None
+    failure = next(a for a in argv if a.startswith(_FAILURE_LOG))
+    junit = next(a for a in argv if a.startswith("--junitxml="))
+    return (
+        ROOT / junit.removeprefix("--junitxml="),
+        ROOT / failure.removeprefix(_FAILURE_LOG),
+    )
+
+
+def junit_state(path: Path) -> str:
+    """``complete``, ``missing`` or ``partial`` (present but not a whole report).
+
+    Complete means pytest's actual report shape: a ``testsuite`` root, or a
+    ``testsuites`` root holding only ``testsuite`` elements, each with integer
+    ``tests``, ``failures`` and ``errors`` attributes. Anything else is partial.
+    """
+
+    import xml.etree.ElementTree as ElementTree
+
+    if not path.is_file():
+        return "missing"
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (ElementTree.ParseError, OSError, ValueError):
+        return "partial"
+    if root.tag == "testsuite":
+        suites = [root]
+    elif root.tag == "testsuites":
+        suites = list(root)
+    else:
+        return "partial"
+    if not suites or any(suite.tag != "testsuite" for suite in suites):
+        return "partial"
+    for suite in suites:
+        for name in ("tests", "failures", "errors"):
+            value = suite.get(name)
+            if value is None or not value.isdecimal():
+                return "partial"
+    return "complete"
+
+
+def _known_failures(path: Path) -> tuple[int, str | None]:
+    """Failures the flushed log PROVES (count, first node id), best-effort.
+
+    Shape-safe: unreadable logs, invalid UTF-8, non-JSON or non-object lines
+    prove nothing. A ``bound_exhausted`` record with omitted failures counts.
+    An empty or start-only log does NOT prove that no test failed: the log
+    owner disables itself after a write failure.
+    """
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return 0, None
+    count, first = 0, None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("kind") == "failure":
+            count += 1
+            if first is None:
+                first = str(record.get("nodeid"))[:300]
+        elif record.get("kind") == "bound_exhausted":
+            omitted = record.get("omitted_failures")
+            if isinstance(omitted, int) and omitted > 0:
+                count += omitted
+    return count, first
+
+
+def _pytest_outcome(argv: list[str], returncode: int, step: str, elapsed) -> None:
+    """W3: pytest's exit status is the outcome; JUnit completeness is a second fact.
+
+    * Any nonzero exit is FAILED with that original exit status, always: a
+      known failure is never downgraded, whatever the failure log or JUnit say.
+      The failure log only adds what it proves (``test_outcome: failed``); when
+      it proves no failed test the test outcome is recorded as ``unknown`` (for
+      example a JUnit Errno 22 after passing tests), still a FAILED step.
+    * Exit 0 without a complete JUnit report is UNKNOWN, never a pass.
+    """
+
+    paths = _pytest_paths(argv)
+    if paths is None:
+        if returncode:
+            raise GateFailure(
+                f"{step} failed with exit status {returncode} after {elapsed}s"
+            )
+        return
+    junit, failure_log = paths
+    state = junit_state(junit)
+    failed, first = _known_failures(failure_log)
+    outcome = "passed" if returncode == 0 else "failed" if failed else "unknown"
+    _PYTEST_FACTS.append(
+        {
+            "name": junit.stem,
+            "junit_state": state,
+            "test_outcome": outcome,
+            "failure_log": str(failure_log),
+        }
+    )
+    if returncode:
+        detail = (
+            f"failure log proves {failed} failed report(s), first {first}"
+            if failed
+            else "failure log proves no failed test; test outcome unknown"
+        )
+        raise GateFailure(
+            f"{step} failed with exit status {returncode} after {elapsed}s "
+            f"({detail}; junit_state={state})"
+        )
+    if state != "complete":
+        raise GateUnknown(
+            f"{step} is UNKNOWN: pytest exited 0 but its JUnit report is {state}"
+        )
+
+
 def _run(argv: list[str], environment: dict[str, str], *, step: str) -> None:
     print(f"[windows-release-gate] {step}: {' '.join(argv)}", flush=True)
     started = time.monotonic()
     completed = subprocess.run(argv, cwd=ROOT, env=environment, check=False)
     elapsed = round(time.monotonic() - started, 1)
-    if completed.returncode:
-        raise GateFailure(
-            f"{step} failed with exit status {completed.returncode} after {elapsed}s"
-        )
+    _pytest_outcome(argv, completed.returncode, step, elapsed)
     print(f"[windows-release-gate] {step}: passed in {elapsed}s", flush=True)
+
+
+def _profiled(python: Path, name: str, reports: Path, pytest_args: list[str]):
+    """Run pytest through profile_pytest.py with a flushed failure log, as CI does.
+
+    The pytest arguments are unchanged; only the wrapper prefix is added.
+    """
+
+    return [
+        str(python),
+        _PROFILE_PYTEST,
+        f"{_FAILURE_LOG}{reports / f'failures-{name}.ndjson'}",
+        str(reports / f"profile-{name}.ndjson"),
+        str(reports / f"profile-report-{name}.json"),
+        "--",
+        *pytest_args,
+    ]
 
 
 def _test_commands(
@@ -196,33 +384,37 @@ def _test_commands(
     # Match hosted CI: qualify the live dependency observation without contention,
     # then run every other test once with the usual workers.
     return (
-        [
-            str(python),
-            "-m",
-            "pytest",
-            "-q",
-            "-rA",
-            "-o",
-            "addopts=",
-            f"--basetemp={test_temporary / 'admitted'}",
-            f"--junitxml={reports / 'windows-admitted-receiver.xml'}",
-            _ADMITTED_RECEIVER_TEST,
-        ],
+        _profiled(
+            python,
+            "windows-admitted-receiver",
+            reports,
+            [
+                "-q",
+                "-rA",
+                "-o",
+                "addopts=",
+                f"--basetemp={test_temporary / 'admitted'}",
+                f"--junitxml={reports / 'windows-admitted-receiver.xml'}",
+                _ADMITTED_RECEIVER_TEST,
+            ],
+        ),
         # A fixed base directory avoids pytest-current symlink cleanup failures.
-        [
-            str(python),
-            "-m",
-            "pytest",
-            "-q",
-            "-n",
-            "0" if test_workers == "1" else test_workers,
-            "--dist=loadfile",
-            "--maxfail=1",
-            f"--deselect={_ADMITTED_RECEIVER_TEST}",
-            f"--basetemp={test_temporary / 'pytest'}",
-            f"--junitxml={reports / 'windows-tests.xml'}",
-            *_TEST_ROOTS,
-        ],
+        _profiled(
+            python,
+            "windows-tests",
+            reports,
+            [
+                "-q",
+                "-n",
+                "0" if test_workers == "1" else test_workers,
+                "--dist=loadfile",
+                "--maxfail=1",
+                f"--deselect={_ADMITTED_RECEIVER_TEST}",
+                f"--basetemp={test_temporary / 'pytest'}",
+                f"--junitxml={reports / 'windows-tests.xml'}",
+                *_TEST_ROOTS,
+            ],
+        ),
     )
 
 
@@ -344,6 +536,7 @@ def _run_parallel_checks(
                 "started": time.monotonic(),
                 "stdout": stdout,
                 "stderr": stderr,
+                "command": command,
             }
             jobs.append(job)
             print(
@@ -376,14 +569,18 @@ def _run_parallel_checks(
                     continue
                 job["seconds"] = time.monotonic() - job["started"]
                 pending.remove(job)
-                if status:
+                if status or _pytest_paths(job["command"]) is not None:
                     detail = (
                         tail(job["stderr"], 2000) + tail(job["stdout"], 5000)
                     ).decode("utf-8", errors="replace")
-                    raise GateFailure(
-                        f"{job['step']} failed with exit status {status}; "
-                        f"retained logs in {temporary}\n{detail}"
-                    )
+                    try:
+                        _pytest_outcome(
+                            job["command"], status, job["step"], job["seconds"]
+                        )
+                    except GateFailure as exc:
+                        raise type(exc)(
+                            f"{exc}; retained logs in {temporary}\n{detail}"
+                        ) from None
                 print(
                     f"[windows-release-gate] {job['step']}: "
                     f"passed in {job['seconds']:.1f}s; logs in {temporary}",

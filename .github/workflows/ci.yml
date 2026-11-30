@@ -1151,11 +1151,27 @@ jobs:
             group: 2
             gates: "tests"
             test_patterns: "test_n*.py"
+          # D66: the former 3 of 4 cell (test_re[!p]*.py test_repository_[!r]*.py)
+          # exceeded its 120m step. It is split into three capacity-balanced
+          # whole-module parts from the measured mac 3.11 module timings of
+          # PR run 46334601426 (unstarted modules are labelled estimates); the
+          # policy test proves the three parts cover exactly the former set.
+          # The base check name stays on part 1.
           - name: "macos-latest / Python 3.11 (3 of 4)"
             python: "3.11"
             group: 3
             gates: "tests"
-            test_patterns: "test_re[!p]*.py test_repository_[!r]*.py"
+            test_patterns: "test_retained_layout.py test_retained_layout_[!f]*.py test_retained_layout_f[!o]*.py test_re[!pt]*.py test_repository_[!r]*.py"
+          - name: "macos-latest / Python 3.11 (3 of 4, part 2 of 3)"
+            python: "3.11"
+            group: 11
+            gates: "tests"
+            test_patterns: "test_retained_layout_forest_[o-z]*.py"
+          - name: "macos-latest / Python 3.11 (3 of 4, part 3 of 3)"
+            python: "3.11"
+            group: 12
+            gates: "tests"
+            test_patterns: "test_retained_layout_forest_[!o-z]*.py test_retained_[!l]*.py"
           - name: "macos-latest / Python 3.11 (4 of 4)"
             python: "3.11"
             group: 4

@@ -9,7 +9,10 @@ prepared head's CI run was signed (``scripts/receipt_evidence.py sign``):
    current map, readback 2 and readback 3 (the gate's own authentication);
 3. **check** - the unchanged ``litai release check`` owner
    (``project_releases.check_release``) authenticates the same evidence with
-   every other gate;
+   every other gate, on the caller's explicit ``target`` (for example
+   ``github``, so a policy that declares qualification does not re-run its
+   tiered native gates at the evidenced head); ``None`` keeps the owner's
+   default;
 4. **unchanged** - the head is still the published head afterwards.
 
 A step runs only when every earlier step succeeded; the first failure stops the
@@ -58,6 +61,7 @@ def run_release_evidence(
     output: Path,
     store: Callable | None = None,
     clock: Callable[[], float] = time.time,
+    target: str | None = None,
 ) -> dict:
     """Publish one exact head's signed matrix and pass the real release check."""
 
@@ -94,7 +98,11 @@ def run_release_evidence(
         "publish",
         lambda: publish_release_evidence(project, prepared, **publish_options),
     )
-    checked = step("check", lambda: check_release(project, plan_path, output=output))
+    record["target"] = target
+    checked = step(
+        "check",
+        lambda: check_release(project, plan_path, output=output, target=target),
+    )
     if not isinstance(checked, dict) or not checked.get(
         "authenticated_receipt_identity"
     ):
