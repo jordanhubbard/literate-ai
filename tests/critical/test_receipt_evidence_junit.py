@@ -13,10 +13,12 @@ import yaml
 
 from literate_ai.application.receipt_evidence_junit import (
     JUnitRequirement,
+    PytestDiscoverySelection,
     ReceiptEvidenceJUnitError,
     junit_counts,
     junit_requirement_from_step,
     selection_from_collection,
+    verified_pytest_selection,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -279,6 +281,107 @@ class JUnitAdmissionTests(unittest.TestCase):
                 node.startswith("tests/e2e/test_cpp_bazel_outputs.py")
                 for node in requirement.nodes
             )
+        )
+
+
+
+def _discovery_archive(members: dict[str, bytes]) -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _sha(content: bytes) -> str:
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(content).hexdigest()
+
+
+class PytestDiscoveryProvenanceTests(unittest.TestCase):
+    """E2's selection comes only from a bound, independent discovery job."""
+
+    BOUND = {
+        "run_id": "901",
+        "run_attempt": "1",
+        "head_sha": "a" * 40,
+        "target": "checks",
+        "executing_job_id": "5001",
+        "executing_artifact_ids": frozenset({"7001"}),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.record = _collect_record(_CASES, "tests/test_native.py")
+
+    def selection(self, **changes):
+        archive = changes.pop(
+            "archive",
+            _discovery_archive(
+                {"pytest-collections/out.xml.json": self.record, "noise.txt": b"x"}
+            ),
+        )
+        fields = {
+            "junit_file": "out.xml",
+            "discovery_job_id": "5000",
+            "discovery_job_name": "discover-receipt-evidence",
+            "run_id": "901",
+            "run_attempt": "1",
+            "head_sha": "a" * 40,
+            "target": "checks",
+            "artifact_id": "7000",
+            "artifact_name": "receipt-evidence-discovery",
+            "artifact_digest": _sha(archive),
+            "member_digest": _sha(self.record),
+            "archive": archive,
+        }
+        fields.update(changes)
+        return PytestDiscoverySelection(**fields)
+
+    def refuse(self, code, selection, **bound):
+        with self.assertRaises(ReceiptEvidenceJUnitError) as caught:
+            verified_pytest_selection(selection, **{**self.BOUND, **bound})
+        self.assertEqual(caught.exception.code, code)
+
+    def test_bound_independent_discovery_yields_the_exact_selection(self):
+        selection = self.selection()
+        nodes = verified_pytest_selection(selection, **self.BOUND)
+        self.assertEqual(nodes, selection_from_collection(self.record))
+        self.assertEqual(
+            selection.provenance()["member"], "pytest-collections/out.xml.json"
+        )
+
+    def test_foreign_dependent_or_altered_discovery_refuses(self):
+        self.refuse("junit.selection_foreign", self.selection(run_id="902"))
+        self.refuse("junit.selection_foreign", self.selection(head_sha="b" * 40))
+        self.refuse("junit.selection_target_mismatch", self.selection(target="other"))
+        self.refuse(
+            "junit.selection_not_independent", self.selection(discovery_job_id="5001")
+        )
+        self.refuse(
+            "junit.selection_not_independent", self.selection(artifact_id="7001")
+        )
+        self.refuse(
+            "junit.selection_digest_mismatch",
+            self.selection(artifact_digest=_sha(b"other archive")),
+        )
+        self.refuse(
+            "junit.selection_digest_mismatch",
+            self.selection(member_digest=_sha(b"other record")),
+        )
+        self.refuse("junit.selection_digest_invalid", self.selection(member_digest="x"))
+        missing = _discovery_archive({"pytest-collections/other.xml.json": self.record})
+        self.refuse("junit.selection_member_missing", self.selection(archive=missing))
+        failed = self.record.replace(b'"exitstatus": 0', b'"exitstatus": 2')
+        self.assertNotEqual(failed, self.record)
+        archive = _discovery_archive({"pytest-collections/out.xml.json": failed})
+        self.refuse(
+            "junit.selection_invalid",
+            self.selection(archive=archive, member_digest=_sha(failed)),
         )
 
 

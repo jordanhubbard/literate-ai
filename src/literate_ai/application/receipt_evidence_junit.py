@@ -240,13 +240,120 @@ def junit_expectation(requirement: JUnitRequirement) -> Mapping[str, int]:
     return dict(requirement.expected)
 
 
+@dataclass(frozen=True, slots=True)
+class PytestDiscoverySelection:
+    """One pytest step's structured collection from its own discovery job.
+
+    The discovery job runs before, and separately from, the executing job on the
+    same reviewed target. ``archive`` is its downloaded artifact (whose SHA-256 is
+    the listed ``artifact_digest``); ``member_digest`` is the separate digest of the
+    ``pytest-collections/<junit file name>.json`` record inside it.
+    """
+
+    junit_file: str
+    discovery_job_id: str
+    discovery_job_name: str
+    run_id: str
+    run_attempt: str
+    head_sha: str
+    target: str
+    artifact_id: str
+    artifact_name: str
+    artifact_digest: str
+    member_digest: str
+    archive: bytes
+
+    @property
+    def member_name(self) -> str:
+        return "pytest-collections/" + self.junit_file.replace("/", "__") + ".json"
+
+    def provenance(self) -> dict[str, str]:
+        return {
+            "discovery_job_id": self.discovery_job_id,
+            "discovery_job_name": self.discovery_job_name,
+            "target": self.target,
+            "artifact_id": self.artifact_id,
+            "artifact_name": self.artifact_name,
+            "artifact_digest": self.artifact_digest,
+            "member": self.member_name,
+            "member_digest": self.member_digest,
+        }
+
+
+_ID = re.compile(r"[1-9][0-9]{0,19}\Z")
+_SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+def verified_pytest_selection(
+    selection: PytestDiscoverySelection,
+    *,
+    run_id: str,
+    run_attempt: str,
+    head_sha: str,
+    target: str,
+    executing_job_id: str,
+    executing_artifact_ids: frozenset[str],
+) -> tuple[str, ...]:
+    """The exact node selection, only from a bound, independent discovery job."""
+
+    import hashlib
+    import io
+    import zipfile
+
+    if not isinstance(selection, PytestDiscoverySelection):
+        raise TypeError("selection must be a PytestDiscoverySelection")
+    if (selection.run_id, selection.run_attempt, selection.head_sha) != (
+        run_id,
+        run_attempt,
+        head_sha,
+    ):
+        _error("junit.selection_foreign", "selection is from another run or head")
+    if selection.target != target:
+        _error("junit.selection_target_mismatch", "selection is another job target")
+    if (
+        not _ID.fullmatch(selection.discovery_job_id)
+        or selection.discovery_job_id == executing_job_id
+        or selection.artifact_id in executing_artifact_ids
+    ):
+        _error(
+            "junit.selection_not_independent",
+            "the executing job cannot supply its own selection",
+        )
+    for digest in (selection.artifact_digest, selection.member_digest):
+        if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+            _error("junit.selection_digest_invalid", "digest format")
+    if not isinstance(selection.archive, bytes) or (
+        "sha256:" + hashlib.sha256(selection.archive).hexdigest()
+        != selection.artifact_digest
+    ):
+        _error(
+            "junit.selection_digest_mismatch",
+            "downloaded discovery archive is not the listed artifact",
+        )
+    try:
+        with zipfile.ZipFile(io.BytesIO(selection.archive)) as archive:
+            member = archive.read(selection.member_name)
+    except (KeyError, zipfile.BadZipFile, OSError) as exc:
+        raise ReceiptEvidenceJUnitError(
+            "junit.selection_member_missing", "no collection record for this step"
+        ) from exc
+    if "sha256:" + hashlib.sha256(member).hexdigest() != selection.member_digest:
+        _error(
+            "junit.selection_digest_mismatch",
+            "collection record is not the recorded member digest",
+        )
+    return selection_from_collection(member)
+
+
 __all__ = [
     "JUnitRequirement",
     "MAX_JUNIT_BYTES",
     "ReceiptEvidenceJUnitError",
     "junit_counts",
     "junit_expectation",
+    "PytestDiscoverySelection",
     "junit_case_identity",
+    "verified_pytest_selection",
     "junit_requirement_from_step",
     "selection_from_collection",
 ]
