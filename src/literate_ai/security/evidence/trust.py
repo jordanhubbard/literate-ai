@@ -22,6 +22,7 @@ from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 
 from .records import (
     PREDICATE_TYPES,
+    REVOCATION_FLOOR_VERSION,
     EvidenceArtifact,
     EvidenceLocator,
     EvidenceMatrix,
@@ -239,6 +240,11 @@ class EvidenceTrustPolicy:
     maximum_clock_skew_seconds: int
     maximum_revocation_age_seconds: int
     minimum_retention_seconds: int
+    # D53, versioned: when set (to ``REVOCATION_FLOOR_VERSION``) every matrix this
+    # policy authenticates must carry a signed revocation floor. Absent, the
+    # policy's behaviour, bytes and identity are exactly the earlier ones. The
+    # policy is pinned by identity, so removing it is a different policy.
+    revocation_floor: int | None = None
 
     SCHEMA: ClassVar[str] = f"{_PREFIX}evidence-trust-policy"
 
@@ -275,6 +281,11 @@ class EvidenceTrustPolicy:
             "evidence.trust.minimum_retention_seconds",
             minimum=1,
         )
+        if self.revocation_floor is not None and (
+            isinstance(self.revocation_floor, bool)
+            or self.revocation_floor != REVOCATION_FLOOR_VERSION
+        ):
+            raise ValueError("evidence.trust.revocation_floor version is unsupported")
 
     @property
     def identity(self) -> ContentIdentity:
@@ -290,6 +301,11 @@ class EvidenceTrustPolicy:
             "maximum_clock_skew_seconds": self.maximum_clock_skew_seconds,
             "maximum_revocation_age_seconds": self.maximum_revocation_age_seconds,
             "minimum_retention_seconds": self.minimum_retention_seconds,
+            **(
+                {"revocation_floor": self.revocation_floor}
+                if self.revocation_floor is not None
+                else {}
+            ),
         }
 
     @classmethod
@@ -309,6 +325,7 @@ class EvidenceTrustPolicy:
                     "minimum_retention_seconds",
                 }
             ),
+            optional=frozenset({"revocation_floor"}),
         )
         signers = _array(d["signers"])
         if len(signers) > 64:
@@ -321,6 +338,7 @@ class EvidenceTrustPolicy:
             d["maximum_clock_skew_seconds"],
             d["maximum_revocation_age_seconds"],
             d["minimum_retention_seconds"],
+            d.get("revocation_floor"),
         )
 
 

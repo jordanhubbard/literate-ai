@@ -289,6 +289,10 @@
         },
         "maximum_clock_skew_seconds": {
           "$ref": "urn:literate-ai:schema:v2:evidence-trust-contracts#/$defs/integer"
+        },
+        "revocation_floor": {
+          "description": "D53: revocation-floor format version. When present, every authenticated matrix must carry a signed revocation floor; absent keeps the earlier behaviour.",
+          "const": 1
         }
       }
     },

@@ -282,6 +282,30 @@
           "items": {
             "$ref": "urn:literate-ai:schema:v2:evidence-contracts#/$defs/cell"
           }
+        },
+        "revocation_floor": {
+          "description": "D53: the newest revocations version the signer observed (signed with the predicate). Required when the authenticating trust policy sets revocation_floor.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "store",
+            "version",
+            "sha256"
+          ],
+          "properties": {
+            "store": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9._/#-]{1,255}$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
         }
       }
     },
