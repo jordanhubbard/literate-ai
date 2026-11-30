@@ -11,6 +11,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +35,24 @@ _ENVIRONMENT = {
     "LC_ALL": "C",
 }
 _DIGEST = "sha256:" + "0" * 64
+_REAP_BOUND_SECONDS = getattr(python_builder_module, "_SUBJECT_REAP_SECONDS", 5.0)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as stream:
+            state = stream.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+def _kill_quietly(pid: int) -> None:
+    if _alive(pid):
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
 
 
 def _fake_toolchain():
@@ -106,6 +126,91 @@ class HeldDescriptorDigestTests(unittest.TestCase):
         with self.assertRaises(BuildError) as error:
             python_builder_module.held_descriptor_digest(descriptor, identity)
         self.assertEqual(error.exception.code, "builder.held_file_changed")
+
+    def test_growing_file_is_refused_within_its_original_size(self) -> None:
+        path = self.root / "growing"
+        path.write_bytes(b"x" * 64)
+        descriptor = self._held(path)
+        original = python_builder_module._read_at
+        read = []
+
+        def append_then_read(fd, size, offset):
+            if len(read) >= 32:
+                raise AssertionError("digest kept reading a growing file")
+            with path.open("ab") as stream:
+                stream.write(b"y" * 64)
+            chunk = original(fd, size, offset)
+            read.append(len(chunk))
+            return chunk
+
+        with (
+            patch.object(python_builder_module, "_read_at", append_then_read),
+            self.assertRaises(BuildError) as error,
+        ):
+            # The default budget; the bound is the size observed before reading.
+            python_builder_module.held_descriptor_digest(descriptor)
+        self.assertEqual(error.exception.code, "builder.held_file_changed")
+        self.assertLessEqual(sum(read), 64)
+        self.assertEqual(len(read), 1)
+
+    def test_concurrently_growing_file_is_refused_promptly(self) -> None:
+        path = self.root / "growing"
+        path.write_bytes(b"x" * (4 * 1024 * 1024))
+        descriptor = self._held(path)
+        stop = threading.Event()
+
+        def writer():
+            with path.open("ab", buffering=0) as stream:
+                while not stop.is_set():
+                    stream.write(b"y" * 4096)
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            started = time.monotonic()
+            with self.assertRaises(BuildError) as error:
+                python_builder_module.held_descriptor_digest(descriptor)
+            elapsed = time.monotonic() - started
+        finally:
+            stop.set()
+            thread.join()
+        self.assertIn(
+            error.exception.code,
+            {"builder.held_file_changed", "builder.held_file_timeout"},
+        )
+        self.assertLess(elapsed, 10)
+
+    def test_size_budget_deadline_and_cancellation_bound_the_read(self) -> None:
+        path = self.root / "image"
+        path.write_bytes(b"z" * (3 * 1024 * 1024))
+        descriptor = self._held(path)
+        with (
+            patch.object(
+                python_builder_module,
+                "_read_at",
+                side_effect=AssertionError("read before the size check"),
+            ),
+            self.assertRaises(BuildError) as error,
+        ):
+            python_builder_module.held_descriptor_digest(descriptor, maximum_bytes=1024)
+        self.assertEqual(error.exception.code, "builder.held_file_too_large")
+        with self.assertRaises(BuildError) as error:
+            python_builder_module.held_descriptor_digest(
+                descriptor, deadline=time.monotonic() - 1
+            )
+        self.assertEqual(error.exception.code, "builder.held_file_timeout")
+        calls = []
+
+        def cancel_after_first_chunk():
+            calls.append(None)
+            return len(calls) > 1
+
+        with self.assertRaises(BuildError) as error:
+            python_builder_module.held_descriptor_digest(
+                descriptor, cancelled=cancel_after_first_chunk
+            )
+        self.assertEqual(error.exception.code, "builder.held_file_cancelled")
+        self.assertEqual(len(calls), 2)
 
     def test_non_regular_files_are_refused(self) -> None:
         with self.assertRaises(BuildError) as error:
@@ -376,6 +481,86 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         self.assertIn("startup-source-swap-restore", current.residuals)
         self.assertIn("transient-loader-activity-between-snapshots", current.residuals)
         self.assertEqual(current.observation_identity, baseline.observation_identity)
+
+    def _spawn_descendant_at_startup(self, *, then_sleep: bool) -> Path:
+        """Make utf_8 (a startup module) spawn a real long-lived descendant."""
+
+        record = self.root / "descendant.pid"
+        code = (
+            "\nimport posix as _tree\n"
+            "if b'LITAI_TEST_DESCENDANT' not in _tree.environ:\n"
+            f"    _pid = _tree.posix_spawn({str(self.runtime.executable)!r},"
+            " ['python', '-S', '-c', 'import time; time.sleep(120)'],"
+            " {b'LITAI_TEST_DESCENDANT': b'1'})\n"
+            f"    _fd = _tree.open({str(record)!r}, _tree.O_WRONLY | _tree.O_CREAT,"
+            " 0o600)\n"
+            "    _tree.write(_fd, str(_pid).encode())\n"
+            "    _tree.close(_fd)\n"
+            + ("    import time as _time\n    _time.sleep(120)\n" if then_sleep else "")
+        )
+        utf_8 = self.runtime.utf_8
+        utf_8.write_bytes(utf_8.read_bytes() + code.encode("utf-8"))
+        return record
+
+    def _assert_reaped(self, record: Path) -> None:
+        pid = int(record.read_text())
+        self.addCleanup(_kill_quietly, pid)
+        deadline = time.monotonic() + 5
+        while _alive(pid):
+            self.assertLess(time.monotonic(), deadline, f"descendant {pid} survived")
+            time.sleep(0.05)
+
+    def test_descendant_is_reaped_when_ready_times_out(self) -> None:
+        toolchain = self._toolchain()
+        record = self._spawn_descendant_at_startup(then_sleep=True)
+        started = time.monotonic()
+        with self.assertRaises(BuildError) as error:
+            toolchain.execution_subject(
+                self.flags, _ENVIRONMENT, cwd=self.cwd, timeout_seconds=2
+            )
+        elapsed = time.monotonic() - started
+        self.assertEqual(
+            error.exception.code, "builder.python_execution_subject_unknown"
+        )
+        # Original timeout, plus the owner's bounded reap; never unbounded.
+        self.assertLess(elapsed, 2 + 2 * _REAP_BOUND_SECONDS)
+        self._assert_reaped(record)
+
+    def test_descendant_is_reaped_when_the_observation_refuses(self) -> None:
+        toolchain = self._toolchain()
+        record = self._spawn_descendant_at_startup(then_sleep=False)
+        original = python_builder_module._read_process_maps
+        calls = []
+
+        def flip_after_holding(pid):
+            calls.append(pid)
+            if len(calls) == 2:
+                flip_last_byte(self.runtime.library)
+            return original(pid)
+
+        started = time.monotonic()
+        with (
+            patch.object(
+                python_builder_module, "_read_process_maps", flip_after_holding
+            ),
+            self.assertRaises(BuildError) as error,
+        ):
+            self._subject(toolchain)
+        self.assertEqual(
+            error.exception.code, "builder.python_execution_subject_changed"
+        )
+        self.assertLess(
+            time.monotonic() - started,
+            15 + 2 * _REAP_BOUND_SECONDS,
+        )
+        self._assert_reaped(record)
+
+    def test_descendant_is_reaped_after_a_successful_observation(self) -> None:
+        toolchain = self._toolchain()
+        record = self._spawn_descendant_at_startup(then_sleep=False)
+        subject = self._subject(toolchain)
+        self.assertFalse(subject.complete)
+        self._assert_reaped(record)
 
     def test_host_without_proc_maps_keeps_existing_toolchain_behavior(self) -> None:
         # The probe path a macOS or Windows host takes: /proc/self/maps cannot be

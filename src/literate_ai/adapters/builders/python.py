@@ -12,7 +12,8 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,9 @@ UNSANDBOXED_HOST_BUILD_PRIVILEGES = (
 )
 _SHA256_PREFIX = "sha256:"
 _FILE_DIGEST_CHUNK_BYTES = 1024 * 1024
+# Upper bound on one held image (a shared libpython is a few MiB); never unbounded.
+DEFAULT_HELD_FILE_LIMIT_BYTES = 512 * 1024 * 1024
+_MAX_STARTUP_SOURCE_BYTES = 16 * 1024 * 1024
 DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS = 15.0
 DEFAULT_PYTHON_BUILD_TIMEOUT_SECONDS = 60.0
 DEFAULT_PYTHON_STDOUT_LIMIT_BYTES = 1024 * 1024
@@ -187,27 +191,49 @@ def _held_stat_key(value: os.stat_result) -> tuple[int, int, int, int, int]:
 
 
 def held_descriptor_digest(
-    descriptor: int, expected: HeldFileIdentity | None = None
+    descriptor: int,
+    expected: HeldFileIdentity | None = None,
+    *,
+    maximum_bytes: int = DEFAULT_HELD_FILE_LIMIT_BYTES,
+    deadline: float | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> HeldFileIdentity:
-    """Digest every byte readable through an owner-held descriptor.
+    """Digest every byte readable through an owner-held descriptor, bounded.
 
-    ``fstat`` device, inode, size and ctime must be identical before and after the
-    read, and exactly ``size`` bytes must be read. With ``expected`` the whole
-    identity must match it, which detects in-place modification of the held inode
-    even when its mtime was restored (ctime cannot be set by unprivileged users).
-    It never detects a path being pointed at another inode; callers compare the
-    inode against what they observed separately.
+    The size reported by the first ``fstat`` is checked against ``maximum_bytes``
+    BEFORE any byte is read, and the read never goes past it, so a file that keeps
+    growing cannot keep the owner hashing. ``deadline`` (a ``time.monotonic``
+    value) and ``cancelled`` are checked before every chunk. ``fstat`` device,
+    inode, size and ctime must be identical before and after the read, and exactly
+    ``size`` bytes must be read. With ``expected`` the whole identity must match it,
+    which detects in-place modification of the held inode even when its mtime was
+    restored (ctime cannot be set by unprivileged users). It never detects a path
+    being pointed at another inode; callers compare the inode separately.
     """
 
+    if type(maximum_bytes) is not int or maximum_bytes < 0:
+        raise ValueError("Held file limit must be a non-negative integer")
     try:
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode):
             raise BuildError(
                 "builder.held_file_invalid", "Held descriptor is not a regular file"
             )
+        if before.st_size > maximum_bytes:
+            raise BuildError(
+                "builder.held_file_too_large", "Held file exceeds its size budget"
+            )
         digest = hashlib.sha256()
         offset = 0
-        while chunk := _read_at(descriptor, _FILE_DIGEST_CHUNK_BYTES, offset):
+        while offset < before.st_size:
+            _require_held_read_live(deadline, cancelled)
+            chunk = _read_at(
+                descriptor,
+                min(_FILE_DIGEST_CHUNK_BYTES, before.st_size - offset),
+                offset,
+            )
+            if not chunk:
+                break
             digest.update(chunk)
             offset += len(chunk)
         after = os.fstat(descriptor)
@@ -233,10 +259,27 @@ def held_descriptor_digest(
     return observed
 
 
-def _held_path_digest(path: Path | str) -> str:
+def _require_held_read_live(
+    deadline: float | None, cancelled: Callable[[], bool] | None
+) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise BuildError(
+            "builder.held_file_timeout", "Held file digest exceeded its deadline"
+        )
+    if cancelled is not None and cancelled():
+        raise BuildError("builder.held_file_cancelled", "Held file digest cancelled")
+
+
+def _held_path_digest(
+    path: Path | str,
+    *,
+    timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
+) -> str:
     descriptor = open_held_file(path)
     try:
-        return held_descriptor_digest(descriptor).digest
+        return held_descriptor_digest(
+            descriptor, deadline=time.monotonic() + timeout_seconds
+        ).digest
     finally:
         os.close(descriptor)
 
@@ -1224,7 +1267,6 @@ def _require_empty_directory(path: Path, code: str) -> None:
 def _read_subject_report(process, deadline: float) -> dict[str, object]:
     import ast
     import selectors
-    import time
 
     buffer = b""
     with selectors.DefaultSelector() as selector:
@@ -1274,38 +1316,57 @@ def _read_subject_report(process, deadline: float) -> dict[str, object]:
 
 
 class _HeldFiles:
-    """The owner's descriptors for one observation; rechecked, then closed."""
+    """The owner's descriptors for one observation; rechecked, then closed.
 
-    def __init__(self) -> None:
-        self._held: list[tuple[int, HeldFileIdentity]] = []
+    Every digest is bounded by a per-file size budget and the observation's
+    deadline, checked before each chunk.
+    """
 
-    def hold(self, path: str) -> HeldFileIdentity:
+    def __init__(self, deadline: float) -> None:
+        self._deadline = deadline
+        self._held: list[tuple[int, HeldFileIdentity, int]] = []
+
+    def hold(
+        self, path: str, maximum_bytes: int = DEFAULT_HELD_FILE_LIMIT_BYTES
+    ) -> HeldFileIdentity:
         descriptor = open_held_file(path)
         try:
-            identity = held_descriptor_digest(descriptor)
+            identity = held_descriptor_digest(
+                descriptor, maximum_bytes=maximum_bytes, deadline=self._deadline
+            )
         except BaseException:
             os.close(descriptor)
             raise
-        self._held.append((descriptor, identity))
+        self._held.append((descriptor, identity, maximum_bytes))
         return identity
 
     def content(self, identity: HeldFileIdentity) -> bytes:
-        for descriptor, held in self._held:
+        for descriptor, held, maximum_bytes in self._held:
             if held is identity:
                 content = _read_at(descriptor, identity.size + 1, 0)
-                held_descriptor_digest(descriptor, identity)
+                held_descriptor_digest(
+                    descriptor,
+                    identity,
+                    maximum_bytes=maximum_bytes,
+                    deadline=self._deadline,
+                )
                 if len(content) != identity.size:
                     raise BuildError("builder.held_file_changed", "Held file changed")
                 return content
         raise ValueError("identity is not held by this observation")
 
     def require_unchanged(self) -> None:
-        for descriptor, identity in self._held:
-            held_descriptor_digest(descriptor, identity)
+        for descriptor, identity, maximum_bytes in self._held:
+            held_descriptor_digest(
+                descriptor,
+                identity,
+                maximum_bytes=maximum_bytes,
+                deadline=self._deadline,
+            )
 
     def close(self) -> None:
         while self._held:
-            descriptor, _identity = self._held.pop()
+            descriptor, _identity, _maximum = self._held.pop()
             os.close(descriptor)
 
 
@@ -1319,18 +1380,34 @@ def _interpreter_configuration(
     for candidate in (invocation.parent, invocation.parent.parent):
         path = candidate / "pyvenv.cfg"
         try:
-            identity = held.hold(str(path))
+            # Capped BEFORE any byte is digested.
+            identity = held.hold(str(path), _MAX_INTERPRETER_CONFIGURATION_BYTES)
         except BuildError as exc:
             if isinstance(exc.__cause__, FileNotFoundError):
                 recorded.append(PythonInterpreterConfiguration(str(path), None))
                 continue
             raise
-        if identity.size > _MAX_INTERPRETER_CONFIGURATION_BYTES:
-            raise BuildError(_SUBJECT_UNKNOWN, "pyvenv.cfg is too large")
         recorded.append(
             PythonInterpreterConfiguration(str(path), held.content(identity))
         )
     return tuple(recorded)
+
+
+_SUBJECT_REAP_SECONDS = 5.0
+
+
+def _reap_subject_process(process) -> None:
+    """Bounded wait for the killed root; never block on a surviving descendant."""
+
+    import subprocess
+
+    for _attempt in range(2):
+        try:
+            process.wait(timeout=_SUBJECT_REAP_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                process.kill()
 
 
 def _observe_execution_subject(
@@ -1342,7 +1419,11 @@ def _observe_execution_subject(
     timeout_seconds: float,
 ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
     import subprocess
-    import time
+
+    from literate_ai.adapters._processes import (
+        create_process_tree_ownership,
+        terminate_process_tree,
+    )
 
     selected = _execution_subject_flags(flags)
     if not isinstance(environment, Mapping) or any(
@@ -1358,8 +1439,11 @@ def _observe_execution_subject(
     prefix = _pycache_prefix(selected)
     if prefix is not None:
         _require_empty_directory(prefix, _SUBJECT_UNKNOWN)
-    held = _HeldFiles()
     deadline = time.monotonic() + timeout_seconds
+    held = _HeldFiles(deadline)
+    # The existing process-tree owner: a new session on POSIX (killpg reaches
+    # every descendant that did not leave it) and a kill-on-close Job on Windows.
+    ownership = create_process_tree_ownership()
     try:
         process = subprocess.Popen(
             [*toolchain.command, *selected, "-c", _EXECUTION_SUBJECT_PROBE],
@@ -1369,9 +1453,12 @@ def _observe_execution_subject(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            **ownership.popen_options,
         )
     except OSError as exc:
+        ownership.release()
         raise BuildError(_SUBJECT_UNKNOWN, "Probe child could not start") from exc
+    ownership.bind(process.pid)
     try:
         report = _read_subject_report(process, deadline)
         maps = _classify_maps(_read_process_maps(process.pid))
@@ -1415,7 +1502,7 @@ def _observe_execution_subject(
                 raise BuildError(
                     _SUBJECT_UNKNOWN, f"Startup module {name} has no file identity"
                 )
-            identity = held.hold(origin)
+            identity = held.hold(origin, _MAX_STARTUP_SOURCE_BYTES)
             if (identity.device, identity.inode) != observed:
                 raise BuildError(
                     _SUBJECT_CHANGED, f"Startup module {name} file was replaced"
@@ -1447,14 +1534,18 @@ def _observe_execution_subject(
         )
         raise BuildError(code, "Python execution subject is not observable") from exc
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        for stream in (process.stdin, process.stdout):
-            if stream is not None and not stream.closed:
-                with contextlib.suppress(OSError):
-                    stream.close()
-        held.close()
+        try:
+            # Always end the whole tree, also after a clean exit: startup code may
+            # have left descendants behind. The wait afterwards is bounded.
+            terminate_process_tree(process, environment=configured, ownership=ownership)
+            _reap_subject_process(process)
+        finally:
+            ownership.release()
+            for stream in (process.stdin, process.stdout):
+                if stream is not None and not stream.closed:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            held.close()
     if runtime_image is None or (
         runtime_image.path,
         runtime_image.file.digest,
