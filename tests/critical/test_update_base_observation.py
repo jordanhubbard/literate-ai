@@ -46,6 +46,36 @@ class UpdateBaseObservationTests(unittest.TestCase):
         self.assertEqual(observed.sources, ordinary.sources)
         self.assertEqual(observed.entry_count, 2)
 
+    def test_entry_bound_refusal_is_typed_and_structured(self):
+        with self.assertRaises(update_merge.UpdateBaseEntryBudgetExceeded) as raised:
+            UpdateBases.from_observed(self.root, self.raw, maximum_entries=1)
+        error = raised.exception
+        self.assertIsInstance(error, ProjectUpdateError)
+        self.assertEqual(error.code, "project.update_base_invalid")
+        self.assertEqual(str(error), "checkpoint entries exceed the explicit bound")
+        self.assertEqual((error.entry_count, error.maximum_entries), (2, 1))
+        # Exactly the bound is admitted.
+        UpdateBases.from_observed(self.root, self.raw, maximum_entries=2)
+
+    def test_malformed_or_mismatched_checkpoint_is_never_a_budget_refusal(self):
+        mismatched = dict(self.value)
+        mismatched["blobs"] = {
+            self.key: base64.b64encode(b"other bytes\n").decode("ascii")
+        }
+        corrupt_cases = (
+            b"{not json",
+            json.dumps({"schema": SCHEMA}).encode(),
+            json.dumps(mismatched).encode(),
+        )
+        for content in corrupt_cases:
+            with self.subTest(content=content[:20]):
+                with self.assertRaises(ProjectUpdateError) as raised:
+                    UpdateBases.from_observed(self.root, content, maximum_entries=100)
+                self.assertNotIsInstance(
+                    raised.exception, update_merge.UpdateBaseEntryBudgetExceeded
+                )
+                self.assertEqual(raised.exception.code, "project.update_base_invalid")
+
     def test_later_checkpoint_bytes_are_not_adopted_or_overwritten(self):
         foreign = b"foreign checkpoint bytes\n"
         self.path.write_bytes(foreign)

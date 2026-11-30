@@ -1352,6 +1352,253 @@ class SourceAdmissionCatalogTests(unittest.TestCase):
                 catalog.require_current()
                 raise InspectionComplete()
 
+    def _discovery_against_shared_remainder(self, remaining_entries, *, origin=None):
+        """Run source discovery with the shared remainder's ENTRY bound fixed.
+
+        ``remaining_entries(baseline_files, actual)`` gives the entry bound the
+        shared ledger's remainder presents to initializer role discovery; the
+        original 69632 quota and every other dimension are unchanged. Returns the
+        refusal (or None) and every ``_fail`` call observed passively.
+        """
+
+        import contextlib
+        import json as _json
+
+        from literate_ai.adapters import retained_layout_ownership as ownership
+        from literate_ai.adapters import retained_layout_source_roles as roles
+        from literate_ai.contracts import ProjectInitializationBaseline
+        from literate_ai.contracts.identity import canonical_identity
+
+        self.copy_budget = replace(self.copy_budget, maximum_entries=69632)
+        self.copy_metadata = 8 * 1024**3
+        self.update_budget, self.update_sequence = self.copy_budget, 0
+        baseline_path = ownership.retained_scaffold_path(
+            self.project, ownership._BASELINE
+        )
+        baseline_files = len(
+            ProjectInitializationBaseline.from_dict(
+                _json.loads(baseline_path.read_bytes())
+            ).files
+        )
+        actual_remaining = roles._remaining
+        presented = []
+
+        def remaining(ledger):
+            budget, metadata = actual_remaining(ledger)
+            entries = remaining_entries(baseline_files, budget.maximum_entries)
+            presented.append((budget.maximum_entries, entries))
+            # Narrow consistently, exactly as _remaining derives its budget.
+            files = min(budget.maximum_files, entries)
+            total = min(budget.maximum_total_bytes, files * budget.maximum_file_bytes)
+            return (
+                RetainedCargoInputBudget(
+                    files, entries, min(budget.maximum_file_bytes, total), total
+                ),
+                metadata,
+            )
+
+        class MismatchedBaseline(ProjectInitializationBaseline):
+            @classmethod
+            def from_dict(cls, value):
+                actual = ProjectInitializationBaseline.from_dict(value)
+                return replace(
+                    actual, origin_identity=canonical_identity({"origin": origin})
+                )
+
+        observed = []
+        fail_codes = {ownership._fail.__code__: "ownership"}
+
+        def profile(frame, event, _arg):
+            if (
+                event == "call"
+                and frame.f_code.co_name == "_exceeded"
+                and frame.f_code.co_filename == ownership.__file__
+            ):
+                observed.append(
+                    ("exceeded", "_exceeded", str(frame.f_locals.get("message")))
+                )
+                return
+            if event == "call" and frame.f_code in fail_codes:
+                caller = frame.f_back
+                observed.append(
+                    (
+                        fail_codes[frame.f_code],
+                        caller.f_code.co_name if caller else None,
+                        str(frame.f_locals.get("message")),
+                    )
+                )
+
+        class InspectionComplete(Exception):
+            pass
+
+        refusal = None
+        with (
+            self.assertRaises(InspectionComplete),
+            self.updated(adopt_added=True) as update,
+        ):
+            with self.copying(framework_update=update) as catalog:
+                catalog.apply(acknowledged_plan_identity=catalog.plan.identity)
+                names = sorted(self.project.rglob("*"))
+                source = (
+                    self.source.stat().st_ino,
+                    (self.source / "app.py").read_bytes(),
+                )
+                before = {
+                    self.project / name: (
+                        (self.project / name).read_bytes()
+                        if (self.project / name).exists()
+                        else None
+                    )
+                    for name in (
+                        transaction.RETAINED_LAYOUT_PATH,
+                        transaction._LIFT,
+                        transaction.HARNESS_WRAPPER_FILENAME,
+                    )
+                }
+                patches = [
+                    mock.patch.object(roles, "_remaining", remaining),
+                    mock.patch.object(
+                        transaction,
+                        "move_layout_entry_exclusive",
+                        side_effect=AssertionError("source effect during preparation"),
+                    ),
+                ]
+                if origin is not None:
+                    patches.append(
+                        mock.patch.object(
+                            ownership,
+                            "ProjectInitializationBaseline",
+                            MismatchedBaseline,
+                        )
+                    )
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patches[0])
+                    effect = stack.enter_context(patches[1])
+                    for extra in patches[2:]:
+                        stack.enter_context(extra)
+                    sys.setprofile(profile)
+                    try:
+                        with preparation.prepared_retained_layout_source_move(
+                            self.project,
+                            "retained",
+                            budget=self.copy_budget,
+                            maximum_metadata_bytes=self.copy_metadata,
+                            framework_update=update,
+                            catalog_copy=catalog,
+                        ) as owner:
+                            owner.require_current()
+                    except ValueError as error:
+                        refusal = error
+                    finally:
+                        sys.setprofile(None)
+                # Never an effect, a metadata write or a changed source.
+                effect.assert_not_called()
+                self.assertEqual(sorted(self.project.rglob("*")), names)
+                self.assertEqual(
+                    (self.source.stat().st_ino, (self.source / "app.py").read_bytes()),
+                    source,
+                )
+                self.assertFalse(self.destination.exists())
+                self.assertEqual(list(self.metadata.iterdir()), [])
+                self.assertEqual(list(self.retired.iterdir()), [])
+                for path, content in before.items():
+                    self.assertEqual(
+                        path.read_bytes() if path.exists() else None, content
+                    )
+                # Leave both producers through the same exceptional exit the
+                # original combined-allowance test uses.
+                raise InspectionComplete()
+        self.assertTrue(presented, "source discovery never derived its remainder")
+        return refusal, observed, baseline_files, presented
+
+    def test_shared_remainder_below_baseline_is_allowance_exhaustion(self):
+        # 1 <= remaining < baseline files: never more than the actual remainder.
+        refusal, observed, baseline_files, presented = (
+            self._discovery_against_shared_remainder(
+                lambda files, actual: max(1, min(actual, files - 1))
+            )
+        )
+        self.assertTrue(all(1 <= shown < baseline_files for _, shown in presented))
+        self.assertTrue([item for item in observed if item[0] == "exceeded"], observed)
+        self.assertIsNotNone(refusal)
+        self.assertEqual(
+            str(refusal), "catalog.copy-plan: shared catalog input allowance exhausted"
+        )
+        # No ownership refusal was raised directly (only the routed exhaustion).
+        self.assertFalse(
+            [item for item in observed if item[0] == "ownership"], observed
+        )
+
+    def test_shared_remainder_exhausted_during_input_reads_is_allowance(self):
+        # A remainder of one entry is spent by the first ownership input read.
+        refusal, observed, _files, presented = self._discovery_against_shared_remainder(
+            lambda files, actual: 1
+        )
+        self.assertTrue(all(shown == 1 for _, shown in presented))
+        self.assertIsNotNone(refusal)
+        self.assertEqual(
+            str(refusal), "catalog.copy-plan: shared catalog input allowance exhausted"
+        )
+        self.assertFalse(
+            [item for item in observed if item[0] == "ownership"], observed
+        )
+        self.assertIn(
+            (
+                "exceeded",
+                "_exceeded",
+                "ownership input metadata exceeds its explicit budget",
+            ),
+            observed,
+        )
+
+    def test_shared_remainder_of_exactly_the_baseline_passes_that_bound(self):
+        refusal, observed, baseline_files, presented = (
+            self._discovery_against_shared_remainder(lambda files, actual: files)
+        )
+        self.assertTrue(all(shown == baseline_files for _, shown in presented))
+        # The baseline-size comparison admits a remainder equal to the baseline:
+        # it neither refuses directly nor routes an exhaustion. Any later refusal
+        # against the same shared remainder (input reads, the checkpoint's typed
+        # entry budget, the provider budget) must be the shared exhaustion.
+        self.assertFalse(
+            [item for item in observed if "bound disagrees" in item[2]], observed
+        )
+        self.assertFalse(
+            [item for item in observed if item[0] == "ownership"], observed
+        )
+        if refusal is not None:
+            self.assertEqual(
+                str(refusal),
+                "catalog.copy-plan: shared catalog input allowance exhausted",
+            )
+            self.assertTrue(
+                [item for item in observed if item[0] == "exceeded"], observed
+            )
+
+    def test_origin_mismatch_keeps_the_ownership_refusal(self):
+        # Even with the shared remainder below the baseline, a genuine origin
+        # mismatch is an ownership refusal, never allowance exhaustion.
+        refusal, observed, _files, _presented = (
+            self._discovery_against_shared_remainder(
+                lambda files, actual: max(1, min(actual, files - 1)),
+                origin="mismatched",
+            )
+        )
+        self.assertIsNotNone(refusal)
+        self.assertEqual(
+            str(refusal),
+            "layout.ownership: initialization origin, file inventory or bound "
+            "disagrees",
+        )
+        self.assertIn(
+            (
+                "ownership",
+                "_initializer_role_inputs",
+                "initialization origin, file inventory or bound disagrees",
+            ),
+            observed,
+        )
+
     def test_metadata_preflight_refuses_after_original_allowance_is_reserved(self):
         # Fund this actual metadata boundary before either producer starts,
         # then reserve records through the same original ledger.

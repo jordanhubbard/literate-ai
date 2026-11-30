@@ -21,9 +21,29 @@ from literate_ai.projects import (
     contained_catalog_coordinates,
 )
 
+from .initialized_records import ProjectUpdateError as _ProjectUpdateError
+
 CHECKPOINT = ".literate/update-bases.json"
 SCHEMA = "literate-ai/update-bases@1"
 MAX_BYTES = 64 * 1024 * 1024
+
+
+class UpdateBaseEntryBudgetExceeded(_ProjectUpdateError):
+    """A well-formed checkpoint's entry count exceeds the caller's entry bound.
+
+    A budget refusal, not a malformed or mismatched checkpoint: it carries the
+    observed ``entry_count`` and the caller-supplied ``maximum_entries`` so the
+    owner that derived that bound can classify it. The public code and message
+    are unchanged, so existing callers see the same ``ProjectUpdateError``.
+    """
+
+    def __init__(self, entry_count: int, maximum_entries: int) -> None:
+        super().__init__(
+            "project.update_base_invalid",
+            "checkpoint entries exceed the explicit bound",
+        )
+        self.entry_count = entry_count
+        self.maximum_entries = maximum_entries
 
 
 def digest(content: bytes) -> str:
@@ -127,7 +147,7 @@ class UpdateBases:
                 raise ValueError("checkpoint inventories must be mappings")
             self.entry_count = sum(len(value[key]) for key in inventories)
             if maximum_entries is not None and self.entry_count > maximum_entries:
-                raise ValueError("checkpoint entries exceed the explicit bound")
+                raise UpdateBaseEntryBudgetExceeded(self.entry_count, maximum_entries)
             for key, encoded in value["blobs"].items():
                 content = base64.b64decode(encoded, validate=True)
                 if digest(content) != key:
@@ -145,6 +165,8 @@ class UpdateBases:
                 if not isinstance(ref, str) or not ref.startswith("git:"):
                     raise ValueError("invalid historical source")
                 self.sources[relative] = ref
+        except UpdateBaseEntryBudgetExceeded:
+            raise
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise ProjectUpdateError("project.update_base_invalid", str(exc)) from exc
 
