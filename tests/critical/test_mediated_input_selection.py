@@ -216,6 +216,32 @@ class BoundedDecodingTests(unittest.TestCase):
             [(2, root / "docs" / "gone" / "c.md")],
         )
 
+    def test_count_and_byte_budgets_refuse_before_any_read(self) -> None:
+        value, root = self.genuine()
+        for limits, reason in (
+            ({"maximum_files": 2}, "closure_count"),
+            ({"total": 6}, "closure_bytes"),
+            ({"maximum_file": 4}, "closure_entry"),
+        ):
+            arguments = {"maximum_files": 8, "maximum_file": 1024, "total": 4096}
+            arguments.update(limits)
+            with (
+                self.subTest(reason=reason),
+                self.assertRaises(DevelopmentEvidenceUnknown) as refused,
+            ):
+                selection._closure_hint(
+                    value,
+                    label_path=lambda label: selection.data_label_path(
+                        label, root=root, shape="root"
+                    ),
+                    boundary=root,
+                    **arguments,
+                )
+            self.assertEqual(
+                refused.exception.code,
+                f"development_evidence.mediated_selection:{reason}",
+            )
+
     def test_every_malformed_field_is_refused_by_preflight(self) -> None:
         import copy
 
@@ -267,17 +293,69 @@ class BoundedDecodingTests(unittest.TestCase):
             ],
             "closure_entry": [lambda d: d["inputs"][0].update(bytes=2048)],
         }
+        absent = {"labels": ["layout:litai"], "missing_components": 1}
+        cases.update(
+            {
+                # Two labels of one typed path, unsorted (never owner output).
+                "closure_label_order": [
+                    lambda d: d["absences"].insert(
+                        0,
+                        {
+                            "labels": ["roadmap:litai", "layout:litai"],
+                            "missing_components": 1,
+                        },
+                    ),
+                ],
+                # Two separate entries for the SAME typed path (both orders).
+                "closure_path_duplicate": [
+                    lambda d: (
+                        d["absences"].insert(0, dict(absent))
+                        or d["absences"].insert(
+                            1, {"labels": ["roadmap:litai"], "missing_components": 1}
+                        )
+                    ),
+                    lambda d: (
+                        d["absences"].insert(
+                            0, {"labels": ["roadmap:litai"], "missing_components": 1}
+                        )
+                        or d["absences"].insert(1, dict(absent))
+                    ),
+                ],
+            }
+        )
+
+        def owner_consistent(edit):
+            """Apply ``edit``, then restore the owner's entry order and recompute
+            identity, file_count and total_bytes: only the defect remains."""
+
+            def apply(document):
+                edit(document)
+                for key in ("inputs", "absences"):
+                    document[key].sort(key=lambda entry: tuple(entry["labels"]))
+                document["file_count"] = len(document["inputs"])
+                document["total_bytes"] = sum(
+                    entry["bytes"] for entry in document["inputs"]
+                )
+                identity = {
+                    "schema": document["schema"],
+                    "inputs": document["inputs"],
+                    "absences": document["absences"],
+                }
+                document["identity"] = selection.canonical_identity(identity).uri
+
+            return apply
+
+        for reason in ("closure_label_order", "closure_path_duplicate"):
+            cases[reason] = [owner_consistent(edit) for edit in cases[reason]]
         for reason, edits in cases.items():
             for index, edit in enumerate(edits):
-                with (
-                    self.subTest(reason=reason, case=index),
-                    self.assertRaises(DevelopmentEvidenceUnknown) as refused,
-                ):
-                    self.preflight(changed(edit), root)
-                self.assertEqual(
-                    refused.exception.code,
-                    f"development_evidence.mediated_selection:{reason}",
-                )
+                with self.subTest(reason=reason, case=index):
+                    with self.assertRaises(DevelopmentEvidenceUnknown) as refused:
+                        self.preflight(changed(edit), root)
+                    self.assertEqual(
+                        refused.exception.code,
+                        f"development_evidence.mediated_selection:{reason}",
+                    )
 
 
 # --- The real signed fixture ------------------------------------------------

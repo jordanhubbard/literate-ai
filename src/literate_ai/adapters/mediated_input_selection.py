@@ -261,15 +261,23 @@ def _closure_hint(
     if len(inputs) + len(absences) > maximum_files:
         raise _unknown("closure_count")
     seen: set[str] = set()
+    seen_paths: set[Path] = set()
     sizes = 0
     planned_inputs = []
     planned_absences = []
 
     def one_path(labels: list[str]) -> Path:
+        # The owner merges every label of one (path, boundary) into ONE entry
+        # and keeps that entry's labels sorted.
+        if labels != sorted(labels):
+            raise _unknown("closure_label_order")
         paths = {label_path(label) for label in labels}
         if len(paths) != 1:
             raise _unknown("closure_label_paths")
         (path,) = paths
+        if path in seen_paths:
+            raise _unknown("closure_path_duplicate")
+        seen_paths.add(path)
         try:
             relative = path.relative_to(boundary)
         except ValueError as exc:
