@@ -239,10 +239,10 @@ class AuthoredSDKRebuildSetup:
         resolution = ComponentLockResolver().resolve(
             plan, expected_input_evidence_identity=plan.identity
         )
-        ComponentResolutionAuditStore(component, target).update(
-            resolution.catalog_audit
-        )
         with cooperating_component_writer(component):
+            ComponentResolutionAuditStore(component, target).update(
+                resolution.catalog_audit
+            )
             ComponentLockStore(component).update(resolution.lock)
         # All fixture inputs are authored/reviewed test data. Record their normal
         # review marker before capturing the generation authority; do not waive it.

@@ -28,6 +28,7 @@ from literate_ai.adapters.project_layout_lease import (
 )
 from literate_ai.contracts import canonical_json_bytes
 from literate_ai.projects import ProjectConfigurationStore
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 from tests.support.fixtures_test_component_lock_contracts import component_lock
 from tests.support.fixtures_test_component_resolution_audit_store import audit
 
@@ -125,16 +126,23 @@ class OriginalComponentOpeningTests(unittest.TestCase):
         )
         node = self.component.stat().st_ino
         (self.component / "component.md").rename(self.root / "moved-component.md")
-        with patch(
-            "literate_ai.adapters.component_locks.exclusive_cache_lock"
-        ) as first:
-            with self.assertRaises(ComponentLockStoreError):
-                lock.update(component_lock())
-        with patch(
-            "literate_ai.adapters.component_resolution_audits.exclusive_cache_lock"
-        ) as second:
-            with self.assertRaises(ComponentResolutionAuditStoreError):
-                audits.update(audit())
+        # Hold the project lifecycle lock so the namespace guard, not the
+        # lifecycle owner requirement, is what refuses both writers here.
+        with cooperating_component_writer(self.component):
+            with patch(
+                "literate_ai.adapters.component_locks.exclusive_cache_lock"
+            ) as first:
+                with self.assertRaises(ComponentLockStoreError) as refused:
+                    lock.update(component_lock())
+            self.assertEqual(refused.exception.code, "component_lock.root_unsafe")
+            with patch(
+                "literate_ai.adapters.component_resolution_audits.exclusive_cache_lock"
+            ) as second:
+                with self.assertRaises(ComponentResolutionAuditStoreError) as refused:
+                    audits.update(audit())
+            self.assertEqual(
+                refused.exception.code, "component_resolution_audit.root_unsafe"
+            )
         first.assert_not_called()
         second.assert_not_called()
         self.assertEqual(self.component.stat().st_ino, node)

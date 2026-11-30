@@ -17,6 +17,7 @@ from literate_ai.adapters.locked_generation_authority import (
 )
 from literate_ai.contracts.identity import canonical_identity
 from tests.support import fixtures_test_native_sdk_recipes as recipes
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 
 
 class AuthoredSdkSourceLockReplayTests(unittest.TestCase):
@@ -72,9 +73,12 @@ class AuthoredSdkSourceLockReplayTests(unittest.TestCase):
         current = reopen()
         current.require_unchanged()
         audits = ComponentResolutionAuditStore(self.component, "host")
-        audits.update(
-            replace(audits.read(), catalog_identity=canonical_identity("other catalog"))
-        )
+        with cooperating_component_writer(self.component):
+            audits.update(
+                replace(
+                    audits.read(), catalog_identity=canonical_identity("other catalog")
+                )
+            )
         for operation in (current.require_unchanged, reopen):
             with self.subTest(operation=operation.__name__):
                 with self.assertRaises(LockedGenerationAuthorityReaderError) as caught:
