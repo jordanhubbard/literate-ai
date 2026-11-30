@@ -115,6 +115,20 @@ def _initializer_role_inputs(
         if _source_admission is not None:
             _fail("one original initializer calculation owner required")
     maximum_entries = budget.maximum_entries
+
+    def _exceeded(message):
+        # Under source discovery every dimension of ``budget`` and
+        # ``metadata_limit`` IS the shared ledger's remainder
+        # (retained_layout_source_roles._remaining). Running past it is
+        # shared-allowance exhaustion, refused with the existing public refusal
+        # before any effect. An explicit caller budget keeps its own ownership
+        # refusal. Origin or inventory disagreement is never routed here.
+        if _source_discovery is not None:
+            from .catalog_copy_plan import _fail as _shared_allowance_fail
+
+            _shared_allowance_fail("shared catalog input allowance exhausted")
+        _fail(message)
+
     cache = {}
     charged = 0
     payload_bytes = 0
@@ -145,7 +159,7 @@ def _initializer_role_inputs(
             or len(cache) + provider_entries >= maximum_entries
             or remaining < 1
         ):
-            _fail("ownership input metadata exceeds its explicit budget")
+            _exceeded("ownership input metadata exceeds its explicit budget")
         item = _file(path, optional=optional, maximum_bytes=remaining)
         size = len(item.content or b"")
         charged += cost + 64 * size
@@ -176,11 +190,10 @@ def _initializer_role_inputs(
     baseline = ProjectInitializationBaseline.from_dict(
         parse(values[_BASELINE].content, _BASELINE)
     )
-    if (
-        baseline.origin_identity != origin.identity
-        or len(baseline.files) > maximum_entries
-    ):
+    if baseline.origin_identity != origin.identity:
         _fail("initialization origin, file inventory or bound disagrees")
+    if len(baseline.files) > maximum_entries:
+        _exceeded("initialization origin, file inventory or bound disagrees")
     baseline_paths = {item.path for item in baseline.files}
     # Bind selection to the original initialized manifest, not today's mutable
     # selectors or every possible endpoint in the installed template catalog.
@@ -195,7 +208,7 @@ def _initializer_role_inputs(
         parse(checkpoint.content, CHECKPOINT)
     limit = min(maximum_entries - len(cache), (metadata_limit - charged) // 4096)
     if limit < 0:
-        _fail("canonical checkpoint exceeds ownership metadata budget")
+        _exceeded("canonical checkpoint exceeds ownership metadata budget")
     try:
         bases = UpdateBases.from_observed(
             root, checkpoint.content, maximum_entries=limit
@@ -235,7 +248,7 @@ def _initializer_role_inputs(
         remaining_entries = budget.maximum_entries - len(cache) - provider_entries
         remaining_bytes = budget.maximum_total_bytes - payload_bytes
         if min(remaining_files, remaining_entries, remaining_bytes) < 1:
-            _fail("ownership inputs leave no original provider budget")
+            _exceeded("ownership inputs leave no original provider budget")
         remaining_files = min(remaining_files, remaining_entries)
         file_limit = min(budget.maximum_file_bytes, remaining_bytes)
         provider_budget = RetainedCargoInputBudget(
