@@ -396,6 +396,84 @@ class ComparabilityTests(unittest.TestCase):
         self.assertAlmostEqual(warm["value"], 1 - warm_seconds / base)
         self.assertAlmostEqual(cold["value"], 1 - cold_seconds / base)
 
+    def fresh(self, observer):
+        from literate_ai.release_qualification import plan_qualification
+
+        _, policy = load_release_policy(ROOT)
+        observer.on_plan(
+            plan_qualification(
+                policy.qualification, host=("linux", "aarch64"), workers=()
+            )
+        )
+        fields = dict(
+            tier="local",
+            action="test",
+            platform=None,
+            node_id="n0001",
+            started_at="2026-11-30T10:00:00+00:00",
+            finished_at="2026-11-30T10:01:00+00:00",
+            outcome="passed",
+            interval_kind="gate-call",
+        )
+        observer.on_gate(**fields)
+        return measure_run(
+            "fresh-release",
+            self.cold_ledger,
+            interventions=_wired(),
+            identity=_identity("fresh-release"),
+            observer=observer,
+        )
+
+    def test_observer_errors_make_the_fresh_comparison_itself_unknown(self):
+        """Codex counterexample: a failed on_gate left fresh_release measured."""
+        baseline = measure_run(
+            "baseline",
+            self.baseline_ledger,
+            interventions=_wired(),
+            identity=_identity("baseline"),
+        )
+        cold = measure_run(
+            "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")
+        )
+        warm = measure_run(
+            "warm", self.warm_ledger, interventions=_wired(), identity=_identity("warm")
+        )
+        complete = QualificationObserver()
+        fresh = self.fresh(complete)
+        complete.on_complete(outcome="passed", observer_errors=())
+        fresh = {**fresh, "qualification": complete.report()}
+        result = compare_runs(baseline, cold, warm, fresh)["fresh_release"]
+        self.assertEqual((result["status"], result["reasons"]), ("measured", []))
+        errors = (
+            {
+                "method": "on_gate",
+                "tier": "worker",
+                "action": "test",
+                "platform": "freebsd",
+                "error": "TypeError",
+            },
+        )
+        failing = QualificationObserver()
+        fresh = self.fresh(failing)
+        failing.qualification_observer_errors = errors
+        failing.on_complete(outcome="passed", observer_errors=errors)
+        fresh = {**fresh, "qualification": failing.report()}
+        result = compare_runs(baseline, cold, warm, fresh)["fresh_release"]
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("fresh.qualification_unknown", result["reasons"])
+        self.assertIn(
+            "fresh.qualification.gate_unknown:worker/test/freebsd", result["reasons"]
+        )
+        self.assertEqual(
+            result["diagnostics"]["qualification"]["gates"][0]["status"], "observed"
+        )
+        incomplete = QualificationObserver()
+        fresh = self.fresh(incomplete)
+        result = compare_runs(
+            baseline, cold, warm, {**fresh, "qualification": incomplete.report()}
+        )["fresh_release"]
+        self.assertIn("fresh.qualification.completion_not_observed", result["reasons"])
+
     def test_the_baseline_slot_takes_only_a_baseline_run(self):
         cold_as_baseline = measure_run(
             "cold", self.cold_ledger, interventions=_wired(), identity=_identity("cold")

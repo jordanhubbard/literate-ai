@@ -606,6 +606,34 @@ def _reduction(base, run, roles) -> dict[str, object]:
     }
 
 
+def _qualification_reasons(qualification) -> list[str]:
+    """The fresh comparison's own reasons for an incomplete qualification.
+
+    The observed orchestration is part of what a fresh-release run measures: any
+    observer error, unobserved plan or completion, or unknown gate makes the
+    comparison itself unknown, not merely labelled.
+    """
+    if not isinstance(qualification, Mapping):
+        return ["fresh.qualification_not_observed"]
+    if qualification.get("status") == "observed":
+        return []
+    reasons = ["fresh.qualification_unknown"]
+    reasons.extend(
+        f"fresh.qualification.{item}" for item in qualification.get("reasons", ())
+    )
+    for gate in qualification.get("gates", ()):
+        if gate.get("status") != "observed":
+            label = "/".join(
+                str(gate.get(name)) for name in ("tier", "action", "platform")
+            )
+            reasons.append(f"fresh.qualification.gate_unknown:{label}")
+    if qualification.get("observer_errors"):
+        reasons.append(
+            f"fresh.qualification.observer_errors:{len(qualification['observer_errors'])}"
+        )
+    return reasons
+
+
 def compare_runs(
     baseline: Mapping[str, object] | None,
     cold: Mapping[str, object] | None,
@@ -630,6 +658,9 @@ def compare_runs(
             if reason.startswith("second.")
         ]
     )
+    qualification = None if fresh is None else fresh.get("qualification")
+    if fresh is not None:
+        fresh_reasons.extend(_qualification_reasons(qualification))
     return {
         "schema": SCHEMA,
         "reductions": {
@@ -643,6 +674,8 @@ def compare_runs(
         "fresh_release": {
             "status": "unknown" if fresh_reasons else "measured",
             "reasons": fresh_reasons,
+            # Raw observed intervals and gates, kept as diagnostics only.
+            "diagnostics": {"qualification": qualification},
         },
         "integration": "open",
         "acceptance": "open",
