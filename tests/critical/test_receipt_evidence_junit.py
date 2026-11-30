@@ -325,6 +325,8 @@ class PytestDiscoveryProvenanceTests(unittest.TestCase):
             ),
         )
         fields = {
+            "job": "windows-tests",
+            "step": "g1-junit",
             "junit_file": "out.xml",
             "discovery_job_id": "5000",
             "discovery_job_name": "discover-receipt-evidence",

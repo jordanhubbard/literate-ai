@@ -250,6 +250,8 @@ class PytestDiscoverySelection:
     ``pytest-collections/<junit file name>.json`` record inside it.
     """
 
+    job: str
+    step: str
     junit_file: str
     discovery_job_id: str
     discovery_job_name: str
