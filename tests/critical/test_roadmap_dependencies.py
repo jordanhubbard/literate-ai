@@ -16,6 +16,7 @@ from literate_ai.adapters.project_update_work_items import (
 from literate_ai.adapters.roadmap_dependencies import require_project_roadmap_acyclic
 from literate_ai.application.roadmap_dependencies import (
     RoadmapDependencyError,
+    validate_project_roadmap,
     validate_roadmap_dependencies,
 )
 from literate_ai.application.roadmap_work import (
@@ -612,3 +613,424 @@ class ReleaseExecutionObligationTests(unittest.TestCase):
             )
         self.assertEqual(report["open"], ["AAA-001"])
         self.assertFalse(report["ready"])
+
+
+_GOALS = "docs/roadmap/goals.json"
+_CUSTOM = "docs/roadmap/custom.md"
+_QUEUE = "docs/roadmap/active-work.md"
+_POLICY = "literate.release.json"
+
+
+def _policy(manifest=_GOALS):
+    return json.dumps({"contributions": {"roadmap_goal_manifest": manifest}}).encode()
+
+
+def _goals(queue=_CUSTOM):
+    return json.dumps(
+        {
+            "schema": "literate-ai/release-roadmap-goals@1",
+            "roadmap": queue,
+            "releases": {"1.3.1": [{"id": "AAA-001"}]},
+        }
+    ).encode()
+
+
+def _stdlib_path_type_error(value):
+    """The running interpreter's own ``Path`` refusal, as the d50 adapter raised it.
+
+    The previous adapter called ``Path(relative)`` on manifest coordinates, so its
+    wrapped message is whatever this interpreter's pathlib says; it differs
+    between Python versions and is derived here rather than hardcoded.
+    """
+    try:
+        Path(value)
+    except TypeError as exc:
+        return str(exc)
+    raise AssertionError(f"pathlib accepted a non-path coordinate: {value!r}")
+
+
+_CYCLE = item("AAA-001", "AAA-001").encode()
+_CLEAN = item("AAA-001").encode()
+_CYCLE_MESSAGE = (
+    "completion dependency cycle: AAA-001 -> AAA-001; separate deliverable "
+    "completion from later release execution"
+)
+
+# (name, files, framework_directory, additional_queue, expected, reads)
+# expected is None, or (exception type, code or None, exact message).
+ROADMAP_READ_PORT_CASES = (
+    ("empty", {}, None, None, None, [_POLICY, _QUEUE]),
+    ("conventional", {_QUEUE: _CLEAN}, None, None, None, [_POLICY, _QUEUE]),
+    (
+        "conventional-cycle",
+        {_QUEUE: _CYCLE},
+        None,
+        None,
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _QUEUE],
+    ),
+    (
+        "policy-invalid-json",
+        {_POLICY: b"{"},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            "cannot validate roadmap: Expecting property name enclosed in double "
+            "quotes: line 1 column 2 (char 1)",
+        ),
+        [_POLICY],
+    ),
+    (
+        "policy-not-object",
+        {_POLICY: b"[]"},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            "cannot validate roadmap: 'list' object has no attribute 'get'",
+        ),
+        [_POLICY],
+    ),
+    (
+        "policy-default-queue",
+        {_POLICY: b"{}", _QUEUE: _CYCLE},
+        None,
+        None,
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _QUEUE],
+    ),
+    (
+        "manifest-missing",
+        {_POLICY: _policy()},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            f"cannot validate roadmap: missing release goal manifest: {_GOALS}",
+        ),
+        [_POLICY, _GOALS],
+    ),
+    (
+        "manifest-without-roadmap",
+        {_POLICY: _policy(), _GOALS: b"{}"},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            "cannot validate roadmap: 'roadmap'",
+        ),
+        [_POLICY, _GOALS],
+    ),
+    (
+        "selected-queue-missing",
+        {_POLICY: _policy(), _GOALS: _goals()},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            f"cannot validate roadmap: missing roadmap: {_CUSTOM}",
+        ),
+        [_POLICY, _GOALS, _CUSTOM],
+    ),
+    (
+        "manifest-parent-escape",
+        {_POLICY: _policy("../goals.json")},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_path_invalid",
+            "unsafe roadmap path: ../goals.json",
+        ),
+        [_POLICY],
+    ),
+    (
+        "manifest-absolute",
+        {_POLICY: _policy("/goals.json")},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_path_invalid",
+            "unsafe roadmap path: /goals.json",
+        ),
+        [_POLICY],
+    ),
+    (
+        "manifest-not-text",
+        {_POLICY: _policy(5)},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            "cannot validate roadmap: " + _stdlib_path_type_error(5),
+        ),
+        [_POLICY],
+    ),
+    (
+        "selected-and-conventional",
+        {_POLICY: _policy(), _GOALS: _goals(), _CUSTOM: _CLEAN, _QUEUE: _CYCLE},
+        None,
+        None,
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _GOALS, _CUSTOM, _QUEUE],
+    ),
+    (
+        "selected-only",
+        {_POLICY: _policy(), _GOALS: _goals(), _CUSTOM: _CLEAN},
+        None,
+        None,
+        None,
+        [_POLICY, _GOALS, _CUSTOM, _QUEUE],
+    ),
+    (
+        "every-queue",
+        {
+            _POLICY: _policy(),
+            _GOALS: _goals(),
+            _CUSTOM: _CLEAN,
+            _QUEUE: _CLEAN,
+            "extra.md": _CYCLE,
+        },
+        None,
+        "extra.md",
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _GOALS, _CUSTOM, _QUEUE, "extra.md"],
+    ),
+    (
+        "additional-cycle",
+        {_QUEUE: _CLEAN, "custom.md": _CYCLE},
+        None,
+        "custom.md",
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        [_POLICY, _QUEUE, "custom.md"],
+    ),
+    (
+        "additional-is-conventional",
+        {_QUEUE: _CLEAN},
+        None,
+        _QUEUE,
+        None,
+        [_POLICY, _QUEUE],
+    ),
+    (
+        "additional-is-selected",
+        {_POLICY: _policy(), _GOALS: _goals(), _CUSTOM: _CLEAN},
+        None,
+        _CUSTOM,
+        None,
+        [_POLICY, _GOALS, _CUSTOM, _QUEUE],
+    ),
+    (
+        "additional-escape",
+        {},
+        None,
+        "../outside.md",
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_path_invalid",
+            "unsafe roadmap path: ../outside.md",
+        ),
+        [_POLICY, _QUEUE],
+    ),
+    (
+        "queue-not-utf8",
+        {_QUEUE: b"\xff"},
+        None,
+        None,
+        (
+            RoadmapDependencyError,
+            "roadmap.dependency_authority_invalid",
+            "cannot validate roadmap: 'utf-8' codec can't decode byte 0xff in "
+            "position 0: invalid start byte",
+        ),
+        [_POLICY, _QUEUE],
+    ),
+    (
+        "contained-framework",
+        {"litai/" + _QUEUE: _CYCLE, _QUEUE: _CLEAN},
+        "litai",
+        None,
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        ["litai/" + _POLICY, "litai/" + _QUEUE],
+    ),
+    (
+        "contained-policy-goals",
+        {
+            "litai/" + _POLICY: _policy(),
+            _GOALS: _goals(),
+            _CUSTOM: _CLEAN,
+            "litai/" + _QUEUE: _CYCLE,
+        },
+        "litai",
+        None,
+        (RoadmapDependencyError, "roadmap.dependency_cycle", _CYCLE_MESSAGE),
+        ["litai/" + _POLICY, _GOALS, _CUSTOM, "litai/" + _QUEUE],
+    ),
+    (
+        "unsupported-framework",
+        {_QUEUE: _CYCLE},
+        "other",
+        None,
+        (ValueError, None, "unsupported framework directory for roadmap authority"),
+        [],
+    ),
+)
+
+
+class _RecordingOverlay(dict):
+    """A proposed overlay that records each coordinate the selection reads."""
+
+    def __init__(self, files):
+        super().__init__(files)
+        self.reads = []
+
+    def __bool__(self):
+        return True
+
+    def __contains__(self, relative):
+        self.reads.append(relative)
+        return True
+
+    def __getitem__(self, relative):
+        return self.get(relative)
+
+
+class _RecordingObservation:
+    def __init__(self, files):
+        self.files, self.reads, self.decoded = files, [], []
+
+    def read(self, relative, *, optional=False):
+        if not optional:
+            raise AssertionError("roadmap reads are always optional")
+        self.reads.append(relative)
+        return self.files.get(relative)
+
+    def json_value(self, content, label):
+        self.decoded.append(label)
+        return json.loads(content)
+
+
+class RoadmapReadPortParityTests(unittest.TestCase):
+    """The adapter delegates every read selection to the application port."""
+
+    def outcome(self, function, *arguments, **keywords):
+        try:
+            function(*arguments, **keywords)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            return type(exc), code, getattr(exc, "message", str(exc))
+        return None
+
+    def assert_case(self, case, observed, reads=None):
+        _name, _files, _framework, _additional, expected, expected_reads = case
+        if expected is None:
+            self.assertIsNone(observed)
+        else:
+            self.assertIsNotNone(observed)
+            self.assertIs(observed[0], expected[0])
+            self.assertEqual(observed[1:], expected[1:])
+        if reads is not None:
+            self.assertEqual(reads, expected_reads)
+
+    def test_port_selection_order_and_exact_errors(self):
+        for case in ROADMAP_READ_PORT_CASES:
+            name, files, framework, additional, _expected, _reads = case
+            with self.subTest(name=name):
+                reads = []
+
+                def read(relative, files=files, reads=reads):
+                    reads.append(relative)
+                    return files.get(relative)
+
+                observed = self.outcome(
+                    validate_project_roadmap,
+                    read,
+                    framework_directory=framework,
+                    additional_queue=additional,
+                )
+                self.assert_case(case, observed, reads)
+
+    def test_adapter_overlay_matches_port(self):
+        for case in ROADMAP_READ_PORT_CASES:
+            name, files, framework, additional, _expected, _reads = case
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
+                overlay = _RecordingOverlay(files)
+                observed = self.outcome(
+                    require_project_roadmap_acyclic,
+                    Path(raw).resolve(),
+                    overlay,
+                    additional_queue=additional,
+                    framework_directory=framework,
+                )
+                self.assert_case(case, observed, overlay.reads)
+
+    def test_adapter_filesystem_matches_port(self):
+        for case in ROADMAP_READ_PORT_CASES:
+            name, files, framework, additional, _expected, _reads = case
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw).resolve()
+                for relative, content in files.items():
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (root / relative).write_bytes(content)
+                keywords = {"additional_queue": additional}
+                if framework is not None:
+                    keywords["framework_directory"] = framework
+                # The unselected default derives the framework from the context.
+                observed = self.outcome(
+                    require_project_roadmap_acyclic, root, **keywords
+                )
+                self.assert_case(case, observed)
+
+    def test_adapter_observation_matches_port_and_decodes_through_owner(self):
+        for case in ROADMAP_READ_PORT_CASES:
+            name, files, framework, additional, _expected, expected_reads = case
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
+                observation = _RecordingObservation(files)
+                observed = self.outcome(
+                    require_project_roadmap_acyclic,
+                    Path(raw).resolve(),
+                    additional_queue=additional,
+                    framework_directory=framework,
+                    _observation=observation,
+                )
+                self.assert_case(case, observed, observation.reads)
+                json_reads = [
+                    relative
+                    for relative in expected_reads[:2]
+                    if relative.endswith(".json") and files.get(relative) is not None
+                ]
+                self.assertEqual(observation.decoded, json_reads)
+
+    def test_overlay_absence_hides_and_overlay_bytes_replace_files(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            queue = root / _QUEUE
+            queue.parent.mkdir(parents=True)
+            queue.write_bytes(_CYCLE)
+            require_project_roadmap_acyclic(root, {_QUEUE: None})
+            require_project_roadmap_acyclic(root, {_QUEUE: _CLEAN})
+            with self.assertRaises(RoadmapDependencyError) as caught:
+                require_project_roadmap_acyclic(root)
+            self.assertEqual(caught.exception.message, _CYCLE_MESSAGE)
+            self.assertEqual(queue.read_bytes(), _CYCLE)
+
+    def test_read_port_failures_are_authority_errors(self):
+        def read(relative):
+            raise PermissionError(13, "Permission denied", relative)
+
+        with self.assertRaises(RoadmapDependencyError) as caught:
+            validate_project_roadmap(read, framework_directory=None)
+        self.assertEqual(caught.exception.code, "roadmap.dependency_authority_invalid")
+        self.assertEqual(
+            caught.exception.message,
+            "cannot validate roadmap: [Errno 13] Permission denied: "
+            "'literate.release.json'",
+        )

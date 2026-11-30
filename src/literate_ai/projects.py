@@ -1480,12 +1480,35 @@ class _PinnedInput:
         return f"sha256:{hashlib.sha256(self.content).hexdigest()}"
 
 
+@dataclass(frozen=True, slots=True)
+class _PinnedAbsence:
+    """One observed ENOENT below a symlink-free chain of existing directories.
+
+    ``missing`` is the first missing component of ``path``; every component
+    above it is an existing direct directory inside ``boundary``.
+    """
+
+    path: Path
+    boundary: Path
+    missing: Path
+    labels: tuple[str, ...]
+
+    @property
+    def missing_components(self) -> int:
+        return len(self.path.parts) - len(self.missing.parts) + 1
+
+
 class PinnedInputClosure:
     """Bounded exact files whose bytes authorize one generation operation.
 
     Entries retain their original bytes and boundary. Revalidation rejects mutation,
     disappearance, non-regular replacements, and a symlink in any path component.
     Logical labels make the closure identity portable without publishing host paths.
+
+    Absences are recorded only for an actual ENOENT below existing, direct
+    directories. Revalidation requires the same first missing component to stay
+    missing and the original directory ancestry identities to stay unchanged.
+    Permission errors, links, non-directory ancestors and present paths refuse.
     """
 
     def __init__(
@@ -1506,7 +1529,10 @@ class PinnedInputClosure:
         self.maximum_total_bytes = maximum_total_bytes
         self._entries: dict[tuple[Path, Path], _PinnedInput] = {}
         self._total_bytes = 0
-        self._labels: dict[str, tuple[Path, Path, bytes]] = {}
+        self._labels: dict[str, tuple[Path, Path, bytes | None]] = {}
+        self._absences: dict[
+            tuple[Path, Path], tuple[_PinnedAbsence, Callable[[], None]]
+        ] = {}
 
     @classmethod
     def for_project(cls, project: object | None) -> PinnedInputClosure:
@@ -1547,6 +1573,95 @@ class PinnedInputClosure:
             expected_content=expected_content,
             expected_identity=expected_identity,
         )
+
+    def pin_absent(self, path: Path, *, boundary: Path, label: str) -> None:
+        """Record that one path is absent, or refuse when that is not provable.
+
+        Only ENOENT is absence. Every existing component between the boundary
+        and the first missing component must be a direct directory; a link,
+        reparse point, non-directory ancestor, present path, permission error
+        or other observation failure raises instead of recording an absence.
+        Codes stay distinct: ``closure_symlink`` (link or reparse point),
+        ``closure_absence_unsupported`` (non-directory ancestor, including
+        ENOTDIR), ``closure_permission_denied`` (EACCES/EPERM),
+        ``closure_not_regular`` and ``closure_absence_present`` (the path
+        exists) and ``closure_unavailable`` (any other failure).
+        """
+
+        if not label or len(label.encode("utf-8")) > 1024:
+            raise PinnedInputClosureError(
+                "inputs.closure_label_invalid",
+                "pinned-input labels must be non-empty and at most 1024 bytes",
+            )
+        configured_boundary, resolved_boundary = self._boundary(boundary)
+        configured = Path(os.path.abspath(path))
+        if (
+            not configured.is_relative_to(configured_boundary)
+            or configured == configured_boundary
+        ):
+            raise PinnedInputClosureError(
+                "inputs.closure_path_escape",
+                "absent generation authority escapes its declared boundary",
+            )
+        target = resolved_boundary / configured.relative_to(configured_boundary)
+        missing = _first_missing_component(target, resolved_boundary, label)
+        try:
+            ancestry = capture_directory_ancestries((missing.parent,))
+        except UnsafeFilesystemPathError as error:
+            raise PinnedInputClosureError(
+                "inputs.closure_absence_unsupported",
+                f"absent generation authority ancestry has no stable identity: {label}",
+            ) from error
+        except OSError as error:
+            raise _absence_observation_error(error, label) from error
+        absence = _PinnedAbsence(target, resolved_boundary, missing, (label,))
+        _require_absence_current(absence, ancestry)
+        self._admit_absence(absence, ancestry)
+
+    def _admit_absence(
+        self, absence: _PinnedAbsence, ancestry: Callable[[], None]
+    ) -> None:
+        key = (absence.path, absence.boundary)
+        if key in self._entries:
+            raise PinnedInputClosureError(
+                "inputs.closure_capture_drift",
+                "one generation authority path was captured as present and absent",
+            )
+        existing = self._absences.get(key)
+        labels = set(absence.labels)
+        if existing is not None:
+            if existing[0].missing != absence.missing:
+                raise PinnedInputClosureError(
+                    "inputs.closure_capture_drift",
+                    "one absent generation authority path changed its ancestry",
+                )
+            labels.update(existing[0].labels)
+            ancestry = existing[1]
+        candidate = _PinnedAbsence(
+            absence.path, absence.boundary, absence.missing, tuple(sorted(labels))
+        )
+        claim = (candidate.path, candidate.boundary, None)
+        for label in candidate.labels:
+            claimed = self._labels.get(label)
+            if claimed is not None and claimed != claim:
+                raise PinnedInputClosureError(
+                    "inputs.closure_label_conflict",
+                    f"generation authority label is ambiguous: {label}",
+                )
+        prospective = len(self._entries) + len(self._absences) + (existing is None)
+        if prospective > self.maximum_files:
+            raise PinnedInputClosureError(
+                "inputs.closure_file_limit",
+                f"pinned-input files: observed {prospective}, "
+                f"allowed {self.maximum_files}",
+            )
+        self._absences[key] = (candidate, ancestry)
+        for label in candidate.labels:
+            self._labels[label] = claim
+
+    def _require_absences_unchanged(self) -> None:
+        for absence, ancestry in tuple(self._absences.values()):
+            _require_absence_current(absence, ancestry)
 
     def _admit_read(
         self,
@@ -1727,6 +1842,8 @@ class PinnedInputClosure:
         other.require_unchanged()
         for entry in other._entries.values():
             self._admit(entry)
+        for absence, ancestry in getattr(other, "_absences", {}).values():
+            self._admit_absence(absence, ancestry)
 
     def fork(self) -> PinnedInputClosure:
         """Create an independent closure initialized with this exact authority set."""
@@ -1738,6 +1855,8 @@ class PinnedInputClosure:
         )
         for entry in self._entries.values():
             copied._admit(entry)
+        for absence, ancestry in self._absences.values():
+            copied._admit_absence(absence, ancestry)
         return copied
 
     @property
@@ -1747,6 +1866,10 @@ class PinnedInputClosure:
     @property
     def file_count(self) -> int:
         return len(self._entries)
+
+    @property
+    def absence_count(self) -> int:
+        return len(self._absences)
 
     @property
     def total_bytes(self) -> int:
@@ -1762,13 +1885,17 @@ class PinnedInputClosure:
         return tuple(dict.fromkeys(entry.path for entry in self._entries.values()))
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document = self._identity_document()
+        value = {
             "schema": "literate-ai/pinned-input-closure@1",
             "identity": self.identity,
             "file_count": self.file_count,
             "total_bytes": self.total_bytes,
-            "inputs": self._identity_document()["inputs"],
+            "inputs": document["inputs"],
         }
+        if "absences" in document:
+            value["absences"] = document["absences"]
+        return value
 
     def require_unchanged(self) -> None:
         if (
@@ -1777,6 +1904,7 @@ class PinnedInputClosure:
             and getattr(self._read, "__func__", None) is _DEFAULT_PINNED_INPUT_READ
             and self._require_unchanged_posix()
         ):
+            self._require_absences_unchanged()
             return
         for entry in self._entries.values():
             _resolved, content = self._read(entry.path, entry.boundary)
@@ -1786,6 +1914,7 @@ class PinnedInputClosure:
                     "generation authority changed during the operation: "
                     + ", ".join(entry.labels),
                 )
+        self._require_absences_unchanged()
 
     def _require_unchanged_posix(self):
         """Read original pinned DATA once per entry using fresh bounded handles."""
@@ -1964,6 +2093,7 @@ class PinnedInputClosure:
         directories_current = capture_directory_ancestries(
             tuple(dict.fromkeys(Path(row[0]).parent for row in entries))
         )
+        absences = dict(self._absences)
 
         def require_stamps():
             try:
@@ -1977,13 +2107,19 @@ class PinnedInputClosure:
                 raise PinnedInputClosureError(
                     "inputs.closure_changed", "pinned inputs changed before close"
                 )
+            if self._absences != absences:
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed", "pinned absences changed before close"
+                )
+            for absence, ancestry in absences.values():
+                _require_absence_current(absence, ancestry)
 
         self.require_unchanged()
         require_stamps()
         return require_stamps
 
     def _identity_document(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "schema": "literate-ai/pinned-input-closure@1",
             "inputs": [
                 {
@@ -1996,9 +2132,26 @@ class PinnedInputClosure:
                 )
             ],
         }
+        # Closures without absences keep their original identity document.
+        if self._absences:
+            document["absences"] = [
+                {
+                    "labels": list(item.labels),
+                    "missing_components": item.missing_components,
+                }
+                for item, _ancestry in sorted(
+                    self._absences.values(), key=lambda value: value[0].labels
+                )
+            ]
+        return document
 
     def _admit(self, entry: _PinnedInput) -> None:
         key = (entry.path, entry.boundary)
+        if key in self._absences:
+            raise PinnedInputClosureError(
+                "inputs.closure_capture_drift",
+                "one generation authority path was captured as present and absent",
+            )
         existing = self._entries.get(key)
         labels = set(entry.labels)
         if existing is not None:
@@ -2022,7 +2175,9 @@ class PinnedInputClosure:
                     "inputs.closure_label_conflict",
                     f"generation authority label is ambiguous: {label}",
                 )
-        prospective_files = len(self._entries) + (existing is None)
+        prospective_files = (
+            len(self._entries) + len(self._absences) + (existing is None)
+        )
         prospective_bytes = self.total_bytes + (
             len(candidate.content) if existing is None else 0
         )
@@ -2211,6 +2366,97 @@ def _read_pinned_descriptor(descriptor, maximum):
         parts.append(content)
         remaining -= len(content)
     return b"".join(parts)
+
+
+def _absence_observation_error(error: OSError, labels: str) -> PinnedInputClosureError:
+    """Classify a non-ENOENT observation failure; none of them is an absence.
+
+    ENOTDIR names a non-directory ancestor, never a missing one (that is
+    ENOENT). Permission errors and every other failure stay distinct.
+    """
+    if error.errno == errno.ENOTDIR:
+        return PinnedInputClosureError(
+            "inputs.closure_absence_unsupported",
+            f"absent generation authority has a non-directory ancestor: {labels}",
+        )
+    if isinstance(error, PermissionError) or error.errno in {errno.EACCES, errno.EPERM}:
+        return PinnedInputClosureError(
+            "inputs.closure_permission_denied",
+            f"absent generation authority cannot be observed without permission: "
+            f"{labels}",
+        )
+    return PinnedInputClosureError(
+        "inputs.closure_unavailable",
+        f"absent generation authority cannot be observed: {labels}",
+    )
+
+
+def _first_missing_component(target: Path, boundary: Path, label: str) -> Path:
+    """Walk below ``boundary`` without following links; return the first ENOENT."""
+    current = boundary
+    for part in target.relative_to(boundary).parts:
+        current = current / part
+        try:
+            value = os.lstat(current)
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                return current
+            raise _absence_observation_error(error, label) from error
+        if stat_is_link_or_reparse(value):
+            raise PinnedInputClosureError(
+                "inputs.closure_symlink",
+                "generation authority cannot traverse a symbolic link",
+            )
+        if current == target:
+            if stat.S_ISREG(value.st_mode):
+                raise PinnedInputClosureError(
+                    "inputs.closure_absence_present",
+                    f"generation authority recorded as absent is present: {label}",
+                )
+            raise PinnedInputClosureError(
+                "inputs.closure_not_regular",
+                "generation authority must be absent or a regular file",
+            )
+        if not stat.S_ISDIR(value.st_mode):
+            raise PinnedInputClosureError(
+                "inputs.closure_absence_unsupported",
+                f"absent generation authority has a non-directory ancestor: {label}",
+            )
+    raise PinnedInputClosureError(
+        "inputs.closure_path_escape",
+        "absent generation authority escapes its declared boundary",
+    )
+
+
+def _require_absence_current(
+    absence: _PinnedAbsence, ancestry: Callable[[], None]
+) -> None:
+    """Require the original ancestry and the original first missing component."""
+    labels = ", ".join(absence.labels)
+
+    def ancestry_current():
+        try:
+            ancestry()
+        except UnsafeFilesystemPathError as error:
+            raise PinnedInputClosureError(
+                "inputs.closure_changed",
+                f"absent generation authority ancestry changed: {labels}",
+            ) from error
+        except OSError as error:
+            raise _absence_observation_error(error, labels) from error
+
+    ancestry_current()
+    try:
+        os.lstat(absence.missing)
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            raise _absence_observation_error(error, labels) from error
+    else:
+        raise PinnedInputClosureError(
+            "inputs.closure_changed",
+            f"absent generation authority appeared: {labels}",
+        )
+    ancestry_current()
 
 
 @dataclass(frozen=True, slots=True)

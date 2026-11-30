@@ -6,10 +6,14 @@ does not infer dependencies from arbitrary narrative or checkbox prose.
 
 from __future__ import annotations
 
+import json
 import re
 from bisect import bisect_right
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import PurePath
+
+from .roadmap_paths import RoadmapPaths
 
 _ID = r"[A-Z][A-Z0-9-]{2,63}"
 WORK_ID = re.compile(_ID)
@@ -289,6 +293,77 @@ def validate_roadmap_dependencies(
     content: str, manifest: Mapping[str, object] | None = None
 ) -> None:
     validate_roadmap_sections(roadmap_sections(content), manifest)
+
+
+def validate_project_roadmap(
+    read: Callable[[str], bytes | None],
+    *,
+    framework_directory: str | None,
+    additional_queue: str | None = None,
+    parse_json: Callable[[bytes, str], object] | None = None,
+) -> None:
+    """Select and validate a project's roadmap queues through a read port.
+
+    ``read`` receives a project-relative coordinate and returns its bytes, or
+    None when it is absent. Selection order is the release policy, its goal
+    manifest, the selected queue, the conventional queue, then
+    ``additional_queue``. ``parse_json(content, label)`` decodes policy and
+    manifest bytes; the default is ``json.loads``. Every read and decode
+    failure is reported as ``roadmap.dependency_authority_invalid``; an
+    unsupported framework directory raises before any read.
+    """
+    namespace = RoadmapPaths.for_framework(framework_directory)
+    policy_coordinate = namespace.release_policy
+    conventional_queue = namespace.queue
+
+    def selected(relative: str) -> bytes | None:
+        if PurePath(relative).is_absolute() or ".." in PurePath(relative).parts:
+            raise RoadmapDependencyError(
+                "roadmap.dependency_path_invalid", f"unsafe roadmap path: {relative}"
+            )
+        return read(relative)
+
+    def decoded(content: bytes, label: str) -> object:
+        return json.loads(content) if parse_json is None else parse_json(content, label)
+
+    try:
+        policy_bytes = selected(policy_coordinate)
+        manifest_path = None
+        if policy_bytes is not None:
+            policy = decoded(policy_bytes, policy_coordinate)
+            manifest_path = policy.get("contributions", {}).get("roadmap_goal_manifest")
+        manifest = None
+        queue = conventional_queue
+        if manifest_path is not None:
+            raw = selected(manifest_path)
+            if raw is None:
+                raise ValueError(f"missing release goal manifest: {manifest_path}")
+            manifest = decoded(raw, manifest_path)
+            queue = manifest["roadmap"]
+        raw_queue = selected(queue)
+        if raw_queue is None:
+            if manifest is not None:
+                raise ValueError(f"missing roadmap: {queue}")
+        else:
+            validate_roadmap_dependencies(raw_queue.decode("utf-8"), manifest)
+        # The work CLI's conventional queue can coexist with a custom release queue.
+        if queue != conventional_queue:
+            conventional = selected(conventional_queue)
+            if conventional is not None:
+                validate_roadmap_dependencies(conventional.decode("utf-8"))
+        if additional_queue is not None and additional_queue not in {
+            queue,
+            conventional_queue,
+        }:
+            additional = selected(additional_queue)
+            if additional is not None:
+                validate_roadmap_dependencies(additional.decode("utf-8"))
+    except RoadmapDependencyError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise RoadmapDependencyError(
+            "roadmap.dependency_authority_invalid", f"cannot validate roadmap: {exc}"
+        ) from exc
 
 
 @dataclass(frozen=True, slots=True)
