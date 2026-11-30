@@ -35,6 +35,29 @@ def _mapped_libraries() -> list[Path]:
     return found
 
 
+def _dynamic_tag_offsets(data: bytes) -> dict[int, list[int]] | None:
+    """Byte offsets of each dynamic-section tag in a little-endian ELF64 image."""
+
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    (phoff,) = struct.unpack_from("<Q", data, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    for index in range(phnum):
+        kind, _flags, offset, _vaddr, _paddr, filesz = struct.unpack_from(
+            "<IIQQQQ", data, phoff + index * phentsize
+        )
+        if kind != 2:
+            continue
+        found: dict[int, list[int]] = {}
+        for cursor in range(offset, offset + filesz, 16):
+            (tag,) = struct.unpack_from("<q", data, cursor)
+            if tag == 0:
+                break
+            found.setdefault(tag, []).append(cursor)
+        return found
+    return None
+
+
 def _rewrite_run_path(path: Path) -> bool:
     data = bytearray(path.read_bytes())
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
@@ -101,6 +124,8 @@ class PrivatePythonRuntime:
         self.root = root
         self.executable = root / "bin" / version
         self.library = root / "lib" / libraries[0].name
+        # The real library is only ever named (as a loader path), never written.
+        self.original_library = libraries[0]
         self.stdlib = root / "lib" / version
         self.executable.parent.mkdir(parents=True)
         self.stdlib.mkdir(parents=True)
@@ -143,6 +168,48 @@ class PrivatePythonRuntime:
             raise unittest.SkipTest("private runtime copy does not map its libpython")
         if str(libraries[0]) in mapped.stdout:
             raise AssertionError("private runtime copy mapped the real libpython")
+
+    def _maps(self, environment: dict[str, str]) -> str:
+        return subprocess.run(
+            [
+                str(self.executable),
+                "-I",
+                "-S",
+                "-c",
+                "print(open('/proc/self/maps').read())",
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    def use_runpath(self) -> None:
+        """Give the private copy a ``DT_RUNPATH`` run path, as setup-python builds.
+
+        ``LD_LIBRARY_PATH`` is searched before ``DT_RUNPATH`` but after
+        ``DT_RPATH``, so only a RUNPATH copy can be redirected by an ambient
+        loader path. Skips unless a loader path naming the real library's
+        directory really redirects the copy to the real library.
+        """
+
+        data = bytearray(self.executable.read_bytes())
+        tags = _dynamic_tag_offsets(data)
+        if tags is None:
+            raise unittest.SkipTest("runtime has no ELF dynamic section")
+        if _DT_RUNPATH not in tags:
+            if _DT_RPATH not in tags:
+                raise unittest.SkipTest("runtime has no ELF run path")
+            for cursor in tags[_DT_RPATH]:
+                struct.pack_into("<q", data, cursor, _DT_RUNPATH)
+            self.executable.write_bytes(bytes(data))
+        clean = self._maps({})
+        if str(self.library) not in clean or str(self.original_library) in clean:
+            raise AssertionError("RUNPATH private copy did not map its own libpython")
+        redirected = self._maps({"LD_LIBRARY_PATH": str(self.original_library.parent)})
+        if str(self.original_library) not in redirected:
+            raise unittest.SkipTest("loader path does not redirect the RUNPATH copy")
 
     @property
     def utf_8(self) -> Path:
