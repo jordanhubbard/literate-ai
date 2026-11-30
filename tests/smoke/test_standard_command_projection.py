@@ -366,6 +366,35 @@ def _locked_snapshot(
     return component, snapshot, execution
 
 
+# Cargo launches ``build.rustc-wrapper`` as a program with the rustc command as
+# arguments. The tripwire records that launch and fails the build. It is a
+# script rather than a compiled binary: compiling one with rustc is fixture
+# setup, not code under test, and must not be what bounds this test.
+_CARGO_TRIPWIRE = (
+    "import os, sys\n"
+    "with open(os.environ['LITAI_TEST_CARGO_TRIPWIRE'], 'wb') as marker:\n"
+    "    marker.write(b'called')\n"
+    "sys.exit(86)\n"
+)
+
+
+def _install_cargo_tripwire(directory: Path) -> Path:
+    """Install the tripwire as a file the host launches by its path."""
+    if os.name == "nt":
+        # Windows launches only native images and command scripts by path.
+        script = directory / "caller-tripwire.py"
+        script.write_text(_CARGO_TRIPWIRE, encoding="utf-8")
+        wrapper = directory / "caller-tripwire.cmd"
+        wrapper.write_text(
+            f'@"{sys.executable}" "%~dp0{script.name}" %*\n', encoding="utf-8"
+        )
+        return wrapper
+    wrapper = directory / "caller-tripwire"
+    wrapper.write_text(f"#!{sys.executable}\n" + _CARGO_TRIPWIRE, encoding="utf-8")
+    wrapper.chmod(0o755)
+    return wrapper
+
+
 class StandardCommandProjectionTests(unittest.TestCase):
     @staticmethod
     def _run_library_driver(
@@ -774,29 +803,7 @@ class StandardCommandProjectionTests(unittest.TestCase):
             work = caller / "work"
             work.mkdir()
             marker = caller / "wrapper-used"
-            wrapper = caller / (
-                "caller-tripwire.exe" if os.name == "nt" else "caller-tripwire"
-            )
-            wrapper_source = caller / "tripwire.rs"
-            wrapper_source.write_text(
-                'fn main() { let path = std::env::var_os("LITAI_TEST_CARGO_TRIPWIRE")'
-                '.expect("fixture marker"); std::fs::write(path, b"called")'
-                '.expect("fixture write"); std::process::exit(86); }\n',
-                encoding="utf-8",
-            )
-            subprocess.run(
-                [
-                    rustc,
-                    "--crate-name",
-                    "caller_tripwire",
-                    str(wrapper_source),
-                    "-o",
-                    str(wrapper),
-                ],
-                capture_output=True,
-                check=True,
-                timeout=60,
-            )
+            wrapper = _install_cargo_tripwire(caller)
             config = caller / ".cargo/config.toml"
             config.parent.mkdir()
             config_text = "[build]\nrustc-wrapper = " + json.dumps(str(wrapper)) + "\n"
