@@ -76,6 +76,52 @@ unit, both inactive:
   back from the last checked one is refused (start 100, verification 150,
   final 140 fails).
 
+### S4d items 4–6 (inactive)
+
+- **Key-purpose isolation.** A key document yields only a
+  `PurposeBoundDevelopmentSigner`, bound at load time to the configuration's
+  `literate-ai-local-dev:` repository, consumer contract, runtime target and
+  development store id. It signs only canonical statements whose predicate is
+  a passed `DerivationRun` in exactly that scope, or an `EvidenceLocator` for
+  that store. Any other payload type, predicate (`PlatformRun`,
+  `EvidenceMatrix`), repository (a release repository included), workflow,
+  target, store or status is refused before a signature is computed. The
+  production key-purpose gate now also requires the producer's signer to be
+  that signer for its own scope, and the consumer to hold none. A same-user
+  process that reads the key file itself stays outside the same-operator
+  model.
+- **Native residual coupling.** The production residual gate names
+  `native-residual-policy-mismatch` unless the S4c native constant equals the
+  reviewed contract's required-open set minus its closed set, and those are
+  disjoint. A native residual leaves the gate only through that one reviewed
+  contract, for every consumer, not only bridge-issued observations. No native
+  residual is closed.
+- **Production selection-hint writer.** When the held configuration names a
+  mediated profile, the producer derives the zero-child selection key K from
+  its own signed documents (the reviewed profile, T, C rebuilt from S's
+  mediation section, the project observation, the unit and startup closures,
+  the archive digest and P) through the same construction the consumer uses.
+  Any disagreement is Unknown before signing. The hint is staged, read back and
+  checked like the index entry, and renamed just before it, so the entry rename
+  stays the last effect; a hint without its entry is a consumer miss. The
+  writer runs only after an empty residual gate, so production writes nothing.
+- **Safe SKIP.** A SKIP additionally requires the residual set held by the final
+  currentness tail, evaluated before its last clock sample, to be empty. No
+  gate or other callback runs after that tail.
+- **Row-9 measurement harness.** `tests/support/development_evidence_measurement.py`
+  lives outside production source, which must never call the owner. It
+  measures four paths separately:
+  - cold and warm, through `run_or_reuse_roadmap_unit`;
+  - fresh, through `produce_development_evidence` with the production gates,
+    which always executes the unit;
+  - production-consumer, an interim check that the production gates never
+    SKIP while a residual is open.
+  Each sample records wall time, CPU time (not runner occupancy), unit
+  executions and duplicates within the one call, observer and unit time, and
+  unaccounted time. Runner occupancy is recorded as unknown. Manual
+  interventions are unknown unless explicitly attested. Every record is
+  `qualified: false`.
+
 ## Consequences
 
 - Nothing here activates signing, reuse or SKIP, closes a native residual,

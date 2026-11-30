@@ -480,6 +480,8 @@ class _SignedFixture(unittest.TestCase):
         pin = production.documents.pin
         path = selection.selection_hint_path(self.inputs.index_root, key)
         path.parent.mkdir(mode=0o700, exist_ok=True)
+        if path.exists():
+            os.chmod(path, 0o600)
         write_private(
             path,
             selection.selection_hint_bytes(key, pin.identity, pin_plan_identity(pin)),
@@ -489,7 +491,11 @@ class _SignedFixture(unittest.TestCase):
 
 class ZeroChildConsumerTests(_SignedFixture):
     def test_missing_hint_is_an_honest_run_with_no_documents(self) -> None:
-        self.produce()
+        production = self.produce()
+        # The producer published its hint (S4d item 5); remove it.
+        selection.selection_hint_path(
+            self.inputs.index_root, production.selection
+        ).unlink()
         observer = self.observer()
         with mock.patch.object(
             selection.MediatedInputSelection,
@@ -582,6 +588,256 @@ class ZeroChildConsumerTests(_SignedFixture):
         self.assertIs(decision.action, DispatchAction.RUN)
         decision = decide_development_evidence(observe=observer, **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+
+class ProductionHintWriterTests(_SignedFixture):
+    """S4d item 5: the REAL producer writes the hint; SKIP stays safe."""
+
+    def test_producer_publishes_the_hint_the_consumer_selects(self) -> None:
+        production = self.produce()
+        self.assertIsNotNone(production.selection)
+        path = selection.selection_hint_path(
+            self.inputs.index_root, production.selection
+        )
+        pin = production.documents.pin
+        self.assertEqual(
+            path.read_bytes(),
+            selection.selection_hint_bytes(
+                production.selection, pin.identity, pin_plan_identity(pin)
+            ),
+        )
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        observer = self.observer()
+        with (
+            mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawn")),
+            mock.patch.object(os, "fork", side_effect=AssertionError("fork")),
+        ):
+            decision = decide_development_evidence(observe=observer, **self.common())
+        # No fixture wrote a hint: the consumer's own K found the producer's.
+        self.assertEqual(observer.last_key, production.selection)
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        self.assertEqual(decision.scheduled.receipt, production.documents.receipt)
+
+    def test_production_gates_write_nothing_and_every_open_residual_runs(
+        self,
+    ) -> None:
+        refused = produce_development_evidence(
+            run_unit=BoundUnitBridge(
+                self.root, toolchain=self.toolchain, mediation=True
+            ).run_unit,
+            revision=lambda root, deadline: "b" * 40,
+            **self.common(residual_gate=production_residual_gate),
+        )
+        self.assertFalse(refused.published)
+        self.assertEqual(refused.reason, "development_evidence.residual_open")
+        self.assertIsNone(refused.selection)
+        self.assertFalse((self.inputs.index_root / "selection").exists())
+        # A real hint, entry and signed graph exist; each open residual MISSes.
+        self.produce()
+        observer = self.observer()
+        for name, gate in {
+            "production": production_residual_gate,
+            "one open residual": lambda _documents: frozenset({"one"}),
+            "consumer subject only": lambda documents: (
+                frozenset(documents.open_residuals)
+                & {selection.CONSUMER_SUBJECT_RESIDUAL}
+            ),
+        }.items():
+            with self.subTest(gate=name):
+                decision = decide_development_evidence(
+                    observe=observer, **self.common(residual_gate=gate)
+                )
+                self.assertIs(decision.action, DispatchAction.RUN)
+        # The same evidence with every residual closed by the TEST gate: SKIP.
+        decision = decide_development_evidence(observe=observer, **self.common())
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+    def test_a_hint_without_its_entry_is_a_run(self) -> None:
+        from literate_ai.adapters.development_evidence_store import StagedIndexEntry
+
+        real = StagedIndexEntry.publish
+        calls = []
+
+        def entry_fails(staged):
+            calls.append(staged._name)
+            if len(calls) == 2:
+                raise OSError("injected entry rename failure")
+            return real(staged)
+
+        with mock.patch.object(StagedIndexEntry, "publish", entry_fails):
+            production = produce_development_evidence(
+                run_unit=BoundUnitBridge(
+                    self.root, toolchain=self.toolchain, mediation=True
+                ).run_unit,
+                revision=lambda root, deadline: "b" * 40,
+                **self.common(),
+            )
+        self.assertFalse(production.published)
+        self.assertEqual(len(calls), 2)
+        observer = self.observer()
+        decision = decide_development_evidence(observe=observer, **self.common())
+        self.assertTrue(
+            selection.selection_hint_path(
+                self.inputs.index_root, observer.last_key
+            ).exists()
+        )
+        self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertEqual(
+            decision.reason, "development_evidence.mediated_selection:entry_missing"
+        )
+
+    def test_producer_key_refuses_documents_of_another_profile(self) -> None:
+        from dataclasses import replace
+
+        production = self.produce()
+        documents = production.documents
+        name = MEDIATED_CONSUMER_PROFILES[0].name
+        self.assertEqual(
+            selection.producer_selection_key(documents, name), production.selection
+        )
+        cases = {
+            "profile_unlisted": (documents, "unreviewed"),
+            "hint_target_profile_mismatch": (
+                replace(documents, target=documents.consumer_contract),
+                name,
+            ),
+            "hint_consumer_mismatch": (
+                replace(documents, consumer_contract=documents.target),
+                name,
+            ),
+            "hint_not_mediated": (
+                replace(
+                    documents,
+                    subject_bytes=json.dumps(
+                        {
+                            key: value
+                            for key, value in json.loads(
+                                documents.subject_bytes
+                            ).items()
+                            if key != "mediation"
+                        }
+                    ).encode(),
+                ),
+                name,
+            ),
+        }
+        for reason, (changed, profile) in cases.items():
+            with self.subTest(reason=reason):
+                with self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+                    selection.producer_selection_key(changed, profile)
+                self.assertEqual(
+                    raised.exception.code,
+                    f"development_evidence.mediated_selection:{reason}",
+                )
+
+
+class ConsumerSubjectBindingTests(_SignedFixture):
+    """S4d item 3: every S field the consumer can establish is bound.
+
+    The producer signs a self-consistent S whose claims differ from the
+    consumer's own facts (pin, plan, graph and signatures all valid for that
+    S). Without the binding such evidence reaches SKIP under the TEST gates;
+    with it, each refuses before the pin is rebuilt.
+    """
+
+    def produce_with(self, change):
+        from literate_ai.adapters import roadmap_unit as unit
+
+        real = unit._bound_pin_documents
+
+        def falsified(**kwargs):
+            document = json.loads(json.dumps(kwargs["observation_document"]))
+            change(document)
+            kwargs["observation_document"] = document
+            return real(**kwargs)
+
+        with mock.patch.object(unit, "_bound_pin_documents", falsified):
+            return self.produce()
+
+    def test_genuine_subject_is_bound_and_reaches_skip(self) -> None:
+        production = self.produce()
+        subject = json.loads(production.documents.subject_bytes)
+        self.assertEqual(
+            set(subject),
+            {name.split(":")[0] for name in selection.SUBJECT_ESTABLISHED}
+            | {"subject_observation", "modules"},
+        )
+        decision = decide_development_evidence(observe=self.observer(), **self.common())
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+    def test_every_established_field_is_refused_when_falsified(self) -> None:
+        def drop_residual(document):
+            for name in ("residuals", "open_residuals"):
+                document[name].remove("unmapped-native-file-reads")
+
+        def extra_stdlib(document):
+            document["modules"].append(["zzzz", "served-stdlib", "zzzz.py"])
+
+        def stdlib_origin(document):
+            for item in document["modules"]:
+                if item[1] == "served-stdlib":
+                    item[2] = "ast.py" if item[2] != "ast.py" else "bisect.py"
+                    break
+
+        def unknown_kind(document):
+            document["modules"].append(["zzzz", "SourceFileLoader", "/tmp/zzzz.py"])
+
+        def builtin_origin(document):
+            for item in document["modules"]:
+                if item[1] == "built-in":
+                    item[2] = "/tmp/x.so"
+                    break
+
+        def served_missing(document):
+            document["modules"] = [
+                item for item in document["modules"] if item[1] != "served"
+            ]
+
+        cases = {
+            "subject_residuals:dropped": drop_residual,
+            "subject_residuals:open": lambda d: d["open_residuals"].remove(
+                "kernel-provided-inputs"
+            ),
+            "subject_runtime": lambda d: d["runtime"].update(version="3.15.1"),
+            "subject_runtime:flags": lambda d: d["runtime"]["flags"].update(isolated=1),
+            "subject_startup_archive": lambda d: d["startup_archive"][
+                "modules"
+            ].reverse(),
+            "subject_modules:served-stdlib": extra_stdlib,
+            "subject_modules:origin": stdlib_origin,
+            "subject_modules:kind": unknown_kind,
+            "subject_modules:built-in": builtin_origin,
+            "subject_modules:served": served_missing,
+            "subject_shape:complete": lambda d: d.update(complete=True),
+            "subject_shape:extra": lambda d: d.update(extra=1),
+        }
+        expected = {
+            "subject_residuals:dropped": "subject_residuals",
+            "subject_residuals:open": "subject_residuals",
+            "subject_runtime": "subject_runtime",
+            "subject_runtime:flags": "subject_runtime",
+            "subject_startup_archive": "subject_startup_archive",
+            "subject_modules:served-stdlib": "subject_modules:served-stdlib",
+            "subject_modules:origin": "subject_modules:served-stdlib",
+            "subject_modules:kind": "subject_modules:SourceFileLoader",
+            "subject_modules:built-in": "subject_modules:built-in",
+            "subject_modules:served": "subject_modules:served",
+            "subject_shape:complete": "subject_shape",
+            "subject_shape:extra": "subject_shape",
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                production = self.produce_with(change)
+                decision = decide_development_evidence(
+                    observe=self.observer(), **self.common()
+                )
+                self.assertIsNot(decision.action, DispatchAction.SKIP)
+                self.assertEqual(
+                    decision.reason,
+                    "development_evidence.mediated_selection:" + expected[name],
+                )
+                # The falsified evidence itself is otherwise complete and signed.
+                self.assertTrue(production.published)
 
 
 class PreflightTripwireTests(_SignedFixture):
