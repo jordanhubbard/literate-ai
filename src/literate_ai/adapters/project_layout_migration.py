@@ -1154,15 +1154,12 @@ def _inspect(root: Path, path: Path, files: dict, *, successors: bool = False) -
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
     _held_current()
     if successors:
-        # G8 (rollback only): residue a LATER owner issued inside the placed
-        # directory (output/config journal, cache locks, CodeGraph gate
-        # files), admitted only through that owner's own decoder.
-        from literate_ai.adapters.project_layout_output_owner import (
-            admit_output_config_residue,
-        )
-
-        for name in admit_output_config_residue(root, path, observed):
-            observed.pop(name, None)
+        # G8 is OPEN (Codex G8 foreign-residue counter): no later owner's
+        # residue is admitted until that owner's journal records exact,
+        # owner-issued native/bytes/security custody for each file it
+        # created. Until then any residue refuses here (fail closed) and
+        # stays in place.
+        pass
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
     expected = {name: (item["mode"], item["to"]) for name, item in files.items()}

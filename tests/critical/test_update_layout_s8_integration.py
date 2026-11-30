@@ -1,11 +1,13 @@
 """S8 output/config integration into the core composer (source level only).
 
+G8 (metadata rollback admission of S8 residue) is OPEN: nothing is admitted
+until the S8 journal records owner-issued custody of each created file.
+
 CURRENT-source ``LEGACY_ROOT_FIXTURE``; NOT published 1.3.1, NOT native.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -13,54 +15,8 @@ import unittest
 from pathlib import Path
 
 from literate_ai.adapters import project_layout_update as composer
-from literate_ai.adapters.project_layout_output_owner import (
-    admit_output_config_residue,
-)
 from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
 from tests.support.fixtures_test_repository_initialization_e2e import initialize_root
-
-_HEX = "a" * 64
-
-
-class OutputResidueAdmissionTests(unittest.TestCase):
-    """G8: the metadata rollback admits ONLY the output owner's own residue."""
-
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        self.framework = self.root / "litai"
-
-    def test_owner_shapes_admitted_unknown_and_forged_refused(self):
-        observed = {
-            ".litai-cache-locks": {"kind": "directory"},
-            f".litai-cache-locks/{_HEX}": {"kind": "directory"},
-            f".litai-cache-locks/{_HEX}/lifecycle.lock": {"kind": "file"},
-            ".literate/codegraph-gate-1234.lock": {"kind": "file"},
-            ".literate/.codegraph-gate-77-0123456789abcdef": {"kind": "file"},
-            # Not the owner's: unknown lock, wrong kind, unrelated name.
-            f".litai-cache-locks/{_HEX}/notes.txt": {"kind": "file"},
-            ".literate/codegraph-gate-1234.lock/x": {"kind": "file"},
-            ".literate/unrelated.json": {"kind": "file"},
-            f".litai-cache-locks/{_HEX}/lifecycle.lock/": {"kind": "directory"},
-        }
-        # A forged journal (intent that does not decode) is never admitted.
-        forged = self.framework / ".literate" / "output-config-forged"
-        forged.mkdir(parents=True)
-        (forged / "intent.json").write_text(json.dumps({"plan": {}}))
-        observed[".literate/output-config-forged"] = {"kind": "directory"}
-        observed[".literate/output-config-forged/intent.json"] = {"kind": "file"}
-        admitted = admit_output_config_residue(self.root, self.framework, observed)
-        self.assertEqual(
-            admitted,
-            {
-                ".litai-cache-locks",
-                f".litai-cache-locks/{_HEX}",
-                f".litai-cache-locks/{_HEX}/lifecycle.lock",
-                ".literate/codegraph-gate-1234.lock",
-                ".literate/.codegraph-gate-77-0123456789abcdef",
-            },
-        )
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -101,6 +57,49 @@ class ComposerOutputRegistrationTests(unittest.TestCase):
                 if row["code"] != "project.layout.owner_planning_pending"
             },
         )
+
+    def test_foreign_s8_shaped_residue_refuses_rollback_and_stays(self):
+        """Codex G8 foreign-residue counter: with NO issued S8 operation, an
+        S8-shaped file inside the placed directory is never admitted; the
+        metadata rollback refuses before moving it and it stays in place."""
+        from literate_ai.adapters.project_layout_migration import (
+            apply_legacy_layout_migration,
+            plan_legacy_layout_migration,
+            recover_legacy_layout_migration,
+        )
+        from literate_ai.adapters.project_layout_planning import (
+            ProjectLayoutPlanError,
+        )
+
+        references = ("docs/user/project-layout.md",)
+        plan = plan_legacy_layout_migration(
+            self.root, references, place_forward_skills=False
+        )
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=references,
+            place_forward_skills=False,
+        )
+        for name in ("codegraph-gate-123.lock", ".codegraph-gate-7-0123456789abcdef"):
+            with self.subTest(name=name):
+                foreign = self.root / "litai" / ".literate" / name
+                foreign.write_bytes(b"application notes\n")
+                before = foreign.stat()
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    recover_legacy_layout_migration(
+                        self.root, plan["plan_identity"], acknowledge=True
+                    )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.recovery_conflict"
+                )
+                after = foreign.stat()
+                self.assertEqual(
+                    (after.st_dev, after.st_ino), (before.st_dev, before.st_ino)
+                )
+                self.assertEqual(foreign.read_bytes(), b"application notes\n")
+                foreign.unlink()
 
     def test_contained_manifest_names_contained_outputs(self):
         from literate_ai.adapters.project_layout_migration import (
