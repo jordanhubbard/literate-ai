@@ -93,7 +93,10 @@ from literate_ai.adapters.lifecycle.standard_mix import (
 )
 from literate_ai.adapters.lifecycle.standard_node_sdk import StandardNodeSDKTarget
 from literate_ai.adapters.lifecycle.standard_npm import StandardNpmTarget
-from literate_ai.adapters.lifecycle.standard_python import StandardPythonTarget
+from literate_ai.adapters.lifecycle.standard_python import (
+    StandardPythonTarget,
+    require_current_python_toolchain_identity,
+)
 from literate_ai.adapters.lifecycle.standard_runtime import (
     STANDARD_ELIXIR_RUNTIME_DRIVER as _STANDARD_ELIXIR_RUNTIME_DRIVER,
 )
@@ -429,6 +432,9 @@ class ProjectedStandardToolchainClosure:
         contract_values = {item.component_revision.uri: item for item in self.contracts}
         for target in self.node_sdk_targets:
             target.require_contract(contract_values[target.component_revision.uri])
+        for target in self.python_targets:
+            # Name the requalify cause before the generic authority comparison.
+            require_current_python_toolchain_identity(target)
         targets = {
             item.component_revision.uri: item.identity
             for item in (
@@ -3304,6 +3310,9 @@ def project_standard_toolchain_closure(
         raise TypeError("npm_targets must contain StandardNpmTarget values")
     if any(not isinstance(item, StandardPythonTarget) for item in python_targets):
         raise TypeError("python_targets must contain StandardPythonTarget values")
+    for item in python_targets:
+        # A historical v1 target cannot be projected into current host authority.
+        require_current_python_toolchain_identity(item)
     if any(type(item) is not StandardNodeSDKTarget for item in node_sdk_targets):
         raise TypeError("node_sdk_targets must contain exact SDK targets")
     if any(

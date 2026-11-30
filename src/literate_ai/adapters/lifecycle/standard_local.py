@@ -91,6 +91,7 @@ from literate_ai.adapters.lifecycle.standard_python import (
     StandardPythonBuildBinding,
     StandardPythonDependencyObserver,
     StandardPythonTarget,
+    require_current_python_toolchain_identity,
     retain_standard_python_dependencies,
 )
 from literate_ai.adapters.lifecycle.standard_python import (
@@ -1229,6 +1230,10 @@ class LocalStandardLifecyclePorts:
         self._original_qualified_library_inputs = qualified_library_inputs
         if any(not isinstance(item, StandardPythonTarget) for item in python_targets):
             raise TypeError("python_targets must contain StandardPythonTarget values")
+        for item in python_targets:
+            # A v1 target omits libpython from its toolchain identity; it is
+            # never built, cached or reused here. Relock and requalify.
+            require_current_python_toolchain_identity(item)
         self.python_targets = {
             item.component_revision.uri: item for item in python_targets
         }
@@ -3651,6 +3656,7 @@ class LocalStandardLifecyclePorts:
         return stream
 
     def _python_toolchain(self, target: StandardPythonTarget):
+        require_current_python_toolchain_identity(target)
         binding = self.tool_bindings[target.python_toolchain_identity.uri]
         binding.require_unchanged()
         toolchain = discover_python_toolchain(pinned_command=binding.command)
@@ -3732,6 +3738,7 @@ class LocalStandardLifecyclePorts:
             target.packaging_flavor_revision_identity,
             target.packaging_profile_identity,
             target.python_toolchain_identity,
+            target.python_toolchain_identity_schema,
         )
         provider_materials = self._provider_materials(
             provider_artifacts, consumer_plan=plan
