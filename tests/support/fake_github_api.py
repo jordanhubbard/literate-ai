@@ -10,7 +10,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -75,6 +75,8 @@ class FakeGitHub:
             "blobs": {},
             "objects": {},
             "requests": [],
+            "releases": {},
+            "assets": {},
         }
         owner = self
 
@@ -90,6 +92,53 @@ class FakeGitHub:
                 self.end_headers()
                 if body:
                     self.wfile.write(body)
+
+            def do_POST(self):
+                state = owner.state
+                path = urlsplit(self.path)
+                state["requests"].append(("POST", self.path))
+                if self.headers.get("Authorization") != "Bearer test-token":
+                    return self._send(401)
+                content = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                parts = path.path.strip("/").split("/")
+                releases = state.setdefault("releases", {})
+                assets = state.setdefault("assets", {})
+                if parts[3:] == ["releases"]:
+                    value = json.loads(content)
+                    if value["tag_name"] in releases:
+                        return self._send(422)
+                    release = {
+                        "id": 9000 + len(releases),
+                        "tag_name": value["tag_name"],
+                        "prerelease": value.get("prerelease", False),
+                        "target_commitish": value.get("target_commitish"),
+                    }
+                    releases[value["tag_name"]] = release
+                    return self._send(
+                        201,
+                        json.dumps(release).encode(),
+                        [("Content-Type", "application/json")],
+                    )
+                if parts[3] == "releases" and parts[5:] == ["assets"]:
+                    name = parse_qs(path.query)["name"][0]
+                    release = int(parts[4])
+                    if any(
+                        a["release"] == release and a["name"] == name
+                        for a in assets.values()
+                    ):
+                        return self._send(422)
+                    identity = 70000 + len(assets)
+                    assets[identity] = {
+                        "id": identity,
+                        "name": name,
+                        "size": len(content),
+                        "release": release,
+                    }
+                    state["blobs"][f"asset-{identity}"] = content
+                    return self._send(
+                        201, b"{}", [("Content-Type", "application/json")]
+                    )
+                return self._send(404)
 
             def do_PUT(self):
                 owner.state["requests"].append(("PUT", self.path))
@@ -107,18 +156,61 @@ class FakeGitHub:
             def do_GET(self):
                 state = owner.state
                 path = urlsplit(self.path).path
-                state["requests"].append(("GET", self.path))
+                state["requests"].append(("GET", self.path, dict(self.headers)))
                 if path in state["objects"]:
                     content, media_type = state["objects"][path]
                     return self._send(200, content, [("Content-Type", media_type)])
                 if path.startswith("/evidence/"):
                     return self._send(404)
+                if path == "/redirect-again":
+                    return self._send(302, headers=[("Location", "/blob/x")])
                 if path.startswith("/blob/"):
                     blob = state["blobs"].get(path.removeprefix("/blob/"))
                     if blob is None:
                         return self._send(404)
                     return self._send(200, blob)
                 parts = path.strip("/").split("/")
+                releases = state.setdefault("releases", {})
+                assets = state.setdefault("assets", {})
+                if parts[3:5] == ["releases", "tags"]:
+                    release = releases.get(parts[5])
+                    if release is None:
+                        return self._send(404, b"{}")
+                    return self._send(
+                        200,
+                        json.dumps(release).encode(),
+                        [("Content-Type", "application/json")],
+                    )
+                if parts[3:5] == ["releases", "assets"]:
+                    # The asset API answers either a direct 200 or one redirect.
+                    if state.get("asset_mode") == "direct":
+                        return self._send(200, state["blobs"][f"asset-{parts[5]}"])
+                    if state.get("asset_mode") == "chain":
+                        return self._send(
+                            302,
+                            headers=[("Location", f"{owner.origin}/redirect-again")],
+                        )
+                    return self._send(
+                        302,
+                        headers=[("Location", f"{owner.origin}/blob/asset-{parts[5]}")],
+                    )
+                if (
+                    parts[3] == "releases" and parts[5:] == ["assets"]
+                    if len(parts) > 5
+                    else False
+                ):
+                    page = int(parse_qs(urlsplit(self.path).query)["page"][0])
+                    listed = [
+                        {k: v for k, v in a.items() if k != "release"}
+                        for a in assets.values()
+                        if a["release"] == int(parts[4])
+                    ]
+                    batch = listed[(page - 1) * 100 : page * 100]
+                    return self._send(
+                        200,
+                        json.dumps(batch).encode(),
+                        [("Content-Type", "application/json")],
+                    )
                 # repos/o/r/actions/...
                 tail = parts[4:]
                 run = state["run"]

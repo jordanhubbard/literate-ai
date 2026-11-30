@@ -159,7 +159,14 @@ class ReleaseInventoryTests(unittest.TestCase):
         inventory = self.derive()
         self.assertFalse(inventory.complete)
         unbound = {(step.job.split("/")[1], step.step) for step in inventory.unbound}
+        # Setup facts stay explicitly unbound here; the reviewed exact-step
+        # registry binds them as step conclusions in the pipeline.
         self.assertIn(
+            ("cpp-native", "Preflight exact Bazel and Conan versions"), unbound
+        )
+        # A gate wrapped in the step harness is typed command evidence, never
+        # unbound.
+        self.assertNotIn(
             (
                 "sample-composition",
                 "Verify recipe composition and the guarded C++ adapter",

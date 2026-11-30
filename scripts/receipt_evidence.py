@@ -19,7 +19,11 @@ from the head's own workflow, CI profile and release policy:
     workflow, the release platforms' cells, one store) and initial revocations
     into a project's release-evidence directory; print the store binding. No key
     is created or read except the public key file.
+``publish-revocations``
+    Publish the owner's revocations document to the reviewed revocations release.
 ``sign``
+    With ``--publish``, also stores, reads back and publishes the signed matrix
+    for exactly the tagged head (the acyclic tag-evidence sequence).
     Read the run's job and artifact membership from the GitHub API (provenance
     owner), download and digest-check every artifact, admit every planned job and
     sign the matrix with the key in ``--key-file``.
@@ -282,18 +286,33 @@ def sign(args, environ) -> int:
         retained_until=args.retained_until,
     )
     write_prepared(prepared, Path(args.out), receipt_evidence_plan_bytes(prepared))
-    print(json.dumps({"out": args.out, "objects": len(prepared.objects)}))
+    result = {"out": args.out, "objects": len(prepared.objects)}
+    if args.publish:
+        # The coordinator path: separate store, readbacks and the gate's own
+        # authentication, for exactly this tagged head (see
+        # release_evidence_publication).
+        from literate_ai.adapters.release_evidence_publication import (
+            publish_release_evidence,
+        )
+
+        result["publication"] = publish_release_evidence(ROOT, prepared, token=token)
+    print(json.dumps(result))
     return 0
 
 
 def provision(args, environ) -> int:
-    """Write the reviewed trust policy and revocations for one public key."""
+    """Write the reviewed trust policy and revocations; print the tracked binding.
+
+    The policy file and the printed binding are reviewed configuration, committed
+    before the release commit. Nothing per release is ever tracked.
+    """
 
     _require_enabled(environ)
     from literate_ai.adapters.release_evidence_publication import (
         provision_release_evidence,
         receipt_trust_policy,
     )
+    from literate_ai.contracts import canonical_json_bytes
     from literate_ai.security.evidence.trust import EvidenceRevocations
 
     public_key = Path(args.public_key_file).read_bytes()
@@ -314,16 +333,44 @@ def provision(args, environ) -> int:
         maximum_revocation_age_seconds=args.maximum_revocation_age,
         minimum_retention_seconds=args.minimum_retention,
     )
+    project = Path(args.project)
     binding = provision_release_evidence(
-        Path(args.project),
-        policy=policy,
-        revocations=EvidenceRevocations(
-            args.valid_from, args.valid_from + args.maximum_revocation_age, (), (), ()
-        ),
-        store_id=args.store_id,
-        store_url=args.store_url,
+        project, policy=policy, repository=args.repository
+    )
+    revocations = EvidenceRevocations(
+        args.valid_from, args.valid_from + args.maximum_revocation_age, (), (), ()
+    )
+    (project / "release-evidence" / "revocations.json").write_bytes(
+        canonical_json_bytes(revocations.to_dict()) + b"\n"
     )
     print(json.dumps({"policy_identity": policy.identity.uri, "binding": binding}))
+    return 0
+
+
+def publish_revocations(args, environ) -> int:
+    """Publish the owner's revocations document to the revocations release."""
+
+    _require_enabled(environ)
+    token = environ.get("GITHUB_TOKEN")
+    if not token:
+        raise ReceiptEvidenceScriptError("publishing needs GITHUB_TOKEN")
+    from literate_ai.adapters.release_evidence import _git
+    from literate_ai.adapters.release_evidence_publication import (
+        publish_revocations as publish,
+    )
+    from literate_ai.project_releases import load_release_policy
+    from literate_ai.security.evidence.trust import EvidenceRevocations
+
+    _, policy = load_release_policy(ROOT)
+    revocations = EvidenceRevocations.from_dict(
+        json.loads(Path(args.revocations).read_text(encoding="utf-8"))
+    )
+    publish(
+        policy.authenticated_receipt,
+        revocations,
+        token=token,
+        head=_git(ROOT, "rev-parse", "HEAD"),
+    )
     return 0
 
 
@@ -377,7 +424,11 @@ def parser() -> argparse.ArgumentParser:
     item.add_argument("--store-id", default="receipt-evidence")
     item.add_argument("--retained-until", type=int, required=True)
     item.add_argument("--out", required=True)
+    item.add_argument("--publish", action="store_true")
     item.set_defaults(handler=sign)
+    item = commands.add_parser("publish-revocations")
+    item.add_argument("--revocations", required=True)
+    item.set_defaults(handler=publish_revocations)
     item = commands.add_parser("provision")
     item.add_argument("--project", required=True)
     item.add_argument("--public-key-file", required=True)

@@ -273,7 +273,9 @@ jobs:
               base="$(git rev-parse --verify "refs/remotes/origin/${{ github.event.repository.default_branch }}^{commit}")"
             fi
           fi
-          changed_skills="$(python scripts/evaluate_changed_skills.py --base "$base" --list)" || exit "$?"
+          # The step harness retains the changed-skill list: an empty list is the
+          # authoritative proof that the skill admission steps below are skipped.
+          changed_skills="$(python scripts/litai_step.py --name changed-skills -- python scripts/evaluate_changed_skills.py --base "$base" --list)" || exit "$?"
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
           if [[ -n "$changed_skills" ]]; then
             printf 'changed=true\n' >> "$GITHUB_OUTPUT"
@@ -297,10 +299,14 @@ jobs:
               raise SystemExit("Unexpected uv version")
           PY
       - name: Install pinned NVIDIA SkillEvaluator
-        if: matrix.task == 'skill-evaluation' && (steps.changed-skills.outputs.changed == 'true')
+        # A receipt-evidence (signing) run admits skills unconditionally, so the
+        # gate leaves its own ledger run instead of a skip that would need proof.
+        if: matrix.task == 'skill-evaluation' && (steps.changed-skills.outputs.changed == 'true' || vars.LITAI_RECEIPT_EVIDENCE == 'enabled')
         run: make skill-evaluator-install
       - name: Admit changed skills
-        if: matrix.task == 'skill-evaluation' && (steps.changed-skills.outputs.changed == 'true')
+        # A receipt-evidence (signing) run admits skills unconditionally, so the
+        # gate leaves its own ledger run instead of a skip that would need proof.
+        if: matrix.task == 'skill-evaluation' && (steps.changed-skills.outputs.changed == 'true' || vars.LITAI_RECEIPT_EVIDENCE == 'enabled')
         env:
           LITAI_SKILL_EVALUATION_BASE: ${{ steps.changed-skills.outputs.base }}
         run: make skills-check PYTHON=python
@@ -329,20 +335,22 @@ jobs:
         if: matrix.task == 'sample-composition'
         env:
           LITAI_INSTALL_DEPENDENCIES: "yes"
+        shell: bash
         run: |
-          make install PYTHON=python PREFIX=_build/ci-install
-          make uninstall PYTHON=python PREFIX=_build/ci-install
-          make install PYTHON=python PREFIX=_build/ci-install
+          set -euo pipefail
+          python scripts/litai_step.py --name install -- make install PYTHON=python PREFIX=_build/ci-install
+          python scripts/litai_step.py --name uninstall -- make uninstall PYTHON=python PREFIX=_build/ci-install
+          python scripts/litai_step.py --name reinstall -- make install PYTHON=python PREFIX=_build/ci-install
       - name: Install the framework
         if: matrix.task == 'sample-composition'
         run: python -m pip install -e .
       - name: Validate the canonical project
         if: matrix.task == 'sample-composition'
-        run: python -m literate_ai.cli project validate .
+        run: python scripts/litai_step.py --name project-validate -- python -m literate_ai.cli project validate .
       - name: Verify recipe composition and the guarded C++ adapter
         if: matrix.task == 'sample-composition'
         run: >-
-          python -m unittest
+          python scripts/litai_step.py --name recipe-composition -- python -m unittest
           tests.conformance.test_sample_ladder.NeutralSampleLadderTests.test_all_host_recipes_compose_from_specs_and_real_flavors
           tests.critical.test_guarded_builder.GuardedCppBuilderTests
           tests.e2e.test_rebuild_source_cache_protocol
@@ -603,22 +611,28 @@ jobs:
       - name: Compile-check the Python framework
         if: matrix.task == 'windows-gates'
         shell: pwsh
+        # Each gate command runs through the step harness, which retains its
+        # invocation and result, and every failure stops the step.
         run: |
-          python -m compileall -q src tests
-          python -m py_compile tests/conformance/support/sample_runner.py scripts/run_samples.py tests/conformance/support/self_hosting_proof.py scripts/run_source_to_specification_fixtures.py
+          python scripts/litai_step.py --name compile-check -- python -m compileall -q src tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/litai_step.py --name py-compile-check -- python -m py_compile tests/conformance/support/sample_runner.py scripts/run_samples.py tests/conformance/support/self_hosting_proof.py scripts/run_source_to_specification_fixtures.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run strict lint and format checks
         if: matrix.task == 'windows-gates'
         shell: pwsh
         run: |
-          ruff check src tests scripts
-          ruff format --check src tests scripts
+          python scripts/litai_step.py --name lint -- ruff check src tests scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/litai_step.py --name format-check -- ruff format --check src tests scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate OpenSpec and documentation
         if: matrix.task == 'windows-gates'
         shell: pwsh
         run: |
-          npm --prefix tools/openspec run openspec:check
+          python scripts/litai_step.py --name openspec-check -- cmd.exe /d /s /c npm.cmd --prefix tools/openspec run openspec:check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm --prefix tools/documentation run documentation:check
+          python scripts/litai_step.py --name documentation-check -- cmd.exe /d /s /c npm.cmd --prefix tools/documentation run documentation:check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the installed wheel outside the checkout
         if: matrix.task == 'windows-gates'
@@ -930,6 +944,53 @@ jobs:
           name: native-cpp-qualification-${{ matrix.os }}
           path: cpp-native-qualification.xml
           if-no-files-found: error
+      # D21: the real-Bazel sample ladder with the native toolchain opt-in, in the
+      # Linux native cell after its isolated qualification. A missing
+      # prerequisite fails the cell, and the two real-Bazel cases must pass.
+      - name: Install the framework for the real-Bazel ladder
+        if: matrix.task == 'cpp-native' && (runner.os != 'Windows')
+        timeout-minutes: 15
+        run: python -m pip install -e ".[dev]"
+      - name: Require a direct Bazel or Bazelisk executable before the ladder
+        if: matrix.task == 'cpp-native' && (runner.os != 'Windows')
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import shutil, sys
+          found = shutil.which("bazel") or shutil.which("bazelisk")
+          if not found:
+              sys.exit("native ladder: no bazel or bazelisk on PATH")
+          with open(found, "rb") as stream:
+              if stream.read(4) != b"\x7fELF":
+                  sys.exit(f"native ladder: {found} is not a direct ELF executable")
+          print(f"native ladder toolchain: {found}")
+          PY
+      - name: Run the real-Bazel sample ladder
+        if: matrix.task == 'cpp-native' && (runner.os != 'Windows')
+        timeout-minutes: 90
+        env:
+          LITERATE_AI_NATIVE_TOOLCHAIN_TESTS: "1"
+          PYTHON_TEST_RELEASE_EVIDENCE: ${{ vars.LITAI_RECEIPT_EVIDENCE == 'enabled' && '1' || '0' }}
+        run: make python-check PYTHON=python PYTHON_TEST_PATTERN=test_sample_ladder.py
+      - name: Require the real-Bazel ladder cases to have passed
+        if: matrix.task == 'cpp-native' && (runner.os != 'Windows')
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, sys
+          report = json.load(open("_build/python-test-report.json"))
+          required = ("test_service_stack_uses_standard_three_node_lifecycle_with_real_bazel", "test_service_stack_bazel_target_produces_bytecode_and_hits_cache")
+          outcomes = [(item["test_key"], item["status"]) for item in report["outcomes"]]
+          for case in required:
+              matches = [status for key, status in outcomes if key.endswith(case)]
+              if matches != ["passed"]:
+                  sys.exit(f"native ladder: {case} did not pass exactly once: {matches}")
+          print("native ladder: real-Bazel cases passed")
+          PY
 
       # elixir-native
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

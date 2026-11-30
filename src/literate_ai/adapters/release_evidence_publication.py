@@ -1,24 +1,36 @@
 """Operable release evidence: trust provisioning, separate store, publication.
 
-The reviewed acyclic order (design G5/G6 A.5):
+The acyclic exact-head sequence (G5/G6 A.5, ``tag-evidence`` mode):
 
-1. the signing job produces a self-verified signed matrix;
-2. every immutable object goes to a **separate** evidence store (the HTTPS CAS
-   protocol of :class:`HttpsEvidenceStore`), each PUT read back;
-3. **readback 1**: a fresh read-only client re-reads every object and checks it
-   against its signed reference before anything points at it;
-4. the release policy binding is completed with the reviewed trust policy, the
-   revocations and the plan, and the current map is installed through the normal
-   publication owner;
-5. **readback 2** (verify-published) re-verifies the installed map against the
-   same store, and **readback 3** runs the release gate's own fresh
-   authentication (:class:`ReleaseSignedReceiptAuthority`) from the release
-   policy alone.
+0. **Reviewed configuration, committed before the release commit.** The trust
+   policy (one signer public key, this repository's CI workflow, the release
+   platforms' cells, one store id) is a tracked file. The release policy's
+   ``authenticated_receipt`` binding holds only stable fields: mode, repository,
+   tag prefix, evidence-release prefix, policy path and identity, revocations
+   release. Nothing per release is tracked, so publishing evidence never edits
+   the qualified head.
+1. The release plan and prepare commit fix the qualified head; its CI run
+   produces and signs the matrix for exactly that revision. (The raw E4 gate
+   runner ``make release-check`` is part of that evidence; it is distinct from
+   the CLI ``litai release check`` below.)
+2. **Separate store.** Every immutable object becomes a content-addressed asset of
+   the dedicated prerelease ``<release_prefix><tag_prefix><version>`` (for example
+   ``evidence-v1.4.0``), named from the reviewed version before the release tag
+   exists, each upload read back.
+3. **Readback 1.** A fresh read-only client re-reads every object.
+4. The current map is prepared against that store, its bundle retained there, and
+   this head's plan and current map are published as ``plan-<head>.json`` and
+   ``current-<head>.json``.
+5. **Readback 2** (verify-published) re-verifies the map from the store, and
+   **readback 3** runs the release gate's own authentication from the tracked
+   binding alone, which requires a clean checkout (no tracked or untracked
+   authored change) and evidence naming exactly that HEAD and project authority.
+6. ``litai release check`` authenticates the same evidence with every other gate;
+   only then does the unchanged release owner (``litai release publish``) create
+   the release tag, and its post-publication checks read the same store.
 
-Provisioning writes only files under one project-relative evidence directory and
-the release policy's ``authenticated_receipt`` binding. Nothing here creates a
-key: the signer's public key is an input. Running any of it against a real project
-is an activation step that needs its own source and configuration review.
+Nothing here creates a key or touches settings; running it is an activation step
+that needs its own review.
 """
 
 from __future__ import annotations
@@ -43,19 +55,21 @@ from literate_ai.application.receipt_evidence_matrix import (
 from literate_ai.contracts import canonical_json_bytes
 from literate_ai.projects import load_project
 from literate_ai.security.evidence import EvidenceSignerRule, EvidenceTrustPolicy
-from literate_ai.security.evidence.graph import EvidenceVerificationState
 from literate_ai.security.evidence.records import PREDICATE_TYPES
 from literate_ai.security.evidence.storage import verify_evidence_bytes
 from literate_ai.security.evidence.trust import EvidenceRevocations
 
-from .evidence_storage import FileSystemEvidenceStore, HttpsEvidenceStore
 from .project_validation import validated_project_authority_identity
 from .release_evidence import (
+    TAG_EVIDENCE,
     ReleaseSignedReceiptAuthority,
+    evidence_release,
+    exact_clean_head,
+    live_revocation_state,
     validate_release_evidence_policy,
 )
 
-EVIDENCE_DIRECTORY = "_build/release-evidence"
+POLICY_PATH = "release-evidence/policy.json"
 
 
 def receipt_trust_policy(
@@ -107,155 +121,202 @@ def receipt_trust_policy(
     )
 
 
-def _write(path: Path, document) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(canonical_json_bytes(document.to_dict()) + b"\n")
-
-
-def _release_policy_path(root: Path) -> Path:
-    from literate_ai.project_releases import _release_policy_path
-
-    return _release_policy_path(root)
-
-
 def provision_release_evidence(
     root: Path,
     *,
     policy: EvidenceTrustPolicy,
-    revocations: EvidenceRevocations,
-    store_id: str,
-    store_url: str,
+    repository: str,
+    tag_prefix: str = "v",
+    release_prefix: str = "evidence-",
+    revocations_release: str = "evidence-revocations",
 ) -> dict:
-    """Write the reviewed trust policy and revocations; return the store binding.
+    """Write the reviewed trust policy and return the stable tracked binding.
 
-    The binding is completed with the plan at publication (the plan exists only
-    once the matrix is signed).
+    The caller commits both (the policy file and the binding in the release
+    policy) as reviewed configuration before the release commit; nothing here
+    edits the release policy.
     """
 
     root = Path(root)
-    HttpsEvidenceStore(store_url)
-    directory = root / EVIDENCE_DIRECTORY
-    _write(directory / "policy.json", policy)
-    _write(directory / "revocations.json", revocations)
-    return {
-        "policy_path": f"{EVIDENCE_DIRECTORY}/policy.json",
-        "policy_identity": policy.identity.uri,
-        "revocations_path": f"{EVIDENCE_DIRECTORY}/revocations.json",
-        "bundle_store": f"{EVIDENCE_DIRECTORY}/bundle",
-        "stores": [{"id": store_id, "kind": "https", "location": store_url}],
-    }
+    path = root / POLICY_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(canonical_json_bytes(policy.to_dict()) + b"\n")
+    return validate_release_evidence_policy(
+        {
+            "mode": TAG_EVIDENCE,
+            "repository": repository,
+            "tag_prefix": tag_prefix,
+            "release_prefix": release_prefix,
+            "policy_path": POLICY_PATH,
+            "policy_identity": policy.identity.uri,
+            "revocations_release": revocations_release,
+        }
+    )
 
 
-def _bind_release_policy(root: Path, binding: dict) -> None:
-    path = _release_policy_path(root)
-    value = json.loads(path.read_text(encoding="utf-8"))
-    value["authenticated_receipt"] = validate_release_evidence_policy(binding)
-    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+def _default_store(repository, release, *, token=None, target=None):
+    from .github_release_evidence_store import GitHubReleaseEvidenceStore
+
+    return GitHubReleaseEvidenceStore(
+        repository,
+        release,
+        token=token,
+        writable=token is not None,
+        target_commitish=target,
+    )
+
+
+def publish_revocations(
+    binding: dict,
+    revocations: EvidenceRevocations,
+    *,
+    token: str,
+    head: str,
+    store: Callable = _default_store,
+) -> int:
+    """Publish the owner's next revocations version; return its number.
+
+    Versions are immutable and append-only: the next version must be issued
+    later than the current one and keep every revocation it holds. Readers take
+    the newest complete version (``current_revocations``); an interrupted upload
+    leaves the previous version current. The token is only this repository's
+    release-asset write; no evidence key signs revocations.
+    """
+
+    from literate_ai.security.evidence import EvidenceNotFoundError
+
+    from .github_release_evidence_store import current_revocations
+
+    writer = store(
+        binding["repository"], binding["revocations_release"], token=token, target=head
+    )
+    try:
+        current, version, _ = current_revocations(
+            store(binding["repository"], binding["revocations_release"])
+        )
+    except (EvidenceNotFoundError, ValueError) as exc:
+        if store(
+            binding["repository"], binding["revocations_release"]
+        ).revocation_versions():
+            raise ValueError("the published revocations chain is invalid") from exc
+        current, version = None, 0
+    if current is not None and (
+        revocations.issued_at <= current.issued_at
+        or not set(current.key_identities) <= set(revocations.key_identities)
+        or not set(current.issuers) <= set(revocations.issuers)
+        or not set(current.invocation_ids) <= set(revocations.invocation_ids)
+    ):
+        raise ValueError("revocations may only advance and never drop an entry")
+    writer.put_named(
+        f"revocations-{version + 1}.json",
+        canonical_json_bytes(revocations.to_dict()) + b"\n",
+    )
+    return version + 1
 
 
 def publish_release_evidence(
     root: Path,
     prepared: PreparedReceiptEvidence,
     *,
-    provisioned: dict,
-    bearer_token: str,
-    tls_context=None,
+    token: str,
+    store: Callable = _default_store,
     clock: Callable[[], float] = time.time,
 ) -> dict:
-    """Store, read back, bind, install and twice re-verify one signed matrix."""
+    """Store, read back, publish and twice re-verify one exact-head matrix."""
 
     root = Path(root)
-    (store,) = provisioned["stores"]
-    store_id, store_url = store["id"], store["location"]
-    # 2. The separate store: every object PUT and read back by the writer.
-    writer = HttpsEvidenceStore(
-        store_url, writable=True, bearer_token=bearer_token, tls_context=tls_context
-    )
-    retain_prepared_receipt_evidence(prepared, writer)
-    # 3. Readback 1: a fresh read-only client, before anything points at it.
-    reader = HttpsEvidenceStore(store_url, tls_context=tls_context)
-    for reference, content in prepared.objects:
-        if verify_evidence_bytes(reference, reader.get_bytes(reference)) != content:
-            raise ValueError("release evidence readback differs")
-    # 4. Bind the plan and install the current map through the publication owner.
-    directory = root / EVIDENCE_DIRECTORY
-    _write(directory / "plan.json", prepared.plan)
-    binding = {
-        "plan_path": f"{EVIDENCE_DIRECTORY}/plan.json",
-        "plan_identity": prepared.plan.identity.uri,
-        **provisioned,
-    }
-    _bind_release_policy(root, binding)
-    policy = EvidenceTrustPolicy.from_dict(
-        json.loads((root / binding["policy_path"]).read_text(encoding="utf-8"))
-    )
-    revocations = EvidenceRevocations.from_dict(
-        json.loads((root / binding["revocations_path"]).read_text(encoding="utf-8"))
-    )
-    project = load_project(root)
+    from literate_ai.project_releases import load_release_policy
 
-    def state():
-        return EvidenceVerificationState(int(clock()), revocations)
+    _, release_policy = load_release_policy(root)
+    binding = release_policy.authenticated_receipt
+    if binding is None or binding.get("mode") != TAG_EVIDENCE:
+        raise ValueError("the release policy binds no tag-evidence store")
+    project = load_project(root)
+    head = exact_clean_head(project.root)
+    repository = binding["repository"]
+    plan = prepared.plan
 
     def authority():
         return validated_project_authority_identity(
             root, synchronize_source_intelligence=False
         )
 
-    from .current_evidence import publish_current_evidence
+    # The signed matrix must be exactly this head's: revision, repository and
+    # project authority. Nothing is relabelled.
+    for requirement in plan.requirements:
+        if (
+            requirement.expectation.revision != head
+            or requirement.expectation.repository != f"https://github.com/{repository}"
+        ):
+            raise ValueError("the signed matrix is not this exact head's")
+    if plan.project_authority != authority():
+        raise ValueError("the signed matrix names another project authority")
+    release = evidence_release(root, binding)
+    # 2. The separate store, put with readback.
+    writer = store(repository, release, token=token, target=head)
+    retain_prepared_receipt_evidence(prepared, writer)
+    # 3. Readback 1 by a fresh read-only client.
+    reader = store(repository, release)
+    for reference, content in prepared.objects:
+        if verify_evidence_bytes(reference, reader.get_bytes(reference)) != content:
+            raise ValueError("release evidence readback differs")
+    # 4. Prepare and publish the current map in the same store.
+    policy = EvidenceTrustPolicy.from_dict(
+        json.loads((root / binding["policy_path"]).read_text(encoding="utf-8"))
+    )
+    if policy.identity.uri != binding["policy_identity"]:
+        raise ValueError("the tracked trust policy changed")
+    state = live_revocation_state(
+        lambda: store(repository, binding["revocations_release"]), clock
+    )
 
-    resolver = ConfiguredEvidenceResolver({store_id: reader})
+    store_ids = {item for rule in policy.signers for item in rule.store_ids}
+    resolver = ConfiguredEvidenceResolver({item: reader for item in store_ids})
     current = prepare_current_evidence(
         project,
-        plan=prepared.plan,
+        plan=plan,
         policy=policy,
         resolver=resolver,
         retention=prepared.retention,
         current_state=state,
         project_authority=authority,
     )
-    bundle = FileSystemEvidenceStore(root / binding["bundle_store"], writable=True)
-    retain_prepared_current_evidence(current, bundle)
-    publish_current_evidence(
-        project,
-        current.current,
-        plan=prepared.plan,
-        policy=policy,
-        resolver=resolver,
-        bundle_store=bundle,
-        current_state=state,
-        project_authority=authority,
-        current_policy=lambda: policy,
+    retain_prepared_current_evidence(current, writer)
+    writer.put_named(f"plan-{head}.json", canonical_json_bytes(plan.to_dict()) + b"\n")
+    writer.put_named(
+        f"current-{head}.json", canonical_json_bytes(current.current.to_dict()) + b"\n"
     )
-    # 5. Readback 2 (verify-published) and readback 3 (the release gate's own
-    # fresh authentication from the release policy alone).
+    # 5. Readback 2 (verify-published) and readback 3 (the gate's own path).
+    fresh = store(repository, release)
     verify_current_evidence(
         load_project(root),
         current.current,
-        plan=prepared.plan,
+        plan=plan,
         policy=policy,
-        resolver=ConfiguredEvidenceResolver(
-            {store_id: HttpsEvidenceStore(store_url, tls_context=tls_context)}
-        ),
-        bundle_store=FileSystemEvidenceStore(root / binding["bundle_store"]),
+        resolver=ConfiguredEvidenceResolver({item: fresh for item in store_ids}),
+        bundle_store=fresh,
         current_state=state,
         project_authority=authority,
     )
+    state.require_unchanged()
     _, gate = ReleaseSignedReceiptAuthority.from_release_policy(root).require_current()
     if gate.current != current.current:
         raise ValueError("the release gate authenticated another current map")
     return {
         "schema": "literate-ai/release-evidence-publication@1",
-        "store": store_url,
+        "repository": repository,
+        "release": release,
+        "head": head,
         "objects": len(prepared.objects),
-        "plan_identity": prepared.plan.identity.uri,
+        "plan_identity": plan.identity.uri,
         "current_identity": current.current.identity.uri,
     }
 
 
 __all__ = [
-    "EVIDENCE_DIRECTORY",
+    "POLICY_PATH",
     "provision_release_evidence",
     "publish_release_evidence",
+    "publish_revocations",
     "receipt_trust_policy",
 ]

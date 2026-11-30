@@ -24,8 +24,50 @@ from .evidence_storage import (
 )
 from .project_validation import validated_project_authority_identity
 
+TAG_EVIDENCE = "tag-evidence"
+TAG_EVIDENCE_FIELDS = frozenset(
+    {
+        "mode",
+        "repository",
+        "tag_prefix",
+        "release_prefix",
+        "policy_path",
+        "policy_identity",
+        "revocations_release",
+    }
+)
+
+
+def _validate_tag_evidence(value):
+    """The acyclic binding: stable reviewed fields only, nothing per release.
+
+    The plan and current map are not pinned in tracked configuration; they are
+    read from the ``<release_prefix><tag>`` evidence release of the exact tag at
+    HEAD and must name that exact head revision and the project's validated
+    authority (see :func:`_verify_tag_evidence`).
+    """
+
+    import re
+
+    if not TAG_EVIDENCE_FIELDS <= set(value) <= (TAG_EVIDENCE_FIELDS | {"conformance"}):
+        raise ValueError("release evidence policy fields invalid")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(value["repository"])):
+        raise ValueError("release evidence repository invalid")
+    for key in ("tag_prefix", "release_prefix", "revocations_release"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", str(value[key])):
+            raise ValueError(f"release evidence {key} invalid")
+    canonical_relative_posix_path(value["policy_path"], label="policy_path")
+    ContentIdentity.parse_uri(value["policy_identity"])
+    if "conformance" in value:
+        from .release_conformance import validate_conformance_owners
+
+        validate_conformance_owners(value["conformance"])
+    return json.loads(json.dumps(value))
+
 
 def validate_release_evidence_policy(value):
+    if isinstance(value, dict) and value.get("mode") == TAG_EVIDENCE:
+        return _validate_tag_evidence(value)
     required = {
         "plan_path",
         "plan_identity",
@@ -111,8 +153,175 @@ def verify_release_current_evidence(root: Path, binding):
     return checked.current.identity.uri
 
 
+def _git(root: Path, *arguments: str) -> str:
+    import subprocess
+
+    completed = subprocess.run(
+        ["git", "-C", str(root), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise ValueError("release evidence revision is unavailable")
+    return completed.stdout.strip()
+
+
+def exact_clean_head(root: Path) -> str:
+    """The checkout's exact HEAD commit, refusing any uncommitted authored source.
+
+    Tracked changes and untracked files both refuse; only files the repository
+    ignores (build outputs) may be present.
+    """
+
+    head = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    if _git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("release evidence requires a clean exact-head checkout")
+    return head
+
+
+def evidence_release(root: Path, binding) -> str:
+    """The evidence prerelease for the reviewed current version.
+
+    It exists before the release tag, which only the unchanged release owner
+    creates after authentication and every gate.
+    """
+
+    from literate_ai.project_releases import (
+        current_release_version,
+        load_release_policy,
+    )
+
+    _, policy = load_release_policy(root)
+    version = current_release_version(root, policy)
+    return f"{binding['release_prefix']}{binding['tag_prefix']}{version}"
+
+
+class live_revocation_state:  # noqa: N801 - used as the state callback
+    """The current revocations, re-read from a fresh reader on every recheck.
+
+    Every version observed in this operation is held by the digest of its exact
+    bytes. A later read must keep each observed version byte-identical (no
+    same-version replacement, no changed prefix, no dropped version) and may only
+    append; :meth:`require_unchanged` refuses if anything at all changed between
+    the first read and the final accept.
+    """
+
+    def __init__(self, reader, clock) -> None:
+        self._reader = reader
+        self._clock = clock
+        self._first: dict[int, str] | None = None
+        self._observed: dict[int, str] = {}
+
+    def _current(self):
+        from .github_release_evidence_store import current_revocations
+
+        revocations, _, chain = current_revocations(self._reader())
+        for version, digest in self._observed.items():
+            if chain.get(version) != digest:
+                raise ValueError("revocation history changed during verification")
+        self._observed = dict(chain)
+        if self._first is None:
+            self._first = dict(chain)
+        return revocations, chain
+
+    def __call__(self) -> EvidenceVerificationState:
+        revocations, _ = self._current()
+        return EvidenceVerificationState(int(self._clock()), revocations)
+
+    def require_unchanged(self) -> None:
+        _, chain = self._current()
+        if chain != self._first:
+            raise ValueError("revocations changed during verification")
+
+
+def _evidence_store(repository: str, release: str):
+    from .github_release_evidence_store import GitHubReleaseEvidenceStore
+
+    return GitHubReleaseEvidenceStore(repository, release)
+
+
+def _verify_tag_evidence(root: Path, binding):
+    """Authenticate the exact head's evidence from its separate evidence release.
+
+    Nothing per release is tracked: the plan and current map for this exact clean
+    HEAD come from the evidence prerelease of the reviewed current version, and
+    they must name this HEAD revision, this repository and the project's validated
+    authority. Revocations come fresh from the reviewed revocations release. The
+    release tag is not consulted: only the release owner creates it, afterwards.
+    """
+
+    from literate_ai.security.evidence.current import CurrentEvidenceMap
+
+    project = discover_project(root)
+    if project is None:
+        raise ValueError("release evidence project missing")
+    head = exact_clean_head(project.root)
+    release = evidence_release(root, binding)
+    repository = binding["repository"]
+    store = _evidence_store(repository, release)
+    plan = EvidenceVerificationPlan.from_dict(
+        json.loads(store.get_named(f"plan-{head}.json"))
+    )
+    current = CurrentEvidenceMap.from_dict(
+        json.loads(store.get_named(f"current-{head}.json"))
+    )
+    policy = EvidenceTrustPolicy.from_dict(
+        _document(_path(root, binding["policy_path"]))
+    )
+    if policy.identity.uri != binding["policy_identity"]:
+        raise ValueError("release evidence pinned input changed")
+    expected_repository = f"https://github.com/{repository}"
+    for requirement in plan.requirements:
+        if (
+            requirement.expectation.revision != head
+            or requirement.expectation.repository != expected_repository
+        ):
+            raise ValueError("release evidence names another revision or repository")
+
+    def authority():
+        if (
+            EvidenceTrustPolicy.from_dict(
+                _document(_path(root, binding["policy_path"]))
+            )
+            != policy
+        ):
+            raise ValueError("release evidence pinned input changed")
+        return validated_project_authority_identity(
+            root, synchronize_source_intelligence=False
+        )
+
+    if plan.project_authority != authority():
+        raise ValueError("release evidence names another project authority")
+    state = live_revocation_state(
+        lambda: _evidence_store(repository, binding["revocations_release"]),
+        time.time,
+    )
+
+    store_ids = {store_id for rule in policy.signers for store_id in rule.store_ids}
+    checked = verify_current_evidence(
+        project,
+        current,
+        plan=plan,
+        policy=policy,
+        resolver=ConfiguredEvidenceResolver({item: store for item in store_ids}),
+        bundle_store=store,
+        current_state=state,
+        project_authority=authority,
+    )
+    if (
+        exact_clean_head(project.root) != head
+        or evidence_release(root, binding) != release
+    ):
+        raise ValueError("release evidence head changed during verification")
+    state.require_unchanged()
+    return project, checked
+
+
 def _verify_release_current(root: Path, binding):
     binding = validate_release_evidence_policy(binding)
+    if binding.get("mode") == TAG_EVIDENCE:
+        return _verify_tag_evidence(root, binding)
     project = discover_project(root)
     if project is None:
         raise ValueError("release evidence project missing")

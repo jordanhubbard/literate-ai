@@ -20,6 +20,7 @@ E3_WHEEL = "wheel-smoke"
 E4_RELEASE_GATE = "release-gate"
 E5_COMMAND = "command-result"
 E2_GUARD = "junit-guard"
+E1_GUARD = "unittest-guard"
 SUPPORT = "provisioning"
 UNBOUND = "unbound"
 EVIDENCE_TYPES = frozenset(
@@ -27,6 +28,7 @@ EVIDENCE_TYPES = frozenset(
         E1_UNITTEST,
         E2_JUNIT,
         E2_GUARD,
+        E1_GUARD,
         E3_WHEEL,
         E4_RELEASE_GATE,
         E5_COMMAND,
@@ -85,6 +87,9 @@ _PROVISIONING_LINES = tuple(
 )
 _UNKNOWN = object()
 # The workflow's own exact JUnit count literal, e.g. {"tests": 9, ...}.
+_REQUIRED_CASES = re.compile(
+    r"required = \((\"[A-Za-z0-9_]+\"(?:, \"[A-Za-z0-9_]+\")*)\)"
+)
 _GUARD_COUNTS = re.compile(r'\{[^{}]*"tests"\s*:\s*\d+[^{}]*\}')
 _PLATFORMS = {"ubuntu": "linux", "macos": "macos", "windows": "windows"}
 
@@ -310,6 +315,36 @@ def _command_lines(run: str) -> list[str]:
     ]
 
 
+_WRAPPED = re.compile(r"python scripts/litai_step\.py --name [a-z][a-z0-9-]* -- .+")
+_PWSH_CHECK = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+
+
+def _wrapped_commands(run: str, shell: str) -> list[str]:
+    """The step-harness commands of a step made only of them, else ``[]``.
+
+    Each command must stop the step on failure: under pwsh every command is
+    followed by the exit-code check; under bash several commands need
+    ``set -euo pipefail`` first.
+    """
+
+    lines = _command_lines(run)
+    if shell == "pwsh":
+        if len(lines) % 2 or not lines:
+            return []
+        commands, checks = lines[0::2], lines[1::2]
+        if any(line != _PWSH_CHECK for line in checks):
+            return []
+    else:
+        if lines and lines[0] == "set -euo pipefail":
+            lines = lines[1:]
+        elif len(lines) > 1:
+            return []
+        commands = lines
+    if not commands or any(not _WRAPPED.fullmatch(line) for line in commands):
+        return []
+    return commands
+
+
 def _classify(
     step: Mapping[str, object], row: Mapping[str, object]
 ) -> list[tuple[str, str]]:
@@ -330,6 +365,10 @@ def _classify(
         return [(UNBOUND, f"{name}: unreviewed action {action}")]
     if not run.strip():
         return [(UNBOUND, f"{name}: empty step")]
+    if _wrapped_commands(run, str(step.get("shell") or "")):
+        # Every command runs through the step harness, which retains its exact
+        # invocation and result as its own ledger run.
+        return [(E3_WHEEL if "wheel_smoke.py" in run else E5_COMMAND, name)]
     if "make python-check" in run or "make validate" in run:
         patterns = str(row.get("test_patterns") or "")
         if "${patterns[" in run or "TEST_PATTERNS" in run:
@@ -351,6 +390,10 @@ def _classify(
         if not files:
             return [(UNBOUND, f"{name}: pytest without --junitxml")]
         return [(E2_JUNIT, item) for item in files]
+    if "python-test-report.json" in run and _REQUIRED_CASES.search(run):
+        # The workflow's own exact required-case assertion over a unittest
+        # report; it is retained as that report's required passed cases.
+        return [(E1_GUARD, name)]
     if "xml.etree.ElementTree" in run and _GUARD_COUNTS.search(run):
         # The workflow's own exact count/no-skip assertion over a JUnit file; it
         # is retained as that file's expectation.
@@ -476,6 +519,7 @@ def derive_release_inventory(
 
 __all__ = [
     "E1_UNITTEST",
+    "E1_GUARD",
     "E2_GUARD",
     "E2_JUNIT",
     "E3_WHEEL",

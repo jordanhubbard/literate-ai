@@ -74,6 +74,10 @@ class ReceiptEvidenceTypedStep:
     junit: JUnitRequirement | None = None
     step_name: str = ""
     allow_skipped: bool = False
+    proof_step: str = ""
+    proof_argv_prefix: tuple[str, ...] = ()
+    gate_step: str = ""
+    gate_argv: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.step, str) or not _PORTABLE.fullmatch(self.step):
@@ -91,6 +95,15 @@ class ReceiptEvidenceTypedStep:
             not isinstance(self.step_name, str) or not self.step_name
         ):
             _error("typed.requirement_invalid", "the reviewed step name")
+        if (
+            self.evidence == E6_STEP
+            and self.allow_skipped
+            and (not self.proof_step or not self.proof_argv_prefix)
+        ):
+            _error(
+                "typed.requirement_invalid",
+                "a skippable step needs its authoritative condition proof",
+            )
         if self.evidence == E2_JUNIT and not isinstance(self.junit, JUnitRequirement):
             _error("typed.requirement_invalid", "the reviewed JUnit requirement")
 
@@ -106,7 +119,14 @@ class ReceiptEvidenceTypedStep:
                 gates=[{"gate": gate, "pin": pin} for gate, pin in self.gates],
             )
         if self.evidence == E6_STEP:
-            value.update(step_name=self.step_name, allow_skipped=self.allow_skipped)
+            value.update(
+                step_name=self.step_name,
+                allow_skipped=self.allow_skipped,
+                proof_step=self.proof_step,
+                proof_argv_prefix=list(self.proof_argv_prefix),
+                gate_step=self.gate_step,
+                gate_argv=list(self.gate_argv),
+            )
         if self.evidence == E2_JUNIT and self.junit is not None:
             value["junit"] = {
                 "file": self.junit.file,
@@ -129,6 +149,92 @@ def typed_members(
     }
 
 
+def _ledger_part(members: Mapping[str, bytes], prefix: str):
+    part = {
+        name.removeprefix(prefix): content
+        for name, content in members.items()
+        if name.startswith(prefix)
+    }
+    if not part:
+        return None
+    index = part.get(LEDGER_INDEX)
+    if index is None or any(
+        name != LEDGER_INDEX and not name.startswith(LEDGER_FILES) for name in part
+    ):
+        _error("typed.members_invalid", f"{prefix} is not one ledger run")
+    files = {
+        name.removeprefix(LEDGER_FILES): content
+        for name, content in part.items()
+        if name.startswith(LEDGER_FILES)
+    }
+    return index, files
+
+
+def _admit_step_conclusion(step, members, step_conclusions) -> dict[str, object]:
+    """E6: a reviewed step's API conclusion, and for a conditional step its proof.
+
+    A provisioning step retains nothing and must have succeeded. A conditional
+    step retains the ledger run of its condition's producer: an empty retained
+    list is the proof the condition was false (the step may then be skipped and
+    no gate run may exist); a non-empty list means the step must have succeeded
+    and, when it is a gate, its own ledger run must prove the gate passed.
+    """
+
+    found = [
+        conclusion for name, conclusion in step_conclusions if name == step.step_name
+    ]
+    if len(found) != 1:
+        _error("typed.step_not_successful", f"{step.step_name!r} is not unique")
+    (conclusion,) = found
+    if not step.allow_skipped:
+        if members:
+            _error("typed.members_invalid", "a step conclusion retains no members")
+        if conclusion != "success":
+            _error("typed.step_not_successful", f"{step.step_name!r} did not succeed")
+        return {"step": step.step_name, "conclusion": conclusion}
+    if any(not name.startswith(("proof/", "gate/")) for name in members):
+        _error("typed.members_invalid", "unexpected conditional members")
+    proof = _ledger_part(members, "proof/")
+    if proof is None:
+        _error("typed.condition_unproven", "the condition proof is not retained")
+    proof_index, proof_files = proof
+    try:
+        import json
+
+        node = json.loads(proof_index)["nodes"][0]
+        argv = (node.get("pins") or {}).get("argv") or []
+        if list(argv[: len(step.proof_argv_prefix)]) != list(step.proof_argv_prefix):
+            _error("typed.condition_unproven", "the proof ran another command")
+        outputs = command_step_result(
+            proof_index, proof_files, step=step.proof_step, argv=argv
+        )
+    except (ReceiptEvidenceStepError, KeyError, IndexError, ValueError) as exc:
+        if isinstance(exc, ReceiptEvidenceTypedError):
+            raise
+        raise ReceiptEvidenceTypedError(
+            "typed.condition_unproven", "the condition proof did not pass"
+        ) from exc
+    selected = bool(outputs["stdout"].strip())
+    gate = _ledger_part(members, "gate/")
+    if not selected:
+        if conclusion != "skipped" or gate is not None:
+            _error(
+                "typed.condition_mismatch",
+                "an empty condition proof requires the step to be skipped",
+            )
+        return {"step": step.step_name, "conclusion": conclusion, "selected": False}
+    if conclusion != "success":
+        _error("typed.step_not_successful", f"{step.step_name!r} did not succeed")
+    if step.gate_step:
+        if gate is None:
+            _error("typed.members_invalid", "the selected gate's run is not retained")
+        try:
+            command_step_result(*gate, step=step.gate_step, argv=step.gate_argv)
+        except ReceiptEvidenceStepError as exc:
+            raise ReceiptEvidenceTypedError(exc.code, exc.message) from exc
+    return {"step": step.step_name, "conclusion": conclusion, "selected": True}
+
+
 def admit_typed_step(
     step: ReceiptEvidenceTypedStep,
     members: Mapping[str, bytes],
@@ -149,20 +255,7 @@ def admit_typed_step(
     """
 
     if step.evidence == E6_STEP:
-        if members:
-            _error("typed.members_invalid", "a step conclusion retains no members")
-        found = [
-            conclusion
-            for name, conclusion in step_conclusions
-            if name == step.step_name
-        ]
-        allowed = {"success", "skipped"} if step.allow_skipped else {"success"}
-        if len(found) != 1 or found[0] not in allowed:
-            _error(
-                "typed.step_not_successful",
-                f"reviewed step {step.step_name!r} did not succeed exactly once",
-            )
-        return {"step": step.step_name, "conclusion": found[0]}
+        return _admit_step_conclusion(step, members, step_conclusions)
     try:
         if step.evidence == E2_JUNIT:
             if set(members) != {JUNIT_MEMBER}:

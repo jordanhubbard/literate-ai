@@ -3,22 +3,8 @@
   "steps": [
     {
       "job": "checks",
-      "name": "Admit changed skills",
-      "sha256": "e8f0ec2fbbe8d504711361be1b8b8024881903fd027d9a59b783bf021abfdf44",
-      "kind": "conditional",
-      "reason": "runs only when an earlier step's output selects it; its success or skip is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
-      "name": "Compile-check the Python framework",
-      "sha256": "cf47c920a95f84f0a7050f8d3e00f4c7ed1f3914a66586273fdaa9679bee2261",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
       "name": "Detect new or modified skills",
-      "sha256": "285d28f5c5b485eaddcdeabff766f5bae7a5be9e4883446e322afb0f5b9f6188",
+      "sha256": "fa8ef95b371451d0efa6b422ef87b112855f43e46b02cadfbaa45cd3cf73fcb8",
       "kind": "provisioning",
       "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
     },
@@ -45,13 +31,6 @@
     },
     {
       "job": "checks",
-      "name": "Install pinned NVIDIA SkillEvaluator",
-      "sha256": "2e886b1ab44cc424b8c9bea30524f07e5a2ddcd8fcafc3d6c0305a809df0f36a",
-      "kind": "conditional",
-      "reason": "runs only when an earlier step's output selects it; its success or skip is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
       "name": "Preflight every required Windows tool",
       "sha256": "16933e6183ed97ddaa1fa951e7bd560f9bc7ff07d09d4f90ea3f153b6c162731",
       "kind": "provisioning",
@@ -73,31 +52,10 @@
     },
     {
       "job": "checks",
-      "name": "Run strict lint and format checks",
-      "sha256": "2dbf6c5d929ba8be1184169c4738a9d16edd265de7c9d76e706ad77534644db7",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
-      "name": "Validate OpenSpec and documentation",
-      "sha256": "8728c173bd6b25ea6d842dfd023c5fd5472d9e242bde9ebae3fbcebbe7eddba6",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
-      "name": "Validate the canonical project",
-      "sha256": "bce2be96693b9a2fa0b00a231245a3fdb4ca42111f97fb8c754a3a275f058ee7",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
-    },
-    {
-      "job": "checks",
-      "name": "Verify native SBOM prerequisites and install, uninstall, and reinstall the CLI",
-      "sha256": "eb05208f873268706b08ada274ac9e6ebb574c766a7ea7bbb0006a35bf619c95",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
+      "name": "Require a direct Bazel or Bazelisk executable before the ladder",
+      "sha256": "8f054fefcca8c3657d16f6a1b055213242563db5125ce2adee7f6133be7fb2ec",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
     },
     {
       "job": "checks",
@@ -107,18 +65,26 @@
       "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
     },
     {
-      "job": "checks",
-      "name": "Verify recipe composition and the guarded C++ adapter",
-      "sha256": "f55f42b139ba07491bb4a5b4ee455cafa97a33588361fca31e0622de7100c15c",
-      "kind": "command",
-      "reason": "gate command without a ledger producer; its success is attested by the API step conclusion"
-    },
-    {
       "job": "macos-qualification",
       "name": "Require native Go toolchain before collection",
       "sha256": "ebda12662faa38e80e6793137332636591fe83b1bfde261eaf40c424341a5138",
       "kind": "provisioning",
       "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    }
+  ],
+  "required_cases": [
+    {
+      "job": "checks",
+      "row": {
+        "task": "cpp-native",
+        "os": "ubuntu-latest"
+      },
+      "pattern": "test_sample_ladder.py",
+      "cases": [
+        "test_service_stack_uses_standard_three_node_lifecycle_with_real_bazel",
+        "test_service_stack_bazel_target_produces_bytecode_and_hits_cache"
+      ],
+      "reason": "D21: the real-Bazel sample ladder must run and pass its two real-Bazel cases in the Linux native cell"
     }
   ]
 }

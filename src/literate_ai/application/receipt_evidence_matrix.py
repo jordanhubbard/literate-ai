@@ -219,6 +219,8 @@ class ReceiptEvidenceStepRequirement:
     authority_identity: ContentIdentity
     context_identity: ContentIdentity | None = None
     minimum_passed: int = 1
+    # Test-key suffixes that must each appear exactly once and have passed.
+    required_passed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _portable(self.step, "step")
@@ -244,6 +246,10 @@ class ReceiptEvidenceStepRequirement:
             _error("receipt_evidence.manifest_invalid", "step identities")
         if type(self.minimum_passed) is not int or self.minimum_passed < 1:
             _error("receipt_evidence.manifest_invalid", "minimum passed cases")
+        if not isinstance(self.required_passed, tuple) or any(
+            not isinstance(item, str) or not item for item in self.required_passed
+        ):
+            _error("receipt_evidence.manifest_invalid", "required passed cases")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -257,6 +263,11 @@ class ReceiptEvidenceStepRequirement:
             if self.context_identity is None
             else self.context_identity.uri,
             "minimum_passed": self.minimum_passed,
+            **(
+                {"required_passed": list(self.required_passed)}
+                if self.required_passed
+                else {}
+            ),
         }
 
 
@@ -682,6 +693,15 @@ def _report_counts(
             "receipt_evidence.report_selection_mismatch",
             "report outcomes are not exactly the pre-execution selection, in order",
         )
+    for case in requirement.required_passed:
+        statuses = [
+            str(item.status) for item in report.outcomes if item.test_key.endswith(case)
+        ]
+        if statuses != ["passed"]:
+            _error(
+                "receipt_evidence.required_case_missing",
+                f"required case {case} did not pass exactly once",
+            )
     # Skips are preserved as counts and never counted as passes.
     return {
         "selected": summary.selected,

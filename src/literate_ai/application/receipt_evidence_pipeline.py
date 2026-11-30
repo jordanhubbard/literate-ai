@@ -16,9 +16,11 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .receipt_evidence_inventory import (
+    _REQUIRED_CASES,
+    E1_GUARD,
     E1_UNITTEST,
     E2_GUARD,
     E2_JUNIT,
@@ -97,6 +99,10 @@ class PlannedStep:
     direct_argv: tuple[str, ...] = ()
     step_name: str = ""
     allow_skipped: bool = False
+    proof_step: str = ""
+    proof_argv_prefix: tuple[str, ...] = ()
+    gate_step: str = ""
+    required_passed: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -200,10 +206,20 @@ def reviewed_steps(root) -> dict[tuple[str, str, str], Mapping[str, object]]:
     if value.get("schema") != REVIEWED_STEPS_SCHEMA:
         _error("pipeline.registry_invalid", "reviewed step registry schema")
     entries = {}
+    base = {"job", "name", "sha256", "kind", "reason"}
     for entry in value.get("steps", []):
-        if set(entry) != {"job", "name", "sha256", "kind", "reason"} or entry[
-            "kind"
-        ] not in ("provisioning", "command", "conditional"):
+        # Only setup/provisioning facts may be attested by a step conclusion; a
+        # gate must retain its own invocation and result (E1-E5). A conditional
+        # step names the retained proof of its condition and, when it runs, the
+        # gate ledger it must have produced.
+        if entry.get("kind") == "provisioning":
+            valid = set(entry) == base
+        else:
+            # Conditional (skippable) entries are not admitted: a skip cannot be
+            # proven condition-false from a self-chosen comparison base, so a
+            # signing run makes such steps unconditional instead.
+            valid = False
+        if not valid:
             _error("pipeline.registry_invalid", "reviewed step entry")
         key = (entry["job"], entry["name"], entry["sha256"])
         if key in entries:
@@ -212,18 +228,18 @@ def reviewed_steps(root) -> dict[tuple[str, str, str], Mapping[str, object]]:
     return entries
 
 
-def _step_commands(run: str) -> list[tuple[str, tuple[str, ...]]]:
-    lines = [
-        line.strip()
-        for line in run.replace("\\\n", " ").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
+def _step_commands(run: str, shell: str = "") -> list[tuple[str, tuple[str, ...]]]:
+    from .receipt_evidence_inventory import _wrapped_commands
+
     found = []
-    for line in lines:
+    for line in _wrapped_commands(run, shell):
         match = _STEP_WRAPPED.fullmatch(line)
         if match is None:
             return []
         found.append((match.group(1), tuple(shlex.split(match.group(2)))))
+    names = [name for name, _ in found]
+    if len(set(names)) != len(names):
+        return []
     return found
 
 
@@ -252,20 +268,35 @@ def plan_job(
         }[evidence]
         planned.append(PlannedStep(f"{label}-{number}", evidence, source, **fields))
 
-    def reviewed(step, reason: str, *, conditional: bool = False) -> None:
-        """Bind a step through the reviewed exact-step registry, or refuse."""
+    def reviewed(
+        step, reason: str, *, conditional: bool = False, gate: bool = False
+    ) -> None:
+        """Bind a step through the reviewed exact-step registry, or refuse.
+
+        A gate (a step the classifier types as E3/E5) never binds as a bare
+        provisioning fact; only a conditional entry that retains the gate's own
+        ledger run can bind it.
+        """
 
         entry = registry.get((job_key, str(step.get("name") or ""), step_digest(step)))
-        if entry is None or (conditional and entry["kind"] != "conditional"):
+        if (
+            entry is None
+            or (conditional and entry["kind"] != "conditional")
+            or (gate and not (entry["kind"] == "conditional" and entry["gate_step"]))
+        ):
             _error(
                 "pipeline.step_unbindable",
                 f"{name}: step {step.get('name')!r} is unreviewed: {reason}",
             )
+        conditional_entry = entry["kind"] == "conditional"
         add(
             E6_STEP,
             str(step["name"]),
             step_name=matrix_text(str(step["name"]), row),
-            allow_skipped=entry["kind"] == "conditional",
+            allow_skipped=conditional_entry,
+            proof_step=str(entry.get("proof_step") or ""),
+            proof_argv_prefix=tuple(entry.get("proof_argv_prefix") or ()),
+            gate_step=str(entry.get("gate_step") or ""),
         )
 
     steps = list(spec.get("steps", []))
@@ -280,6 +311,27 @@ def plan_job(
         run = matrix_text(str(step.get("run") or ""), row)
         for evidence, selector in _classify(step, row):
             if evidence == SUPPORT or evidence == E2_GUARD:
+                continue
+            if evidence == E1_GUARD:
+                # The workflow's exact required passed cases bind to the unittest
+                # report the guard reads (the default report of this job).
+                import ast
+
+                cases = ast.literal_eval(
+                    "(" + _REQUIRED_CASES.search(run).group(1) + ",)"
+                )
+                targets = [
+                    index
+                    for index, item in enumerate(planned)
+                    if item.evidence == E1_UNITTEST
+                    and item.report == "python-test-report.json"
+                ]
+                if not targets:
+                    _error(
+                        "pipeline.step_unbindable", f"{name}: {source} guards no report"
+                    )
+                index = targets[-1]
+                planned[index] = replace(planned[index], required_passed=tuple(cases))
                 continue
             if evidence == UNBOUND:
                 reviewed(step, selector)
@@ -323,7 +375,7 @@ def plan_job(
                         continue
                     commands = [("validate", ("PYTHON=python", "RUFF=ruff"))]
                 else:
-                    wrapped = _step_commands(run)
+                    wrapped = _step_commands(run, str(step.get("shell") or ""))
                     if wrapped:
                         for ledger_step, argv in wrapped:
                             add(
@@ -335,7 +387,9 @@ def plan_job(
                         continue
                     commands = _make_commands(run)
                 if not commands:
-                    reviewed(step, f"{source} is not a $(STEP)-wrapped command")
+                    reviewed(
+                        step, f"{source} is not a $(STEP)-wrapped command", gate=True
+                    )
                     continue
                 from .receipt_evidence_steps import (
                     ReceiptEvidenceStepError,
@@ -352,7 +406,7 @@ def plan_job(
                         for target, arguments in commands
                     ]
                 except ReceiptEvidenceStepError as exc:
-                    reviewed(step, exc.message)
+                    reviewed(step, exc.message, gate=True)
                     continue
                 for target, arguments, lines in expanded:
                     for ledger_step, _ in lines:
@@ -371,6 +425,42 @@ def plan_job(
     if not planned:
         _error("pipeline.step_unbindable", f"{name} requires no evidence")
     return PlannedJob(platform, name, f"{job_key}/{platform}", row, tuple(planned))
+
+
+def reviewed_required_cases(root) -> list[Mapping[str, object]]:
+    """Reviewed evidence that must exist: exact passed cases in matching jobs."""
+
+    import json
+    from pathlib import Path
+
+    path = Path(root) / REVIEWED_STEPS
+    if not path.is_file():
+        return []
+    entries = json.loads(path.read_text(encoding="utf-8")).get("required_cases", [])
+    for entry in entries:
+        if (
+            set(entry) != {"job", "row", "pattern", "cases", "reason"}
+            or not entry["cases"]
+        ):
+            _error("pipeline.registry_invalid", "required case entry")
+    return entries
+
+
+def _require_reviewed_cases(root, planned) -> None:
+    for entry in reviewed_required_cases(root):
+        found = [
+            step
+            for job in planned
+            if job.name.split("/", 1)[0] == entry["job"]
+            and all(job.row.get(k) == v for k, v in entry["row"].items())
+            for step in job.steps
+            if step.evidence == E1_UNITTEST and step.pattern == entry["pattern"]
+        ]
+        if len(found) != 1 or not set(entry["cases"]) <= set(found[0].required_passed):
+            _error(
+                "pipeline.required_evidence_missing",
+                f"reviewed required evidence is missing: {entry['pattern']}",
+            )
 
 
 def plan_run(
@@ -402,6 +492,7 @@ def plan_run(
     names = [job.name for job in planned]
     if len(set(names)) != len(names):
         _error("pipeline.workflow_invalid", "two job instances share a name")
+    _require_reviewed_cases(root, planned)
     return tuple(planned)
 
 
@@ -664,8 +755,25 @@ def collect_job(
                 )
             )
         elif step.evidence == E6_STEP:
-            # Attested by the provenance owner's API step conclusion, not packaged.
-            typed.append((step.name, E6_STEP, {}))
+            # A provisioning fact is attested by the API step conclusion alone; a
+            # conditional step also carries its condition proof and, if it ran,
+            # its gate's ledger run.
+            members: dict[str, bytes] = {}
+            if step.proof_step:
+                for name, content in ledger_members(
+                    evidence, step=step.proof_step
+                ).items():
+                    members[f"proof/{name}"] = content
+                if step.gate_step:
+                    try:
+                        gate = ledger_members(evidence, step=step.gate_step)
+                    except ReceiptEvidencePipelineError as exc:
+                        if exc.code != "pipeline.evidence_missing":
+                            raise
+                        gate = {}
+                    for name, content in gate.items():
+                        members[f"gate/{name}"] = content
+            typed.append((step.name, E6_STEP, members))
         else:
             typed.append(
                 (
@@ -737,6 +845,7 @@ def job_requirement(
                     E1_START,
                     step.pattern,
                     head_selection_authority(root, keys),
+                    required_passed=step.required_passed,
                 )
             )
         elif step.evidence == E2_JUNIT:
@@ -758,6 +867,19 @@ def job_requirement(
                     E6_STEP,
                     step_name=step.step_name,
                     allow_skipped=step.allow_skipped,
+                    proof_step=step.proof_step,
+                    proof_argv_prefix=step.proof_argv_prefix,
+                    gate_step=step.gate_step,
+                    gate_argv=(
+                        tuple(
+                            item.replace(head, workspace)
+                            for item in dict(
+                                reviewed_step_invocations(root, step.gate_step)
+                            )[step.gate_step]
+                        )
+                        if step.gate_step
+                        else ()
+                    ),
                 )
             )
             continue

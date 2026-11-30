@@ -116,14 +116,12 @@ class ProvisionTests(unittest.TestCase):
             self.assertEqual(
                 written,
                 [
-                    "_build/release-evidence/policy.json",
-                    "_build/release-evidence/revocations.json",
+                    "release-evidence/policy.json",
+                    "release-evidence/revocations.json",
                 ],
             )
             policy = EvidenceTrustPolicy.from_dict(
-                json.loads(
-                    (root / "project/_build/release-evidence/policy.json").read_text()
-                )
+                json.loads((root / "project/release-evidence/policy.json").read_text())
             )
             self.assertEqual(json.loads(out)["policy_identity"], policy.identity.uri)
             self.assertEqual(policy.signers[0].public_key, key.read_bytes())
@@ -167,8 +165,10 @@ class WorkflowTests(unittest.TestCase):
                 for step in WORKFLOW["jobs"][job]["steps"]
                 if "PYTHON_TEST_RELEASE_EVIDENCE" in (step.get("env") or {})
             ]
-            self.assertEqual(len(steps), 1)
-            self.assertEqual(steps[0]["env"]["PYTHON_TEST_RELEASE_EVIDENCE"], expected)
+            # checks: the conformance partitions and the Linux native ladder.
+            self.assertEqual(len(steps), 2 if job == "checks" else 1)
+            for step in steps:
+                self.assertEqual(step["env"]["PYTHON_TEST_RELEASE_EVIDENCE"], expected)
 
 
 if __name__ == "__main__":
