@@ -5,12 +5,15 @@ initialization origin); NOT published 1.3.1, NOT native-platform.
 
 - Ledger counters: inversion, duplicate OS acquisition, borrow, non-LIFO
   release, inactive passthrough.
-- Static audit: every ``exclusive_cache_lock`` / ``_lock`` OS acquisition the
-  composed owners reach declares its level at the call site.
+- Static audit (SCOPED): every direct ``exclusive_cache_lock`` /
+  ``_open_and_acquire`` OS acquisition in the composed owner modules ON THIS
+  BRANCH declares its level. The content (lineage writer) and renewal
+  branches' lock sites are NOT covered until their merges add them here.
 - Journey: the composer's enforced record follows L1 -> L2 -> ... with no
   refusal and no duplicate, across apply and compensation.
-- Inversion deadlock: two processes acquire L2 and L5 in opposite order; both
-  end in bounded refusal under a watchdog.
+- Inversion: two ENFORCED processes acquire L2 and L5 at declared sites in
+  opposite order; the reversed side refuses typed ``lock_order`` before any
+  OS call, the ordered side ends bounded; watchdog, no deadlock.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -178,10 +182,11 @@ class EnforcedJourneyTests(LegacyFixture):
         records = []
         original = order.enforced
 
+        @contextmanager
         def capture():
-            context = original()
-            records.append(context)
-            return context
+            with original() as record:
+                records.append(record)
+                yield record
 
         decisions = {"rewrite_reference": (_REFERENCE,)}
         with modeled_origin(), patch.object(order, "enforced", capture):
@@ -217,41 +222,61 @@ class EnforcedJourneyTests(LegacyFixture):
     def test_apply_follows_the_global_order(self):
         result, records = self._journey(lambda *a, **k: ())
         self.assertEqual(result["status"], "applied", result)
-        # The context generator object recorded its events in a list it yields.
-        events = records[0].gen.gi_frame and None
-        del events
+        (events,) = records
+        self._assert_ordered(events)
+        # Owners nested under the composer BORROW L1/L2 (never re-acquire).
+        self.assertTrue([row for row in events if row[0] == "borrow"])
 
     def test_compensation_follows_the_global_order(self):
-        result, _records = self._journey(lambda *a, **k: ("residue",))
+        result, records = self._journey(lambda *a, **k: ("residue",))
         self.assertEqual(result["status"], "compensated", result)
+        (events,) = records
+        self._assert_ordered(events)
 
 
-def _hold_then(first, second, ready, go, results, key):
+def _declared(level, path):
+    """A genuine acquisition AT a declared site: L2 through the lifecycle
+    owner (its own ``acquiring('L2')``); L5 with the SAME declaration the
+    Component fence site makes (``acquiring('L5')`` then the OS lock)."""
     from literate_ai._cache_lock import exclusive_cache_lock
     from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
 
-    def acquire(kind, path):
-        if kind == "L2":
-            return hold_lifecycle_lock_coordinate(Path(path), operation="probe")
-        return exclusive_cache_lock(Path(path), timeout_seconds=0)
+    if level == "L2":
+        return hold_lifecycle_lock_coordinate(Path(path), operation="probe")
+    stack = ExitStack()
+    stack.enter_context(order.acquiring("L5", path))
+    stack.enter_context(exclusive_cache_lock(Path(path), timeout_seconds=0))
+    return stack
 
+
+def _ordered_side(
+    first, second, ready, go, wait_for, done, results, key, release_after=None
+):
     started = time.monotonic()
     try:
-        with acquire(*first):
+        with order.enforced(), _declared(*first):
             ready.set()
             go.wait(10)
+            if wait_for is not None:
+                wait_for.wait(10)
             try:
-                with acquire(*second):
+                with _declared(*second):
                     results[key] = "acquired"
-            except Exception as exc:  # noqa: BLE001 - classified below
+            except order.LockOrderError as exc:
+                results[key] = "lock_order:" + exc.code
+            except Exception as exc:  # noqa: BLE001 - classified by the test
                 results[key] = "refused:" + type(exc).__name__
+            done.set()
+            if release_after is not None:
+                # Keep the first lock held until the other side has tried.
+                release_after.wait(10)
     finally:
         results[key + "-seconds"] = time.monotonic() - started
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX lock primitives")
 class InversionDeadlockTests(unittest.TestCase):
-    def test_opposite_order_ends_in_bounded_refusal(self):
+    def test_reversed_order_is_a_typed_refusal_and_nothing_deadlocks(self):
         with tempfile.TemporaryDirectory() as tmp:
             l2 = os.path.join(tmp, "lifecycle.lock")
             l5 = os.path.join(tmp, ".component.lock.write.lock")
@@ -259,15 +284,21 @@ class InversionDeadlockTests(unittest.TestCase):
             manager = context.Manager()
             results = manager.dict()
             ready = [context.Event(), context.Event()]
+            done = [context.Event(), context.Event()]
             go = context.Event()
             processes = [
+                # In order: L2 then L5 (tries after the reversed side refused,
+                # while that side still holds L5: bounded OS refusal).
                 context.Process(
-                    target=_hold_then,
-                    args=(("L2", l2), ("L5", l5), ready[0], go, results, "a"),
+                    target=_ordered_side,
+                    args=(("L2", l2), ("L5", l5), ready[0], go, done[1], done[0],
+                          results, "ordered"),
                 ),
+                # Reversed: L5 then L2 -> typed lock_order BEFORE any OS call.
                 context.Process(
-                    target=_hold_then,
-                    args=(("L5", l5), ("L2", l2), ready[1], go, results, "b"),
+                    target=_ordered_side,
+                    args=(("L5", l5), ("L2", l2), ready[1], go, None, done[1],
+                          results, "reversed", done[0]),
                 ),
             ]
             for process in processes:
@@ -282,10 +313,14 @@ class InversionDeadlockTests(unittest.TestCase):
             for process in alive:
                 process.kill()
             self.assertEqual(alive, [], "inverted acquisition deadlocked")
-            self.assertTrue(results["a"].startswith("refused:"), dict(results))
-            self.assertTrue(results["b"].startswith("refused:"), dict(results))
-            self.assertLess(results["a-seconds"], 30)
-            self.assertLess(results["b-seconds"], 30)
+            self.assertEqual(
+                results["reversed"], "lock_order:project.layout.lock_order",
+                dict(results),
+            )
+            # The ordered side tried while L5 was still held: bounded refusal.
+            self.assertTrue(results["ordered"].startswith("refused:"), dict(results))
+            self.assertLess(results["ordered-seconds"], 30)
+            self.assertLess(results["reversed-seconds"], 30)
             manager.shutdown()
 
 

@@ -117,6 +117,57 @@ def _creation_witness(path: Path, descriptor: int):
     return [opened.st_dev, opened.st_ino, opened.st_mode], security
 
 
+def create_witnessed_directory(path: Path, mode: int):
+    """Create a fresh owned directory and return its creation witness
+    ``(node, security)`` from a HELD descriptor/handle, never a later path
+    re-capture.
+
+    POSIX: ``mkdir`` relative to the held parent descriptor, then the new
+    name is opened ``O_DIRECTORY|O_NOFOLLOW`` relative to that same held
+    parent, its mode set through that descriptor, and the witness read with
+    the path bound to the descriptor before and after (``_creation_witness``).
+    Windows: the new directory is opened as a reparse-aware held handle and
+    its security is read from that handle; the path must resolve to the held
+    native ID before and after."""
+    path = Path(path)
+    if _windows():
+        from literate_ai.adapters.project_layout_held_controls import _kernel
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity_of_handle,
+        )
+
+        path.mkdir(mode=mode)
+        kernel = _kernel()
+        handle = kernel.open_reparse_aware(str(path))
+        try:
+            identity = kernel.file_identity(handle)
+            before = path.lstat()
+            security = native_security_identity_of_handle(handle)
+            probe = kernel.open_reparse_aware(str(path))
+            try:
+                same = kernel.file_identity(probe) == identity
+            finally:
+                kernel.close(probe)
+            after = path.lstat()
+        finally:
+            kernel.close(handle)
+        if not same or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            raise ValueError("migration staging directory changed")
+        return [after.st_dev, after.st_ino, after.st_mode], security
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.parent, flags)
+    try:
+        os.mkdir(path.name, mode, dir_fd=parent)
+        descriptor = os.open(path.name, flags, dir_fd=parent)
+        try:
+            os.fchmod(descriptor, mode)
+            return _creation_witness(path, descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(parent)
+
+
 def write_witnessed_file(path: Path, build, mode: int = 0o600):
     """Create a fresh owned leaf whose bytes may bind its OWN creation witness.
 

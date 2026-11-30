@@ -550,25 +550,23 @@ def _stage_payload(path, content, mode, wanted):
     return node, security
 
 
-def _creation_witnesses(incoming, payload_security, created, coordination):
-    # ``after``: the creating-descriptor witnesses recorded by ``_stage``.
-    # Directories and fresh coordination are witnessed right after creation
-    # in the unpublished 0700 staging (path capture; see the log's OPEN item).
+def _creation_witnesses(payload_security, created, coordination, witnessed):
+    # Every witness is the CREATING descriptor's/held handle's, recorded by
+    # ``_stage`` (payload copies, created directories, fresh coordination);
+    # never a path re-capture.
+    expected = {
+        "directories": {row["slot"] for row in created.values()},
+        "coordination": {
+            row["slot"] for row in coordination.values() if not row["preexisting"]
+        },
+    }
+    for area, slots in expected.items():
+        if set(witnessed[area]) != slots:
+            _fail(f"framework {area} creation witness missing")
     return {
         "after": dict(payload_security),
-        "directories": {
-            row["slot"]: native_security_identity(
-                incoming / "directories" / row["slot"]
-            )
-            for row in created.values()
-        },
-        "coordination": {
-            row["slot"]: native_security_identity(
-                incoming / "coordination" / row["slot"]
-            )
-            for row in coordination.values()
-            if not row["preexisting"]
-        },
+        "directories": dict(witnessed["directories"]),
+        "coordination": dict(witnessed["coordination"]),
     }
 
 
@@ -649,14 +647,20 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
                 native_security_identity(root / source), row["mode"]
             ),
         )
+    from literate_ai.adapters.project_layout_filesystem import (
+        create_witnessed_directory,
+    )
+
+    witnessed = {"directories": {}, "coordination": {}}
     for row in created.values():
         staged = incoming / "directories" / row["slot"]
         with native._parent_scope(namespace, staged.parent):
-            staged.mkdir(mode=row["mode"])
-        with native._parent_scope(namespace, staged):
-            staged.chmod(row["mode"])
-        row["node"] = list(directory_node(staged))
-    coordination = native._stage_coordination(root, incoming, components)
+            node, security = create_witnessed_directory(staged, row["mode"])
+        row["node"] = list(node)
+        witnessed["directories"][row["slot"]] = security
+    coordination = native._stage_coordination(
+        root, incoming, components, witnessed["coordination"]
+    )
     intent = {
         "schema": _SCHEMA,
         "bound": bound,
@@ -684,7 +688,7 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
         # fresh coordination), taken in that unpublished 0700 staging right
         # after creation; retained residue is admitted only against these.
         "witnesses": _creation_witnesses(
-            incoming, payload_security, created, coordination
+            payload_security, created, coordination, witnessed
         ),
     }
     _guard(root, plan, lease, namespace)

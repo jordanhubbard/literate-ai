@@ -886,7 +886,9 @@ def _coordination_coordinates(components):
     return dict(sorted(result.items()))
 
 
-def _stage_coordination(root, incoming, components):
+def _stage_coordination(root, incoming, components, witnesses=None):
+    """Stage fresh destination coordination; ``witnesses`` (slot -> security)
+    receives each fresh leaf's CREATING-descriptor witness."""
     records = {}
     total = 0
     for ordinal, (destination, source) in enumerate(
@@ -895,8 +897,14 @@ def _stage_coordination(root, incoming, components):
         slot = f"{ordinal:05d}"
         existing = _coordination_view(root / destination)
         if existing is None:
-            _owner()._write(incoming / "coordination" / slot, b"\0")
+            node, security = _owner()._write_witnessed(
+                incoming / "coordination" / slot, lambda _node, _security: b"\0"
+            )
             observed = _coordination_view(incoming / "coordination" / slot)
+            if observed is None or list(observed["node"])[:2] != list(node)[:2]:
+                _fail("recovery_conflict", "staged coordination changed")
+            if witnesses is not None:
+                witnesses[slot] = security
         else:
             if existing["size"] == 0:
                 _fail(
@@ -994,7 +1002,9 @@ def _scaffolding(root, journal, intent):
     return retained
 
 
-def _stage_history(incoming, witnesses, entries):
+def _stage_history(incoming, witnesses, entries, created=None):
+    """``created`` (slot -> security) receives each history copy's CREATING-
+    descriptor witness."""
     history = {}
     for witness in witnesses:
         _check_transition(witness)
@@ -1022,10 +1032,18 @@ def _stage_history(incoming, witnesses, entries):
                 )
             slot = f"{len(history):05d}"
             target = incoming / "history" / slot
-            _owner()._write(target, payload, record["mode"])
+            witness, security = _owner()._write_witnessed(
+                target, lambda _node, _security, payload=payload: payload, record["mode"]
+            )
             node, content, mode = _owner()._file(target)
-            if content != payload or mode != record["mode"]:
+            if (
+                content != payload
+                or mode != record["mode"]
+                or list(node)[:2] != list(witness)[:2]
+            ):
                 _fail("plan_stale", "historical producer copy changed")
+            if created is not None:
+                created[slot] = security
             history[path] = {
                 "slot": slot,
                 "node": node,
@@ -1168,10 +1186,15 @@ def _witness_slots(intent):
     }
 
 
-def _creation_witnesses(incoming, intent, payload_security):
-    # ``after``: the creating-descriptor witnesses recorded by ``_stage``;
-    # history copies, directories and fresh coordination are witnessed right
-    # after creation in the unpublished 0700 staging (see the log's OPEN item).
+def _creation_witnesses(incoming, intent, payload_security, created=None):
+    # Every area's witness is the CREATING descriptor's/held handle's
+    # (``after`` payloads, ``history`` copies, ``directories``, fresh
+    # ``coordination``), recorded by ``_stage``; never a path re-capture.
+    created = created or {}
+    slots = _witness_slots(intent)
+    for area, names in slots.items():
+        if area != "after" and set(created.get(area, {})) != names:
+            _fail("recovery_conflict", f"catalog {area} creation witness missing")
     return {
         "journal_security": {
             ".": _security(incoming),
@@ -1184,9 +1207,9 @@ def _creation_witnesses(incoming, intent, payload_security):
             area: (
                 dict(payload_security)
                 if area == "after"
-                else {slot: _security(incoming / area / slot) for slot in sorted(slots)}
+                else {slot: created[area][slot] for slot in sorted(names)}
             )
-            for area, slots in _witness_slots(intent).items()
+            for area, names in slots.items()
         },
     }
 
@@ -1271,19 +1294,25 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
             _expected_copy_security(_security(root / source), mode),
         )
         entry.update(node=node, slot=slot, after_node=after_node)
+    from literate_ai.adapters.project_layout_filesystem import (
+        create_witnessed_directory,
+    )
+
+    created = {"directories": {}, "coordination": {}, "history": {}}
     for row in new.values():
         staged = incoming / "directories" / row["slot"]
         with _parent_scope(namespace, staged.parent):
-            staged.mkdir(mode=row["mode"])
-        with _parent_scope(namespace, staged):
-            staged.chmod(row["mode"])
-            row["node"] = list(directory_node(staged))
+            node, security = create_witnessed_directory(staged, row["mode"])
+        row["node"] = list(node)
+        created["directories"][row["slot"]] = security
     _guard(root, plan)
     for coordinate, node in original.items():
         if list(directory_node(root / coordinate)) != node:
             _fail("plan_stale", "catalog source parent changed before intent")
-    coordination = _stage_coordination(root, incoming, components)
-    history = _stage_history(incoming, witnesses, entries)
+    coordination = _stage_coordination(
+        root, incoming, components, created["coordination"]
+    )
+    history = _stage_history(incoming, witnesses, entries, created["history"])
     intent = {
         "schema": _JOURNAL if bound is None else _JOURNAL_V3,
         **({} if bound is None else {"bound": bound}),
@@ -1304,7 +1333,9 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
     if bound is not None:
         # v3: the creation-time security witness of the journal, its areas
         # and every node the owner creates in its unpublished 0700 staging.
-        intent.update(_creation_witnesses(incoming, intent, payload_security))
+        intent.update(
+            _creation_witnesses(incoming, intent, payload_security, created)
+        )
     if bound is None:
         intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
         owner._write(

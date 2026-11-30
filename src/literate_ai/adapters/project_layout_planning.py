@@ -389,6 +389,13 @@ def _capture(
             charge(root, directory.relative_to(root).as_posix())
         require_safe_directory(directory)
         if (
+            charge is not None
+            and selected_scopes is not None
+            and directory != root
+        ):
+            # The nested Git-boundary probe is a real read: charged first.
+            charge(root, directory.relative_to(root).as_posix() + "/.git")
+        if (
             selected_scopes is not None
             and directory != root
             and os.path.lexists(directory / ".git")
@@ -417,6 +424,8 @@ def _capture(
                     _fail("path_alias", "containment paths have a portable alias")
                 aliases.add(alias)
                 if directory == root and entry.name == ".git":
+                    if charge is not None:
+                        charge(root, ".git")  # charged before its stat
                     if stat_is_link_or_reparse(entry.stat(follow_symlinks=False)):
                         _fail("path_unsafe", "Git administration is redirected")
                     continue
