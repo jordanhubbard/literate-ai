@@ -294,6 +294,21 @@ _HOST_PROCESS_ENVIRONMENT_KEYS = (
 )
 
 
+def _operator_environment() -> dict[str, str]:
+    """Inherit the operator environment without its runtime capability bindings.
+
+    ``LITAI_CAPABILITY_*`` values are lifecycle-owned: only the validated
+    provider closure may bind them, and only for EXECUTE. Ambient operator
+    values never reach a lifecycle command; every other field is unchanged.
+    """
+
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.casefold().startswith("litai_capability_")
+    }
+
+
 def _host_process_environment() -> dict[str, str]:
     """Host keys a child interpreter needs when the packaged environment is empty."""
 
@@ -636,8 +651,11 @@ class LocalSourceTreeRegistry:
             )
         existing = self._paths.get(candidate.tree_identity.uri)
         if existing is not None and existing != path:
+            # Refusal is the custody rule; the message names the usual cause,
+            # e.g. a repair that reproduced an already rejected identical tree.
             raise LocalStandardLifecycleError(
-                "source identity has competing custody paths"
+                "source identity has competing custody paths: an identical "
+                "source tree is already registered at another path"
             )
         custody = None
         if recipe is not None:
@@ -2016,7 +2034,7 @@ class LocalStandardLifecyclePorts:
         return tuple(materials)
 
     def _environment(self, providers: tuple[ArtifactExport, ...]) -> dict[str, str]:
-        environment = dict(os.environ)
+        environment = _operator_environment()
         environment.update(self._provider_environment_values(providers))
         controlled = {
             name: value
@@ -7875,7 +7893,7 @@ class LocalStandardLifecyclePorts:
     def _packaged_environment(
         self, custody: LocalProjectPackageCustody
     ) -> dict[str, str]:
-        environment = dict(os.environ)
+        environment = _operator_environment()
         environment.pop("PYTHONPATH", None)
         environment.update(self._packaged_provider_environment_values(custody))
         return environment
@@ -7919,10 +7937,17 @@ class LocalStandardLifecyclePorts:
         phase: ComponentCommandPhase,
         package_entrypoint: PackageEntrypoint | None = None,
     ) -> dict[str, str]:
-        if (
-            phase is not ComponentCommandPhase.EXECUTE
-            or self._checked_runtime_execution_plan() is None
-        ):
+        if phase is not ComponentCommandPhase.EXECUTE:
+            # Runtime capabilities are execute-only, packaged roots included:
+            # packaged generated tests use their own in-test stubs. Only the
+            # LITAI_CAPABILITY_* namespace is removed; provider tool fields
+            # and every other variable are preserved.
+            return {
+                name: value
+                for name, value in environment.items()
+                if not name.casefold().startswith("litai_capability_")
+            }
+        if self._checked_runtime_execution_plan() is None:
             return environment
         if local_tree_identity(custody.root) != custody.tree_identity:
             raise LocalStandardLifecycleError("runtime package custody changed")
