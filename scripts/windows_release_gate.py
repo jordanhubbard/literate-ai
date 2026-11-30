@@ -42,6 +42,65 @@ class GateFailure(RuntimeError):
     pass
 
 
+# The reviewed E4 gate sequence (literate_ai.application.receipt_evidence_steps
+# WINDOWS_RELEASE_GATES); the admitted wheel and test ladder run in parallel, so
+# they are one gate.
+E4_GATES = (
+    "preflight",
+    "environment",
+    "compile",
+    "lint",
+    "openspec",
+    "wheel-and-tests",
+)
+
+
+class _Evidence:
+    """E4 gate nodes, recorded only when receipt evidence is enabled.
+
+    Each gate is one ``release/gate/windows-release-gate/<gate>`` node pinned to
+    the head's gate pin; a failing gate fails its node and the run. Without the
+    flag nothing is recorded and the gate behaves exactly as before.
+    """
+
+    def __init__(self) -> None:
+        self.run = None
+        self.pins: dict[str, str] = {}
+        if os.environ.get("LITAI_RECEIPT_EVIDENCE") != "enabled":
+            return
+        sys.path.insert(0, str(ROOT / "src"))
+        from literate_ai.application.receipt_evidence_steps import (
+            WINDOWS_GATE_SUITE,
+            WINDOWS_RELEASE_GATES,
+        )
+        from literate_ai.evidence_ledger import open_run
+        from literate_ai.test_checkpointing import _resolve_gate_pins
+
+        if tuple(WINDOWS_RELEASE_GATES) != E4_GATES:
+            raise GateFailure("the reviewed Windows gate sequence changed")
+        self.suite = WINDOWS_GATE_SUITE
+        self.pins = {
+            gate: pin.identity.uri
+            for gate, pin in _resolve_gate_pins(ROOT, self.suite, E4_GATES).items()
+        }
+        self.run = open_run(ROOT, operation="windows-release-gate")
+
+    def gate(self, name: str):
+        from contextlib import nullcontext
+
+        if self.run is None:
+            return nullcontext()
+        return self.run.node(
+            f"release/gate/{self.suite}/{name}",
+            operation="release.gate.checkpoint",
+            pins={"gate": name, "pin": self.pins[name]},
+        )
+
+    def close(self, passed: bool) -> None:
+        if self.run is not None:
+            self.run.close("passed" if passed else "failed")
+
+
 def _windows() -> bool:
     return os.name == "nt"
 
@@ -454,70 +513,81 @@ def main(argv: list[str] | None = None) -> int:
     )
     python = _environment_python(args.environment.resolve())
     npm = shutil.which("npm.cmd" if _windows() else "npm", path=environment["PATH"])
+    evidence = None
     try:
+        evidence = _Evidence()
         if "preflight" in selected:
-            required = [str(item["name"]) for item in commands]
-            missing = [
-                tool
-                for tool in required
-                if shutil.which(tool, path=environment["PATH"]) is None
-            ]
-            if missing:
-                raise GateFailure(
-                    "required tools are unavailable on PATH: " + ", ".join(missing)
-                )
-            print("[windows-release-gate] preflight: passed", flush=True)
+            with evidence.gate("preflight"):
+                required = [str(item["name"]) for item in commands]
+                missing = [
+                    tool
+                    for tool in required
+                    if shutil.which(tool, path=environment["PATH"]) is None
+                ]
+                if missing:
+                    raise GateFailure(
+                        "required tools are unavailable on PATH: " + ", ".join(missing)
+                    )
+                print("[windows-release-gate] preflight: passed", flush=True)
         if "environment" in selected:
-            if not python.is_file():
+            with evidence.gate("environment"):
+                if not python.is_file():
+                    _run(
+                        [sys.executable, "-m", "venv", str(args.environment)],
+                        environment,
+                        step="environment",
+                    )
                 _run(
-                    [sys.executable, "-m", "venv", str(args.environment)],
+                    [str(python), "-m", "pip", "install", "-q", "-e", ".[dev]"],
                     environment,
                     step="environment",
                 )
-            _run(
-                [str(python), "-m", "pip", "install", "-q", "-e", ".[dev]"],
-                environment,
-                step="environment",
-            )
-            if npm is None:
-                raise GateFailure("npm is unavailable on PATH")
-            for tool in ("openspec", "documentation"):
-                _run(
-                    [npm, "--prefix", f"tools/{tool}", "ci"],
-                    environment,
-                    step="environment",
-                )
+                if npm is None:
+                    raise GateFailure("npm is unavailable on PATH")
+                for tool in ("openspec", "documentation"):
+                    _run(
+                        [npm, "--prefix", f"tools/{tool}", "ci"],
+                        environment,
+                        step="environment",
+                    )
         if set(selected) - {"preflight", "environment"} and not python.is_file():
             raise GateFailure("gate environment is missing; run the environment step")
         if "compile" in selected:
-            _run(
-                [str(python), "-m", "compileall", "-q", "src", "tests"],
-                environment,
-                step="compile",
-            )
-            _run(
-                [str(python), "-m", "py_compile", *_COMPILED],
-                environment,
-                step="compile",
-            )
-        if "lint" in selected:
-            for arguments in (
-                ["check", "src", "tests", "scripts"],
-                ["format", "--check", "src", "tests", "scripts"],
-            ):
-                _run([str(python), "-m", "ruff", *arguments], environment, step="lint")
-        if "openspec" in selected:
-            if npm is None:
-                raise GateFailure("npm is unavailable on PATH")
-            for tool, script in (
-                ("openspec", "openspec:check"),
-                ("documentation", "documentation:check"),
-            ):
+            with evidence.gate("compile"):
                 _run(
-                    [npm, "--prefix", f"tools/{tool}", "run", script],
+                    [str(python), "-m", "compileall", "-q", "src", "tests"],
                     environment,
-                    step="openspec",
+                    step="compile",
                 )
+                _run(
+                    [str(python), "-m", "py_compile", *_COMPILED],
+                    environment,
+                    step="compile",
+                )
+        if "lint" in selected:
+            with evidence.gate("lint"):
+                for arguments in (
+                    ["check", "src", "tests", "scripts"],
+                    ["format", "--check", "src", "tests", "scripts"],
+                ):
+                    _run(
+                        [str(python), "-m", "ruff", *arguments],
+                        environment,
+                        step="lint",
+                    )
+        if "openspec" in selected:
+            with evidence.gate("openspec"):
+                if npm is None:
+                    raise GateFailure("npm is unavailable on PATH")
+                for tool, script in (
+                    ("openspec", "openspec:check"),
+                    ("documentation", "documentation:check"),
+                ):
+                    _run(
+                        [npm, "--prefix", f"tools/{tool}", "run", script],
+                        environment,
+                        step="openspec",
+                    )
         wheel_command = None
         if "wheel" in selected:
             timing_root = ROOT / "_build"
@@ -534,23 +604,30 @@ def main(argv: list[str] | None = None) -> int:
                 str(timing_report),
             ]
         if wheel_command is not None and "tests" in selected:
-            serial, remaining = _test_commands(
-                python, args.test_workers, temporary=temporary
-            )
-            # The live deadline control completes without either competing ladder.
-            _run(serial, environment, step="tests")
-            _run_parallel_checks(
-                (("wheel", wheel_command), ("tests", remaining)),
-                environment,
-                temporary,
-            )
+            with evidence.gate("wheel-and-tests"):
+                serial, remaining = _test_commands(
+                    python, args.test_workers, temporary=temporary
+                )
+                # The live deadline control completes without either competing
+                # ladder.
+                _run(serial, environment, step="tests")
+                _run_parallel_checks(
+                    (("wheel", wheel_command), ("tests", remaining)),
+                    environment,
+                    temporary,
+                )
         elif wheel_command is not None:
             _run(wheel_command, environment, step="wheel")
         elif "tests" in selected:
             _run_tests(python, args.test_workers, environment, temporary=temporary)
     except GateFailure as exc:
         print(f"[windows-release-gate] FAILED: {exc}", file=sys.stderr, flush=True)
+        if evidence is not None:
+            evidence.close(False)
         return 1
+    # Only a complete run of every gate is release evidence.
+    if evidence is not None:
+        evidence.close(selected == STEPS)
     print("[windows-release-gate] all selected steps passed", flush=True)
     return 0
 

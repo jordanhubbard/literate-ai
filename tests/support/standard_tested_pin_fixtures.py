@@ -35,6 +35,7 @@ from literate_ai.contracts.executable_components.packages import (
     PackageKind,
     PackageResult,
 )
+from literate_ai.contracts.identity import ContentIdentity
 from literate_ai.contracts.standard_lifecycle_policy import (
     load_current_standard_lifecycle_policy,
 )
@@ -309,11 +310,14 @@ REQUIRED_JOB_STEPS = (
 )
 
 
-def step_pin(job, step):
-    return canonical_identity(("g-report-pin", job, step))
+HEAD_AUTHORITY = canonical_identity("g-head-unittest-authority")
 
 
-def required_jobs(shape=REQUIRED_JOB_STEPS):
+def step_pattern(job, step):
+    return "test_" + f"{job}_{step}".replace("-", "_").replace(".", "_") + ".py"
+
+
+def required_jobs(shape=REQUIRED_JOB_STEPS, authority=None):
     """Reviewed per-job step requirements, as G5 derives them from the CI profile."""
 
     from literate_ai.application.receipt_evidence_matrix import (
@@ -326,14 +330,17 @@ def required_jobs(shape=REQUIRED_JOB_STEPS):
             cell,
             tuple(
                 ReceiptEvidenceJobRequirement(
-                    job,
-                    tuple(
+                    name=job,
+                    target=f"{cell}/{job}",
+                    steps=tuple(
                         ReceiptEvidenceStepRequirement(
                             step,
                             "make python-check PYTHON_TEST_RELEASE_EVIDENCE=1 "
-                            f"PYTHON_TEST_PATTERN={job}/{step}",
+                            f"PYTHON_TEST_PATTERN={step_pattern(job, step)}",
                             "python-unittest",
-                            step_pin(job, step),
+                            "tests",
+                            step_pattern(job, step),
+                            authority or HEAD_AUTHORITY,
                         )
                         for step in steps
                     ),
@@ -417,25 +424,127 @@ def evidence_manifest(*, head=HEAD, attempt=RUN_ATTEMPT, required=REQUIRED_JOBS)
     )
 
 
+def report_keys(passed=3, skipped=0, failed=0, known=0):
+    return [
+        f"tests.g.case_{status}_{index}"
+        for status, count in (
+            ("passed", passed),
+            ("skipped", skipped),
+            ("failed", failed),
+            ("known-failure", known),
+        )
+        for index in range(count)
+    ]
+
+
+_SOURCES = None
+
+
+def fixture_source_root():
+    """A head checkout stand-in holding every fixture step's test source."""
+
+    global _SOURCES
+    if _SOURCES is None:
+        import atexit
+        import tempfile
+
+        _SOURCES = tempfile.TemporaryDirectory()
+        atexit.register(_SOURCES.cleanup)
+    from pathlib import Path
+
+    return Path(_SOURCES.name)
+
+
+def fixture_source(job, step):
+    label = f"tests/g/{job}/{step.pattern}"
+    path = fixture_source_root().joinpath(*label.split("/"))
+    content = f"# fixture source for {job} {step.step}\n".encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return label, hashlib.sha256(content).hexdigest()
+
+
+def step_selection(step, keys, *, job="job", authority=None, complete=True):
+    """A pre-execution selection document in the runner's exact shape."""
+
+    from literate_ai.test_checkpointing import (
+        UNITTEST_SELECTION_SCHEMA,
+        unittest_selection_pin,
+    )
+
+    authority = authority or step.authority_identity
+    label, digest = fixture_source(job, step)
+    members = [{"test_key": key, "source": label, "sha256": digest} for key in keys]
+    return canonical_json_bytes(
+        {
+            "schema": UNITTEST_SELECTION_SCHEMA,
+            "start_directory": step.start_directory,
+            "pattern": step.pattern,
+            "keys": list(keys),
+            "authority": authority.uri,
+            "members": members,
+            "complete": complete,
+            "pin": unittest_selection_pin(authority, members, complete).uri,
+        }
+    )
+
+
+def selection_pin(selection):
+    import json
+
+    return ContentIdentity.parse_uri(json.loads(selection)["pin"])
+
+
+def step_report(
+    requirement, step_name, *, fresh=True, suite="python-unittest", **counts
+):
+    """A report whose pin is its step's selection pin, with ``counts`` cases."""
+
+    step = next(item for item in requirement.steps if item.step == step_name)
+    selection = step_selection(step, report_keys(**counts), job=requirement.name)
+    return unittest_report(
+        **counts, pin=selection_pin(selection), fresh=fresh, suite=suite
+    )
+
+
 def step_reports(requirement, **overrides):
     """Passing real-shape reports for one job requirement, keyed by step."""
 
     reports = {
-        step.step: unittest_report(pin=step.pin_identity) for step in requirement.steps
+        step.step: step_report(requirement, step.step) for step in requirement.steps
     }
     reports.update(overrides)
     return reports
 
 
-def evidence_job(cell, requirement, number, *, manifest=None, reports=None, **edits):
+def _keys_of(report):
+    import json
+
+    try:
+        return [item["test_key"] for item in json.loads(report)["outcomes"]]
+    except (ValueError, KeyError, TypeError):
+        return report_keys()
+
+
+def evidence_job(
+    cell, requirement, number, *, manifest=None, reports=None, selections=None, **edits
+):
     from literate_ai.application.receipt_evidence_matrix import (
         ReceiptEvidenceJob,
         receipt_evidence_job_archive,
     )
 
     manifest = manifest or evidence_manifest()
+    reports = reports or step_reports(requirement)
+    derived = {
+        step.step: step_selection(
+            step, _keys_of(reports[step.step]), job=requirement.name
+        )
+        for step in requirement.steps
+    }
+    derived.update(selections or {})
     archive = edits.pop("archive", None) or receipt_evidence_job_archive(
-        manifest, requirement, reports or step_reports(requirement)
+        manifest, requirement, reports, derived
     )
     job = ReceiptEvidenceJob(
         cell,
@@ -453,6 +562,86 @@ def evidence_job(cell, requirement, number, *, manifest=None, reports=None, **ed
     from dataclasses import replace
 
     return replace(job, **edits)
+
+
+def discovery_archive(members):
+    """A discovery job's uploaded archive holding ``selections/<step>.json``."""
+
+    import io
+    import zipfile
+
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for step, content in sorted(members.items()):
+            archive.writestr(
+                zipfile.ZipInfo(f"selections/{step}.json", (1980, 1, 1, 0, 0, 0)),
+                content,
+            )
+    return stream.getvalue()
+
+
+def independent_selections(manifest, jobs, *, offset=5000, fallback=(), targets=None):
+    """Selections as a separate discovery job published them (read from jobs).
+
+    One discovery artifact per job, holding every step's selection member. Tests
+    that substitute an executing job's archive pass the originals here, so the
+    archive never supplies its own expected selection.
+    """
+
+    import io
+    import zipfile
+
+    from literate_ai.application.receipt_evidence_matrix import (
+        ReceiptEvidenceSelection,
+    )
+
+    pristine = {item.name: item for item in fallback}
+    required = {
+        requirement.name: requirement.target
+        for _, requirements in manifest.required_jobs
+        for requirement in requirements
+    }
+    result = []
+    for job in jobs:
+        source = job
+        try:
+            with zipfile.ZipFile(io.BytesIO(job.archive)) as archive:
+                if not any(n.startswith("selections/") for n in archive.namelist()):
+                    raise zipfile.BadZipFile
+        except zipfile.BadZipFile:
+            source = pristine.get(job.name, job)
+        try:
+            with zipfile.ZipFile(io.BytesIO(source.archive)) as archive:
+                members = {
+                    name.removeprefix("selections/").removesuffix(
+                        ".json"
+                    ): archive.read(name)
+                    for name in archive.namelist()
+                    if name.startswith("selections/")
+                }
+        except zipfile.BadZipFile:
+            continue
+        archive_bytes = discovery_archive(members)
+        for step, content in sorted(members.items()):
+            result.append(
+                ReceiptEvidenceSelection(
+                    job=job.name,
+                    step=step,
+                    discovery_job_id=str(int(job.job_id) + offset),
+                    discovery_job_name=f"discover/{job.name}",
+                    run_id=manifest.run_id,
+                    run_attempt=manifest.run_attempt,
+                    head_sha=manifest.head_sha,
+                    target=(targets or required).get(job.name, ""),
+                    artifact_id=str(int(job.artifact_id) + offset),
+                    artifact_name=f"discover-{job.name}",
+                    artifact_digest="sha256:"
+                    + hashlib.sha256(archive_bytes).hexdigest(),
+                    member_digest="sha256:" + hashlib.sha256(content).hexdigest(),
+                    archive=archive_bytes,
+                )
+            )
+    return tuple(result)
 
 
 def evidence_jobs(*, required=REQUIRED_JOBS, manifest=None):
@@ -543,18 +732,34 @@ def bound_root(fixture=None):
 
 
 def signed_chain(
-    candidate, binding, *, signer=None, manifest=None, jobs=None, **kwargs
+    candidate,
+    binding,
+    *,
+    signer=None,
+    manifest=None,
+    jobs=None,
+    selections=None,
+    source_root=None,
+    **kwargs,
 ):
     from literate_ai.application.receipt_evidence_matrix import (
         prepare_receipt_evidence_matrix,
     )
 
+    manifest = manifest or evidence_manifest()
+    jobs = evidence_jobs(manifest=manifest) if jobs is None else jobs
     return prepare_receipt_evidence_matrix(
         candidate,
         project_authority=kwargs.pop("project_authority", VALIDATED),
         receipt_policy=RECEIPT_POLICY,
-        manifest=manifest or evidence_manifest(),
-        jobs=evidence_jobs() if jobs is None else jobs,
+        manifest=manifest,
+        jobs=jobs,
+        selections=independent_selections(
+            manifest, jobs, fallback=evidence_jobs(manifest=manifest)
+        )
+        if selections is None
+        else selections,
+        source_root=source_root or fixture_source_root(),
         signer=signer or private_signer(),
         store_id=STORE_ID,
         retained_until=kwargs.pop("retained_until", 10_000),
