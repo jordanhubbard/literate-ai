@@ -4,8 +4,11 @@
 
 ### 1.4.0 highlights
 
-<!-- RELEASE-COLLATERAL-001: reviewed against candidate cb9073b2c. Reconcile this
-summary with docs/roadmap/release-goals.json before `litai release prepare`. -->
+<!-- RELEASE-COLLATERAL-001: reviewed against candidate cb9073b2c and refreshed
+against 7b7384e2b. This text describes what 1.4.0 does and its limits; it lands
+with the final source batch S, before `litai release prepare` (which inserts the
+dated heading and version bindings). Qualification status is tracked in the
+roadmap queue and private evidence, never as markers here. -->
 
 Literate AI 1.4.0 concentrates on two things: shortening the time a change takes
 to travel through a pull request in a Literate AI–managed repository, including
@@ -40,6 +43,12 @@ entries, linked at the end of this summary, list changes made since 1.3.1. Entri
   guidance names the same rules, and `litai update` merges them into existing
   projects while keeping local edits. Published state is still gated one change
   at a time.
+
+- Retained source scope is read in one tagged Git walk instead of five, with the
+  same results and refusals as before.
+- Installed end-to-end checks always run in full and are never reused. Generic
+  gates and Python suites whose input coverage cannot be established are rerun
+  instead of reused, and tested-pin bindings are authenticated when they are used.
 
 This release removes repeated validation and authority rechecks; it makes no
 timing claim. Measured improvements will be reported from fresh qualified
@@ -85,6 +94,12 @@ measurements.
   inherited file-size ceilings.
 - SDK admission limits now cover modern SDK source sizes. A bounded reference HTTP
   shared-cache service is documented and qualified across two FreeBSD workers.
+- A worker's full release-gate logs stay on the worker and are fetched and
+  checked by digest instead of being streamed over SSH. A worker gate can hand
+  its test evidence back, bound to the reservation it ran under.
+- Native Cargo test modules run with runner-owned configuration custody. Cargo
+  workspace names are claimed atomically, and conversion copies and Rust fixtures
+  stay below the Windows linker path limit.
 
 **Releases and review**
 
@@ -102,6 +117,17 @@ measurements.
 - Lifecycle lock state stays out of Git in initialized and updated projects.
 - Every minor or major release must refresh its user-facing documentation and
   collateral, recorded through a reviewed inventory.
+- Work that can only happen after publication, such as the README and provider
+  readback, is tracked as a typed `Release execution` obligation instead of a
+  release goal, so readiness no longer waits on its own publication.
+- The OpenCode 2 integration loads the selected API provider profile through a
+  private key file, so a configured custom provider is available to the coding
+  CLI.
+- Release evidence can be signed and checked against a signed revocation floor
+  that detects rollback. It applies to projects that enable the optional
+  `authenticated_receipt` policy. The coordinator mints, confirms and retires one
+  just-in-time runner per job; hosts set up with the release-runner custodian run
+  it and never hold the coordinator's repository-admin credential.
 
 **Upgrading from 1.3.1**
 
