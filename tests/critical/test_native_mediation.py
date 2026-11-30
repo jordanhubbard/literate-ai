@@ -2937,7 +2937,16 @@ PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
         PAC keys, the CPU class and the vector length they are identical
         across children and equal the bound values; removing a binding is
         Unknown. (Skipped where the host lacks PAuth or SVE: no fake
-        positive.)"""
+        positive.)
+
+        D68: a removal is observable only where its precondition holds on
+        this host (the parent's affinity differs from the chosen class; the
+        host does not grant a 32-byte vector length; the parent's store-bypass
+        state is outside the allowed statuses). Elsewhere that subtest is
+        skipped as an explicitly labelled unavailable removal, never a pass.
+        Portable invalid-shape controls (a one-CPU subset of the class, an
+        impossible 15-byte vector length, explicitly enabled store bypass
+        where per-thread controllable) keep the refusals exercised."""
 
         auxv = Path("/proc/self/auxv").read_bytes()
         hwcap = dict(
@@ -2957,43 +2966,140 @@ PyMODINIT_FUNC PyInit_litai_native_kernel(void) {
         self.assertEqual(midr, int(chosen, 16))
         self.assertEqual(vl, policy.SVE_VECTOR_LENGTH_BYTES)
         self.assertNotEqual(pa, 0x0000AAAABBBBCCCC)  # signed, not stripped
-        removals = (
+        # D68: each removal negative is observable only where its ACTUAL
+        # precondition holds on this host; elsewhere it is labelled
+        # unavailable (never a fake pass). Portable invalid-shape controls
+        # exercise the same refusals on every PAuth+SVE host.
+        facts = self._hardware_removal_facts()
+        stage = m._STAGE
+        set_affinity = 'os.sched_setaffinity(0, s["cpus"])\n'
+        disable_ssb = "libc.prctl(L(53), L(0), L(4), L(0), L(0))\n"
+        negatives = (
+            # Always observable: without the regset write the keys are not
+            # the reviewed ones.
             (
                 "exec-stop-pac-unbound",
+                True,
+                "always",
                 patch.object(m, "_set_regset", lambda *_args: None),
             ),
+            # Removal: the child inherits the parent's affinity, refused only
+            # if that differs from the chosen class.
             (
                 "inherited-cpu-affinity",
+                facts["affinity_differs"],
+                "parent affinity equals the chosen class",
+                patch.object(m, "_STAGE", stage.replace(set_affinity, "")),
+            ),
+            # Portable shape: a strict subset of the chosen class.
+            (
+                "inherited-cpu-affinity",
+                facts["class_cpus"] > 1,
+                "the chosen class has one CPU",
                 patch.object(
                     m,
                     "_STAGE",
-                    m._STAGE.replace('os.sched_setaffinity(0, s["cpus"])\n', ""),
+                    stage.replace(
+                        set_affinity, 'os.sched_setaffinity(0, s["cpus"][:1])\n'
+                    ),
                 ),
             ),
+            # Removal: request 32; refused only where the host does not
+            # grant 32 (a 32-capable host validly binds 32).
             (
                 "exec-stop-sve-vector-length",
+                facts["vl32_granted"] != 32,
+                f"the host grants a 32-byte vector length ({facts['vl32_granted']})",
                 patch.object(policy, "SVE_VECTOR_LENGTH_BYTES", 32),
             ),
+            # Portable shape: 15 is not a vector length; the stage's request
+            # is refused by the kernel and the child keeps another length.
             (
-                # This host's default is "thread vulnerable" (a per-thread,
-                # inheritable state); without the stage's setting it reaches
-                # the child and is refused. No SSBS value is claimed here.
+                "exec-stop-sve-vector-length",
+                True,
+                "always",
+                patch.object(policy, "SVE_VECTOR_LENGTH_BYTES", 15),
+            ),
+            # Removal: the child inherits the parent's per-thread state,
+            # refused only if that is outside the allowed statuses.
+            (
                 "inherited-speculation-store-bypass",
+                facts["parent_store_bypass"]
+                not in policy.SPECULATION_STORE_BYPASS_STATES,
+                f"the parent's state is allowed ({facts['parent_store_bypass']})",
+                patch.object(m, "_STAGE", stage.replace(disable_ssb, "")),
+            ),
+            # Portable shape: explicitly enable bypass; observable wherever
+            # the state is per-thread controllable.
+            (
+                "inherited-speculation-store-bypass",
+                facts["store_bypass_prctl"],
+                "store bypass is not per-thread controllable",
                 patch.object(
                     m,
                     "_STAGE",
-                    m._STAGE.replace("libc.prctl(L(53), L(0), L(4), L(0), L(0))\n", ""),
+                    stage.replace(
+                        disable_ssb, "libc.prctl(L(53), L(0), L(2), L(0), L(0))\n"
+                    ),
                 ),
             ),
         )
-        for reason, removal in removals:
-            with self.subTest(reason=reason), removal:
-                run = self._native_call(library, "k.hw()")
+        exercised = []
+        for reason, observable, unavailable, change in negatives:
+            with self.subTest(
+                reason=reason, unavailable=None if observable else unavailable
+            ):
+                if not observable:
+                    self.skipTest(f"unavailable-removal: {reason}: {unavailable}")
+                with change:
+                    run = self._native_call(library, "k.hw()")
                 self.assertTrue(
                     any(item.startswith(reason) for item in run.refusals),
                     (run.refusals, run.stdout),
                 )
                 self.assertTrue(run.unknown)
+                exercised.append(reason)
+        # The positive never stands alone: the always-portable negatives ran.
+        self.assertIn("exec-stop-pac-unbound", exercised)
+        self.assertIn("exec-stop-sve-vector-length", exercised)
+
+    def _hardware_removal_facts(self) -> dict[str, object]:
+        """This host's actual preconditions for each hardware removal."""
+
+        import subprocess
+
+        chosen, cpus = m._cpu_affinity()
+        del chosen
+        status = {}
+        with open("/proc/thread-self/status", encoding="ascii") as handle:
+            for line in handle:
+                name, _, value = line.partition(":")
+                status[name] = value.strip()
+        probe = (
+            "import ctypes\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "libc.prctl.restype = ctypes.c_int\n"
+            "L = ctypes.c_ulong\n"
+            "vl = libc.prctl(L(50), L(32), L(0), L(0), L(0))\n"
+            "ssb = libc.prctl(L(52), L(0), L(0), L(0), L(0))\n"
+            "print(vl & 0xFFFF if vl >= 0 else -1, ssb)\n"
+        )
+        # A throwaway child: the probe's own vector length change dies with it.
+        vl, ssb = subprocess.run(
+            (sys.executable, "-I", "-c", probe),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout.split()
+        return {
+            "affinity_differs": tuple(sorted(os.sched_getaffinity(0))) != cpus,
+            "class_cpus": len(cpus),
+            "vl32_granted": int(vl),
+            "parent_store_bypass": status.get("Speculation_Store_Bypass"),
+            # PR_GET_SPECULATION_CTRL: bit 0 (PR_SPEC_PRCTL) = per-thread control.
+            "store_bypass_prctl": int(ssb) >= 0 and bool(int(ssb) & 1),
+        }
 
     def test_native_futex_pi_is_refused(self) -> None:
         """A sealed native extension's raw FUTEX_LOCK_PI_PRIVATE would have
