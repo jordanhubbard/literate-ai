@@ -170,6 +170,16 @@ class FakeGitHub:
                         return self._send(404)
                     return self._send(200, blob)
                 parts = path.strip("/").split("/")
+                if parts[3:4] == ["contents"]:
+                    ref = parse_qs(urlsplit(self.path).query).get("ref", [""])[0]
+                    entry = state.get("contents", {}).get(("/".join(parts[4:]), ref))
+                    if entry is None:
+                        return self._send(404, b"{}")
+                    return self._send(
+                        200,
+                        json.dumps(entry).encode(),
+                        [("Content-Type", "application/json")],
+                    )
                 releases = state.setdefault("releases", {})
                 assets = state.setdefault("assets", {})
                 if parts[3:5] == ["releases", "tags"]:
@@ -238,7 +248,10 @@ class FakeGitHub:
                 return self._send(404)
 
             def _json(self, value):
-                if self.headers.get("Authorization") != "Bearer test-token":
+                # A public repository's reads need no credential.
+                if self.headers.get(
+                    "Authorization"
+                ) != "Bearer test-token" and not owner.state.get("public"):
                     return self._send(401)
                 return self._send(
                     200,

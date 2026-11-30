@@ -1552,9 +1552,22 @@ class ReleaseGateInputTests(unittest.TestCase):
     def test_pre_e4_inputs_are_required_on_release_workers(self):
         workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["release-gate"]
-        self.assertIn("self-hosted", str(job["runs-on"]))
-        self.assertIn("litai-release-worker", str(job["runs-on"]))
+        # Only the single-use runner minted for this exact run and platform
+        # matches, and the job refuses any other run, head, ref or checkout.
+        self.assertEqual(
+            job["runs-on"],
+            ["self-hosted", "litai-e4-${{ github.run_id }}-${{ matrix.platform }}"],
+        )
         names = [step.get("name") for step in job["steps"]]
+        self.assertEqual(names[0], "Require the run this runner was minted for")
+        self.assertEqual(names[2], "Require the checkout to be the minted head")
+        for variable in (
+            "LITAI_E4_EXPECTED_RUN_ID",
+            "LITAI_E4_EXPECTED_RUN_ATTEMPT",
+            "LITAI_E4_EXPECTED_SHA",
+            "LITAI_E4_EXPECTED_REF",
+        ):
+            self.assertIn(variable, job["steps"][0]["run"])
         assertion = (
             "Require the committed current test assertion before the release gate"
         )
