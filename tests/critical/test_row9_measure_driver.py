@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -34,6 +35,7 @@ from literate_ai.row9_measurement import (  # noqa: E402
 )
 
 _FIXTURE_FILES = (
+    ".gitignore",
     ".github/workflows/ci.yml",
     ".github/ci-matrix.json",
     "scripts/select_ci_profile.py",
@@ -90,6 +92,7 @@ class _FixtureRepository(unittest.TestCase):
             "event": "pull_request",
             "base_ref": "main",
             "base_sha": self.base,
+            "variables": {"LITAI_RECEIPT_EVIDENCE": "disabled"},
             **changes,
         }
         with patch.dict(os.environ, {}, clear=False):
@@ -156,10 +159,13 @@ class RefusalTests(_FixtureRepository):
                     "isolated_root": root / "isolated",
                 },
             ),
-            ("routing_contract_unpublished", {"role": "cold"}),
-            ("routing_contract_unpublished", {"role": "warm"}),
-            ("observer_hook_unavailable", {"role": "fresh-release"}),
-            ("workload_not_authorized", {}),
+            (
+                "fresh-release_configured",
+                {
+                    "role": "fresh-release",
+                    "evidence_config": root / "isolated" / "development-evidence.json",
+                },
+            ),
         )
         for code, changes in cases:
             with self.subTest(code=code, changes=sorted(changes)):
@@ -170,32 +176,261 @@ class RefusalTests(_FixtureRepository):
                     ),
                 )
         self.assertFalse(fresh.exists())
+        # No permanent refusal remains: a valid baseline passes the checks.
+        driver.require_run_preconditions(**base)
 
-    def test_run_cli_records_the_refusal_and_exits_2(self) -> None:
+    def test_run_cli_records_a_refusal_and_exits_2(self) -> None:
         out = Path(tempfile.mkdtemp(prefix="litai-row9-out-"))
         self.addCleanup(shutil.rmtree, out, True)
         code = driver.main(
             [
                 "run",
+                "--repo",
+                str(self.repo),
                 "--candidate",
                 self.head,
                 "--out",
                 str(out),
                 "--role",
                 "baseline",
-                "--budget-seconds",
-                "30",
-                "--obj-dir",
-                str(out / "obj-baseline"),
+                "--scratch",
+                str(out / "scratch"),
             ]
         )
         self.assertEqual(code, 2)
         report = json.loads((out / "run-baseline.json").read_text())
         self.assertEqual(report["schema"], driver.SCHEMA)
-        self.assertEqual(report["refusal"]["code"], "workload_not_authorized")
-        self.assertIn("interim", report["refusal"]["detail"])
+        self.assertIsNotNone(report["refusal"])
         self.assertIsNone(report["measurement"])
-        self.assertFalse((out / "obj-baseline").exists())
+
+
+_STUB_RELEASE = """
+import json, time
+from pathlib import Path
+
+class Plan:
+    def to_dict(self):
+        return {"local": ["unit"], "workers": {"windows": ["unit"]}}
+
+def qualify(project, *, output, observer=None):
+    mode = (Path(project) / "release-mode.txt").read_text().strip()
+    observer.on_plan(Plan())
+    if mode == "hang":
+        time.sleep(600)
+    observer.on_gate(tier="local", action="unit", platform=None, node_id=None,
+                     started_at="2026-11-30T00:00:00+00:00",
+                     finished_at="2026-11-30T00:00:01+00:00",
+                     outcome="passed", interval_kind="gate-call")
+    outcome = "unavailable" if mode == "unavailable" else "passed"
+    observer.on_gate(tier="worker", action="unit", platform="windows", node_id=None,
+                     started_at="2026-11-30T00:00:01+00:00",
+                     finished_at="2026-11-30T00:00:02+00:00",
+                     outcome=outcome, interval_kind="gate-call")
+    observer.on_complete(outcome="passed", observer_errors=())
+    return {}
+"""
+
+
+class RunExecutionTests(_FixtureRepository):
+    """Fixture-only execution of the real run path: tiny commands, an owned
+    stub orchestrator. No real gate, release or CI dispatch."""
+
+    CELLS = ("cell-a", "cell-b")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scratch = Path(tempfile.mkdtemp(prefix="litai-row9-scratch-"))
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        self.addCleanup(
+            lambda: subprocess.run(
+                ("git", "-C", str(self.repo), "worktree", "prune"), check=False
+            )
+        )
+        self.out = self.scratch / "out"
+        self.plan_document = {
+            "schema": driver.SCHEMA,
+            "candidate": self.head,
+            "frozen_ref": "frozen",
+            "cells": list(self.CELLS),
+            "release": {"plan_identity": None},
+            "identities": {
+                "pipeline_identity": "sha256:" + "1" * 64,
+                "test_policy_identity": "sha256:" + "2" * 64,
+                "scope_identity": "sha256:" + "3" * 64,
+                "plan_identity": "sha256:" + "4" * 64,
+            },
+        }
+
+    def commands(self, *, sleep_b: float = 0.0, fail_b: bool = False):
+        code_b = f"import time; time.sleep({sleep_b}); raise SystemExit({int(fail_b)})"
+        return [
+            {"cell": "cell-a", "argv": [sys.executable, "-c", "print('a')"],
+             "timeout_seconds": 30},
+            {"cell": "cell-b", "argv": [sys.executable, "-c", code_b],
+             "timeout_seconds": 30},
+        ]
+
+    def builder(self, *, config_root, state_root):
+        path = config_root / "development-evidence.json"
+        path.write_text(json.dumps({"enabled": True, "store_root": str(state_root)}))
+        return path
+
+    def role(self, role, **changes):
+        values = dict(
+            repo=self.repo,
+            plan=self.plan_document,
+            role=role,
+            scratch=self.scratch,
+            out=self.out,
+            budget_seconds=60.0,
+            commands=self.commands(),
+            treatment_builder=self.builder,
+        )
+        values.update(changes)
+        return driver.run_role(**values)
+
+    def test_a_local_role_runs_owned_commands_into_one_ledger(self) -> None:
+        report = self.role("baseline", commands=self.commands(fail_b=True))
+        self.assertIsNone(report["treatment"])
+        self.assertEqual([e["exit"] for e in report["exits"]], [0, 1])
+        self.assertEqual(report["completeness"]["status"], "COMPLETE")
+        measurement = report["measurement"]
+        self.assertEqual(measurement["identity"]["role"], "baseline")
+        nodes = [n for c in [measurement] for n in ()]
+        del nodes
+        self.assertIsNotNone(measurement["process_slot_seconds"])
+        self.assertEqual(measurement["right_censored"]["count"], 0)
+        # Every reaped child makes the intervention points UNKNOWN (route 3).
+        self.assertIsNone(measurement["interventions"]["total_observed"])
+        self.assertTrue((self.out / "run-baseline.json").is_file())
+        tree = Path(report["tree"])
+        self.assertEqual(_git(tree, "rev-parse", "HEAD"), self.head)
+
+    def test_cold_and_warm_share_tree_and_treatment_with_fresh_obj_dirs(self) -> None:
+        cold = self.role("cold")
+        warm = self.role("warm")
+        self.assertEqual(cold["tree"], warm["tree"])
+        self.assertEqual(cold["treatment"], warm["treatment"])
+        self.assertEqual(cold["treatment"]["kind"], "test-development-evidence")
+        self.assertNotEqual(cold["obj_dir"], warm["obj_dir"])
+        self.assertTrue(
+            Path(cold["treatment"]["config_path"]).is_relative_to(self.scratch)
+        )
+        # A second cold, or a warm whose treatment changed, refuses.
+        with self.assertRaises(driver.DriverRefusal) as again:
+            self.role("cold")
+        self.assertEqual(again.exception.code, "tree_exists")
+        Path(cold["treatment"]["config_path"]).write_text("{}")
+        with self.assertRaises(driver.DriverRefusal) as changed:
+            self.role("warm")
+        self.assertEqual(changed.exception.code, "treatment_changed")
+
+    def test_warm_needs_colds_tree_and_cold_needs_a_builder(self) -> None:
+        with self.assertRaises(driver.DriverRefusal) as missing:
+            self.role("warm")
+        self.assertEqual(missing.exception.code, "tree_missing")
+        with self.assertRaises(driver.DriverRefusal) as builder:
+            self.role("cold", treatment_builder=None)
+        self.assertEqual(builder.exception.code, "treatment_builder_missing")
+
+    def test_budget_kills_the_group_and_keeps_the_node_censored(self) -> None:
+        marker = self.scratch / "grandchild.pid"
+        hang = (
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(600)'])\n"
+            f"open({str(marker)!r}, 'w').write(str(child.pid))\n"
+            "time.sleep(600)\n"
+        )
+        commands = [
+            {"cell": "cell-a", "argv": [sys.executable, "-c", "print('a')"],
+             "timeout_seconds": 30},
+            {"cell": "cell-b", "argv": [sys.executable, "-c", hang],
+             "timeout_seconds": 600},
+        ]
+        report = self.role("baseline", commands=commands, budget_seconds=3.0)
+        self.assertTrue(report["budget_exceeded"])
+        self.assertTrue(report["exits"][-1]["timed_out"])
+        self.assertLess(report["exits"][-1]["exit"], 0)  # the real signal exit
+        self.assertEqual(report["completeness"]["status"], "INCOMPLETE")
+        self.assertIn("cell-b", report["completeness"]["missing"])
+        self.assertEqual(report["measurement"]["right_censored"]["count"], 1)
+        grandchild = int(marker.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the owned process group survived the budget")
+
+    def test_ci_jobs_must_belong_to_this_roles_own_run(self) -> None:
+        old = [{"name": "Windows", "cell": "cell-b", "head_sha": self.head,
+                "started_at": "2020-01-01T00:00:00+00:00",
+                "completed_at": "2020-01-01T00:10:00+00:00", "id": 1,
+                "conclusion": "success"}]
+        with self.assertRaises(driver.DriverRefusal) as stale:
+            self.role("baseline", commands=self.commands()[:1], ci_jobs=old)
+        self.assertEqual(stale.exception.code, "ci_job_predates_role")
+
+    def _stub(self, mode: str) -> list[str]:
+        directory = self.scratch / "stub"
+        directory.mkdir(exist_ok=True)
+        (directory / "row9_stub_release.py").write_text(_STUB_RELEASE)
+        self.mode = mode
+        return [str(directory)]
+
+    def release(self, mode: str, **changes):
+        path = self._stub(mode)
+        original = driver.prepare_tree
+
+        def prepare(repo, tree, candidate, frozen_ref, *, create):
+            original(repo, tree, candidate, frozen_ref, create=create)
+            # The stub reads its mode from outside the tree's tracked files.
+            (tree / "release-mode.txt").write_text(mode)
+            info = tree / ".git"
+            del info
+
+        with patch.object(driver, "prepare_tree", prepare):
+            return self.role(
+                "fresh-release",
+                commands=(),
+                release_entry="row9_stub_release:qualify",
+                release_pythonpath=path,
+                **changes,
+            )
+
+    def test_fresh_release_runs_the_observed_orchestration_in_a_child(self) -> None:
+        report = self.release("pass")
+        self.assertEqual(report["completeness"]["status"], "COMPLETE")
+        identity = report["measurement"]["identity"]
+        self.assertEqual(
+            identity["cells"], ["local:unit:local", "worker:unit:windows"]
+        )
+        self.assertEqual(
+            identity["plan_identity"],
+            driver.canonical_identity(
+                {"local": ["unit"], "workers": {"windows": ["unit"]}}
+            ).uri,
+        )
+        self.assertEqual(report["release"]["gates"][1]["interval_kind"], "gate-call")
+        self.assertEqual(report["measurement"]["qualification"]["plan"]["local"], ["unit"])
+
+    def test_fresh_release_incomplete_and_budget(self) -> None:
+        unavailable = self.release("unavailable")
+        self.assertEqual(unavailable["completeness"]["status"], "INCOMPLETE")
+        self.assertIn(
+            "gate_unavailable:worker:unit", unavailable["completeness"]["reasons"]
+        )
+        shutil.rmtree(self.scratch / "tree-fresh")
+        subprocess.run(("git", "-C", str(self.repo), "worktree", "prune"), check=True)
+        shutil.rmtree(self.scratch / "config-fresh-release")
+        hung = self.release("hang", budget_seconds=3.0)
+        self.assertTrue(hung["budget_exceeded"])
+        self.assertEqual(hung["completeness"]["status"], "INCOMPLETE")
+        self.assertIn("no_completion", hung["completeness"]["reasons"])
 
 
 class PlanTests(_FixtureRepository):
@@ -249,6 +484,23 @@ class PlanTests(_FixtureRepository):
         self.assertEqual(identity.missing(), [])
         self.assertEqual(identity.candidate_head, head)
         self.assertEqual(list(identity.cells), second["cells"])
+
+    FACTS = {
+        "event": "pull_request",
+        "same_repository": True,
+        "run_cancelled": False,
+        "needs_results": {"profile": "success"},
+        "vars": {"LITAI_RECEIPT_EVIDENCE": "disabled"},
+    }
+
+    def cells(self, outputs, changed=("docs/README.md",), base="main", **facts):
+        return driver.required_cells(
+            self.repo,
+            outputs,
+            changed_paths=changed,
+            base_branch=base,
+            facts={**self.FACTS, **facts},
+        )
 
     def _outputs(self, **changes) -> dict:
         outputs = {
@@ -348,7 +600,8 @@ class PlanTests(_FixtureRepository):
             (
                 "matrix_shape_unsupported",
                 "jobs:\n  a:\n    runs-on: x\n    strategy:\n"
-                "      matrix:\n        os: [a, b]\n",
+                "      matrix:\n        os: [a, b]\n        include:\n"
+                "          - os: c\n",
             ),
             (
                 "matrix_row_unnamed",
@@ -361,9 +614,7 @@ class PlanTests(_FixtureRepository):
                 self.subTest(code=code),
                 self.assertRaises(driver.DriverRefusal) as refusal,
             ):
-                driver.required_cells(
-                    self.repo, self._outputs(), changed_paths=(), base_branch="main"
-                )
+                self.cells(self._outputs(), changed=())
             self.assertEqual(refusal.exception.code, code)
 
 

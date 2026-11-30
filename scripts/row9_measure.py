@@ -9,8 +9,16 @@ revision it implements only what needs no workload and no provider:
   base and head, derives every required cell of the selected full PR scope and
   the owner-derived pipeline and test-policy identities, and writes
   ``plan.json``. It uses read-only git plumbing only.
-* ``run`` is INTERIM: it always refuses, because workload execution is
-  neither implemented nor authorized yet. This is not driver completion. Its refusals
+* ``run`` executes ONE role on the frozen candidate (plan §§1-5): a scratch
+  git worktree (baseline its own; cold and warm the SAME tree at the same
+  path; fresh-release its own), a fresh OBJ_DIR and session key, an isolated
+  ``LITAI_CONFIG_DIR``/``LITAI_STATE_DIR`` (empty for baseline and
+  fresh-release; a TEST development-evidence configuration for cold, reused
+  unchanged by warm), the host plan's commands as owned process groups under
+  one role budget, one ambient evidence run, and fresh-release through
+  ``qualify_release(..., observer=)`` in an owned child. Actual benchmark
+  dispatch on the real repository is held for review; the run path is
+  exercised only on fixtures. Its refusals
   (dirty tree, wrong head, ``PYTHON`` set, missing budget, stale OBJ_DIR, a
   foreign development-evidence configuration, unpublished interfaces) are
   checked and recorded.
@@ -30,8 +38,11 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -46,8 +57,11 @@ _bootstrap()
 from literate_ai.contracts.identity import canonical_identity  # noqa: E402
 from literate_ai.row9_measurement import (  # noqa: E402
     RUN_KINDS,
+    InterventionLog,
+    QualificationObserver,
     RunIdentity,
     compare_runs,
+    measure_run,
 )
 
 SCHEMA = "literate-ai/row9-driver-report@1"
@@ -170,14 +184,10 @@ def select_profile(
     return {"inputs": inputs, "outputs": outputs}
 
 
-# Job conditions this driver can decide, and how. Anything else is refused,
-# never guessed.
-_PROFILE_CONDITION = re.compile(r"needs\.profile\.outputs\.([a-z_]+) == 'true'\Z")
-_SAME_REPOSITORY = "github.event.pull_request.head.repo.full_name == github.repository"
-_NOT_PULL_REQUEST = re.compile(r"github\.event_name != 'pull_request'( && .*)?\Z")
-_PROFILE_MATRIX = "${{ fromJSON(needs.profile.outputs.matrix) }}"
-
-
+# The activation facts a job condition may read, all bound EXPLICITLY (plan §2):
+# the profile outputs, the planned ``needs.profile.result``, whether the run
+# was cancelled, the event, the same-repository fact and named ``vars``. Any
+# other name stays unknown and the condition is refused, never assumed true.
 def _glob(pattern: str) -> re.Pattern[str]:
     """GitHub filter glob: ``**`` any characters, ``*`` any but ``/``, ``?`` one."""
 
@@ -236,37 +246,93 @@ def _activated(
     return True
 
 
-def _job_active(
-    condition: object, outputs: Mapping[str, object], same_repository: bool
-) -> bool:
+def condition_context(
+    outputs: Mapping[str, object], facts: Mapping[str, object]
+) -> dict[str, object]:
+    """The names a condition may read, from the bound facts only."""
+
+    context: dict[str, object] = {}
+    for key, value in outputs.items():
+        rendered = (
+            ("true" if value else "false")
+            if isinstance(value, bool)
+            else json.dumps(value, separators=(",", ":"))
+        )
+        context[f"needs.profile.outputs.{key}"] = rendered
+    for job, result in (facts.get("needs_results") or {}).items():
+        context[f"needs.{job}.result"] = result
+    context["github.event_name"] = facts["event"]
+    same = facts.get("same_repository")
+    if same is not None:
+        context["github.repository"] = "base-repository"
+        context["github.event.pull_request.head.repo.full_name"] = (
+            "base-repository" if same else "fork-repository"
+        )
+    for name, value in (facts.get("vars") or {}).items():
+        context[f"vars.{name}"] = value
+    return context
+
+
+def _job_active(condition: object, context: Mapping[str, object], facts) -> bool:
+    """Decide one job condition with the strict owner evaluator, or refuse."""
+
     if condition is None:
         return True
-    text = str(condition).strip()
-    profile = _PROFILE_CONDITION.fullmatch(text)
-    if profile:
-        if profile.group(1) not in outputs:
-            raise DriverRefusal("job_condition_unsupported", text)
-        return outputs[profile.group(1)] is True
-    if text == _SAME_REPOSITORY:
-        return same_repository
-    if _NOT_PULL_REQUEST.fullmatch(text):
-        return False
-    raise DriverRefusal("job_condition_unsupported", text)
+    text = str(condition)
+    if "cancelled()" in text and facts.get("run_cancelled") is not False:
+        # The owner evaluator reads cancelled() as false; that is only valid
+        # for a role whose run is bound as not cancelled.
+        raise DriverRefusal("fact_unbound", f"run_cancelled: {text}")
+    if re.search(r"\b(?!cancelled\(\))[a-z_]+\(\)", text):
+        raise DriverRefusal("job_condition_unsupported", text)
+    from literate_ai.application.receipt_evidence_inventory import evaluate_condition
+
+    try:
+        return evaluate_condition(text, context)
+    except Exception as exc:  # the owner refuses unknown names and syntax
+        message = str(getattr(exc, "message", exc))
+        code = (
+            "fact_unbound" if "run-time value" in message else "job_condition_unsupported"
+        )
+        raise DriverRefusal(code, f"{text}: {message}") from exc
+
+
+def _matrix_rows(matrix: object, outputs: Mapping[str, object]) -> list[dict]:
+    if matrix == "${{ fromJSON(needs.profile.outputs.matrix) }}":
+        return [dict(row) for row in outputs["matrix"].get("include", [])]
+    if isinstance(matrix, dict) and set(matrix) == {"include"}:
+        return [dict(row) for row in matrix["include"]]
+    if (
+        isinstance(matrix, dict)
+        and matrix
+        and "include" not in matrix
+        and "exclude" not in matrix
+        and all(isinstance(value, list) and value for value in matrix.values())
+    ):
+        rows = [{}]
+        for axis, values in matrix.items():
+            rows = [{**row, axis: value} for row in rows for value in values]
+        return rows
+    raise DriverRefusal("matrix_shape_unsupported", repr(matrix)[:80])
 
 
 def _job_cells(
     workflow: str, job_id: str, job: Mapping, outputs: Mapping[str, object]
 ) -> list[str]:
+    from literate_ai.application.receipt_evidence_pipeline import matrix_text
+
     matrix = (job.get("strategy") or {}).get("matrix")
     if matrix is None:
         return [f"{workflow}/{job_id}"]
-    if matrix == _PROFILE_MATRIX:
-        rows = outputs["matrix"].get("include", [])
-    elif isinstance(matrix, dict) and set(matrix) == {"include"}:
-        rows = matrix["include"]
-    else:
-        raise DriverRefusal("matrix_shape_unsupported", f"{workflow}/{job_id}")
-    names = [row.get("name") if isinstance(row, dict) else None for row in rows]
+    try:
+        rows = _matrix_rows(matrix, outputs)
+    except DriverRefusal as refusal:
+        raise DriverRefusal(refusal.code, f"{workflow}/{job_id}") from refusal
+    template = job.get("name")
+    names = [
+        matrix_text(str(template), row) if template else row.get("name")
+        for row in rows
+    ]
     if not names or any(not isinstance(name, str) or not name for name in names):
         raise DriverRefusal("matrix_row_unnamed", f"{workflow}/{job_id}")
     if len(set(names)) != len(names):
@@ -280,21 +346,23 @@ def required_cells(
     *,
     changed_paths: Sequence[str],
     base_branch: str,
-    same_repository: bool = True,
+    facts: Mapping[str, object],
 ) -> dict[str, object]:
     """Every job and matrix cell the pull request's workflows require (plan §2).
 
     Every ``.github/workflows`` file triggered by ``pull_request`` is evaluated:
     its branch/path filters against the bound base branch and changed paths,
-    every job condition against the selected CI profile outputs (or a
-    reviewed same-repository fact), and every matrix expanded to its named
-    rows (the profile matrix for ``checks``, a static include list otherwise).
-    An unsupported trigger, condition or matrix shape is refused, never guessed.
+    every job condition by the strict owner evaluator over the bound facts
+    (``condition_context``), and every matrix expanded to its rows (the profile
+    matrix, a static include list or plain axes), each cell named by the job's
+    rendered name. An unsupported trigger, condition, fact or matrix shape is
+    refused, never guessed.
     """
 
     import yaml
 
     outputs = profile["outputs"]
+    context = condition_context(outputs, facts)
     cells: list[str] = []
     activation: dict[str, object] = {}
     for path in sorted((repo / ".github" / "workflows").glob("*.yml")):
@@ -309,8 +377,12 @@ def required_cells(
         if not active:
             continue
         for job_id, job in (document.get("jobs") or {}).items():
-            job_active = _job_active(job.get("if"), outputs, same_repository)
-            activation[name]["jobs"][job_id] = job_active
+            condition = job.get("if")
+            job_active = _job_active(condition, context, facts)
+            activation[name]["jobs"][job_id] = {
+                "condition": condition,
+                "active": job_active,
+            }
             if job_active:
                 cells.extend(_job_cells(name, job_id, job, outputs))
     if len(set(cells)) != len(cells):
@@ -397,6 +469,7 @@ def build_plan(
     base_sha: str,
     same_repository: bool = True,
     release_plan_identity: str | None = None,
+    variables: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     require_environment(os.environ)
     if release_plan_identity is not None and not re.fullmatch(
@@ -415,12 +488,20 @@ def build_plan(
         ).splitlines()
         if item
     )
+    # Planned activation facts; each role's own run must match them (§2).
+    facts = {
+        "event": event,
+        "same_repository": same_repository,
+        "run_cancelled": False,
+        "needs_results": {"profile": "success"},
+        "vars": dict(variables or {}),
+    }
     selected = required_cells(
         repo,
         profile,
         changed_paths=changed,
         base_branch=base_ref.removeprefix("refs/heads/"),
-        same_repository=same_repository,
+        facts=facts,
     )
     cells = selected["cells"]
     return {
@@ -430,7 +511,7 @@ def build_plan(
         "frozen_ref": frozen_ref,
         "profile": profile,
         "changed_paths": list(changed),
-        "same_repository": same_repository,
+        "facts": facts,
         "activation": selected["activation"],
         "cells": list(cells),
         "identities": derive_identities(repo, profile, cells),
@@ -496,22 +577,13 @@ def require_run_preconditions(
     if obj_dir.exists():
         raise DriverRefusal("obj_dir_exists", str(obj_dir))
     if evidence_config is not None:
-        if role == "baseline":
-            raise DriverRefusal("baseline_configured", "baseline has no treatment")
+        if role in {"baseline", "fresh-release"}:
+            raise DriverRefusal(f"{role}_configured", "this role has no treatment")
         if isolated_root is None or not _inside(evidence_config, isolated_root):
             raise DriverRefusal(
                 "foreign_evidence_config",
                 "only the driver's isolated TEST configuration is accepted",
             )
-    if role in {"cold", "warm"}:
-        raise DriverRefusal("routing_contract_unpublished", role)
-    if role == "fresh-release":
-        raise DriverRefusal("observer_hook_unavailable", role)
-    # INTERIM: workload execution is neither implemented nor authorized in this
-    # revision. An always-refusing ``run`` is NOT driver completion.
-    raise DriverRefusal(
-        "workload_not_authorized", f"{role}: interim refusal, workload not implemented"
-    )
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -536,6 +608,451 @@ def refusal_report(
         "refusal": {"code": refusal.code, "detail": refusal.detail},
         "pending": list(PENDING),
     }
+
+
+# --- running one role -----------------------------------------------------------
+
+KILL_GRACE_SECONDS = 5.0
+DEFAULT_RELEASE_ENTRY = "literate_ai.project_releases:qualify_release"
+PASSED_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME")
+# The fresh-release child: it runs the real qualification entry with a
+# record-only observer that implements the published protocol (route 1) and
+# writes what it saw. It never decides anything.
+_RELEASE_CHILD = r"""
+import importlib, json, sys, traceback
+from pathlib import Path
+entry, project, output, record = sys.argv[1:5]
+module, _, name = entry.partition(":")
+function = getattr(importlib.import_module(module), name)
+seen = {"plan": None, "gates": [], "complete": None, "error": None}
+class Observer:
+    def on_plan(self, plan):
+        seen["plan"] = plan.to_dict()
+    def on_gate(self, **gate):
+        seen["gates"].append(gate)
+    def on_complete(self, *, outcome, observer_errors):
+        seen["complete"] = {"outcome": outcome, "observer_errors": list(observer_errors)}
+observer = Observer()
+try:
+    function(Path(project), output=Path(output), observer=observer)
+except BaseException as exc:
+    seen["error"] = type(exc).__name__ + ": " + str(exc)[:400]
+seen["observer_errors"] = [
+    dict(item) for item in getattr(observer, "qualification_observer_errors", ())
+]
+Path(record).write_text(json.dumps(seen, default=str))
+sys.exit(0 if seen["error"] is None else 1)
+"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _private_directory(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True)
+    path.chmod(0o700)
+    return path
+
+
+def _base_environment(extra: Mapping[str, str]) -> dict[str, str]:
+    environment = {
+        key: os.environ[key] for key in PASSED_ENVIRONMENT if key in os.environ
+    }
+    environment.update(extra)
+    environment.pop("PYTHON", None)
+    return environment
+
+
+def run_owned(
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    environment: Mapping[str, str],
+    timeout_seconds: float,
+    log: Path,
+) -> dict[str, object]:
+    """One owned process group: its real exit, or a kill at the deadline.
+
+    On expiry the whole group gets SIGTERM, then SIGKILL after a grace, and is
+    reaped. The observed exit (code or negative signal) is recorded as is.
+    """
+
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("wb") as handle:
+        process = subprocess.Popen(
+            list(argv),
+            cwd=cwd,
+            env=dict(environment),
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            code = process.wait(timeout=max(timeout_seconds, 0.001))
+            return {"exit": code, "timed_out": False}
+        except subprocess.TimeoutExpired:
+            for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=grace)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            return {"exit": process.returncode, "timed_out": True}
+
+
+def prepare_tree(repo: Path, tree: Path, candidate: str, frozen_ref: str, *, create: bool):
+    """The role's scratch worktree: created fresh, or the existing same tree."""
+
+    if create:
+        if tree.exists():
+            raise DriverRefusal("tree_exists", str(tree))
+        _git(repo, "worktree", "add", "--detach", str(tree), candidate)
+    elif not tree.is_dir():
+        raise DriverRefusal("tree_missing", f"{tree}: warm needs cold's tree")
+    require_frozen_clean(tree, candidate, frozen_ref)
+
+
+def _file_digest(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def prepare_treatment(role: str, scratch: Path, builder) -> dict[str, object]:
+    """The isolated config/state roots and the TEST treatment (plan §1)."""
+
+    if role in {"baseline", "fresh-release"}:
+        root = _private_directory(scratch / f"config-{role}")
+        config = _private_directory(root / "config")
+        state = _private_directory(root / "state")
+        return {"config_root": config, "state_root": state, "treatment": None}
+    root = scratch / "treatment"
+    record = root / "treatment.json"
+    if role == "cold":
+        if root.exists():
+            raise DriverRefusal("treatment_exists", str(root))
+        if builder is None:
+            raise DriverRefusal("treatment_builder_missing", "cold needs a TEST builder")
+        _private_directory(root)
+        config = _private_directory(root / "config")
+        state = _private_directory(root / "state")
+        path = Path(builder(config_root=config, state_root=state))
+        if not _inside(path, root) or path.name != "development-evidence.json":
+            raise DriverRefusal("foreign_evidence_config", str(path))
+        treatment = {
+            "kind": "test-development-evidence",
+            "config_path": str(path),
+            "config_identity": _file_digest(path),
+            "config_root": str(config),
+            "state_root": str(state),
+        }
+        record.write_text(json.dumps(treatment, sort_keys=True))
+    else:
+        if not record.is_file():
+            raise DriverRefusal("treatment_missing", "warm needs cold's treatment")
+        treatment = json.loads(record.read_text())
+        if _file_digest(Path(treatment["config_path"])) != treatment["config_identity"]:
+            raise DriverRefusal("treatment_changed", treatment["config_path"])
+    return {
+        "config_root": Path(treatment["config_root"]),
+        "state_root": Path(treatment["state_root"]),
+        "treatment": treatment,
+    }
+
+
+def _host_commands(plan: Mapping[str, object], commands) -> list[dict[str, object]]:
+    cells = set(plan["cells"])
+    checked = []
+    for item in commands:
+        argv = item.get("argv")
+        if item.get("cell") not in cells:
+            raise DriverRefusal("command_cell_unplanned", str(item.get("cell")))
+        if not isinstance(argv, list) or not argv or not all(
+            isinstance(part, str) for part in argv
+        ):
+            raise DriverRefusal("command_invalid", str(item.get("cell")))
+        timeout = item.get("timeout_seconds")
+        if not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise DriverRefusal("command_timeout_missing", str(item.get("cell")))
+        checked.append(item)
+    if len({item["cell"] for item in checked}) != len(checked):
+        raise DriverRefusal("command_cell_duplicate")
+    return checked
+
+
+def _role_jobs(jobs, *, plan, started_at: str) -> list[dict[str, object]]:
+    """CI jobs of THIS role's own run: the candidate, planned cells, after start."""
+
+    start = datetime.fromisoformat(started_at)
+    planned = (plan.get("facts") or {}).get("needs_results") or {}
+    checked = []
+    for job in jobs:
+        if job.get("cell") == "ci.yml/profile" and planned.get("profile") not in (
+            None,
+            job.get("conclusion"),
+        ):
+            raise DriverRefusal("fact_mismatch", "needs.profile.result")
+        if job.get("head_sha") != plan["candidate"]:
+            raise DriverRefusal("ci_job_foreign_head", str(job.get("name")))
+        if job.get("cell") not in set(plan["cells"]):
+            raise DriverRefusal("ci_job_cell_unplanned", str(job.get("cell")))
+        begun = job.get("started_at")
+        if not isinstance(begun, str) or datetime.fromisoformat(
+            begun.replace("Z", "+00:00")
+        ) < start:
+            raise DriverRefusal("ci_job_predates_role", str(job.get("name")))
+        checked.append(dict(job))
+    return checked
+
+
+def _interventions():
+    from literate_ai.intervention_points import (
+        INTERVENTION_POINTS,
+        WIRED_INTERVENTION_POINTS,
+        recording_interventions,
+    )
+
+    log = InterventionLog(INTERVENTION_POINTS, wired=WIRED_INTERVENTION_POINTS)
+    return log, recording_interventions(log)
+
+
+def _open_run(tree: Path, obj_dir: Path):
+    from literate_ai.evidence_ledger import open_run
+
+    previous = os.environ.get("OBJ_DIR")
+    os.environ["OBJ_DIR"] = str(obj_dir)
+    try:
+        run = open_run(tree, operation="row9.measure")
+    finally:
+        if previous is None:
+            os.environ.pop("OBJ_DIR", None)
+        else:
+            os.environ["OBJ_DIR"] = previous
+    if run is None:
+        raise DriverRefusal("ledger_unavailable", str(tree))
+    return run
+
+
+def run_role(
+    *,
+    repo: Path,
+    plan: Mapping[str, object],
+    role: str,
+    scratch: Path,
+    out: Path,
+    budget_seconds: float,
+    commands=(),
+    ci_jobs=(),
+    treatment_builder=None,
+    release_entry: str = DEFAULT_RELEASE_ENTRY,
+    release_pythonpath: Sequence[str] = (),
+) -> dict[str, object]:
+    """Execute one role and assemble its report (plan §§1-5, 8)."""
+
+    nonce = os.urandom(4).hex()
+    obj_dir = scratch / f"obj-{role}-{nonce}"
+    require_run_preconditions(
+        role=role,
+        budget_seconds=budget_seconds,
+        obj_dir=obj_dir,
+        evidence_config=None,
+        isolated_root=None,
+        environment=os.environ,
+    )
+    deadline = time.monotonic() + budget_seconds
+    tree = scratch / {
+        "baseline": "tree-baseline",
+        "cold": "tree-treated",
+        "warm": "tree-treated",
+        "fresh-release": "tree-fresh",
+    }[role]
+    prepare_tree(
+        repo, tree, plan["candidate"], plan["frozen_ref"], create=role != "warm"
+    )
+    roots = prepare_treatment(role, scratch, treatment_builder)
+    obj_dir.mkdir(mode=0o700)
+    environment = _base_environment(
+        {
+            "OBJ_DIR": str(obj_dir),
+            "LITAI_SESSION_KEY": f"row9-{role}-{nonce}",
+            "LITAI_CONFIG_DIR": str(roots["config_root"]),
+            "LITAI_STATE_DIR": str(roots["state_root"]),
+        }
+    )
+    started_at = _now()
+    run = _open_run(tree, obj_dir)
+    log, recording = _interventions()
+    results: dict[str, object] = {}
+    exits: list[dict[str, object]] = []
+    budget_exceeded = False
+    release: dict[str, object] | None = None
+    with recording as active:
+        if role == "fresh-release":
+            remaining = deadline - time.monotonic()
+            record = out / "logs" / f"{role}-{nonce}-observer.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            child_environment = run.child_environment("", environment)
+            child_environment.pop("LITAI_EVIDENCE_PARENT", None)
+            child_environment["PYTHONPATH"] = os.pathsep.join(
+                [*release_pythonpath, str(tree / "src")]
+            )
+            outcome = run_owned(
+                (
+                    sys.executable,
+                    "-c",
+                    _RELEASE_CHILD,
+                    release_entry,
+                    str(tree),
+                    str(out / "release-output"),
+                    str(record),
+                ),
+                cwd=tree,
+                environment=child_environment,
+                timeout_seconds=remaining,
+                log=out / "logs" / f"{role}-qualify.log",
+            )
+            budget_exceeded = bool(outcome["timed_out"])
+            exits.append({"cell": "release", **outcome})
+            release = json.loads(record.read_text()) if record.is_file() else None
+        else:
+            for item in _host_commands(plan, commands):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    budget_exceeded = True
+                    break
+                node = run.node(item["cell"], operation="release.step")
+                node.__enter__()
+                node_environment = run.child_environment(
+                    getattr(node, "node_id", ""), environment
+                )
+                outcome = run_owned(
+                    item["argv"],
+                    cwd=tree,
+                    environment=node_environment,
+                    timeout_seconds=min(float(item["timeout_seconds"]), remaining),
+                    log=out / "logs" / f"{role}-{len(exits)}.log",
+                )
+                exits.append({"cell": item["cell"], **outcome})
+                if outcome["timed_out"]:
+                    # The node keeps no recorded end: right-censored, never closed.
+                    budget_exceeded = time.monotonic() >= deadline
+                    if budget_exceeded:
+                        break
+                    continue
+                node.finish(int(outcome["exit"]))
+                results[item["cell"]] = outcome
+    run.close("failed" if budget_exceeded or any(e["exit"] for e in exits) else "passed")
+    ledger = run.reduced()
+    observer = None
+    identity = run_identity(plan, role)
+    status = {"status": "INCOMPLETE", "missing": [], "reasons": []}
+    if role == "fresh-release":
+        status, observer, identity = _release_account(plan, release, budget_exceeded)
+    else:
+        jobs = _role_jobs(ci_jobs, plan=plan, started_at=started_at)
+        status = completeness(
+            plan["cells"], results, jobs, candidate=plan["candidate"]
+        )
+        ci_jobs = jobs
+    measurement = measure_run(
+        role,
+        ledger,
+        jobs=list(ci_jobs) if role != "fresh-release" else [],
+        interventions=log,
+        observer=observer,
+        identity=identity,
+    ) if (role != "fresh-release" or observer is not None) else None
+    if measurement is not None:
+        # Route 3: the recording scope's coverage, with every UNKNOWN applied.
+        measurement["interventions"] = active.coverage(log.coverage())
+    report = {
+        "schema": SCHEMA,
+        "document": "run",
+        "role": role,
+        "candidate": plan["candidate"],
+        "tree": str(tree),
+        "obj_dir": str(obj_dir),
+        "treatment": roots["treatment"],
+        "budget_seconds": budget_seconds,
+        "budget_exceeded": budget_exceeded,
+        "started_at": started_at,
+        "ended_at": _now(),
+        "exits": exits,
+        "completeness": status,
+        "release": release,
+        "sources": {"ledger_run_id": ledger.get("run_id"), "ci_jobs": len(ci_jobs)},
+        "measurement": measurement,
+        "refusal": None,
+        "pending": list(PENDING),
+    }
+    _write(out / f"run-{role}.json", report)
+    return report
+
+
+def _release_account(plan, release, budget_exceeded):
+    """The fresh-release completeness, G's observer and its OWN identity."""
+
+    reasons = []
+    if release is None:
+        return (
+            {"status": "INCOMPLETE", "missing": [], "reasons": ["observer_record_missing"]},
+            None,
+            None,
+        )
+    if budget_exceeded:
+        reasons.append("budget_exceeded")
+    if release.get("error"):
+        reasons.append("qualification_error")
+    if release.get("observer_errors"):
+        reasons.append("observer_errors")
+    if release.get("complete") is None:
+        reasons.append("no_completion")
+    gates = release.get("gates") or []
+    for gate in gates:
+        if gate.get("outcome") not in {"passed", "failed"}:
+            reasons.append(
+                f"gate_{gate.get('outcome')}:{gate.get('tier')}:{gate.get('action')}"
+            )
+    if release.get("plan") is None:
+        return (
+            {"status": "INCOMPLETE", "missing": [], "reasons": reasons + ["no_plan"]},
+            None,
+            None,
+        )
+    observer = QualificationObserver()
+    observer.plan = release["plan"]
+    observer.gates = [
+        {key: gate.get(key) for key in ("tier", "action", "platform", "node_id")}
+        for gate in gates
+    ]
+    cells = tuple(
+        sorted(
+            f"{gate.get('tier')}:{gate.get('action')}:{gate.get('platform') or 'local'}"
+            for gate in gates
+        )
+    )
+    identities = plan["identities"]
+    identity = RunIdentity(
+        role="fresh-release",
+        candidate_head=plan["candidate"],
+        pipeline_identity=identities["pipeline_identity"],
+        test_policy_identity=identities["test_policy_identity"],
+        scope_identity=canonical_identity(
+            {"schema": "literate-ai/row9-scope@1", "scope": "fresh-release"}
+        ).uri,
+        cells=cells,
+        plan_identity=canonical_identity(release["plan"]).uri,
+    )
+    status = {
+        "status": "INCOMPLETE" if reasons else "COMPLETE",
+        "missing": [],
+        "reasons": reasons,
+    }
+    return status, observer, identity
 
 
 # --- compare ------------------------------------------------------------------------
@@ -641,14 +1158,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the PR head is in another repository (same-repository jobs skip)",
     )
     plan_parser.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        help="NAME=VALUE: a repository variable a job condition reads",
+    )
+    plan_parser.add_argument(
         "--release-plan-identity",
         help="the expected fresh-release plan identity (sha256:...)",
     )
     run_parser.add_argument("--role", required=True)
     run_parser.add_argument("--budget-seconds", type=float)
-    run_parser.add_argument("--obj-dir", type=Path, required=True)
-    run_parser.add_argument("--evidence-config", type=Path)
-    run_parser.add_argument("--isolated-root", type=Path)
+    run_parser.add_argument("--scratch", type=Path, required=True)
+    run_parser.add_argument(
+        "--commands", type=Path, help="reviewed host plan: [{cell, argv, timeout_seconds}]"
+    )
+    run_parser.add_argument(
+        "--ci-jobs-json", type=Path, help="THIS role's own CI run's job metadata"
+    )
+    run_parser.add_argument(
+        "--treatment-builder", help="module:function writing the TEST configuration"
+    )
+    run_parser.add_argument("--release-entry", default=DEFAULT_RELEASE_ENTRY)
     compare_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -662,18 +1193,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 base_sha=args.base_sha,
                 same_repository=not args.fork_pull_request,
                 release_plan_identity=args.release_plan_identity,
+                variables=dict(item.split("=", 1) for item in args.var),
             )
             _write(args.out / "plan.json", document)
             return 0
         if args.command == "run":
             try:
-                require_run_preconditions(
+                plan_path = args.out / "plan.json"
+                if not plan_path.is_file():
+                    raise DriverRefusal("plan_missing", str(plan_path))
+                plan = json.loads(plan_path.read_text())
+                if plan["candidate"] != args.candidate:
+                    raise DriverRefusal("plan_candidate_mismatch", args.candidate)
+                builder = None
+                if args.treatment_builder:
+                    module, _, name = args.treatment_builder.partition(":")
+                    import importlib
+
+                    builder = getattr(importlib.import_module(module), name)
+                report = run_role(
+                    repo=args.repo.resolve(),
+                    plan=plan,
                     role=args.role,
+                    scratch=args.scratch.resolve(),
+                    out=args.out,
                     budget_seconds=args.budget_seconds,
-                    obj_dir=args.obj_dir,
-                    evidence_config=args.evidence_config,
-                    isolated_root=args.isolated_root,
-                    environment=os.environ,
+                    commands=(
+                        json.loads(args.commands.read_text()) if args.commands else ()
+                    ),
+                    ci_jobs=(
+                        json.loads(args.ci_jobs_json.read_text())
+                        if args.ci_jobs_json
+                        else ()
+                    ),
+                    treatment_builder=builder,
+                    release_entry=args.release_entry,
                 )
             except DriverRefusal as refusal:
                 _write(
@@ -682,7 +1236,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 print(f"refused: {refusal}", file=sys.stderr)
                 return 2
-            return 2  # pragma: no cover - require_run_preconditions always refuses
+            return 0 if report["completeness"]["status"] == "COMPLETE" else 1
         plan = json.loads((args.out / "plan.json").read_text())
         runs = {}
         for role in sorted(RUN_KINDS):
