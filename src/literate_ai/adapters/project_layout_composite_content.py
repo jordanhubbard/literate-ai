@@ -558,8 +558,16 @@ def composite_validator(root: Path):
     synchronization side write (the provider's side-effect-free check)."""
     from .project_validation import validate_project
 
+    # include_test_receipt=True is the ORIGINAL composite validator's setting
+    # (``cli/project.py:_update_project`` finalizer, v1.3.1 ``:892``: the
+    # default). The no-parent content validator keeps False, as its original
+    # (``_update_contained_root_project``) does. A receipt refusal here is
+    # therefore parity, and it is typed (``project.test_receipt_invalid``).
     return validate_project(
-        root, require_authority_review=False, synchronize_source_intelligence=False
+        root,
+        require_authority_review=False,
+        include_test_receipt=True,
+        synchronize_source_intelligence=False,
     )
 
 
