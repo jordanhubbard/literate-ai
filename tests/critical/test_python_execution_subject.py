@@ -6,14 +6,19 @@ never modified.
 
 from __future__ import annotations
 
+import ast
+import errno
 import hashlib
+import io
 import os
 import shutil
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -577,6 +582,322 @@ class PrivateRuntimeCustodyTests(unittest.TestCase):
         with self.assertRaises(BuildError) as error:
             toolchain.require_unchanged()
         self.assertEqual(error.exception.code, "builder.python_toolchain_changed")
+
+
+_STARTUP_MEMBERS = (
+    "encodings/__init__.py",
+    "encodings/aliases.py",
+    "encodings/utf_8.py",
+)
+_UNIT_FLAGS = ["-S", "-s", "-B", "-P"]
+_SUBJECT_UNKNOWN = "builder.python_execution_subject_unknown"
+
+
+def _sealing_available() -> bool:
+    return python_builder_module._startup_archive_sealing() is not None
+
+
+def _baseline_startup_sources(toolchain) -> dict[str, bytes]:
+    """The startup sources an archive-free child of ``toolchain`` loads."""
+
+    subject = toolchain.execution_subject(_UNIT_FLAGS, _ENVIRONMENT)
+    stdlib = Path(ast.literal_eval(dict(subject.runtime_facts)["stdlib_dir"]))
+    sources = {
+        Path(module.origin).relative_to(stdlib).as_posix(): Path(
+            module.origin
+        ).read_bytes()
+        for module in subject.startup_modules
+    }
+    if tuple(sorted(sources)) != _STARTUP_MEMBERS:
+        raise unittest.SkipTest(f"runtime startup set differs: {sorted(sources)}")
+    return sources
+
+
+class SealedStartupArchiveTests(unittest.TestCase):
+    _SOURCES = {
+        "encodings/__init__.py": b"VALUE = 1\n",
+        "encodings/utf_8.py": b"VALUE = 2\n",
+    }
+
+    def _archive(self, sources=None):
+        archive = python_builder_module.sealed_startup_archive(
+            self._SOURCES if sources is None else sources
+        )
+        if isinstance(archive, python_builder_module.PythonExecutionSubjectUnsupported):
+            self.skipTest(f"sealed memfd unavailable: {archive.reason}")
+        self.addCleanup(archive.close)
+        return archive
+
+    def test_sealed_archive_refuses_writes_and_holds_a_stored_zip(self) -> None:
+        archive = self._archive()
+        for change in (
+            lambda: os.pwrite(archive.descriptor, b"x", 0),
+            lambda: os.write(archive.descriptor, b"x"),
+            lambda: os.ftruncate(archive.descriptor, 0),
+            lambda: os.ftruncate(archive.descriptor, archive.size + 1),
+        ):
+            with self.assertRaises(PermissionError):
+                change()
+        fcntl, mask = python_builder_module._startup_archive_sealing()
+        self.assertEqual(
+            fcntl.fcntl(archive.descriptor, fcntl.F_GET_SEALS) & mask, mask
+        )
+        with self.assertRaises(PermissionError):
+            fcntl.fcntl(archive.descriptor, fcntl.F_ADD_SEALS, 0)
+        content = os.pread(archive.descriptor, archive.size + 1, 0)
+        self.assertEqual(
+            archive.digest, "sha256:" + hashlib.sha256(content).hexdigest()
+        )
+        with zipfile.ZipFile(io.BytesIO(content)) as stored:
+            self.assertEqual(
+                {info.filename: info.compress_type for info in stored.infolist()},
+                dict.fromkeys(self._SOURCES, zipfile.ZIP_STORED),
+            )
+            for member, source in self._SOURCES.items():
+                self.assertEqual(stored.read(member), source)
+
+    def test_archive_bytes_are_deterministic(self) -> None:
+        first = self._archive()
+        second = self._archive(dict(reversed(list(self._SOURCES.items()))))
+        self.assertNotEqual(first.descriptor, second.descriptor)
+        self.assertEqual(
+            (first.digest, first.size, first.members),
+            (second.digest, second.size, second.members),
+        )
+
+    def test_members_must_be_relative_python_sources(self) -> None:
+        for member in ("/abs.py", "../x.py", "a//b.py", "a/./b.py", "x.pyc", "a\\b.py"):
+            with self.subTest(member=member), self.assertRaises(ValueError):
+                python_builder_module.sealed_startup_archive({member: b""})
+        with self.assertRaises(ValueError):
+            python_builder_module.sealed_startup_archive({"x.py": "text"})
+        with self.assertRaises(ValueError):
+            python_builder_module.sealed_startup_archive({})
+
+    def test_close_inside_the_context_then_exit_is_a_no_op(self) -> None:
+        archive = self._archive()
+        with archive as owned:
+            owned.close()
+            self.assertTrue(owned.closed)
+            spare = os.open(os.devnull, os.O_RDONLY)
+            self.addCleanup(os.close, spare)
+        # Context exit after the explicit close touched no descriptor.
+        os.fstat(spare)
+
+    def test_second_close_never_closes_a_recycled_descriptor(self) -> None:
+        archive = self._archive()
+        number = archive.descriptor
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        self.assertEqual(reused, number, "the kernel did not recycle the number")
+        archive.close()
+        with archive:
+            pass
+        # The unrelated /dev/null descriptor is still open and still /dev/null.
+        self.assertEqual(
+            (os.fstat(reused).st_rdev, os.fstat(reused).st_ino),
+            (os.stat(os.devnull).st_rdev, os.stat(os.devnull).st_ino),
+        )
+        self.assertEqual(os.read(reused, 1), b"")
+
+    def test_a_closed_archive_refuses_every_use(self) -> None:
+        archive = self._archive()
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        for use in (
+            lambda: archive.descriptor,
+            lambda: archive.path,
+            lambda: python_builder_module._require_startup_archive(archive),
+            lambda: python_builder_module._require_startup_archive(
+                archive, os.getpid()
+            ),
+        ):
+            with self.assertRaises(BuildError) as error:
+                use()
+            self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+            self.assertIn("closed", str(error.exception))
+        os.fstat(reused)
+
+    def test_hosts_without_sealed_memfds_are_unsupported(self) -> None:
+        unsupported = python_builder_module.PythonExecutionSubjectUnsupported
+        with patch.object(python_builder_module.sys, "platform", "darwin"):
+            archive = python_builder_module.sealed_startup_archive(self._SOURCES)
+        self.assertIsInstance(archive, unsupported)
+        with patch.dict(sys.modules, {"fcntl": types.ModuleType("fcntl")}):
+            archive = python_builder_module.sealed_startup_archive(self._SOURCES)
+        self.assertIsInstance(archive, unsupported)
+        with patch.object(
+            os, "memfd_create", create=True, side_effect=OSError(errno.ENOSYS, "no")
+        ):
+            archive = python_builder_module.sealed_startup_archive(self._SOURCES)
+        self.assertIsInstance(archive, unsupported)
+        self.assertEqual(archive.reason, "startup-archive-sealing-unavailable")
+        self.assertFalse(archive.complete)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
+class StartupArchiveSubjectTests(unittest.TestCase):
+    """Startup sources from a sealed memfd archive, on the real runtime."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not _sealing_available():
+            raise unittest.SkipTest("this runtime cannot seal a memfd")
+        cls.toolchain = discover_python_toolchain({}, pinned_command=(sys.executable,))
+        cls.sources = _baseline_startup_sources(cls.toolchain)
+
+    def _archive(self, sources=None):
+        archive = python_builder_module.sealed_startup_archive(
+            self.sources if sources is None else sources
+        )
+        self.addCleanup(archive.close)
+        return archive
+
+    def _subject(self, archive, toolchain=None):
+        return (toolchain or self.toolchain).execution_subject(
+            _UNIT_FLAGS, _ENVIRONMENT, startup_archive=archive
+        )
+
+    def test_startup_modules_come_only_from_the_sealed_archive(self) -> None:
+        first_archive = self._archive()
+        first = self._subject(first_archive)
+        self.assertEqual(first.startup_modules, ())
+        self.assertEqual(
+            first.startup_archive.modules,
+            (
+                ("encodings", "encodings/__init__.py"),
+                ("encodings.aliases", "encodings/aliases.py"),
+                ("encodings.utf_8", "encodings/utf_8.py"),
+            ),
+        )
+        self.assertFalse(first.complete)
+        self.assertIn("transient-loader-activity-between-snapshots", first.residuals)
+        self.assertIn("unmapped-native-file-reads", first.residuals)
+        self.assertNotIn("startup-source-swap-restore", first.residuals)
+        self.assertIn("'<startup-archive>'", dict(first.runtime_facts)["path"])
+        # Another descriptor number for the same archive is the same subject.
+        spacer = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, spacer)
+        second_archive = self._archive()
+        second = self._subject(second_archive)
+        self.assertNotEqual(second_archive.descriptor, first_archive.descriptor)
+        second.require_matches(first)
+        self.assertEqual(second.observation_identity, first.observation_identity)
+        # Without an archive the subject differs (startup sources come from files).
+        plain = self.toolchain.execution_subject(_UNIT_FLAGS, _ENVIRONMENT)
+        with self.assertRaises(BuildError):
+            plain.require_matches(first)
+
+    def test_unsealed_descriptor_is_unknown_before_any_child(self) -> None:
+        sealed = self._archive()
+        content = os.pread(sealed.descriptor, sealed.size + 1, 0)
+        descriptor = os.memfd_create("unsealed", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        self.addCleanup(os.close, descriptor)
+        os.write(descriptor, content)
+        unsealed = python_builder_module.SealedStartupArchive(
+            descriptor, sealed.size, sealed.digest, sealed.members
+        )
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("spawned")),
+            self.assertRaises(BuildError) as error,
+        ):
+            self._subject(unsealed)
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("not sealed", str(error.exception))
+
+    def test_descriptor_replaced_in_the_child_is_unknown(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        replacement = Path(directory.name) / "same-bytes.zip"
+        marker = Path(directory.name) / "replaced"
+        # utf_8 puts a regular file holding the very same archive bytes onto the
+        # inherited descriptor number, then proves it ran.
+        code = (
+            "\nimport posix as _swap\n"
+            "_n = int(_swap.environ[b'PYTHONPATH'].rsplit(b'/', 1)[1])\n"
+            f"_swap.dup2(_swap.open({str(replacement)!r}, _swap.O_RDONLY), _n)\n"
+            f"_swap.close(_swap.open({str(marker)!r}, _swap.O_WRONLY | _swap.O_CREAT,"
+            " 0o600))\n"
+        )
+        sources = dict(self.sources)
+        sources["encodings/utf_8.py"] += code.encode("utf-8")
+        archive = self._archive(sources)
+        replacement.write_bytes(os.pread(archive.descriptor, archive.size + 1, 0))
+        with self.assertRaises(BuildError) as error:
+            self._subject(archive)
+        self.assertTrue(marker.exists(), "the replacement code did not run")
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("replaced", str(error.exception))
+
+    def test_startup_module_loaded_from_a_file_is_unknown(self) -> None:
+        # The archive is on PYTHONPATH but holds no encodings: they load from files.
+        with self.assertRaises(BuildError) as error:
+            self._subject(self._archive({"litai_unrelated.py": b""}))
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("is not from the sealed startup archive", str(error.exception))
+        # An archive missing one startup member never reaches ready at all.
+        partial = {
+            member: content
+            for member, content in self.sources.items()
+            if member != "encodings/utf_8.py"
+        }
+        with self.assertRaises(BuildError) as error:
+            self._subject(self._archive(partial))
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+
+    def test_closed_archive_is_refused_before_any_child(self) -> None:
+        archive = self._archive()
+        archive.close()
+        reused = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, reused)
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("spawned")),
+            self.assertRaises(BuildError) as error,
+        ):
+            self._subject(archive)
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("closed", str(error.exception))
+        os.fstat(reused)
+
+    def test_environment_cannot_also_set_pythonpath(self) -> None:
+        with self.assertRaises(ValueError):
+            self.toolchain.execution_subject(
+                _UNIT_FLAGS,
+                {**_ENVIRONMENT, "PYTHONPATH": "/elsewhere"},
+                startup_archive=self._archive(),
+            )
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
+class PrivateRuntimeStartupArchiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if not _sealing_available():
+            self.skipTest("this runtime cannot seal a memfd")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.runtime = PrivatePythonRuntime(Path(directory.name) / "runtime")
+        self.toolchain = discover_python_toolchain(
+            {"PYTHON": str(self.runtime.executable)}, minimum_version=(3, 0)
+        )
+
+    def test_pth_file_that_disables_pythonpath_is_unknown(self) -> None:
+        sources = _baseline_startup_sources(self.toolchain)
+        archive = python_builder_module.sealed_startup_archive(sources)
+        self.addCleanup(archive.close)
+        baseline = self.toolchain.execution_subject(
+            _UNIT_FLAGS, _ENVIRONMENT, startup_archive=archive
+        )
+        self.assertEqual(baseline.startup_modules, ())
+        pth = self.runtime.executable.with_name(self.runtime.executable.name + "._pth")
+        pth.write_text(str(self.runtime.stdlib) + "\n", encoding="utf-8")
+        with self.assertRaises(BuildError) as error:
+            self.toolchain.execution_subject(
+                _UNIT_FLAGS, _ENVIRONMENT, startup_archive=archive
+            )
+        self.assertEqual(error.exception.code, _SUBJECT_UNKNOWN)
+        self.assertIn("not from the sealed startup archive", str(error.exception))
 
 
 if __name__ == "__main__":
