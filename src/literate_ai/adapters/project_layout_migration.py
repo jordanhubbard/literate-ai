@@ -216,7 +216,9 @@ def layout_coordination(root: Path) -> LayoutCoordination:
     return LayoutCoordination(root, container, container / _ROOT_JOURNAL, scope)
 
 
-def _claim_container(coordination: LayoutCoordination) -> None:
+def _claim_container(
+    coordination: LayoutCoordination, expected: str | None = None
+) -> None:
     """Create the project-scoped container exclusively, or admit an owned one.
 
     An existing container is admitted only when it is a safe, private
@@ -234,10 +236,12 @@ def _claim_container(coordination: LayoutCoordination) -> None:
         return
     except FileExistsError:
         pass
-    _require_owned_container(coordination)
+    _require_owned_container(coordination, expected)
 
 
-def _require_owned_container(coordination: LayoutCoordination) -> list[str]:
+def _require_owned_container(
+    coordination: LayoutCoordination, expected: str | None = None
+) -> list[str]:
     container = coordination.container
     require_safe_directory(container)
     observed = container.lstat()
@@ -247,12 +251,35 @@ def _require_owned_container(coordination: LayoutCoordination) -> list[str]:
         _fail("recovery_pending", "the project-scoped layout coordinate is foreign")
     names = sorted(os.listdir(container))
     for name in names:
+        if name == "update" and expected is not None:
+            # The composer's pending envelope beside this journal, naming this
+            # exact metadata plan (design Q3), is admitted; nothing else is.
+            from literate_ai.adapters.project_layout_update_envelope import (
+                load_envelope,
+            )
+
+            envelope = load_envelope(coordination, coordination.root)
+            if (
+                envelope is not None
+                and envelope["state"] == "pending"
+                and any(
+                    step["owner"] == "metadata" and step["plan_identity"] == expected
+                    for step in envelope["steps"]
+                )
+            ):
+                continue
         _require_rolled_back(coordination, name)
-    return names
+    return [name for name in names if name != "update"]
 
 
 def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
-    """Validate one retained rolled-back journal of this owner and project."""
+    """Validate one retained rolled-back journal with the owner's own decoder.
+
+    The full ``_load_journal`` validation applies (schema, canonical identity,
+    plan identity, member files and their recorded native/plan bindings),
+    plus the rolled-back marker, project binding and the native inode that
+    names the archive.
+    """
     path = coordination.container / name
     try:
         if not name.startswith("rolled-back-"):
@@ -260,12 +287,11 @@ def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
         require_safe_directory(path)
         if str(path.lstat().st_ino) != name.removeprefix("rolled-back-"):
             raise ValueError("rolled-back journal was replaced")
-        intent = json.loads(_file(path / "intent.json")[1])
-        identity = intent.pop("identity")
+        recorded = json.loads(_file(path / "intent.json")[1])
+        expected = recorded["plan"]["plan_identity"]
+        _, intent = _load_journal(coordination, expected, path)
         if (
-            intent.get("schema") != JOURNAL_SCHEMA
-            or canonical_identity(intent).uri != identity
-            or intent["plan"]["project"] != str(coordination.root)
+            intent["plan"]["project"] != str(coordination.root)
             or _file(path / "rolled-back")[1] != b"rolled back\n"
         ):
             raise ValueError("rolled-back journal does not bind this project")
@@ -1287,7 +1313,7 @@ def apply_legacy_layout_migration(
             )
 
             return apply_catalog_continuation(content["catalog_continuation"], expected)
-        _claim_container(coordination)
+        _claim_container(coordination, expected)
         journal, intent = _journal(root, coordination, plan, content)
         future = journal / "future"
         try:
@@ -1487,21 +1513,27 @@ def archive_root_coordination(
     root = Path(root).absolute()
     coordination = layout_coordination(root)
     if not coordination.project_scoped:
-        return {"archived": None, "histories": []}
-    target_parent = root / HISTORY
-    if not os.path.lexists(coordination.container):
-        return {"archived": None, "histories": []}
+        return {"archived": None, "state": "not-project-scoped", "histories": []}
     _require_archival_context(root, coordination, expected, envelope_identity)
     _, intent = _load_journal(coordination, expected, history_path(root, expected))
     node = intent.get("container_node")
-    if node is None or list(directory_node(coordination.container)) != node:
+    target = root_coordination_history(root, expected)
+    live, archived = os.path.lexists(coordination.container), os.path.lexists(target)
+    if node is None or live == archived:
+        _fail(
+            "recovery_conflict",
+            "the root layout coordinate must occupy exactly one coordinate",
+        )
+    if archived:
+        # Crash after the move: validated at its deterministic history
+        # coordinate by the native node recorded in the metadata journal.
+        if list(directory_node(target)) != node:
+            _fail("recovery_conflict", "the archived root coordinate was replaced")
+        return {"archived": str(target), "state": "already-archived", "histories": []}
+    if list(directory_node(coordination.container)) != node:
         _fail("recovery_conflict", "the root layout coordinate was replaced; preserved")
     histories = _require_owned_container(coordination)
     _history_directory(root)
-    target = target_parent / (
-        "root-coordination-"
-        + canonical_identity({"layout_plan": expected, "node": node}).digest
-    )
     try:
         _move_directory(coordination.container, target, node)
     except ValueError as exc:
@@ -1510,8 +1542,18 @@ def archive_root_coordination(
         ) from exc
     return {
         "archived": str(target),
+        "state": "archived",
         "histories": [f"{ROOT_COORDINATION}/{name}" for name in histories],
     }
+
+
+def root_coordination_history(root: Path, expected: str) -> Path:
+    """Deterministic history coordinate of one plan's root layout container."""
+    return (
+        Path(root)
+        / HISTORY
+        / ("root-coordination-" + canonical_identity({"layout_plan": expected}).digest)
+    )
 
 
 globals().update(_bind_native_identity_boundaries(globals(), ("_guard_git",)))

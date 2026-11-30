@@ -55,25 +55,51 @@ def _read(path: Path) -> bytes:
 
 
 def publish_envelope(coordination, record: dict) -> dict:
-    """Create the record exclusively; refuse any existing envelope."""
+    """Publish a COMPLETE staged record at its final coordinate exclusively.
+
+    The record is written and flushed in a private stage beside the final
+    coordinate, then moved with the existing exclusive mover, so the final
+    coordinate never exists without its whole record. A crash leaves only a
+    stage, which owner validation refuses as unknown state (never decoded).
+    """
+    import tempfile
+
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        publish_directory_between_owned_parents_exclusive,
+    )
+
     directory = envelope_path(coordination)
+    if os.path.lexists(directory):
+        _fail("recovery_pending", "an update envelope is already pending")
     value = {**record, "schema": SCHEMA}
     value["identity"] = canonical_identity(value).uri
+    stage = Path(tempfile.mkdtemp(prefix="update-stage-", dir=directory.parent))
+    write_migration_file(stage / _RECORD, canonical_json_bytes(value) + b"\n")
+    flush_migration_directory(stage)
+    parent = directory_node(directory.parent)
     try:
-        os.mkdir(directory, 0o700)
+        publish_directory_between_owned_parents_exclusive(
+            stage,
+            directory,
+            expected_source=directory_node(stage),
+            expected_source_parent=parent,
+            expected_destination_parent=parent,
+        )
     except FileExistsError:
         _fail("recovery_pending", "an update envelope is already pending")
     flush_migration_directory(directory.parent)
-    write_migration_file(directory / _RECORD, canonical_json_bytes(value) + b"\n")
-    flush_migration_directory(directory)
     return value
 
 
-def load_envelope(coordination, root: Path) -> dict | None:
-    """Return the validated live record, or None when no envelope exists."""
-    directory = envelope_path(coordination)
-    if not os.path.lexists(directory):
-        return None
+def _validated(directory: Path, root: Path) -> dict:
+    """The ONE envelope decoder, for live and archived coordinates alike.
+
+    It recomputes the canonical record identity over every field (so a
+    changed step cannot keep an old identity), checks schema, project and
+    step shape, admits no unknown entries, and binds each terminal marker to
+    that recomputed identity.
+    """
     try:
         value = json.loads(_read(directory / _RECORD))
         if not isinstance(value, dict):
@@ -84,11 +110,13 @@ def load_envelope(coordination, root: Path) -> dict | None:
             value.get("schema") != SCHEMA
             or canonical_identity(value).uri != identity
             or value.get("project") != str(root)
+            or not isinstance(value.get("update_plan_identity"), str)
             or not isinstance(steps, list)
             or any(
                 not isinstance(step, dict)
-                or not isinstance(step.get("owner"), str)
-                or not isinstance(step.get("plan_identity"), str)
+                or set(step) != {"owner", "plan_identity"}
+                or not isinstance(step["owner"], str)
+                or not isinstance(step["plan_identity"], str)
                 for step in steps
             )
         ):
@@ -111,6 +139,14 @@ def load_envelope(coordination, root: Path) -> dict | None:
     value["identity"] = identity
     value["state"] = next(iter(markers), "pending")
     return value
+
+
+def load_envelope(coordination, root: Path) -> dict | None:
+    """Return the validated live record, or None when no envelope exists."""
+    directory = envelope_path(coordination)
+    if not os.path.lexists(directory):
+        return None
+    return _validated(directory, root)
 
 
 def mark_envelope(coordination, root: Path, marker: str) -> None:
@@ -183,11 +219,8 @@ def archive_envelope(coordination, root: Path, identity: str) -> Path:
     if live == archived:
         _fail("recovery_conflict", "the envelope must occupy exactly one coordinate")
     if archived:
-        value = json.loads(_read(target / _RECORD))
-        if (
-            value.get("identity") != identity
-            or _read(target / "committed") != (identity + "\n").encode()
-        ):
+        value = _validated(target, root)
+        if value["identity"] != identity or value["state"] != "committed":
             _fail("recovery_conflict", "the archived envelope does not bind its plan")
         return target
     value = load_envelope(coordination, root)
@@ -215,23 +248,24 @@ def archive_envelope(coordination, root: Path, identity: str) -> Path:
 def require_archived_committed_step(
     root: Path, envelope_identity: str, owner: str, identity: str
 ) -> dict:
-    """Admit post-envelope archival: the ARCHIVED envelope committed this step."""
+    """Admit post-envelope archival: the ARCHIVED envelope committed this step.
+
+    Uses the same decoder as the live reader (``_validated``).
+    """
     target = archived_envelope_path(root, envelope_identity)
-    try:
-        value = json.loads(_read(target / _RECORD))
-        if (
-            value.get("identity") != envelope_identity
-            or value.get("project") != str(root)
-            or _read(target / "committed") != (envelope_identity + "\n").encode()
-            or not any(
-                step.get("owner") == owner and step.get("plan_identity") == identity
-                for step in value.get("steps", ())
-            )
-        ):
-            raise ValueError("archived envelope does not commit this step")
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise ProjectLayoutPlanError(
+    if not os.path.lexists(target):
+        _fail("recovery_conflict", "the committed envelope archive is missing")
+    value = _validated(target, root)
+    if (
+        value["identity"] != envelope_identity
+        or value["state"] != "committed"
+        or not any(
+            step["owner"] == owner and step["plan_identity"] == identity
+            for step in value["steps"]
+        )
+    ):
+        _fail(
             "recovery_conflict",
             "archival requires the committed envelope that names this step",
-        ) from exc
+        )
     return value

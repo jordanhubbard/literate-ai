@@ -234,6 +234,90 @@ class ProjectScopedJournalTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "project.layout.plan_stale")
         self.assertFalse(os.path.lexists(root / ROOT_COORDINATION / "journal"))
 
+    def test_weak_rolled_back_record_is_not_admitted(self):
+        """Codex counter: schema + project + identity alone is not a journal."""
+        from literate_ai.contracts import canonical_identity, canonical_json_bytes
+
+        root = self.no_git()
+        container = root / ROOT_COORDINATION
+        container.mkdir(mode=0o700)
+        weak = container / "placeholder"
+        weak.mkdir()
+        intent = {
+            "schema": migration.JOURNAL_SCHEMA,
+            "plan": {"project": str(root)},
+        }
+        intent["identity"] = canonical_identity(intent).uri
+        (weak / "intent.json").write_bytes(canonical_json_bytes(intent))
+        (weak / "rolled-back").write_bytes(b"rolled back\n")
+        weak.rename(container / f"rolled-back-{weak.stat().st_ino}")
+        plan = self.plan(root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(root, plan)
+        self.assertEqual(raised.exception.code, "project.layout.recovery_pending")
+
+    def test_archived_envelope_step_change_is_refused(self):
+        """Codex counter: a changed step under the old identity and marker."""
+        import json
+
+        from literate_ai.adapters.project_layout_update_envelope import (
+            archived_envelope_path,
+            require_archived_committed_step,
+        )
+
+        root = self.no_git()
+        plan = self.plan(root)
+        self.apply(root, plan)
+        identity = plan["plan_identity"]
+        with committed(root, identity) as (coordination, envelope):
+            archive_completed_migration(root, identity)
+            archive_envelope(coordination, root, envelope["identity"])
+            target = archived_envelope_path(root, envelope["identity"])
+            record = json.loads((target / "envelope.json").read_text())
+            record["steps"][0]["plan_identity"] = "sha256:" + "2" * 64
+            (target / "envelope.json").write_text(json.dumps(record))
+            with self.assertRaises(ProjectLayoutPlanError):
+                require_archived_committed_step(
+                    root, envelope["identity"], "metadata", "sha256:" + "2" * 64
+                )
+            with self.assertRaises(ProjectLayoutPlanError):
+                archive_root_coordination(root, identity, envelope["identity"])
+        self.assertTrue((root / ROOT_COORDINATION).is_dir())
+
+    def test_envelope_write_failure_leaves_no_final_coordinate(self):
+        from literate_ai.adapters import project_layout_update_envelope as module
+
+        root = self.no_git()
+        (root / ROOT_COORDINATION).mkdir(mode=0o700)
+        coordination = layout_coordination(root)
+        with patch.object(module, "write_migration_file", side_effect=OSError):
+            with self.assertRaises(OSError):
+                module.publish_envelope(
+                    coordination,
+                    {"project": str(root), "update_plan_identity": "x", "steps": []},
+                )
+        self.assertFalse(os.path.lexists(module.envelope_path(coordination)))
+
+    def test_root_archival_is_idempotent_and_detects_lost_state(self):
+        root = self.no_git()
+        plan = self.plan(root)
+        self.apply(root, plan)
+        identity = plan["plan_identity"]
+        with committed(root, identity) as (coordination, envelope):
+            archive_completed_migration(root, identity)
+            archive_envelope(coordination, root, envelope["identity"])
+            first = archive_root_coordination(root, identity, envelope["identity"])
+            # A crash after the move re-runs archival: validated, not redone.
+            again = archive_root_coordination(root, identity, envelope["identity"])
+            self.assertEqual(first["state"], "archived")
+            self.assertEqual(again["state"], "already-archived")
+            self.assertEqual(again["archived"], first["archived"])
+            moved = Path(first["archived"])
+            moved.rename(moved.with_name("elsewhere"))
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                archive_root_coordination(root, identity, envelope["identity"])
+            self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+
 
 if __name__ == "__main__":
     unittest.main()
