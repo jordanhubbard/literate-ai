@@ -338,6 +338,26 @@ class RoadmapUnitUnknownControlTests(unittest.TestCase):
         # Bound: the budget, one in-flight read and process teardown.
         self.assertLess(elapsed, 1.0 + 0.6 + 1.5)
 
+    def test_budget_spent_before_discovery_is_unknown_without_any_process(self):
+        import literate_ai.adapters.builders._process as process
+
+        ticks = iter((100.0, 102.0))  # entry, then after module pinning
+
+        with (
+            patch.object(runner, "_default_toolchain") as discovery,
+            patch.object(process, "run_bounded_process") as child,
+        ):
+            observation = run_roadmap_unit(
+                {}.get,
+                framework_directory=None,
+                timeout_seconds=1.0,
+                clock=lambda: next(ticks),
+            )
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertEqual(observation.child_runs, 0)
+        discovery.assert_not_called()
+        child.assert_not_called()
+
     def test_non_positive_budget_is_refused(self):
         with self.assertRaises(ValueError):
             run_roadmap_unit({}.get, framework_directory=None, timeout_seconds=0)

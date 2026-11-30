@@ -429,8 +429,12 @@ def run_roadmap_unit(
     closure, modules, reason = _served_modules(package_root or _package_root())
     if reason is not None:
         return _unknown(reason)
+    # No discovery and no child may start once the call budget is spent.
+    remaining = deadline - clock()
+    if remaining <= 0:
+        return _unknown("deadline_expired")
     try:
-        toolchain = toolchain or _default_toolchain(deadline - clock())
+        toolchain = toolchain or _default_toolchain(remaining)
     except BuildError as exc:
         return _unknown(f"runtime_unavailable:{exc.code}")
     answers: dict[str, bytes | None] = {}
