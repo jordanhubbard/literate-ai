@@ -529,7 +529,18 @@ class NtCustodyPolicyTests(unittest.TestCase):
                         path, directory=directory, security=security, **custody
                     )
             link = Path(temporary) / "link"
-            link.symlink_to(temporary)
+            target = Path(temporary) / "target"
+            target.mkdir()
+            if os.name == "nt":
+                # A junction needs no privilege (no symlink right, no
+                # Developer Mode) and is the reparse point a job can plant.
+                from tests.support.fixtures_test_component_resolution_audit_store import (  # noqa: E501
+                    create_windows_junction,
+                )
+
+                create_windows_junction(link, target)
+            else:
+                link.symlink_to(target)
             with self.assertRaises(channel.ChannelError):
                 channel.require_custodian_path(
                     link, directory=True, security=good, **custody
