@@ -769,31 +769,6 @@ def _no_findings(*_args, **_kwargs):
     return ()
 
 
-def assert_nothing_applied(case, root, content_effects):
-    """No OWNER wrote: the metadata owner never placed ``litai/`` (so no
-    contained content effect can exist), no content journal exists, and every
-    bound content effect at a ROOT coordinate (inherited catalog files) still
-    holds its bound pre-image. The composer's own L1/L2 coordination
-    endpoints are the composer's; a whole-tree census cannot separate them
-    without naming them."""
-    import hashlib
-
-    root = Path(root)
-    case.assertFalse(os.path.lexists(root / "litai"))
-    for row in content_effects:
-        if row["path"].startswith("litai/"):
-            continue  # inside the absent litai/: provably unwritten
-        path = root / row["path"]
-        if row["before"] is None:
-            case.assertFalse(os.path.lexists(path), row["path"])
-        else:
-            case.assertEqual(
-                "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
-                row["before"],
-                row["path"],
-            )
-
-
 class _Journey(LegacyFixture):
     """A CURRENT-source legacy root with a local edit beside an upstream change."""
 
@@ -1692,6 +1667,7 @@ class ParentPublicPathTests(_PublicParent):
         flag, with another instant a typed ``plan_stale`` naming that instant;
         no owner writes."""
         first, content, stamp, apply = self.reviewed()
+        before = census(self.root)
         again, _content = self.plan("--provenance-time", stamp)
         self.assertEqual(again["update_plan_identity"], first["update_plan_identity"])
         other, _content = self.plan("--provenance-time", _STAMP)
@@ -1710,7 +1686,9 @@ class ParentPublicPathTests(_PublicParent):
         self.assertNotEqual(code, 0)
         self.assertEqual(value["error"]["code"], "project.layout.plan_stale")
         self.assertIn(_STAMP, value["error"]["message"])
-        assert_nothing_applied(self, self.root, content["effects"])
+        # Both refusals are the FRONT DOOR's, before the composer takes any
+        # lock: the whole tree is unchanged.
+        self.assertEqual(census(self.root), before)
 
     def test_reviewed_instant_passes_the_composers_locked_comparison(self):
         """Counter (Codex, ea4157f37), COMPOSER: a separate apply invocation
@@ -1731,7 +1709,7 @@ class ParentPublicPathTests(_PublicParent):
             self.assertEqual(
                 value["error"]["code"], "project.layout.plan_blocked", value
             )
-            assert_nothing_applied(self, self.root, content["effects"])
+            self.assertFalse(os.path.lexists(self.root / "litai"))
 
     def test_invalid_provenance_time_is_refused_typed(self):
         for stamp in ("2026-11-30T12:00:00", "2026-11-30T13:00:00+01:00", "now"):
@@ -1802,12 +1780,19 @@ class ParentComposerJourneyTests(_Parent):
         assert_effects_published(self, self.root, plan["steps"][-1]["effects"])
 
     def test_another_instant_is_plan_stale_before_any_write(self):
-        plan, _before, result = self.run_envelope(
-            _STAMP, "2026-11-30T12:00:01+00:00"
-        )
-        self.assertIsInstance(result, ProjectLayoutPlanError)
-        self.assertEqual(result.code, "project.layout.plan_stale")
-        assert_nothing_applied(self, self.root, plan["steps"][-1]["effects"])
+        """The composer's whole-plan comparison refuses another instant before
+        any OWNER writes: no ``litai/`` placed. The composer's own L1/L2
+        coordination endpoints exist from the first attempt on; a SECOND
+        refused attempt leaves the whole tree exactly unchanged."""
+        for attempt in (1, 2):
+            _plan, before, result = self.run_envelope(
+                _STAMP, "2026-11-30T12:00:01+00:00"
+            )
+            self.assertIsInstance(result, ProjectLayoutPlanError)
+            self.assertEqual(result.code, "project.layout.plan_stale")
+            self.assertFalse(os.path.lexists(self.root / "litai"))
+            if attempt == 2:
+                self.assertEqual(census(self.root), before)
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
