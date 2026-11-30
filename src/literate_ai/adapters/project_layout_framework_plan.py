@@ -139,7 +139,11 @@ def decode_framework_authority_plan(value):
                     *(
                         ("reference_change",)
                         if type(row) is dict
-                        and row.get("owner") == "resident-release-policy-reference"
+                        and row.get("owner")
+                        in {
+                            "resident-release-policy-reference",
+                            "approved-application-reference",
+                        }
                         else ()
                     ),
                     *(("destination",) if moving else ()),
@@ -246,6 +250,49 @@ def decode_framework_authority_plan(value):
                 ).uri
                 if row["projection_identity"] != expected:
                     _fail("resident policy projection identity changed")
+            elif row["owner"] == "approved-application-reference":
+                changes = row["reference_change"]
+                if (
+                    group != "reference_edits"
+                    or not coordinate.endswith((".md", ".mdc"))
+                    or coordinate.startswith("litai/")
+                    or row["logical"] != coordinate
+                    or row["projection"] != "reviewed-link-rewrite"
+                    or row["source_proof"] is not None
+                    or row["resource_identity"] != value["resource_selection_identity"]
+                    or row["from"] == row["to"]
+                    or type(changes) is not list
+                    or not changes
+                    or len(changes) > 8192
+                ):
+                    _fail("application reference cannot impersonate another owner")
+                for change in changes:
+                    fields(change, ("line", "from", "to"))
+                    if (
+                        type(change["line"]) is not int
+                        or change["line"] < 1
+                        or type(change["from"]) is not str
+                        or type(change["to"]) is not str
+                    ):
+                        _fail("application reference change shape changed")
+                moved = {
+                    source: target["destination"]
+                    for name in ("placements", "owned_placements")
+                    for source, target in value[name].items()
+                }
+                expected = canonical_identity(
+                    {
+                        "domain": "approved-application-reference-v1",
+                        "document": coordinate,
+                        "from": row["from"],
+                        "to": row["to"],
+                        "changes": changes,
+                        "coordinates": moved,
+                        "resources": row["resource_identity"],
+                    }
+                ).uri
+                if row["projection_identity"] != expected:
+                    _fail("application reference projection identity changed")
             elif row["owner"] == "current-project-definition":
                 if (
                     group != "resident_edits"

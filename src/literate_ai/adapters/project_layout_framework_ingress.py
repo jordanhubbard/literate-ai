@@ -745,9 +745,14 @@ def _bind_original_ingress(imported_originals):
             _fail("original metadata step identity required")
         if (
             type(approved_references) is not tuple
-            or len(approved_references) > 1
+            or len(approved_references) > 8192
             or any(type(path) is not str for path in approved_references)
-            or approved_references not in ((), ("litai/literate.release.json",))
+            or len(set(approved_references)) != len(approved_references)
+            or any(
+                path != "litai/literate.release.json"
+                and (not path.endswith((".md", ".mdc")) or path.startswith("litai/"))
+                for path in approved_references
+            )
         ):
             _fail("original canonical policy approval tuple required")
         if type(observation) is not ProjectLayoutObservation:
@@ -802,7 +807,8 @@ def _bind_original_ingress(imported_originals):
                     resources=resources,
                     retained_source=retained,
                 )
-            paths = set(_metadata_paths(snapshot, context))
+            producer_paths = _metadata_paths(snapshot, context)
+            paths = set(producer_paths)
             # Exact finite targets; never infer absence from census exclusions.
             paths.update(("litai/.gitignore", "litai/scripts/_bootstrap_processes.py"))
             # Consumer discovery is independent of approval to change it.
@@ -819,9 +825,29 @@ def _bind_original_ingress(imported_originals):
             paths = tuple(sorted(paths))
 
             def capture():
+                # Producer records first: they (with the resource owner's
+                # finite coordinates) scope the source walk (G3), and the
+                # closing comparison of this SAME capture binds them.
+                meta_nodes, meta_contents = _invoke(
+                    _capture,
+                    snapshot.root,
+                    selected_scopes=paths,
+                    **({} if predecessor is None else {"predecessor": predecessor}),
+                )
+                owner_scope = (
+                    tuple(sorted(resources.roles)),
+                    {
+                        path: meta_contents[path]
+                        for path in producer_paths
+                        if path in meta_contents
+                    },
+                )
                 if predecessor is None:
                     root_nodes, root_contents, held = _invoke(
-                        capture_framework_source_scope, snapshot, context
+                        capture_framework_source_scope,
+                        snapshot,
+                        context,
+                        owner_scope=owner_scope,
                     )
                     view_nodes, view_contents = root_nodes, root_contents
                 else:
@@ -832,6 +858,7 @@ def _bind_original_ingress(imported_originals):
                         snapshot,
                         context,
                         predecessor=predecessor,
+                        owner_scope=owner_scope,
                     )
                     root_nodes = live[0]
                     view_nodes, view_contents, held = _invoke(
@@ -841,12 +868,6 @@ def _bind_original_ingress(imported_originals):
                         context,
                         live,
                     )
-                meta_nodes, meta_contents = _invoke(
-                    _capture,
-                    snapshot.root,
-                    selected_scopes=paths,
-                    **({} if predecessor is None else {"predecessor": predecessor}),
-                )
                 nodes, contents = (dict(view_nodes), dict(view_contents))
                 for path, row in meta_nodes.items():
                     if path in nodes and nodes[path] != row:
@@ -1321,9 +1342,14 @@ def _bind_original_ingress(imported_originals):
         _check()
         if (
             type(approved_references) is not tuple
-            or len(approved_references) > 1
+            or len(approved_references) > 8192
             or any(type(path) is not str for path in approved_references)
-            or approved_references not in ((), ("litai/literate.release.json",))
+            or len(set(approved_references)) != len(approved_references)
+            or any(
+                path != "litai/literate.release.json"
+                and (not path.endswith((".md", ".mdc")) or path.startswith("litai/"))
+                for path in approved_references
+            )
         ):
             _fail("original canonical policy approval tuple required")
         root = _invoke(Path, start).absolute()

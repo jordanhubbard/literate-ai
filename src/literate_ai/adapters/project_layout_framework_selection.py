@@ -13,7 +13,7 @@ import posixpath
 import unicodedata
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from literate_ai import projects
 from literate_ai._filesystem import stat_identity_value
@@ -57,7 +57,7 @@ from literate_ai.adapters.project_scaffold_placement import (
 from literate_ai.application import project_authority as authority_review
 from literate_ai.contracts import canonical_identity, canonical_json_bytes
 from literate_ai.contracts.paths import canonical_relative_posix_path
-from literate_ai.documentation import extract_markdown_links
+from literate_ai.documentation import _INLINE_LINK, extract_markdown_links
 from literate_ai.projects import serialize_project_configuration
 
 SCHEMA = "literate-ai/project-layout-framework-authority@1"
@@ -211,6 +211,58 @@ def _plain_observation(contents, observations):
             _fail("captured file bytes/native observation disagree")
 
 
+def _rewrite_application_links(path, original, moved):
+    """Reviewed rewrite of one resident Markdown consumer's moved-path links.
+
+    Only unique inline links whose subject the plan moves are rewritten (to
+    the moved destination, relative to the document, keeping query and
+    fragment). Returns ``(bytes, changes)``, or ``None`` when nothing can be
+    rewritten exactly or ANY moved-path link would remain: a partial rewrite
+    is never planned, so the document keeps its typed reference blocker.
+    """
+    try:
+        text = original.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = text.splitlines(keepends=True)
+    changes = []
+    for link in extract_markdown_links(text):
+        target = urlsplit(link.destination)
+        if target.scheme or target.netloc or not target.path:
+            continue
+        subject = posixpath.normpath(
+            posixpath.join(posixpath.dirname(path), unquote(target.path))
+        )
+        if subject not in moved or link.syntax != "inline":
+            continue
+        replacement = urlunsplit(
+            (
+                "",
+                "",
+                posixpath.relpath(moved[subject], posixpath.dirname(path) or "."),
+                target.query,
+                target.fragment,
+            )
+        )
+        line = lines[link.line - 1]
+        spans = [
+            match.span(3 if match.group(3) is not None else 4)
+            for match in _INLINE_LINK.finditer(line)
+            if (match.group(3) or match.group(4)) == link.destination
+        ]
+        if len(spans) != 1:
+            return None
+        start, end = spans[0]
+        lines[link.line - 1] = line[:start] + replacement + line[end:]
+        changes.append({"line": link.line, "from": link.destination, "to": replacement})
+    rewritten = "".join(lines).encode("utf-8")
+    if not changes or any(
+        subject in moved for _line, subject in _local_subjects(path, rewritten)
+    ):
+        return None
+    return rewritten, changes
+
+
 def _local_subjects(path, content):
     if not path.endswith((".md", ".mdc")):
         return ()
@@ -263,12 +315,18 @@ def select_existing_framework_authority(
     _renderer_current()
     if (
         type(approved_references) is not tuple
+        or len(approved_references) > 8192
         or any(type(path) is not str for path in approved_references)
         or len(set(approved_references)) != len(approved_references)
-        or set(approved_references) - {"litai/literate.release.json"}
+        or any(
+            path != "litai/literate.release.json"
+            and (not path.endswith((".md", ".mdc")) or path.startswith("litai/"))
+            for path in approved_references
+        )
     ):
         _fail(
-            "only the canonical resident release policy can approve ledger references"
+            "only the canonical resident release policy or resident Markdown "
+            "consumers can approve reference rewrites"
         )
     require_original_framework_resources(resources)
     if resources.snapshot is not snapshot or resources.context is not context:
@@ -853,10 +911,19 @@ def select_existing_framework_authority(
             after[destination] = original
     # Unproved files, outputs, imported/custom data stay in place. Opaque source
     # cannot be interpreted as complete app/reference coverage by this selector.
+    # A name outside the owner's framework scopes (``unscoped-source``) needs
+    # no reference proof here: every relevant reference of the in-scope
+    # documents was observed exactly (the walk's reference frontier) and an
+    # unresolved one still blocks above. It stays opaque to every
+    # completeness decision (directory instructions, root rewrites) and is
+    # never labelled application.
     for row in source_held:
         if type(row) is not dict or type(row.get("path")) is not str:
             _fail("plain held source observations required")
-        if row.get("source") is not False:
+        if row.get("source") is not False and row.get("kind") not in {
+            "unscoped-source",
+            "literal-scan-census",
+        }:
             blockers.append(
                 {
                     "path": row["path"],
@@ -1157,6 +1224,56 @@ def select_existing_framework_authority(
                 }
                 after[policy_path] = rewritten
         policy_reference.require_original_policy_reference_projector()
+    # Explicit ``--rewrite-reference`` decisions for resident Markdown
+    # consumers of moved framework paths (an application document is NEVER
+    # edited without one; without it the consumer below stays a typed
+    # blocker). The rewrite is bound into the plan identity.
+    for path in approved_references:
+        if path == policy_path:
+            continue
+        canonical_relative_posix_path(path, label="approved reference consumer")
+        row = observations.get(path, {})
+        original = contents.get(path)
+        if (
+            path in protected_paths | imported_paths
+            or path in placements
+            or path in owned
+            or path in resident
+            or path in delegates
+            or path == manifest
+            or row.get("kind") != "file"
+            or type(original) is not bytes
+            or row.get("identity") != _identity(original)
+            or type(row.get("mode")) is not int
+        ):
+            _fail(f"approved reference is not a resident Markdown consumer: {path}")
+        projected = _rewrite_application_links(path, original, moved)
+        if projected is None:
+            _fail(f"approval selects no exactly rewritable moved reference: {path}")
+        rewritten, changes = projected
+        reference_edits[path] = {
+            "from": _identity(original),
+            "to": _identity(rewritten),
+            "mode": row["mode"],
+            "logical": path,
+            "source_proof": None,
+            "resource_identity": resources.identity,
+            "owner": "approved-application-reference",
+            "projection": "reviewed-link-rewrite",
+            "reference_change": changes,
+            "projection_identity": canonical_identity(
+                {
+                    "domain": "approved-application-reference-v1",
+                    "document": path,
+                    "from": _identity(original),
+                    "to": _identity(rewritten),
+                    "changes": changes,
+                    "coordinates": moved,
+                    "resources": resources.identity,
+                }
+            ).uri,
+        }
+        after[path] = rewritten
     owned_paths = (
         set(placements)
         | set(owned)
