@@ -7,6 +7,7 @@ never modified.
 from __future__ import annotations
 
 import ast
+import contextlib
 import errno
 import hashlib
 import io
@@ -458,6 +459,154 @@ class ExecutionSubjectUnitTests(unittest.TestCase):
             python_builder_module._shared_runtime_library_paths(""),
             ("unobserved", ()),
         )
+
+
+class RunningSharedRuntimeLibraryBoundTests(unittest.TestCase):
+    """The no-child maps reader stays inside the caller's metadata budget.
+
+    A private proc root stands in for ``/proc``; a spy on ``os.read`` shows
+    that no read asks past the budget and that every descriptor is closed.
+    """
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "proc" / "self").mkdir(parents=True)
+        self.maps = self.root / "proc" / "self" / "maps"
+        self.library = self.root / "lib" / "libpython3.99.so.1.0"
+        self.library.parent.mkdir()
+        self.library.write_bytes(b"\x7fELF private library bytes")
+        patcher = patch.object(
+            python_builder_module, "_PROC_ROOT", str(self.root / "proc")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _write_maps(self, *paths: str, padding: int = 0) -> bytes:
+        lines = ["aaaa-bbbb r-xp 00000000 103:02 10 /usr/bin/python3.99"]
+        lines += [f"bbbb-cccc r-xp 00001000 103:02 11 {path}" for path in paths]
+        lines += ["cccc-dddd rw-p 00000000 00:00 0 " + "x" * padding] if padding else []
+        content = ("\n".join(lines) + "\n").encode()
+        self.maps.write_bytes(content)
+        return content
+
+    def _observe(self, maximum_maps_bytes: int, *, hashing_allowed: bool):
+        opened, reads, closed = [], [], []
+        active: set[int] = set()
+        real_open, real_read, real_close = os.open, os.read, os.close
+
+        def spy_open(path, *args, **kwargs):
+            descriptor = real_open(path, *args, **kwargs)
+            if str(path) == str(self.maps):
+                opened.append(descriptor)
+                active.add(descriptor)
+            return descriptor
+
+        def spy_read(descriptor, size):
+            data = real_read(descriptor, size)
+            if descriptor in active:
+                reads.append((size, len(data)))
+            return data
+
+        def spy_close(descriptor):
+            if descriptor in active:
+                active.discard(descriptor)
+                closed.append(descriptor)
+            return real_close(descriptor)
+
+        hashing = (
+            contextlib.nullcontext()
+            if hashing_allowed
+            else patch.object(
+                python_builder_module,
+                "_held_path_identity",
+                side_effect=AssertionError("library hashed before maps were bounded"),
+            )
+        )
+        with (
+            patch.object(os, "open", spy_open),
+            patch.object(os, "read", spy_read),
+            patch.object(os, "close", spy_close),
+            hashing,
+        ):
+            try:
+                result = python_builder_module._running_shared_runtime_libraries(
+                    maximum_bytes=1024, maximum_maps_bytes=maximum_maps_bytes
+                )
+            except BuildError as error:
+                result = error
+        return result, (opened, reads, closed)
+
+    def _assert_bounded(self, budget: int, spies) -> None:
+        opened, reads, closed = spies
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(closed, opened)
+        self.assertTrue(reads)
+        consumed = 0
+        for requested, received in reads:
+            # Each request asks only for what is left before budget + 1.
+            self.assertGreater(requested, 0)
+            self.assertLessEqual(requested, budget + 1 - consumed)
+            consumed += received
+        self.assertLessEqual(consumed, budget + 1)
+
+    def test_maps_within_budget_hold_the_library(self) -> None:
+        content = self._write_maps(str(self.library))
+        result, spies = self._observe(len(content), hashing_allowed=True)
+        coverage, libraries, files = result
+        facts = self.library.stat()
+        self.assertEqual(coverage, "proc-self-maps")
+        self.assertEqual(
+            libraries,
+            (
+                (
+                    str(self.library),
+                    "sha256:" + hashlib.sha256(self.library.read_bytes()).hexdigest(),
+                ),
+            ),
+        )
+        self.assertEqual(
+            files, ((str(self.library), facts.st_dev, facts.st_ino, facts.st_size),)
+        )
+        self._assert_bounded(len(content), spies)
+
+    def test_over_budget_maps_are_refused_before_any_library_is_hashed(self) -> None:
+        content = self._write_maps(str(self.library), padding=200_000)
+        for budget in (len(content) - 1, 4096, 0):
+            with self.subTest(budget=budget):
+                error, spies = self._observe(budget, hashing_allowed=False)
+                self.assertIsInstance(error, BuildError)
+                self.assertEqual(error.code, "builder.python_maps_too_large")
+                self._assert_bounded(budget, spies)
+
+    def test_too_many_or_oversized_libraries_are_refused_before_hashing(self) -> None:
+        for paths in (
+            [f"/lib/libpython3.{index}.so" for index in range(5)],
+            ["/" + "d" * 4100 + "/libpython3.99.so"],
+        ):
+            with self.subTest(count=len(paths)):
+                content = self._write_maps(*paths)
+                error, spies = self._observe(len(content), hashing_allowed=False)
+                self.assertIsInstance(error, BuildError)
+                self.assertEqual(error.code, "builder.python_version_failed")
+                self._assert_bounded(len(content), spies)
+
+    def test_missing_maps_are_unobserved_without_hashing(self) -> None:
+        result, (opened, reads, closed) = self._observe(1024, hashing_allowed=False)
+        self.assertEqual(result, ("unobserved", (), ()))
+        self.assertEqual((opened, reads, closed), ([], [], []))
+
+    def test_budget_must_be_explicit_and_non_negative(self) -> None:
+        for arguments in (
+            {"maximum_bytes": 1, "maximum_maps_bytes": -1},
+            {"maximum_bytes": -1, "maximum_maps_bytes": 1},
+            {"maximum_bytes": 1, "maximum_maps_bytes": True},
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                python_builder_module._running_shared_runtime_libraries(**arguments)
+        with self.assertRaises(TypeError):
+            python_builder_module._running_shared_runtime_libraries(maximum_bytes=1)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")

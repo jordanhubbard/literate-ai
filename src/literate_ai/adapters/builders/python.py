@@ -899,25 +899,83 @@ def _probe_shared_runtime_libraries(
     return _held_shared_runtime_libraries(raw)
 
 
+# Bounds for a process reading its OWN maps. The text is retained until parsed,
+# so the caller's metadata budget caps it; a path longer than the Linux PATH_MAX
+# cannot be a mapped file.
+_MAX_MAPPED_PATH_BYTES = 4096
+_PROC_MAPS_READ_CHUNK_BYTES = 64 * 1024
+
+
+def _read_bounded_proc_maps(path: str, maximum_bytes: int) -> str | None:
+    """At most ``maximum_bytes`` of one maps file; None if it cannot be opened.
+
+    ``/proc`` reports size 0, so no ``stat`` bounds it: every read requests at
+    most the bytes left before ``maximum_bytes + 1``, and one byte over the
+    budget refuses before anything is parsed. The descriptor is always closed.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            try:
+                chunk = os.read(
+                    descriptor,
+                    min(_PROC_MAPS_READ_CHUNK_BYTES, maximum_bytes + 1 - total),
+                )
+            except OSError as exc:
+                raise BuildError(
+                    "builder.python_version_failed",
+                    "Python runtime maps could not be read",
+                ) from exc
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > maximum_bytes:
+                raise BuildError(
+                    "builder.python_maps_too_large",
+                    "Python runtime maps exceed their metadata budget",
+                )
+            chunks.append(chunk)
+    finally:
+        os.close(descriptor)
+    return b"".join(chunks).decode("utf-8", "surrogateescape")
+
+
 def _running_shared_runtime_libraries(
-    *, maximum_bytes: int = DEFAULT_HELD_FILE_LIMIT_BYTES
+    *, maximum_bytes: int, maximum_maps_bytes: int
 ) -> tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, int, int, int], ...]]:
     """Coverage, libraries and held files for THIS process, without a probe.
 
     For an owner that certifies the interpreter it is running in and must not
-    start a process. Without a ``/proc`` view it reports ``unobserved``.
+    start a process. ``maximum_maps_bytes`` is the caller's remaining metadata
+    budget for the maps text; ``maximum_bytes`` bounds each held library read.
+    Over-budget maps, too many libraries or an oversized path are refused
+    before any library is opened. Without a ``/proc`` view it reports
+    ``unobserved``.
     """
 
-    try:
-        with open(f"{_PROC_ROOT}/self/maps", "rb") as stream:
-            maps = stream.read().decode("utf-8", "surrogateescape")
-    except OSError:
+    for name, value in (
+        ("maximum_bytes", maximum_bytes),
+        ("maximum_maps_bytes", maximum_maps_bytes),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    maps = _read_bounded_proc_maps(f"{_PROC_ROOT}/self/maps", maximum_maps_bytes)
+    if maps is None:
         return SHARED_RUNTIME_LIBRARIES_UNOBSERVED, (), ()
     coverage, paths = _shared_runtime_library_paths(maps)
-    if len(paths) > _MAX_SHARED_RUNTIME_LIBRARIES:
+    if len(paths) > _MAX_SHARED_RUNTIME_LIBRARIES or any(
+        len(os.fsencode(path)) > _MAX_MAPPED_PATH_BYTES for path in paths
+    ):
         raise BuildError(
             "builder.python_version_failed",
-            "Python runtime maps too many shared runtime libraries",
+            "Python runtime maps name too many or oversized shared runtime libraries",
         )
     libraries, files = _held_shared_runtime_libraries(
         paths, maximum_bytes=maximum_bytes

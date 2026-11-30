@@ -26,6 +26,8 @@ from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.projects import PinnedInputClosure
 
 _KEY = object()
+# Ceiling for this process's own maps text; a smaller metadata budget lowers it.
+_MAX_MAPS_BYTES = 1024 * 1024
 _OWNERS = WeakKeyDictionary()
 
 
@@ -138,7 +140,10 @@ def observed_retained_python_interpreter(
     # The existing bounded native input reader retains original bytes. Reserve
     # old/new read chunks, their joined bodies and finite bookkeeping before
     # reading; never fall through to the builder's unbounded executable hasher.
-    limit = min(maximum_file_bytes, (maximum_metadata_bytes - 65536) // 4)
+    # Identity v2 also retains this process's own maps text (bounded below);
+    # carve that from the same metadata budget before the runtime limit.
+    maps_limit = min(_MAX_MAPS_BYTES, (maximum_metadata_bytes - 65536) // 8)
+    limit = min(maximum_file_bytes, (maximum_metadata_bytes - 65536 - maps_limit) // 4)
     inputs = PinnedInputClosure(
         maximum_files=1,
         maximum_file_bytes=limit,
@@ -164,10 +169,11 @@ def observed_retained_python_interpreter(
     labels = tuple(inputs._labels.items())
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
     # Identity v2 binds the shared libpython. This process reads its own maps
-    # (no probe child) and holds each library, within the same file bound.
+    # (no probe child) within maps_limit, then holds each library within the
+    # same per-file bound; a held read streams and never retains the file.
     try:
         coverage, libraries, library_files = _running_shared_runtime_libraries(
-            maximum_bytes=limit
+            maximum_bytes=limit, maximum_maps_bytes=maps_limit
         )
     except BuildError as exc:
         raise ValueError("retained.python.shared-runtime-library-unavailable") from exc

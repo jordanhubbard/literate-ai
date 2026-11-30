@@ -63,6 +63,39 @@ class RetainedPythonInterpreterTests(unittest.TestCase):
             (after.st_mode, after.st_size, after.st_mtime_ns),
         )
 
+    def test_own_maps_read_uses_the_metadata_budget_and_matches_discovery(self):
+        """Identity v2 parity, with the maps budget carved from the caller's."""
+
+        calls = []
+        actual = builder._running_shared_runtime_libraries
+
+        def spy(**kwargs):
+            calls.append(kwargs)
+            return actual(**kwargs)
+
+        metadata = 64 * 1024**2
+        with (
+            self.no_processes(),
+            mock.patch.object(observer, "_running_shared_runtime_libraries", spy),
+            self.observing(maximum_metadata_bytes=metadata) as current,
+        ):
+            self.assertEqual(current.identity, self.baseline.identity)
+        self.assertEqual(len(calls), 1)
+        maps, limit = calls[0]["maximum_maps_bytes"], calls[0]["maximum_bytes"]
+        self.assertGreater(maps, 0)
+        self.assertLessEqual(65536 + maps + 4 * limit, metadata)
+        # An over-budget maps read refuses the observation, never widens it.
+        with (
+            self.no_processes(),
+            mock.patch.object(builder, "_PROC_MAPS_READ_CHUNK_BYTES", 1),
+            mock.patch.object(observer, "_MAX_MAPS_BYTES", 8),
+        ):
+            if self.baseline.shared_runtime_library_coverage == "unobserved":
+                self.skipTest("host has no /proc maps view")
+            with self.assertRaisesRegex(ValueError, "shared-runtime-library"):
+                with self.observing():
+                    pass
+
     def test_observation_cannot_copy_serialize_or_outlive_its_original_scope(self):
         with self.no_processes():
             with self.observing() as current:
