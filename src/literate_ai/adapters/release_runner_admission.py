@@ -250,19 +250,29 @@ def read_minted_record(path, *, runner_name: str) -> MintedRunner:
     """Read this host's protected record for exactly ``runner_name``.
 
     One bounded regular file, never through a link (the existing no-follow
-    reader); on POSIX it must be owned by the reading custodian and private
+    reader): neither the record nor its directory may be a symlink, junction or
+    other reparse point (the directory must already be its own canonical
+    path). On POSIX it must be owned by the reading custodian and private
     (0600). A missing, linked, shared, malformed, ``@1`` or foreign record is
     refused (``runner.minted_invalid``).
     """
 
+    import stat
     from pathlib import Path
 
     from literate_ai.projects import ProjectError
     from literate_ai.test_receipts import _read_bounded
 
-    path = Path(path)
+    path = Path(os.path.abspath(path))
     try:
+        parent = os.path.normcase(str(path.parent))
+        if os.path.normcase(os.path.realpath(path.parent)) != parent:
+            _error("runner.minted_invalid", "the record directory is linked")
         status = os.lstat(path)
+        if not stat.S_ISREG(status.st_mode) or getattr(
+            status, "st_file_attributes", 0
+        ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            _error("runner.minted_invalid", "the minted record is not a plain file")
         if os.name == "posix" and (
             status.st_uid != os.geteuid() or status.st_mode & 0o077
         ):

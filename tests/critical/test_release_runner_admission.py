@@ -673,16 +673,52 @@ class ExpectedJobEnvironmentTests(unittest.TestCase):
 
     def test_the_launcher_reads_only_this_runners_private_record(self):
         with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
+            # The canonical temporary path (macOS /var and NT 8.3 names are
+            # aliases; the installed record directory is canonical).
+            directory = Path(os.path.realpath(temporary))
             record = directory / "current.json"
             record.write_text(json.dumps(MINTED_PR.to_dict()))
             os.chmod(record, 0o600)
             minted = read_minted_record(record, runner_name=MINTED_PR.runner_name)
             self.assertEqual(minted, MINTED_PR)
             refusals = {"foreign": (record, "litai-e4-901-linux-other")}
-            link = directory / "link.json"
-            link.symlink_to(record)
-            refusals["symlink"] = (link, MINTED_PR.runner_name)
+            # A linked record and a linked record directory. On NT these are
+            # junctions: no symlink privilege and no Developer Mode needed.
+            elsewhere = directory / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "current.json").write_text(json.dumps(MINTED_PR.to_dict()))
+            os.chmod(elsewhere / "current.json", 0o600)
+            linked_record = directory / "linked-record"
+            linked_record.mkdir()
+            linked_dir = directory / "linked-dir"
+            if os.name == "nt":
+                from tests.support.fixtures_test_component_resolution_audit_store import (  # noqa: E501
+                    create_windows_junction,
+                )
+
+                # The slot itself is a reparse point (a junction named like
+                # the record) ...
+                create_windows_junction(linked_record / "current.json", elsewhere)
+                # ... or the record is reached through a junctioned directory.
+                create_windows_junction(linked_dir, elsewhere)
+            else:
+                (linked_record / "current.json").symlink_to(elsewhere / "current.json")
+                linked_dir.symlink_to(elsewhere, target_is_directory=True)
+            refusals["linked record"] = (
+                linked_record / "current.json",
+                MINTED_PR.runner_name,
+            )
+            refusals["linked directory"] = (
+                linked_dir / "current.json",
+                MINTED_PR.runner_name,
+            )
+            # The same record through its real directory is accepted.
+            self.assertEqual(
+                read_minted_record(
+                    elsewhere / "current.json", runner_name=MINTED_PR.runner_name
+                ),
+                MINTED_PR,
+            )
             refusals["missing"] = (directory / "absent.json", MINTED_PR.runner_name)
             v1 = directory / "v1.json"
             v1.write_text(
@@ -695,10 +731,13 @@ class ExpectedJobEnvironmentTests(unittest.TestCase):
             )
             os.chmod(v1, 0o600)
             refusals["v1"] = (v1, MINTED.runner_name)
-            shared = directory / "shared.json"
-            shared.write_text(json.dumps(MINTED.to_dict()))
-            os.chmod(shared, 0o644)
-            refusals["shared"] = (shared, MINTED.runner_name)
+            if os.name == "posix":
+                # The mode check is POSIX-only in production (NT custody is
+                # the SYSTEM/Administrators ACL of the record directory).
+                shared = directory / "shared.json"
+                shared.write_text(json.dumps(MINTED.to_dict()))
+                os.chmod(shared, 0o644)
+                refusals["shared"] = (shared, MINTED.runner_name)
             big = directory / "big.json"
             big.write_text(" " * 9000 + json.dumps(MINTED.to_dict()))
             os.chmod(big, 0o600)
