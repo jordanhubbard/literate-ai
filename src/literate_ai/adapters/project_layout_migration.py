@@ -217,11 +217,13 @@ def layout_coordination(root: Path) -> LayoutCoordination:
 
 
 def _claim_container(coordination: LayoutCoordination) -> None:
-    """Create the project-scoped container exclusively, or admit an empty one.
+    """Create the project-scoped container exclusively, or admit an owned one.
 
     An existing container is admitted only when it is a safe, private
-    directory of this user that holds no entry other than retained
-    rolled-back archives; a pending journal stays a recovery state.
+    directory of this user whose every entry is a rolled-back journal of this
+    owner for this project, validated by its record and native identity
+    (``_require_rolled_back``). Anything else, including a pending journal or
+    envelope, refuses: a name prefix never establishes ownership.
     """
     if not coordination.project_scoped:
         return
@@ -232,17 +234,48 @@ def _claim_container(coordination: LayoutCoordination) -> None:
         return
     except FileExistsError:
         pass
+    _require_owned_container(coordination)
+
+
+def _require_owned_container(coordination: LayoutCoordination) -> list[str]:
+    container = coordination.container
     require_safe_directory(container)
     observed = container.lstat()
-    if (
-        stat.S_IMODE(observed.st_mode) & 0o077
-        or (hasattr(os, "getuid") and observed.st_uid != os.getuid())
-        or any(not name.startswith("rolled-back-") for name in os.listdir(container))
+    if stat.S_IMODE(observed.st_mode) & 0o077 or (
+        hasattr(os, "getuid") and observed.st_uid != os.getuid()
     ):
-        _fail(
+        _fail("recovery_pending", "the project-scoped layout coordinate is foreign")
+    names = sorted(os.listdir(container))
+    for name in names:
+        _require_rolled_back(coordination, name)
+    return names
+
+
+def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
+    """Validate one retained rolled-back journal of this owner and project."""
+    path = coordination.container / name
+    try:
+        if not name.startswith("rolled-back-"):
+            raise ValueError("not a rolled-back journal")
+        require_safe_directory(path)
+        if str(path.lstat().st_ino) != name.removeprefix("rolled-back-"):
+            raise ValueError("rolled-back journal was replaced")
+        intent = json.loads(_file(path / "intent.json")[1])
+        identity = intent.pop("identity")
+        if (
+            intent.get("schema") != JOURNAL_SCHEMA
+            or canonical_identity(intent).uri != identity
+            or intent["plan"]["project"] != str(coordination.root)
+            or _file(path / "rolled-back")[1] != b"rolled back\n"
+        ):
+            raise ValueError("rolled-back journal does not bind this project")
+    except (KeyError, TypeError, ValueError, OSError, RecursionError) as exc:
+        raise ProjectLayoutPlanError(
             "recovery_pending",
-            "the project-scoped layout coordinate holds foreign or pending state",
-        )
+            f"the project-scoped layout coordinate holds foreign or pending "
+            f"state: {name}",
+        ) from exc
+    return intent
 
 
 def _worktree(root: Path) -> Path:
@@ -1036,6 +1069,11 @@ def _journal(
             "plan": plan,
             "files": files,
             "future_node": list(directory_node(future)),
+            # The claimed project-scoped container's native node, so its later
+            # archival can refuse a replacement directory.
+            "container_node": list(directory_node(coordination.container))
+            if coordination.project_scoped
+            else None,
         }
         intent["identity"] = canonical_identity(intent).uri
         _write(incoming / "intent.json", canonical_json_bytes(intent) + b"\n")
@@ -1357,17 +1395,65 @@ def history_path(root: Path, expected: str) -> Path:
     )
 
 
+def _require_archival_context(
+    root: Path, coordination, expected: str, envelope_identity: str | None = None
+) -> None:
+    """Typed admission for post-commit archival (no caller promise suffices).
+
+    The caller must hold this root's live layout lease and a live lifecycle
+    owner of the contained project, and the envelope beside this journal must
+    be COMMITTED and name this exact metadata plan.
+    """
+    from literate_ai.adapters.lifecycle_lock import require_lifecycle_owner
+    from literate_ai.adapters.project_layout_lease import (
+        current_layout_lease,
+        require_layout_lease,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        require_archived_committed_step,
+        require_committed_step,
+    )
+
+    try:
+        require_layout_lease(current_layout_lease(root), root)
+    except Exception as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "archival requires the live layout lease"
+        ) from exc
+    try:
+        require_lifecycle_owner(root)
+    except Exception as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "archival requires the live lifecycle owner"
+        ) from exc
+    if envelope_identity is None:
+        require_committed_step(coordination, root, "metadata", expected)
+    else:
+        require_archived_committed_step(root, envelope_identity, "metadata", expected)
+
+
+def _history_directory(root: Path) -> Path:
+    history = root / HISTORY
+    require_safe_directory(root / "litai/.literate")
+    try:
+        os.mkdir(history, 0o700)
+        _flush(history.parent)
+    except FileExistsError:
+        require_safe_directory(history)
+    return history
+
+
 def archive_completed_migration(root: Path, expected: str) -> dict:
     """Archive a COMPLETED metadata journal under ``litai/.literate/history/``.
 
-    Only the composer calls this, after the envelope's commit marker exists:
-    from then on the placement is never compensated. It is idempotent across
-    a crash: the journal is validated at whichever of its two coordinates it
-    occupies, moved with this owner's exclusive mover, and an emptied
-    project-scoped container is retired. Nothing remains at the root.
+    Admission is typed (``_require_archival_context``): live lease, live
+    lifecycle owner and a committed envelope naming this plan. Idempotent
+    across a crash: the journal is validated at whichever of its two
+    coordinates it occupies and moved with this owner's exclusive mover.
     """
     root = Path(root).absolute()
     coordination = layout_coordination(root)
+    _require_archival_context(root, coordination, expected)
     target = history_path(root, expected)
     live, archived = os.path.lexists(coordination.journal), os.path.lexists(target)
     if live == archived:
@@ -1381,34 +1467,51 @@ def archive_completed_migration(root: Path, expected: str) -> dict:
     if _file(journal / "completed")[1] != b"placement complete\n":
         _fail("recovery_conflict", "only a completed placement may be archived")
     if live:
-        history = target.parent
-        require_safe_directory(root / "litai/.literate")
-        try:
-            os.mkdir(history, 0o700)
-            _flush(history.parent)
-        except FileExistsError:
-            require_safe_directory(history)
+        _history_directory(root)
         _move_directory(journal, target, list(directory_node(journal)))
-    retained = _retire_container(coordination)
+    return {"journal": str(target), "coordination_scope": coordination.scope}
+
+
+def archive_root_coordination(
+    root: Path, expected: str, envelope_identity: str
+) -> dict:
+    """Move the emptied root coordinate, with validated histories, into history.
+
+    The container is never deleted by pathname. Its retained rolled-back
+    journals are validated as this owner's (``_require_rolled_back``), then the
+    whole container is moved by its recorded native node with the exclusive
+    mover, so a replacement directory refuses instead of being removed. After
+    this nothing of the layout coordination remains at the application root.
+    The envelope must already be archived by the composer.
+    """
+    root = Path(root).absolute()
+    coordination = layout_coordination(root)
+    if not coordination.project_scoped:
+        return {"archived": None, "histories": []}
+    target_parent = root / HISTORY
+    if not os.path.lexists(coordination.container):
+        return {"archived": None, "histories": []}
+    _require_archival_context(root, coordination, expected, envelope_identity)
+    _, intent = _load_journal(coordination, expected, history_path(root, expected))
+    node = intent.get("container_node")
+    if node is None or list(directory_node(coordination.container)) != node:
+        _fail("recovery_conflict", "the root layout coordinate was replaced; preserved")
+    histories = _require_owned_container(coordination)
+    _history_directory(root)
+    target = target_parent / (
+        "root-coordination-"
+        + canonical_identity({"layout_plan": expected, "node": node}).digest
+    )
+    try:
+        _move_directory(coordination.container, target, node)
+    except ValueError as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the root layout coordinate was replaced; preserved"
+        ) from exc
     return {
-        "journal": str(target),
-        "coordination_scope": coordination.scope,
-        "retained_coordination": retained,
+        "archived": str(target),
+        "histories": [f"{ROOT_COORDINATION}/{name}" for name in histories],
     }
-
-
-def _retire_container(coordination: LayoutCoordination) -> list[str]:
-    """Remove the emptied project-scoped container; report anything retained."""
-    if not coordination.project_scoped or not os.path.lexists(coordination.container):
-        return []
-    container = coordination.container
-    require_safe_directory(container)
-    remaining = sorted(os.listdir(container))
-    if remaining:
-        return [f"{ROOT_COORDINATION}/{name}" for name in remaining]
-    os.rmdir(container)
-    _flush(container.parent)
-    return []
 
 
 globals().update(_bind_native_identity_boundaries(globals(), ("_guard_git",)))

@@ -11,23 +11,59 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
+from literate_ai.adapters import project_layout_migration as migration
+from literate_ai.adapters.lifecycle_lock import hold_project_lifecycle_lock
 from literate_ai.adapters.project_layout_migration import (
     ROOT_COORDINATION,
     apply_legacy_layout_migration,
     archive_completed_migration,
+    archive_root_coordination,
     history_path,
     layout_coordination,
     plan_legacy_layout_migration,
     recover_legacy_layout_migration,
 )
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+from literate_ai.adapters.project_layout_update_envelope import (
+    archive_envelope,
+    mark_envelope,
+    publish_envelope,
+)
 from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+from literate_ai.projects import ProjectConfigurationStore
 from tests.critical.test_update_layout_generated_admission import commit_fixture
 from tests.support.fixtures_test_repository_initialization_e2e import initialize_root
 
 _REFERENCE = "docs/user/project-layout.md"
+
+
+@contextmanager
+def committed(root: Path, identity: str):
+    """Live typed owner context plus a committed envelope naming the step."""
+    with ProjectConfigurationStore.layout_lock(root):
+        with hold_project_lifecycle_lock(root, operation="layout.test"):
+            coordination = layout_coordination(root)
+            envelope = publish_envelope(
+                coordination,
+                {
+                    "project": str(root),
+                    "update_plan_identity": identity,
+                    "steps": [{"owner": "metadata", "plan_identity": identity}],
+                },
+            )
+            mark_envelope(coordination, root, "committed")
+            yield coordination, envelope
+
+
+def archive_all(root: Path, identity: str) -> dict:
+    with committed(root, identity) as (coordination, envelope):
+        archive_completed_migration(root, identity)
+        archive_envelope(coordination, root, envelope["identity"])
+        return archive_root_coordination(root, identity, envelope["identity"])
 
 
 @unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
@@ -89,16 +125,16 @@ class ProjectScopedJournalTests(unittest.TestCase):
             ),
             [ROOT_COORDINATION],
         )
-        result = archive_completed_migration(root, plan["plan_identity"])
-        self.assertEqual(result["retained_coordination"], [])
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            # No live owner context and no committed envelope: refused.
+            archive_completed_migration(root, plan["plan_identity"])
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        result = archive_all(root, plan["plan_identity"])
+        self.assertEqual(result["histories"], [])
         self.assertFalse(os.path.lexists(root / ROOT_COORDINATION))
         archived = history_path(root, plan["plan_identity"])
         self.assertTrue((archived / "intent.json").is_file())
-        # Idempotent across a crash after the move: validated where it is.
-        self.assertEqual(
-            archive_completed_migration(root, plan["plan_identity"])["journal"],
-            str(archived),
-        )
+        self.assertTrue(Path(result["archived"]).is_dir())
 
     def test_no_git_recovery_restores_and_retains_the_rolled_back_journal(self):
         root = self.no_git()
@@ -111,13 +147,55 @@ class ProjectScopedJournalTests(unittest.TestCase):
         retained = os.listdir(root / ROOT_COORDINATION)
         self.assertEqual(len(retained), 1)
         self.assertTrue(retained[0].startswith("rolled-back-"))
-        # A retained rollback archive does not block a fresh placement.
+        # A validated retained rollback archive does not block a fresh
+        # placement, and successful completion preserves it under history.
         plan = self.plan(root)
         self.apply(root, plan)
-        result = archive_completed_migration(root, plan["plan_identity"])
-        self.assertEqual(
-            result["retained_coordination"], [f"{ROOT_COORDINATION}/{retained[0]}"]
+        result = archive_all(root, plan["plan_identity"])
+        self.assertEqual(result["histories"], [f"{ROOT_COORDINATION}/{retained[0]}"])
+        self.assertFalse(os.path.lexists(root / ROOT_COORDINATION))
+        self.assertTrue(
+            (Path(result["archived"]) / retained[0] / "rolled-back").is_file()
         )
+
+    def test_name_prefix_alone_never_admits_a_retained_entry(self):
+        root = self.no_git()
+        (root / ROOT_COORDINATION).mkdir(mode=0o700)
+        (root / ROOT_COORDINATION / "rolled-back-1").mkdir()
+        plan = self.plan(root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(root, plan)
+        self.assertEqual(raised.exception.code, "project.layout.recovery_pending")
+        self.assertTrue((root / "literate.project.json").is_file())
+
+    def test_replaced_root_coordinate_is_refused_and_preserved(self):
+        root = self.no_git()
+        plan = self.plan(root)
+        self.apply(root, plan)
+        container = root / ROOT_COORDINATION
+        moved_aside = root / "original-coordinate"
+        original_validation = migration._require_owned_container
+
+        def replace_after_validation(coordination):
+            names = original_validation(coordination)
+            os.rename(container, moved_aside)
+            container.mkdir(mode=0o700)
+            return names
+
+        with committed(root, plan["plan_identity"]) as (coordination, envelope):
+            archive_completed_migration(root, plan["plan_identity"])
+            archive_envelope(coordination, root, envelope["identity"])
+            with patch.object(
+                migration, "_require_owned_container", replace_after_validation
+            ):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    archive_root_coordination(
+                        root, plan["plan_identity"], envelope["identity"]
+                    )
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        # Neither the replacement nor the original was removed.
+        self.assertTrue(container.is_dir())
+        self.assertTrue(moved_aside.is_dir())
 
     def test_foreign_root_coordinate_refuses_before_any_write(self):
         root = self.no_git()
@@ -142,7 +220,7 @@ class ProjectScopedJournalTests(unittest.TestCase):
         coordination = layout_coordination(root)
         self.assertEqual(coordination.container, root / ROOT_COORDINATION)
         self.assertFalse((outer / ".git" / "literate-layout-migration").exists())
-        archive_completed_migration(root, plan["plan_identity"])
+        archive_all(root, plan["plan_identity"])
         self.assertFalse(os.path.lexists(root / ROOT_COORDINATION))
         self.assertEqual((outer / "sibling/data.txt").read_text(), "changed sibling\n")
 
