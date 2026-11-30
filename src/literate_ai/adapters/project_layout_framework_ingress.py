@@ -52,6 +52,7 @@ from literate_ai.adapters.project_layout_framework_selection import (
 )
 from literate_ai.adapters.project_layout_framework_source_proofs import (
     prove_initialized_framework_file,
+    prove_locally_edited_framework_file,
     require_original_initialized_framework_file_proof,
 )
 from literate_ai.adapters.project_layout_initialized_component_capture import (
@@ -198,6 +199,9 @@ def _bind_original_ingress(imported_originals):
     ]
     require_original_initialized_framework_file_proof = imported_originals[
         "require_original_initialized_framework_file_proof"
+    ]
+    prove_locally_edited_framework_file = imported_originals[
+        "prove_locally_edited_framework_file"
     ]
     ProjectLayoutObservation = imported_originals["ProjectLayoutObservation"]
     ProjectLayoutPlanError = imported_originals["ProjectLayoutPlanError"]
@@ -1074,10 +1078,33 @@ def _bind_original_ingress(imported_originals):
                     original = bases.scopes["framework"].get(
                         source, initial.get(source)
                     )
-                    if original is None or (
+                    if original is None:
+                        continue  # outside the baseline: stays unknown_member
+                    if (
                         original != _identity(contents[source])
                         and logical != review_document
                     ):
+                        # P2-local (content §5): a locally edited whole
+                        # framework-role file at its OLD coordinate gets its
+                        # own typed proof (every P2 join); anything else the
+                        # proof refuses stays where it was (no proof issued).
+                        if role != "framework" or source != logical:
+                            continue
+                        proofs.append(
+                            _invoke(
+                                prove_locally_edited_framework_file,
+                                snapshot,
+                                context,
+                                logical=logical,
+                                source_path=source,
+                                resources=resources,
+                                update_bases=bases,
+                                contents=contents,
+                                observations=nodes,
+                                protected_paths=protected,
+                                imported_paths=frozenset(imported),
+                            )
+                        )
                         continue
                     proofs.append(
                         _invoke(
@@ -1574,6 +1601,7 @@ def _bind_original_ingress(imported_originals):
             "select_existing_framework_authority",
             "prove_initialized_framework_file",
             "require_original_initialized_framework_file_proof",
+            "prove_locally_edited_framework_file",
             "ProjectLayoutObservation",
             "ProjectLayoutPlanError",
             "_capture",
@@ -1679,6 +1707,7 @@ def _bind_original_ingress(imported_originals):
                 "select_existing_framework_authority",
                 "prove_initialized_framework_file",
                 "require_original_initialized_framework_file_proof",
+                "prove_locally_edited_framework_file",
                 "ProjectLayoutObservation",
                 "ProjectLayoutPlanError",
                 "_capture",
@@ -1814,6 +1843,7 @@ globals().update(
                     "select_existing_framework_authority",
                     "prove_initialized_framework_file",
                     "require_original_initialized_framework_file_proof",
+                    "prove_locally_edited_framework_file",
                     "ProjectLayoutObservation",
                     "ProjectLayoutPlanError",
                     "_capture",
@@ -1873,6 +1903,7 @@ globals().update(
                     select_existing_framework_authority,
                     prove_initialized_framework_file,
                     require_original_initialized_framework_file_proof,
+                    prove_locally_edited_framework_file,
                     ProjectLayoutObservation,
                     ProjectLayoutPlanError,
                     _capture,

@@ -42,7 +42,9 @@ from literate_ai.adapters.project_layout_framework_resources import (
     require_original_framework_resources,
 )
 from literate_ai.adapters.project_layout_framework_source_proofs import (
+    LocalEditFrameworkFileProof,
     prove_initialized_framework_file,
+    prove_locally_edited_framework_file,
     require_original_initialized_framework_file_proof,
 )
 from literate_ai.adapters.project_layout_initialized_items import (
@@ -182,6 +184,22 @@ class FrameworkAuthoritySelection:
     creation_owners: tuple = ()
     component_endpoints: tuple = ()
     recorded_wrapper_source: object | None = None
+
+
+def _held_lease_coordinate(root, observations):
+    from literate_ai.adapters.project_layout_lease import held_layout_lock_custody
+
+    custody = held_layout_lock_custody(root)
+    if custody is None:
+        return None
+    path, node = custody
+    row = observations.get(path)
+    if row is None:
+        return None
+    stamp = row.get("stamp")
+    if row.get("kind") != "file" or stamp is None or tuple(stamp[:2]) != node:
+        _fail("layout lease lock coordinate is not the held lease node")
+    return path
 
 
 def _plain_observation(contents, observations):
@@ -393,7 +411,13 @@ def select_existing_framework_authority(
             or observations.get(proof.source_path) != dict(proof.native_observation)
         ):
             _fail("original initialized source proof/capture pairing changed")
-        rechecked = prove_initialized_framework_file(
+        # The proof's OWN issuer re-proves it (exact type dispatch): P2-local
+        # is never re-admitted as P2, nor P2 as P2-local.
+        rechecked = (
+            prove_locally_edited_framework_file
+            if type(proof) is LocalEditFrameworkFileProof
+            else prove_initialized_framework_file
+        )(
             snapshot,
             context,
             logical=proof.logical,
@@ -615,9 +639,18 @@ def select_existing_framework_authority(
                 }
             )
 
+    # The ONE excluded root member: the CURRENT layout lease's own lock file
+    # (exists only while L1 is held, no-Git), excluded only when its exact
+    # custody is proved (held descriptor node == observed node). It is
+    # coordination, never a reference subject; projection identities are
+    # never dropped.
+    lease_lock = _held_lease_coordinate(context.root, observations)
+
     def reference_coordinates():
         coordinates = {
-            path: path for path in contents if path not in coordination_paths
+            path: path
+            for path in contents
+            if path not in coordination_paths and path != lease_lock
         }
         for logical, destination in destinations.items():
             if destination != logical and destination == proofs[logical].source_path:
@@ -742,6 +775,38 @@ def select_existing_framework_authority(
     for logical, destination in sorted(destinations.items()):
         proof = proofs[logical]
         source, before = proof.source_path, proof.source_bytes
+        if type(proof) is LocalEditFrameworkFileProof:
+            # P2-local: move the EXACT current bytes and node (the staged
+            # journal re-checks both); no projection, no judgment of the
+            # bytes. Its references are framework-owned and the content
+            # owner's three-way disposition decides the bytes later, so it is
+            # owned here and never an original-reference-consumer. Admission
+            # stays CONDITIONAL: the composer refuses unless a later step
+            # binds a disposition for this coordinate (binds_local_edits).
+            if source != logical or destination != "litai/" + logical:
+                _fail("P2-local moves only an old coordinate into litai/")
+            placements[source] = {
+                "from": proof.source_identity,
+                "to": proof.source_identity,
+                "mode": proof.mode,
+                "logical": logical,
+                "source_proof": proof.identity,
+                "resource_identity": resources.identity,
+                "owner": "local-edit-framework-file",
+                "projection": "original-bytes",
+                "projection_identity": canonical_identity(
+                    {
+                        "domain": "local-edit-framework-placement-v1",
+                        "source": source,
+                        "destination": destination,
+                        "proof": proof.identity,
+                        "base": proof.base_identity,
+                    }
+                ).uri,
+                "destination": destination,
+            }
+            after[destination] = before
+            continue
         if source == destination and proof.role != "root-delegate":
             rewritten = before
         elif proof.role == "immutable-catalog":

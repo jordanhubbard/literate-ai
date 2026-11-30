@@ -127,6 +127,13 @@ def operate_component_lock(
     }
     if check or difference:
         return _operate_component_lock(prepared, **arguments)
+    # The WRITE path never accepts a predecessor-bound (prospective)
+    # preparation (S6 constraint 2): only a fresh native one applies. Local
+    # import: the layout predecessor module imports planning, which is
+    # downstream of this generic producer.
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    refuse_prospective(prepared)
     project = discover_project(prepared.component_root)
     if project is None:
         return _operate_component_lock(prepared, **arguments)

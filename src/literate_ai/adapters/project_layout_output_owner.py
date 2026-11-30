@@ -86,6 +86,25 @@ _CACHE_LOCK_DIRECTORY = re.compile(
 _MAX_LOCK_ENTRIES = 4096
 _RETIRED = "retired"
 _LOCKS = "retired-locks"
+_CUSTODY = "custody"
+_CREATED = "created"
+CUSTODY_SCHEMA = "literate-ai/project-layout-output-config-custody@1"
+_MAX_CUSTODY_BYTES = 64
+_MAX_CUSTODY_RECORDS = 128
+_PID = re.compile(rb"[0-9]{1,20}")
+CODEGRAPH_WRITER_LOCK_NAME = "codegraph.lock"
+_JOURNAL_NAME = re.compile(re.escape(JOURNAL_PREFIX) + r"[0-9a-f]{64}")
+_RECORD_NAME = re.compile(r"([0-9]{5})\.(intent|issued)\.json")
+_JOURNAL_MEMBERS = {
+    "intent.json",
+    _RETIRED,
+    _LOCKS,
+    _CUSTODY,
+    _CREATED,
+    "retired-locks.json",
+    "completed",
+    "rolled-back",
+}
 
 
 def _fail(suffix: str, message: str) -> None:
@@ -405,7 +424,7 @@ def _plan_codegraph(plan: _Plan) -> None:
                 "path": "litai/codegraph.db",
                 "owner": "source intelligence",
                 "reason": "the status binding names the old database coordinate",
-                "renewal_command": "litai project source-intelligence status",
+                "renewal_command": "litai project source-intelligence sync",
             }
         )
 
@@ -785,14 +804,30 @@ def _load_intent(journal: Path, root: Path, expected: str) -> dict:
         ) from exc
     if (
         type(intent) is not dict
-        or set(intent) != {"schema", "project", "plan", "retired_node", "locks_node"}
+        or set(intent)
+        != {
+            "schema",
+            "project",
+            "plan",
+            "journal_node",
+            "retired_node",
+            "locks_node",
+            "custody_node",
+            "created_node",
+        }
         or canonical_identity(intent).uri != identity
         or intent["schema"] != JOURNAL_SCHEMA
         or intent["project"] != str(root)
     ):
         _fail("recovery_conflict", "output/config journal binds another plan")
-    _vector(intent["retired_node"])
-    _vector(intent["locks_node"])
+    for name in (
+        "journal_node",
+        "retired_node",
+        "locks_node",
+        "custody_node",
+        "created_node",
+    ):
+        _vector(intent[name])
     intent["plan"] = decode_output_plan(intent["plan"], root=root, expected=expected)
     return intent
 
@@ -826,6 +861,157 @@ def _scope(namespace, source: Path, target: Path):
         if namespace is not None
         else nullcontext()
     )
+
+
+class _Issuer:
+    """Owner-issued custody of every node this update creates outside its
+    planned effects (gates, stages, contained cache lock coordinates).
+
+    Each creation is preceded by a durable ``NNNNN.intent.json`` (path, owner,
+    kind) and followed, as soon as the node exists, by ``NNNNN.issued.json``
+    with its native node, bytes and security. Only issued records grant
+    admission (``admit_output_config_residue``); an intent without an issued
+    record grants nothing (fail closed).
+    """
+
+    def __init__(self, root: Path, journal: Path, plan_identity: str) -> None:
+        self.root, self.directory = root, journal / _CREATED
+        self.plan_identity = plan_identity
+        self.sequence = 0
+
+    def _write(self, name: str, value: dict) -> None:
+        write_migration_file(self.directory / name, canonical_json_bytes(value) + b"\n")
+        flush_migration_directory(self.directory)
+
+    def intent(self, path: Path, owner: str, kind: str) -> int:
+        self.sequence += 1
+        self._write(
+            f"{self.sequence:05d}.intent.json",
+            {
+                "schema": CUSTODY_SCHEMA,
+                "project": str(self.root),
+                "plan_identity": self.plan_identity,
+                "sequence": self.sequence,
+                "owner": owner,
+                "kind": kind,
+                "path": Path(path).relative_to(self.root).as_posix(),
+            },
+        )
+        return self.sequence
+
+    def issue(
+        self,
+        sequence: int,
+        path: Path,
+        owner: str,
+        kind: str,
+        *,
+        node: list[int] | tuple,
+        content: bytes | None = None,
+        descriptor: int | None = None,
+        security: dict | None = None,
+    ) -> None:
+        """Record the ORIGINAL creation witness: the native node from the
+        creating (or holding) descriptor, the exact bytes written, and the
+        security read through that descriptor when it is still open. A later
+        pathname is never classified: it must still BE that node."""
+        path = Path(path)
+        node = list(node)
+        if kind == "file":
+            if descriptor is not None:
+                opened = os.fstat(descriptor)
+                if [opened.st_dev, opened.st_ino, opened.st_mode] != node:
+                    _fail("foreign_state", f"{path.name} is not the created node")
+                if content is None:
+                    content = _bounded_read(descriptor)
+            if content is None or len(content) > _MAX_CUSTODY_BYTES:
+                _fail("recovery_conflict", "custody requires exact bounded bytes")
+        if _node(path, kind) != node:
+            _fail("foreign_state", f"{path.name} was replaced before its custody")
+        if security is None:
+            security = (
+                _held_security(path, descriptor)
+                if kind == "file" and descriptor is not None
+                else native_security_identity(path)
+            )
+        if _node(path, kind) != node:
+            _fail("foreign_state", f"{path.name} was replaced during its custody")
+        self._write(
+            f"{sequence:05d}.issued.json",
+            {
+                "schema": CUSTODY_SCHEMA,
+                "project": str(self.root),
+                "plan_identity": self.plan_identity,
+                "sequence": sequence,
+                "owner": owner,
+                "kind": kind,
+                "path": path.relative_to(self.root).as_posix(),
+                "node": node,
+                "content": None if content is None else content.hex(),
+                "security": security,
+            },
+        )
+
+
+def _create_directory_witnessed(path: Path, staging: Path) -> tuple[list[int], dict]:
+    """Create ONE directory through private owned staging and publish it.
+
+    The directory is created inside ``staging`` (this update's own journal
+    custody area, whose native node is bound in the journal intent), where no
+    other party may act, and its ORIGINAL witness is taken there. It is then
+    published to ``path`` with the existing exclusive NO-REPLACE mover
+    (``publish_directory_between_owned_parents_exclusive``), which requires
+    the staged node to be that witness before the rename and the published
+    node after it. An occupied name refuses; nothing is replaced. The same
+    path serves POSIX and Windows (the mover's no-replace rename).
+    """
+    import secrets
+
+    path, staging = Path(path), Path(staging)
+    staged = staging / f".directory-{secrets.token_hex(8)}"
+    os.mkdir(staged, 0o700)
+    witness = tuple(directory_node(staged))
+    try:
+        publish_directory_between_owned_parents_exclusive(
+            staged,
+            path,
+            expected_source=witness,
+            expected_source_parent=directory_node(staging),
+            expected_destination_parent=directory_node(path.parent),
+        )
+    except FileExistsError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", f"{path.name} appeared before this owner published it"
+        ) from exc
+    except ValueError as exc:
+        raise ProjectLayoutPlanError(
+            "foreign_state", f"{path.name} changed during owned publication"
+        ) from exc
+    flush_migration_directory(path.parent)
+    if _node(path, "directory") != list(witness):
+        _fail("foreign_state", f"{path.name} was replaced after publication")
+    security = native_security_identity(path)
+    if _node(path, "directory") != list(witness):
+        _fail("foreign_state", f"{path.name} was replaced during its custody")
+    return list(witness), security
+
+
+def _identity_matches_path(path: Path, descriptor: int) -> bool:
+    from literate_ai._cache_lock import _identity_matches
+
+    return _identity_matches(path, path.lstat(), descriptor, os.fstat(descriptor))
+
+
+def _bounded_read(descriptor: int) -> bytes:
+    position = os.lseek(descriptor, 0, os.SEEK_CUR)
+    try:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        value = os.read(descriptor, _MAX_CUSTODY_BYTES + 1)
+    finally:
+        os.lseek(descriptor, position, os.SEEK_SET)
+    if len(value) > _MAX_CUSTODY_BYTES:
+        _fail("recovery_conflict", "custody content exceeds its bound")
+    return value
 
 
 class _Gates:
@@ -879,7 +1065,9 @@ def _typed_codegraph_gate(gate):
         raise ProjectLayoutPlanError("foreign_state", exc.message) from exc
 
 
-def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _Gates:
+def _acquire_gates(
+    stack: ExitStack, root: Path, plan: dict, journal: Path, issuer: _Issuer
+) -> _Gates:
     """Win every owner gate and every existing lock row BEFORE the first write.
 
     - The cache owner's lifecycle gates of BOTH generations for each moved
@@ -973,6 +1161,9 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
         captured: list[int] = []
 
         def enter(local, coordinate=coordinate, captured=captured):
+            from literate_ai._lock_order import acquiring
+
+            local.enter_context(acquiring("L6", coordinate))  # S7: cache/runtime
             local.enter_context(
                 exclusive_cache_lock(
                     coordinate, timeout_seconds=0, on_locked=captured.append
@@ -985,7 +1176,61 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
         held_paths.add(coordinate)
         try:
             if key is None:
-                enter(stack)
+                # A contained coordinate this update may CREATE: durable
+                # intent before creation, native custody right after.
+                created = [
+                    item
+                    for item in (
+                        coordinate.parent.parent,
+                        coordinate.parent,
+                        coordinate,
+                    )
+                    if not _exists(item)
+                ]
+                pending = [
+                    (
+                        item,
+                        "file" if item == coordinate else "directory",
+                        issuer.intent(
+                            item,
+                            "cache lock gate",
+                            "file" if item == coordinate else "directory",
+                        ),
+                    )
+                    for item in created
+                ]
+                # Directories are created HERE (the creating call), and each
+                # is issued from the witness of that creation: an fd opened on
+                # the new directory, verified against the name.
+                for item, kind, sequence in pending:
+                    if kind != "directory":
+                        continue
+                    node, security = _create_directory_witnessed(
+                        item, journal / _CUSTODY
+                    )
+                    issuer.issue(
+                        sequence,
+                        item,
+                        "cache lock gate",
+                        "directory",
+                        node=node,
+                        security=security,
+                    )
+                descriptor = enter(stack)
+                opened = os.fstat(descriptor)
+                if not _identity_matches_path(coordinate, descriptor):
+                    _fail("foreign_state", "the cache lock gate was replaced")
+                for item, kind, sequence in pending:
+                    if kind != "file":
+                        continue
+                    issuer.issue(
+                        sequence,
+                        item,
+                        "cache lock gate",
+                        "file",
+                        node=[opened.st_dev, opened.st_ino, opened.st_mode],
+                        descriptor=descriptor,
+                    )
             else:
                 gates.hold(key, enter)
                 gates.own.add(key)
@@ -1008,15 +1253,38 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
             if any(e["path"].startswith(CODEGRAPH_DIRECTORY + "/") for e in codegraph)
             else root
         )
-        # Gates are staged privately in the framework metadata directory and
-        # released by native identity into this update's journal (or, before
-        # the journal exists, back into that private directory) — never
-        # unlinked.
-        staging = journal.parent
+        # Gates are staged privately in this update's journal (custody/),
+        # each stage and gate is owner-issued (intent before creation, native
+        # custody after), and released by native identity into the journal —
+        # never unlinked.
+        staging = journal / _CUSTODY
 
         def retire_to():
-            archive = journal / _LOCKS
-            return archive if _exists(archive) else staging
+            return journal / _LOCKS
+
+        def issue_for(owner):
+            pending = {}
+
+            def issue(event, path, *, node, content, descriptor):
+                if event == "stage-intent":
+                    pending["stage"] = issuer.intent(path, owner + " stage", "file")
+                elif event == "stage":
+                    issuer.issue(
+                        pending["stage"],
+                        path,
+                        owner + " stage",
+                        "file",
+                        node=node,
+                        content=content,
+                        descriptor=descriptor,
+                    )
+                else:
+                    sequence = issuer.intent(path, owner, "file")
+                    issuer.issue(
+                        sequence, path, owner, "file", node=node, content=content
+                    )
+
+            return issue
 
         gates.codegraph = ExitStack()
         stack.callback(gates.codegraph.close)
@@ -1028,7 +1296,11 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
         gate_node = gates.codegraph.enter_context(
             _typed_codegraph_gate(
                 hold_codegraph_writer_gate(
-                    legacy, staging=staging, retire_to=retire_to, locate=locate
+                    legacy,
+                    staging=staging,
+                    retire_to=retire_to,
+                    locate=locate,
+                    issue=issue_for("codegraph gate"),
                 )
             )
         )
@@ -1037,7 +1309,10 @@ def _acquire_gates(stack: ExitStack, root: Path, plan: dict, journal: Path) -> _
         stack.enter_context(
             _typed_codegraph_gate(
                 hold_codegraph_writer_gate(
-                    root / "litai", staging=staging, retire_to=retire_to
+                    root / "litai",
+                    staging=staging,
+                    retire_to=retire_to,
+                    issue=issue_for("codegraph gate"),
                 )
             )
         )
@@ -1252,8 +1527,15 @@ def _retire_idle_locks(
                     "live_state", f"{row['path']} gained lock members; retry when idle"
                 )
             state = "retired"
+        kind = "file" if row["kind"] == "retire-lock" else "directory"
         results.append(
-            {"path": row["path"], "state": state, "retained": destination.name}
+            {
+                "path": row["path"],
+                "state": state,
+                "retained": destination.name,
+                "kind": kind,
+                "node": _node(destination, kind) if state == "retired" else None,
+            }
         )
     return results
 
@@ -1291,7 +1573,49 @@ def apply_output_config(
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed output/config plan is blocked")
         decode_output_plan(plan, root=root, expected=expected)
-        gates = _acquire_gates(locks, root, plan, journal_path(root, expected))
+        # The journal (intent + custody directories) exists BEFORE any gate,
+        # stage or lock coordinate is created, so every node this update
+        # creates is owner-issued in it (G8), including on preflight refusal.
+        journal = journal_path(root, expected)
+        if _exists(journal):
+            _fail("recovery_pending", "an output/config journal already exists")
+        parent = journal.parent
+        require_safe_directory(parent)
+        with _scope(namespace, parent / "x", parent / "x"):
+            incoming = Path(tempfile.mkdtemp(prefix=".output-config-", dir=parent))
+            for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
+                (incoming / name).mkdir(mode=0o700)
+        intent = {
+            "schema": JOURNAL_SCHEMA,
+            "project": str(root),
+            "plan": plan,
+            # The journal ROOT's own native node (a same-parent exclusive
+            # publication keeps it), so a replaced journal never decodes.
+            "journal_node": list(directory_node(incoming)),
+            "retired_node": list(directory_node(incoming / _RETIRED)),
+            "locks_node": list(directory_node(incoming / _LOCKS)),
+            "custody_node": list(directory_node(incoming / _CUSTODY)),
+            "created_node": list(directory_node(incoming / _CREATED)),
+        }
+        write_migration_file(
+            incoming / "intent.json",
+            canonical_json_bytes({**intent, "identity": canonical_identity(intent).uri})
+            + b"\n",
+        )
+        for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
+            flush_migration_directory(incoming / name)
+        flush_migration_directory(incoming)
+        with _scope(namespace, incoming, journal):
+            publish_directory_between_owned_parents_exclusive(
+                incoming,
+                journal,
+                expected_source=directory_node(incoming),
+                expected_source_parent=directory_node(parent),
+                expected_destination_parent=directory_node(parent),
+            )
+        flush_migration_directory(parent)
+        issuer = _Issuer(root, journal, expected)
+        gates = _acquire_gates(locks, root, plan, journal, issuer)
         # Observe again UNDER every owner gate: the closure must be unchanged.
         observed = plan_output_config(
             root,
@@ -1306,38 +1630,6 @@ def apply_output_config(
             _fail(
                 "plan_stale", "output/config state changed while its gates were taken"
             )
-        journal = journal_path(root, expected)
-        if _exists(journal):
-            _fail("recovery_pending", "an output/config journal already exists")
-        parent = journal.parent
-        require_safe_directory(parent)
-        with _scope(namespace, parent / "x", parent / "x"):
-            incoming = Path(tempfile.mkdtemp(prefix=".output-config-", dir=parent))
-            (incoming / _RETIRED).mkdir(mode=0o700)
-            (incoming / _LOCKS).mkdir(mode=0o700)
-        intent = {
-            "schema": JOURNAL_SCHEMA,
-            "project": str(root),
-            "plan": plan,
-            "retired_node": list(directory_node(incoming / _RETIRED)),
-            "locks_node": list(directory_node(incoming / _LOCKS)),
-        }
-        write_migration_file(
-            incoming / "intent.json",
-            canonical_json_bytes({**intent, "identity": canonical_identity(intent).uri})
-            + b"\n",
-        )
-        for directory in (incoming / _RETIRED, incoming / _LOCKS, incoming):
-            flush_migration_directory(directory)
-        with _scope(namespace, incoming, journal):
-            publish_directory_between_owned_parents_exclusive(
-                incoming,
-                journal,
-                expected_source=directory_node(incoming),
-                expected_source_parent=directory_node(parent),
-                expected_destination_parent=directory_node(parent),
-            )
-        flush_migration_directory(parent)
         retired: list = []
         lock_rows = [
             effect
@@ -1379,6 +1671,317 @@ def apply_output_config(
         "journal": str(journal),
         "retired_locks": retired,
     }
+
+
+# --------------------------------------------------------------------------
+# G8: the ONE canonical decoder of this owner's residue inside ``litai``
+
+
+def _custody_domain(root: Path, journal: Path, plan: dict) -> dict:
+    """The CLOSED owner domain of creatable coordinates for one decoded plan:
+    exact relative path -> (owner, kind), plus the stage pattern of THIS
+    journal. Nothing outside it is ever admitted, whatever a record says."""
+    from literate_ai.cache_directories import cache_root_lock_coordinates
+
+    domain: dict[str, tuple[str, str]] = {}
+    effects = plan["effects"]
+    for effect in effects:
+        if effect.get("owner") != "cache_directories":
+            continue
+        for path in (effect["path"], effect["to"]):
+            (lock,) = cache_root_lock_coordinates(root, root / path, (root / "litai",))
+            relative = lock.relative_to(root)
+            domain[relative.as_posix()] = ("cache lock gate", "file")
+            domain[relative.parent.as_posix()] = ("cache lock gate", "directory")
+            domain["litai/" + CACHE_LOCK_ROOT] = ("cache lock gate", "directory")
+    if any(effect.get("owner") == "source intelligence" for effect in effects):
+        for path in (
+            f"{CODEGRAPH_DIRECTORY}/codegraph.lock",
+            "codegraph.lock",
+            "litai/codegraph.lock",
+        ):
+            domain[path] = ("codegraph gate", "file")
+    return {"exact": domain, "journal": journal.name}
+
+
+def _in_domain(record: dict, domain: dict) -> bool:
+    exact = domain["exact"].get(record["path"])
+    if exact is not None:
+        return exact == (record["owner"], record["kind"])
+    return (
+        record["owner"] == "codegraph gate stage"
+        and record["kind"] == "file"
+        and re.fullmatch(
+            r"litai/\.literate/"
+            + re.escape(domain["journal"])
+            + r"/custody/\.codegraph-gate-[0-9]{1,10}-[0-9a-f]{16}",
+            record["path"],
+        )
+        is not None
+    )
+
+
+def _issued_records(
+    directory: Path, root: Path, plan_identity: str, domain: dict
+) -> list[dict]:
+    """Decode ``created/``: only intent/issued pairs of this plan, each path
+    canonical and inside the owner's CLOSED domain (checked BEFORE any I/O on
+    the path), content an exact bounded owner value. An intent without an
+    issued record grants nothing."""
+    from literate_ai.adapters.project_layout_migration import _file
+    from literate_ai.contracts.paths import canonical_relative_posix_path
+
+    names = sorted(os.listdir(directory))
+    if len(names) > 2 * _MAX_CUSTODY_RECORDS:
+        _fail("recovery_conflict", "output/config custody records exceed the bound")
+    sequences: dict[int, set[str]] = {}
+    for name in names:
+        match = _RECORD_NAME.fullmatch(name)
+        if match is None:
+            _fail("recovery_conflict", f"unknown output/config custody record {name}")
+        sequences.setdefault(int(match[1]), set()).add(match[2])
+    records = []
+    common = ("schema", "project", "plan_identity", "sequence", "owner", "kind")
+    for sequence in sorted(sequences):
+        kinds = sequences[sequence]
+        if "intent" not in kinds:
+            _fail("recovery_conflict", "an issued custody record has no intent")
+        intent = json.loads(_file(directory / f"{sequence:05d}.intent.json")[1])
+        if "issued" not in kinds:
+            continue  # created-or-not unknown: never grants admission
+        value = json.loads(_file(directory / f"{sequence:05d}.issued.json")[1])
+        if (
+            type(value) is not dict
+            or type(intent) is not dict
+            or set(value) != {*common, "path", "node", "content", "security"}
+            or set(intent) != {*common, "path"}
+            or any(value[key] != intent[key] for key in (*common, "path"))
+            or value["schema"] != CUSTODY_SCHEMA
+            or value["project"] != str(root)
+            or value["plan_identity"] != plan_identity
+            or value["sequence"] != sequence
+            or value["kind"] not in {"file", "directory"}
+            or type(value["path"]) is not str
+        ):
+            _fail("recovery_conflict", "output/config custody record is invalid")
+        try:
+            canonical_relative_posix_path(value["path"], label="custody path")
+        except (TypeError, ValueError) as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_conflict", "custody path is not canonical"
+            ) from exc
+        if not _in_domain(value, domain):
+            _fail(
+                "recovery_conflict",
+                f"custody record outside the owner's creation domain: {value['path']}",
+            )
+        _vector(value["node"])
+        _security(value["security"])
+        if value["kind"] == "file":
+            content = value["content"]
+            if type(content) is not str or len(content) > 2 * _MAX_CUSTODY_BYTES:
+                _fail("recovery_conflict", "invalid custody content")
+            raw = bytes.fromhex(content)
+            lock = value["owner"] == "cache lock gate"
+            if (lock and raw not in (b"", b"\0")) or (
+                not lock and _PID.fullmatch(raw) is None
+            ):
+                _fail("recovery_conflict", "custody content is not the owner's value")
+        elif value["content"] is not None:
+            _fail("recovery_conflict", "a directory record holds content")
+        records.append(value)
+    return records
+
+
+def _read_bounded_file(path: Path) -> bytes:
+    node = path.lstat()
+    if (
+        stat_is_link_or_reparse(node)
+        or not stat.S_ISREG(node.st_mode)
+        or node.st_nlink != 1
+        or node.st_size > _MAX_CUSTODY_BYTES
+    ):
+        _fail("foreign_state", f"{path.name} is not a bounded direct file")
+    descriptor = os.open(
+        path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        value = os.read(descriptor, _MAX_CUSTODY_BYTES + 1)
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    if (after.st_dev, after.st_ino) != (node.st_dev, node.st_ino) or len(
+        value
+    ) != node.st_size:
+        _fail("foreign_state", f"{path.name} changed while read")
+    return value
+
+
+def _require_issued(path: Path, record: dict) -> None:
+    """The present node IS the issued one: native, FULL bytes and security."""
+    if _node(path, record["kind"]) != record["node"]:
+        _fail("foreign_state", f"{path.name} is not the owner-issued node")
+    if record["kind"] == "file" and _read_bounded_file(path).hex() != record["content"]:
+        _fail("foreign_state", f"{path.name} bytes differ from the issued custody")
+    if native_security_identity(path) != record["security"]:
+        _fail("foreign_state", f"{path.name} access control differs from custody")
+
+
+def admit_output_config_residue(root: Path, base: Path) -> set[str]:
+    """Names (relative to ``base``, the placed ``litai`` directory or the
+    metadata journal's ``future``) the metadata rollback may carry as THIS
+    owner's residue (G8).
+
+    Only exact, decoded, owner-issued custody admits: each output/config
+    journal must decode canonically (plan identity recomputed, name and ROOT
+    native node bound to it) with exact member closure; every file in its
+    custody and retirement areas must be an issued node at its issued place
+    with its full bytes and security; every created lock coordinate outside
+    the journal must be inside the owner's closed domain and be the issued
+    node. Anything unissued, replaced, foreign, escaping or unknown is NOT
+    admitted (the caller then refuses with it still in place). No journal
+    grants nothing.
+    """
+    from literate_ai.adapters.project_layout_migration import _file
+
+    root, base = Path(root), Path(base)
+    literate = base / ".literate"
+    admitted: set[str] = set()
+    if not _exists(literate):
+        return admitted
+    for journal in sorted(literate.iterdir()):
+        if not _JOURNAL_NAME.fullmatch(journal.name):
+            continue
+        try:
+            raw = json.loads(_file(journal / "intent.json")[1])
+            identity = raw["plan"]["plan_identity"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_conflict", "output/config journal intent is invalid"
+            ) from exc
+        if (
+            type(identity) is not str
+            or journal.name != journal_path(root, identity).name
+        ):
+            _fail("recovery_conflict", "output/config journal name binds another plan")
+        intent = _load_intent(journal, root, identity)
+        if _node(journal, "directory") != intent["journal_node"]:
+            _fail("recovery_conflict", "the output/config journal was replaced")
+        names = set(os.listdir(journal))
+        required = {"intent.json", _RETIRED, _LOCKS, _CUSTODY, _CREATED}
+        if not required <= names <= _JOURNAL_MEMBERS:
+            _fail("recovery_conflict", "output/config journal membership differs")
+        for name, key in (
+            (_RETIRED, "retired_node"),
+            (_LOCKS, "locks_node"),
+            (_CUSTODY, "custody_node"),
+            (_CREATED, "created_node"),
+        ):
+            if _node(journal / name, "directory") != intent[key]:
+                _fail("recovery_conflict", f"output/config {name} area was replaced")
+        domain = _custody_domain(root, journal, intent["plan"])
+        records = _issued_records(journal / _CREATED, root, identity, domain)
+        by_node = {
+            tuple(record["node"]): record
+            for record in records
+            if record["kind"] == "file"
+        }
+        retired_rows = []
+        if _exists(journal / "retired-locks.json"):
+            retired_rows = json.loads(_file(journal / "retired-locks.json")[1])
+            if type(retired_rows) is not list or len(retired_rows) > (
+                2 * _MAX_LOCK_ENTRIES
+            ):
+                _fail("recovery_conflict", "invalid retired lock record")
+
+        def issued_at(path: Path, allowed, by_node=by_node) -> None:
+            node = path.lstat()
+            record = by_node.get((node.st_dev, node.st_ino, node.st_mode))
+            if record is None or not allowed(record):
+                _fail("foreign_state", f"{path.name} has no owner-issued custody here")
+            _require_issued(path, record)
+
+        custody = sorted(os.listdir(journal / _CUSTODY))
+        if len(custody) > _MAX_CUSTODY_RECORDS:
+            _fail("recovery_conflict", "custody area exceeds its bound")
+        for member in custody:
+            path = journal / _CUSTODY / member
+            relative = path.relative_to(base).as_posix()
+            issued_at(
+                path,
+                lambda record, relative=relative: (
+                    record["owner"] == "codegraph gate stage"
+                    and record["path"] == "litai/" + relative
+                ),
+            )
+        rows = {
+            row.get("retained"): row
+            for row in retired_rows
+            if type(row) is dict and row.get("state") == "retired"
+        }
+        locks = sorted(os.listdir(journal / _LOCKS))
+        if len(locks) > 2 * _MAX_LOCK_ENTRIES:
+            _fail("recovery_conflict", "retired lock area exceeds its bound")
+        for member in locks:
+            path = journal / _LOCKS / member
+            row = rows.get(member)
+            if row is None:  # a released CodeGraph gate, named by its node
+                issued_at(
+                    path,
+                    lambda record, member=member: (
+                        record["owner"] in {"codegraph gate", "codegraph gate stage"}
+                        and member == f"codegraph-gate-{record['node'][1]}.lock"
+                    ),
+                )
+                continue
+            if row.get("kind") not in {"file", "directory"}:
+                _fail("recovery_conflict", "invalid retired lock row")
+            if _node(path, row["kind"]) != _vector(row.get("node")):
+                _fail("foreign_state", f"retired lock {member} was replaced")
+            if row["kind"] == "directory" and os.listdir(path):
+                _fail(
+                    "foreign_state", f"retired lock directory {member} gained members"
+                )
+            if row["kind"] == "file" and _read_bounded_file(path) not in (b"", b"\0"):
+                _fail("foreign_state", f"retired lock {member} holds foreign data")
+        retire = [
+            effect
+            for effect in intent["plan"]["effects"]
+            if effect["kind"] == "retire-directory"
+        ]
+        for member in sorted(os.listdir(journal / _RETIRED)):
+            path = journal / _RETIRED / member
+            if not retire or member != CODEGRAPH_DIRECTORY:
+                _fail("foreign_state", f"unexpected retired member {member}")
+            if _node(path, "directory") != retire[0]["node"]:
+                _fail("foreign_state", "the retired CodeGraph directory was replaced")
+            for inner in sorted(os.listdir(path)):
+                issued_at(
+                    path / inner,
+                    lambda record, inner=inner: (
+                        record["owner"] == "codegraph gate"
+                        and inner == CODEGRAPH_WRITER_LOCK_NAME
+                    ),
+                )
+        for current, directories, files in os.walk(journal):
+            for name in (*directories, *files):
+                admitted.add((Path(current) / name).relative_to(base).as_posix())
+        admitted.add(journal.relative_to(base).as_posix())
+        # Created coordinates OUTSIDE the journal and inside ``base``: only
+        # domain paths (already canonical, checked before this I/O).
+        for record in records:
+            if not record["path"].startswith("litai/") or record["path"].startswith(
+                f"litai/.literate/{journal.name}/"
+            ):
+                continue
+            relative = record["path"][len("litai/") :]
+            path = base / relative
+            require_safe_directory(path.parent, allow_missing=True)
+            if not _exists(path):
+                continue
+            _require_issued(path, record)
+            admitted.add(relative)
+    return admitted
 
 
 def applied_output_config(root: Path, expected: str) -> bool:
@@ -1515,6 +2118,7 @@ def output_config_step():
                 plan["applicable"],
                 tuple(plan["blockers"]),
                 plan,
+                pending_qualification=tuple(plan["pending_qualification"]),
             )
 
         def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
@@ -1545,6 +2149,7 @@ __all__ = [
     "applied_output_config",
     "apply_output_config",
     "archive_output_config",
+    "admit_output_config_residue",
     "decode_output_plan",
     "history_path",
     "journal_path",

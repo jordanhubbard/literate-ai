@@ -1,0 +1,494 @@
+"""S6 P_cat: a NON-EMPTY catalog continuation in the update composer.
+
+Evidence: CURRENT-source generated ``LEGACY_ROOT_FIXTURE`` initialized with a
+real inherited imported Flavor (``flavors/lang-python``, recorded in the
+``.literate/imports.json`` producer record), as
+``tests.e2e.test_project_update_merge._initialize_catalog_project`` builds it.
+NOT the published 1.3.1 fixtures, NOT native-platform qualification. The
+initializing origin is modeled as the running initializer's (the framework
+resource owner's boundary; see ``test_update_layout_framework_predecessor``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from literate_ai.adapters import project_layout_framework_resources as resources
+from literate_ai.adapters import project_layout_update as composer
+from literate_ai.adapters.project_layout_catalog_step import catalog_step
+from literate_ai.adapters.project_layout_framework_step import framework_step
+from literate_ai.adapters.project_layout_planning import (
+    ProjectLayoutPlanError,
+    plan_contained_catalog_continuation,
+)
+from literate_ai.adapters.project_layout_predecessor import (
+    normalize_owner_lock_inventory,
+)
+from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+from tests.critical.test_update_layout_framework_predecessor import _REFERENCE, commit
+
+_DECISIONS = {"rewrite_reference": (_REFERENCE,)}
+_ITEM = "flavors/lang-python"
+
+
+@contextmanager
+def modeled_origin():
+    from tests.support.fixtures_test_repository_updates import origin
+
+    with patch.object(resources, "_read_current_origin", return_value=origin()):
+        yield
+
+
+def _no_findings(*_args, **_kwargs):
+    return ()
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CatalogPredecessorTests(unittest.TestCase):
+    def setUp(self):
+        from tests.e2e.test_project_update_merge import _initialize_catalog_project
+
+        _initialize_catalog_project(self, ScaffoldLayout.LEGACY_ROOT_FIXTURE)
+        self.root = self.root.resolve()
+        # The helper adds a local edit; the imported bytes must be current.
+        self.target.write_bytes(self.base)
+        commit(self.root)
+        self.manifest = (self.root / "literate.project.json").read_bytes()
+        self.steps = (composer.MetadataStep(), catalog_step(), framework_step())
+
+    def plan(self):
+        with modeled_origin():
+            return composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
+
+    def apply(self, plan, **options):
+        options.setdefault("audit", _no_findings)
+        with modeled_origin():
+            return composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                _DECISIONS,
+                steps=self.steps,
+                **options,
+            )
+
+    def test_catalog_is_no_longer_a_pending_owner(self):
+        self.assertNotIn("catalog", composer.PENDING_OWNERS)
+
+    def test_catalog_issues_p_cat_and_framework_plans_against_it(self):
+        with modeled_origin():
+            with composer.planned_steps(self.root, _DECISIONS, self.steps) as planned:
+                metadata, catalog, framework = planned
+                self.assertTrue(catalog.applicable, catalog.blockers)
+                value = catalog.predecessor
+                self.assertEqual(value.owner, "catalog")
+                self.assertIs(value.previous, metadata.predecessor)
+                # The framework owner plans against the LATEST link (P_cat).
+                self.assertIs(framework.predecessor.previous, value)
+                self.assertTrue(framework.applicable, framework.blockers)
+                # Copy model: placed coordinates are CREATED, sources REMOVED,
+                # contained producer records REWRITTEN in place.
+                self.assertIn(f"litai/{_ITEM}/flavor.md", value.created)
+                self.assertIn(f"{_ITEM}/flavor.md", value.removed)
+                self.assertIn("litai/.literate/imports.json", value.rewritten)
+                self.assertEqual(value.created[f"litai/{_ITEM}"]["kind"], "directory")
+                # The step's first effect binds the planned framework token of
+                # the link creating ``litai`` (P_meta).
+                token = catalog.effects[0]
+                self.assertEqual(token["kind"], "framework-node")
+                self.assertEqual(
+                    token["token"]["planned"], metadata.predecessor.identity
+                )
+                self.assertEqual(
+                    {
+                        row["path"]
+                        for row in catalog.effects
+                        if row["kind"] == "placements"
+                    },
+                    {path for path in value.removed if path.startswith(_ITEM + "/")},
+                )
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_real_prospective_selections_refuse_at_the_writers(self):
+        from literate_ai.adapters.project_layout_continuation import (
+            apply_catalog_continuation,
+        )
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            close_observed_framework_selection,
+            observe_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            apply_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+
+        with modeled_origin():
+            with composer.planned_steps(self.root, _DECISIONS, self.steps) as planned:
+                p_meta, p_cat = planned[0].predecessor, planned[1].predecessor
+                # The catalog owner's REAL prospective selection (not decoded).
+                public, selection = plan_contained_catalog_continuation(
+                    self.root, (), predecessor=p_meta
+                )
+                self.assertTrue(public["applicable"])
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    apply_catalog_continuation(selection, public["plan_identity"])
+                self.assertEqual(
+                    raised.exception.code, "project.layout.prospective_apply"
+                )
+                # The framework owner's REAL selection planned against P_cat.
+                framework, chosen = observe_existing_framework_authority(
+                    observe_project_layout(self.root, predecessor=p_cat)
+                )
+                try:
+                    with self.assertRaises(ProjectLayoutPlanError) as raised:
+                        apply_framework_authority(chosen, framework["plan_identity"])
+                    self.assertEqual(
+                        raised.exception.code, "project.layout.prospective_apply"
+                    )
+                finally:
+                    close_observed_framework_selection(chosen)
+        self.assertFalse((self.root / "litai").exists())
+        self.assertEqual(
+            (self.root / "literate.project.json").read_bytes(), self.manifest
+        )
+
+    def test_full_chain_applies_with_the_bound_catalog_journal(self):
+        from literate_ai.adapters.project_layout_continuation import (
+            _decode_intent,
+            journal_path,
+        )
+
+        plan = self.plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        bound = plan["steps"][1]["plan_identity"]
+        result = self.apply(plan)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertEqual(
+            [row["owner"] for row in result["steps"]],
+            ["metadata", "catalog", "framework"],
+        )
+        journal, intent = _decode_intent(self.root, bound)
+        self.assertEqual(journal, journal_path(self.root, bound))
+        self.assertEqual(
+            intent["schema"],
+            "literate-ai/project-layout-catalog-continuation-journal@3",
+        )
+        self.assertEqual(intent["bound"]["plan_identity"], bound)
+        native = intent["plan"]["plan_identity"]
+        self.assertNotEqual(native, bound)
+        self.assertFalse(journal_path(self.root, native).exists())
+        self.assertTrue((journal / "completed").is_file())
+        self.assertEqual(
+            (self.root / "litai" / _ITEM / "flavor.md").read_bytes(), self.base
+        )
+        self.assertFalse((self.root / _ITEM / "flavor.md").exists())
+        imports = json.loads((self.root / "litai/.literate/imports.json").read_bytes())
+        self.assertIn(
+            f"litai/{_ITEM}/flavor.md",
+            {row["path"] for item in imports["imports"] for row in item["files"]},
+        )
+
+    def test_changed_imported_source_after_metadata_refuses_at_catalog(self):
+        plan = self.plan()
+        source = self.root / _ITEM / "flavor.md"
+
+        def change(step):
+            if step == "metadata":
+                source.write_bytes(source.read_bytes() + b"\nchanged\n")
+
+        result = self.apply(plan, after_step=change)
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertEqual(result["error"]["code"], "project.layout.closure_changed")
+        self.assertEqual(
+            result["compensation"],
+            [
+                {"owner": "framework", "status": "refused_before_write"},
+                {"owner": "catalog", "status": "refused_before_write"},
+                {"owner": "metadata", "status": "compensated"},
+            ],
+        )
+        self.assertEqual(
+            (self.root / "literate.project.json").read_bytes(), self.manifest
+        )
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_forged_bound_step_refuses_before_the_catalog_journal(self):
+        from literate_ai.adapters.project_layout_continuation import (
+            apply_catalog_continuation,
+        )
+        from literate_ai.adapters.project_layout_framework_step import (
+            _metadata_admissions,
+        )
+        from literate_ai.adapters.project_layout_migration import (
+            apply_legacy_layout_migration,
+        )
+        from literate_ai.adapters.project_layout_predecessor import (
+            metadata_predecessor,
+        )
+        from literate_ai.projects import ProjectConfigurationStore
+
+        _value, metadata = metadata_predecessor(self.root, (_REFERENCE,))
+        apply_legacy_layout_migration(
+            self.root,
+            metadata["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        options = _metadata_admissions(self.root, metadata["plan_identity"])
+        with ProjectConfigurationStore.layout_lock(self.root):
+            public, selection = plan_contained_catalog_continuation(
+                self.root, (), lock_custody=options["lock_custody"]
+            )
+            self.assertTrue(public["applicable"])
+            # The lock-normalized native plan carries no owner-lock row.
+            self.assertFalse([row for row in public["held"] if row["identity"] is None])
+            for forged in (
+                {
+                    "plan_identity": "sha256:" + "0" * 64,
+                    "framework_node": {"planned": "sha256:" + "1" * 64, "mode": 0o755},
+                },
+                {"plan_identity": public["plan_identity"], "framework_node": None},
+            ):
+                with self.subTest(forged=forged):
+                    with self.assertRaises(ProjectLayoutPlanError):
+                        apply_catalog_continuation(
+                            selection, public["plan_identity"], bound=forged
+                        )
+        self.assertFalse(
+            [
+                name
+                for name in os.listdir(self.root / "litai/.literate")
+                if name.startswith("catalog-placement-")
+            ]
+        )
+        self.assertTrue((self.root / _ITEM / "flavor.md").is_file())
+
+    def test_audit_failure_compensates_framework_catalog_then_metadata(self):
+        # G8 / design §7.2: the metadata rollback admits the framework's and
+        # the catalog's RETAINED rolled-back journals (and their recorded
+        # coordination/scaffolding) only through each owner's canonical
+        # decoder bound to the composer's step identity.
+        plan = self.plan()
+        result = self.apply(plan, audit=lambda *a, **k: ("residue",))
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertEqual(
+            [row["owner"] for row in result["compensation"]],
+            ["framework", "catalog", "metadata"],
+        )
+        self.assertEqual(
+            (self.root / "literate.project.json").read_bytes(), self.manifest
+        )
+        self.assertEqual((self.root / _ITEM / "flavor.md").read_bytes(), self.base)
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_invalidated_retained_layout_input_is_a_typed_currentness_refusal(self):
+        # Codex c10 trace: an owner input invalidated after issue (the
+        # retained-layout resolver raising its internal error inside
+        # P_meta.current) surfaces at the predecessor currentness boundary as
+        # the typed public layout refusal, cause preserved; never raw.
+        from literate_ai.adapters import project_layout_migration as metadata
+        from literate_ai.adapters.project_layout_predecessor import (
+            metadata_predecessor,
+        )
+        from literate_ai.adapters.retained_layout import RetainedLayoutError
+
+        value, _plan = metadata_predecessor(self.root, (_REFERENCE,))
+        value.require_current()
+
+        def invalid(_root):
+            raise RetainedLayoutError("recorded implementation was redirected")
+
+        with patch.object(metadata, "plan_project_layout", invalid):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                value.require_current()
+        self.assertEqual(raised.exception.code, "project.layout.plan_stale")
+        self.assertIsInstance(raised.exception.__cause__, RetainedLayoutError)
+
+    def test_residue_member_disappearing_at_close_refuses(self):
+        # Codex closing counter: the framework residue's CLOSING membership is
+        # the actual journal listing only; a validated marker that disappears
+        # after validation (before the closing check) refuses the metadata
+        # rollback instead of being masked by the expected names.
+        from literate_ai.adapters import project_layout_framework_transaction as tx
+
+        original_witness = tx.marker_witness
+        removed = []
+
+        def vanish(journal, intent, name):
+            value = original_witness(journal, intent, name)
+            if name == "rolled-back" and not removed:
+                aside = self.root.parent / "rolled-back-aside"
+                os.rename(journal / name, aside)
+                removed.append(aside)
+            return value
+
+        metadata = self.steps[0]
+        compensate_after = metadata.compensate_after
+
+        def guarded(root, identity, successors):
+            with patch.object(tx, "marker_witness", vanish):
+                return compensate_after(root, identity, successors)
+
+        plan = self.plan()
+        with patch.object(metadata, "compensate_after", guarded):
+            result = self.apply(plan, audit=lambda *a, **k: ("residue",))
+        self.assertTrue(removed)
+        self.assertEqual(result["status"], "recovery_required", result)
+        self.assertEqual(
+            result["compensation"][-1]["owner"], "metadata", result["compensation"]
+        )
+        self.assertEqual(result["compensation"][-1]["status"], "recovery_required")
+        self.assertTrue((self.root / "litai").exists())
+
+    def test_same_bytes_catalog_control_substitution_refuses(self):
+        # Codex counter (framework v4 pattern): a same-bytes, same-policy
+        # substitute of the v3 ``completed`` marker or ``intent.json`` is
+        # ANOTHER native node and refuses at the canonical readers (archive
+        # and journal guard); the originals restored by node are accepted.
+        from literate_ai.adapters.project_layout_continuation import (
+            _decode_intent,
+            _guard_journal,
+            journal_path,
+        )
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        plan = self.plan()
+        bound = plan["steps"][1]["plan_identity"]
+        self.assertEqual(self.apply(plan)["status"], "applied")
+        journal = journal_path(self.root, bound)
+        step = self.steps[1]
+        for name in ("completed", "intent.json"):
+            with self.subTest(name=name):
+                control = journal / name
+                data, original = control.read_bytes(), control.stat()
+                aside = self.root.parent / ("original-" + name)
+                os.rename(control, aside)  # keep the original node alive
+                descriptor = os.open(
+                    control, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                )
+                try:
+                    os.write(descriptor, data)
+                finally:
+                    os.close(descriptor)
+                self.assertNotEqual(control.stat().st_ino, original.st_ino)
+                self.assertEqual(
+                    native_security_identity(control), native_security_identity(aside)
+                )
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    step.archive(self.root, bound)
+                self.assertEqual(
+                    raised.exception.code, "project.layout.recovery_conflict"
+                )
+                _journal, intent = _decode_intent(self.root, bound)
+                with self.assertRaises(ProjectLayoutPlanError):
+                    _guard_journal(self.root, journal, intent)
+                os.rename(control, self.root.parent / ("substitute-" + name))
+                os.rename(aside, control)
+        self.assertTrue(step.archive(self.root, bound)["retained"])
+
+    def test_staged_payload_substitution_refuses_before_publication(self):
+        # Codex G8 file-substitution family: the staged payload's witness is
+        # its CREATING descriptor's; a same-bytes, same-mode substitute placed
+        # at the staging path afterwards is another node and is refused
+        # before publication, for BOTH owners (catalog, then framework).
+        from literate_ai.adapters import project_layout_filesystem as common
+
+        original = common.write_secured_copy
+        for prefix in (".catalog-placement-", ".framework-placement-"):
+            with self.subTest(owner=prefix):
+                self.setUp()
+                substituted = []
+
+                def substitute(
+                    path, content, mode, wanted=None, prefix=prefix, seen=substituted
+                ):
+                    witness = original(path, content, mode, wanted)
+                    if not seen and path.parent.parent.name.startswith(prefix):
+                        aside = path.with_name(path.name + ".original")
+                        os.rename(path, aside)  # keep the original node alive
+                        descriptor = os.open(
+                            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode
+                        )
+                        try:
+                            os.write(descriptor, content)
+                        finally:
+                            os.close(descriptor)
+                        seen.append((path, path.stat().st_ino))
+                    return witness
+
+                plan = self.plan()
+                with patch.object(common, "write_secured_copy", substitute):
+                    result = self.apply(plan)
+                self.assertTrue(substituted)
+                self.assertNotEqual(result["status"], "applied", result)
+                inode = substituted[0][1]
+                published = (
+                    [
+                        path
+                        for path in (self.root / "litai").rglob("*")
+                        if path.is_file() and path.stat().st_ino == inode
+                    ]
+                    if (self.root / "litai").exists()
+                    else []
+                )
+                self.assertFalse(
+                    [p for p in published if ".literate" not in p.parts], published
+                )
+
+
+class OwnerLockNormalizationTests(unittest.TestCase):
+    """The ONE declared lock normalization is exact (synthetic inventories)."""
+
+    def inventory(self, members, topology, locks):
+        from literate_ai.contracts import canonical_identity
+
+        body = {"members": members, "topology": topology, "owner_lock_custody": locks}
+        return {**body, "plan_identity": canonical_identity(body).uri}
+
+    def test_exact_custody_rows_are_removed_and_identity_recomputed(self):
+        from literate_ai.contracts import canonical_identity
+
+        keep = {"path": "litai/a.md", "decision": "keep"}
+        lock = {"path": "litai/x.lock", "decision": "recorded owner lock custody"}
+        directory = {"path": "litai/.litai-locks", "kind": "directory"}
+        inventory = self.inventory(
+            [keep, lock], [directory], ["litai/.litai-locks", "litai/x.lock"]
+        )
+        result, observations, contents = normalize_owner_lock_inventory(
+            inventory,
+            {"litai/x.lock": {}, "litai/a.md": {}},
+            {"litai/a.md": b"a"},
+        )
+        body = {"members": [keep], "topology": []}
+        self.assertEqual(
+            result, {**body, "plan_identity": canonical_identity(body).uri}
+        )
+        self.assertEqual(set(observations), {"litai/a.md"})
+        self.assertEqual(contents, {"litai/a.md": b"a"})
+
+    def test_non_custody_or_unaccounted_rows_refuse(self):
+        keep = {"path": "litai/a.md", "decision": "keep"}
+        for members, locks in (
+            ([keep], ["litai/a.md"]),  # not a custody row
+            ([keep], ["litai/missing.lock"]),  # named, absent
+        ):
+            with self.subTest(locks=locks):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    normalize_owner_lock_inventory(
+                        self.inventory(members, [], locks), {}, {}
+                    )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.predecessor_invalid"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

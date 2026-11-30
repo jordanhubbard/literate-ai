@@ -126,7 +126,7 @@ CODEGRAPH_WRITER_LOCK = "codegraph.lock"
 
 @contextmanager
 def hold_codegraph_writer_gate(
-    metadata_directory: Path, *, staging: Path, retire_to, locate=None
+    metadata_directory: Path, *, staging: Path, retire_to, locate=None, issue=None
 ):
     """Hold CodeGraph's OWN writer gate in one metadata directory.
 
@@ -142,6 +142,11 @@ def hold_codegraph_writer_gate(
     moved by its recorded native identity into ``retire_to()`` (a caller-owned
     history directory) and must still hold this pid afterwards; a substituted
     node is refused and preserved. Yields the gate's (dev, ino, mode).
+    ``issue(event, path, **witness)`` lets the calling owner journal custody:
+    ``"stage-intent"`` BEFORE the staged file is created; ``"stage"`` while
+    the CREATING descriptor is still open (``node`` from its fstat, the exact
+    ``content`` written, the ``descriptor``); ``"gate"`` right after the
+    no-replace publication of that same node.
     ``locate()`` names the directory that holds the gate at release time, for
     an owner that moves the whole metadata directory WITH the gate inside it
     (so writer exclusion survives the cutover); default: the original one.
@@ -167,14 +172,20 @@ def hold_codegraph_writer_gate(
         )
     staged = staging / f".codegraph-gate-{os.getpid()}-{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if issue is not None:
+        issue("stage-intent", staged, node=None, content=content, descriptor=None)
     descriptor = os.open(staged, flags | getattr(os, "O_BINARY", 0), 0o600)
     try:
         os.write(descriptor, content)
         os.fsync(descriptor)
         created = os.fstat(descriptor)
+        node = (created.st_dev, created.st_ino, created.st_mode)
+        if issue is not None:
+            # The ORIGINAL creation witness (the creating descriptor), never a
+            # later pathname classification.
+            issue("stage", staged, node=node, content=content, descriptor=descriptor)
     finally:
         os.close(descriptor)
-    node = (created.st_dev, created.st_ino, created.st_mode)
 
     def live(exc=None):
         error = ProjectSourceIntelligenceError(
@@ -202,6 +213,8 @@ def hold_codegraph_writer_gate(
             "project.source_intelligence_writer_live",
             f"the CodeGraph writer gate could not be published: {path}",
         ) from exc
+    if issue is not None:
+        issue("gate", path, node=node, content=content, descriptor=None)
     try:
         yield node
     finally:

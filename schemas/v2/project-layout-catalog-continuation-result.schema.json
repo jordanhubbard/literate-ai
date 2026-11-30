@@ -63,6 +63,39 @@
         "rolled_back": {
           "const": true,
           "type": "boolean"
+        },
+        "bound": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "plan_identity",
+            "framework_node"
+          ],
+          "properties": {
+            "plan_identity": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "framework_node": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "planned",
+                "mode"
+              ],
+              "properties": {
+                "planned": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4095
+                }
+              }
+            }
+          }
         }
       },
       "oneOf": [

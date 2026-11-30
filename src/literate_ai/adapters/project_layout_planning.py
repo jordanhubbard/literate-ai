@@ -11,6 +11,8 @@ import json
 import os
 import stat
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -282,6 +284,22 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
     )
 
 
+_CAPTURE_CHARGE = ContextVar("project_layout_capture_charge", default=None)
+
+
+@contextmanager
+def charged_captures(charge):
+    """Charge EVERY node the capture owner scans or stats (including nested
+    captures such as chain-currentness re-plans) to ``charge(root, relative)``
+    BEFORE the read, while this context is active (the operation's shared read
+    budget R). Outside it captures are unchanged."""
+    token = _CAPTURE_CHARGE.set(charge)
+    try:
+        yield
+    finally:
+        _CAPTURE_CHARGE.reset(token)
+
+
 def _capture(
     root: Path,
     *,
@@ -360,11 +378,23 @@ def _capture(
     observations: dict[str, dict[str, Any]] = {}
     contents: dict[str, bytes] = {}
     total = 0
+    charge = _CAPTURE_CHARGE.get()
+    if charge is not None:
+        charge(root, ".")
     device = root.lstat().st_dev
     pending = [root]
     while pending:
         directory = pending.pop()
+        if charge is not None and directory != root:
+            charge(root, directory.relative_to(root).as_posix())
         require_safe_directory(directory)
+        if (
+            charge is not None
+            and selected_scopes is not None
+            and directory != root
+        ):
+            # The nested Git-boundary probe is a real read: charged first.
+            charge(root, directory.relative_to(root).as_posix() + "/.git")
         if (
             selected_scopes is not None
             and directory != root
@@ -394,6 +424,8 @@ def _capture(
                     _fail("path_alias", "containment paths have a portable alias")
                 aliases.add(alias)
                 if directory == root and entry.name == ".git":
+                    if charge is not None:
+                        charge(root, ".git")  # charged before its stat
                     if stat_is_link_or_reparse(entry.stat(follow_symlinks=False)):
                         _fail("path_unsafe", "Git administration is redirected")
                     continue
@@ -407,6 +439,8 @@ def _capture(
             path = directory / name
             relative = path.relative_to(root).as_posix()
             canonical_relative_posix_path(relative, label="containment member")
+            if charge is not None:
+                charge(root, relative)
             named = path.lstat()
             if stat_is_link_or_reparse(named) or named.st_dev != device:
                 _fail("path_unsafe", f"containment member is redirected: {relative}")
@@ -678,7 +712,18 @@ def _curated_canonical_scopes(snapshot, context, contents):
 
 
 def predecessor_created(predecessor):
-    return predecessor.created
+    """Every coordinate the issued chain CREATES (the latest link wins)."""
+    chain = []
+    link = predecessor
+    while link is not None:
+        chain.append(link)
+        link = link.previous
+    created = {}
+    for link in reversed(chain):
+        for path in link.removed:
+            created.pop(path, None)
+        created.update(link.created)
+    return created
 
 
 def _prospective_framework_git_state(root: Path, git_state):
@@ -1402,18 +1447,32 @@ def observe_project_layout(
 def plan_contained_catalog_continuation(
     start: Path,
     references: tuple[str, ...] = (),
+    *,
+    predecessor=None,
+    lock_custody: Path | None = None,
 ):
     """Plan the SAME captured contained authority; return no live writer grant.
 
     Public data contains identities/modes/paths only. Exact observed and rewritten
     bytes stay private for the original migration writer's fresh revalidation.
+
+    ``predecessor`` (S6): an ISSUED ``PlannedPredecessor``. The observation is
+    its prospective view (own snapshot/context); the selection is PROSPECTIVE
+    (marked, so the writer refuses it) and its closing check re-proves the
+    predecessor chain current instead of a live framework directory.
+    ``lock_custody``: the applied metadata journal whose decoder-validated
+    owner locks the native observation admits (never with ``predecessor``).
     """
     from literate_ai.adapters.project_layout_catalog_continuation import (
         select_contained_catalog_continuation,
     )
     from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
 
-    observation = observe_project_layout(start)
+    observation = observe_project_layout(
+        start, predecessor=predecessor, lock_custody=lock_custody
+    )
+    if require_observation_predecessor(observation) is not predecessor:
+        _fail("predecessor_invalid", "observation is not the predecessor's own")
     snapshot, context = observation.snapshot, observation.context
     prefix = context.framework_root.relative_to(snapshot.root).as_posix() + "/"
     imports = CatalogImportsFile.from_dict(
@@ -1436,12 +1495,29 @@ def plan_contained_catalog_continuation(
     )
 
     transitions = capture_component_layout_transitions(observation, imports, lineage)
+    inventory, observations, contents = (
+        observation.inventory,
+        observation.observations,
+        observation.contents,
+    )
+    if lock_custody is not None:
+        # The metadata owner's custody-admitted lock coordinates are NOT
+        # catalog inputs (a predecessor's prospective view never has them):
+        # the ONE declared normalization removes exactly them and recomputes
+        # the inventory identity, so the native plan equals the bound one.
+        from literate_ai.adapters.project_layout_predecessor import (
+            normalize_owner_lock_inventory,
+        )
+
+        inventory, observations, contents = normalize_owner_lock_inventory(
+            dict(inventory), dict(observations), dict(contents)
+        )
     selection = select_contained_catalog_continuation(
         snapshot,
         context,
-        observation.inventory,
-        contents=observation.contents,
-        observations=observation.observations,
+        inventory,
+        contents=contents,
+        observations=observations,
         imports=imports,
         lineage=lineage,
         baseline=baseline,
@@ -1451,9 +1527,23 @@ def plan_contained_catalog_continuation(
     )
     for transition in transitions:
         require_current_component_transition(transition)
-    if (_git_state(snapshot.root), _git_state(context.framework_root)) != (
+    if predecessor is None:
+        git_pair = (_git_state(snapshot.root), _git_state(context.framework_root))
+    else:
+        # The framework directory is the predecessor's CREATED coordinate:
+        # its Git state is the observation owner's prediction, and the whole
+        # chain re-proves its inputs current at this closing boundary.
+        predecessor.require_current()
+        state = _git_state(snapshot.root)
+        git_pair = (state, _prospective_framework_git_state(snapshot.root, state))
+    if git_pair != (
         observation.inventory["git_state"],
         observation.inventory["framework_git_state"],
     ):
         _fail("capture_changed", "original Git state changed during catalog selection")
+    if predecessor is not None:
+        from literate_ai.adapters.project_layout_predecessor import mark_prospective
+
+        # S6 constraint 2: a predecessor-bound selection never applies.
+        mark_prospective(selection, predecessor)
     return selection.public_plan, selection

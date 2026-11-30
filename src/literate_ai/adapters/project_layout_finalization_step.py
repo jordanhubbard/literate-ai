@@ -1,0 +1,475 @@
+"""The update composer's finalization ``OwnerStep`` (PROJECT-LAYOUT-001 S6).
+
+Design §5.2 / S6-APPROACH §2.3: the closure is the set of Component source
+namespaces the planned catalog and framework intents leave behind, bound to
+their live (unrenamed) directory nodes (one ``lstat`` per source root). The
+records come ONLY from the issuing owners' own predecessor facts
+(``PlannedPredecessor.components``, frozen at issue from the owners' own
+``_component_records``), never from a name list or a walk.
+
+PLAN (``plan_after``): consumes the LATEST issued link of the closed chain
+(P_fw, or P_cat/P_meta when later owners issued none). The step identity binds
+the framework, catalog and renewal step identities and its effects.
+
+- Empty closure: the owner's canonical, finite no-op statement.
+- Non-empty closure: one ``source-namespace`` row per Component (owner,
+  record, live directory node). The source closers require completed normal
+  producer renewal, so a non-empty closure without a planned renewal step is
+  a typed blocker (``owner_planning_pending``: renewal), never applied.
+
+It ISSUES P_fin (its own snapshot/context, so registry lookups stay
+unambiguous). An empty closure issues a fact-free link and performs no
+capture. A NON-EMPTY closure is NOT fact-only reuse: P_fin's removal rows
+need the chain's prospective view of the OLD namespaces, so ``_issue`` runs
+ONE capture-owner read selected to exactly the closed source roots
+(``_capture(selected_scopes=<roots>, predecessor=)``, which keeps those
+scopes and re-proves the chain current). Planning runs inside ONE shared
+framework read budget R (``framework_read_budget``, ``_MAX_ENTRIES``) and
+every node the capture owner scans or stats, nested currentness re-plans and
+the source-root ``lstat`` included, is charged BEFORE the read
+(``charged_captures``); exhaustion is the owner's typed refusal.
+
+APPLY (``apply_bound``, under L1, after the framework/catalog/renewal steps):
+the SAME producer over NATIVE facts (the applied, bound framework/catalog
+journals' ``components`` and live directory nodes) must equal the bound
+statement exactly, else ``closure_changed`` before any write. Only a FRESH
+native selection applies (``apply_finalization`` refuses a predecessor-bound
+one: ``prospective_apply``), through the existing owners
+``finalize_catalog_components`` / ``finalize_framework_components``.
+
+RECOVERY (design §7.1): finalization owns no journal and no recovery API.
+Closing records live in the framework/catalog journals, whose owners' own
+recovery restores sources; ``compensate`` writes nothing and the metadata
+rollback's closed residue dispatch admits nothing for this owner.
+"""
+
+from __future__ import annotations
+
+import weakref
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+from literate_ai.contracts import canonical_identity
+
+OWNER = "finalization"
+_PROOF = "P_fin"
+_STATEMENT = "literate-ai/project-layout-finalization-closure@1"
+_CLOSERS = ("catalog", "framework")
+
+
+def _fail(code: str, message: str):
+    raise ProjectLayoutPlanError(code, message)
+
+
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class FinalizationSelection:
+    """One finalization closure; admitted only by identity (no constructor
+    outside this module's producer). ``statement`` is a recursively frozen
+    mapping; ``plain()`` returns a comparable plain copy."""
+
+    root: Path
+    identities: tuple  # ((owner, plan identity), ...) of the bound steps
+    statement: object  # MappingProxy (frozen at admission)
+
+    def plain(self) -> dict:
+        from literate_ai.adapters.project_layout_predecessor import _thaw
+
+        return _plain(_thaw(self.statement))
+
+
+def _plain(value):
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    return value
+
+
+# id -> (weakref, root, identities, statement object, statement identity):
+# admission binds every field object AND the closure's canonical identity.
+_ISSUED: dict[int, tuple] = {}
+
+
+def _admit(root: Path, identities: dict, statement: dict) -> FinalizationSelection:
+    from literate_ai.adapters.project_layout_predecessor import _freeze
+
+    value = FinalizationSelection(
+        Path(root), tuple(sorted(identities.items())), _freeze(statement)
+    )
+    key = id(value)
+
+    def release(dead):
+        old = _ISSUED.get(key)
+        if old is not None and old[0] is dead:
+            _ISSUED.pop(key, None)
+
+    _ISSUED[key] = (
+        weakref.ref(value, release),
+        value.root,
+        value.identities,
+        value.statement,
+        canonical_identity(statement).uri,
+    )
+    return require_original_finalization(value)
+
+
+def require_original_finalization(value) -> FinalizationSelection:
+    record = _ISSUED.get(id(value))
+    if (
+        type(value) is not FinalizationSelection
+        or record is None
+        or record[0]() is not value
+        or object.__getattribute__(value, "root") is not record[1]
+        or object.__getattribute__(value, "identities") is not record[2]
+        or object.__getattribute__(value, "statement") is not record[3]
+        or canonical_identity(value.plain()).uri != record[4]
+    ):
+        _fail("predecessor_invalid", "finalization selection lacks its admission")
+    return value
+
+
+def _record_row(owner: str, record, node) -> dict:
+    return {
+        "kind": "source-namespace",
+        "owner": owner,
+        "path": record["source_root"],
+        "destination": record["destination_root"],
+        "manifest_identity": record["manifest_identity"],
+        "target_names": list(record["target_names"]),
+        "node": list(node),
+        "proof": _PROOF,
+    }
+
+
+def _statement(identities: dict, rows: list) -> dict:
+    return {
+        "schema": _STATEMENT,
+        "kind": "finalization-closure" if rows else "finalization-no-op",
+        "framework": identities.get("framework"),
+        "catalog": identities.get("catalog"),
+        "renewal": identities.get("renewal"),
+        "effects": rows,
+    }
+
+
+def _source_node(root: Path, path: str):
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_planning import _CAPTURE_CHARGE
+
+    charge = _CAPTURE_CHARGE.get()
+    if charge is not None:
+        charge(Path(root), path)  # charged BEFORE the read
+    from literate_ai._filesystem import UnsafeFilesystemPathError
+
+    try:
+        return directory_node(Path(root) / path)
+    except (OSError, ValueError, UnsafeFilesystemPathError) as exc:
+        raise ProjectLayoutPlanError(
+            "capture_changed", f"Component source namespace is not live: {path}"
+        ) from exc
+
+
+def _chain_records(previous) -> list[tuple[str, dict]]:
+    """Each closing owner's records from its OWN issued link (latest link
+    per owner wins; P_meta issues none)."""
+    from literate_ai.adapters.project_layout_predecessor import (
+        _thaw,
+        require_original_predecessor,
+    )
+
+    require_original_predecessor(previous)
+    found: dict[str, list] = {}
+    link = previous
+    while link is not None:
+        if link.owner in _CLOSERS and link.owner not in found:
+            found[link.owner] = [_thaw(row) for row in link.components]
+        link = link.previous
+    return [(owner, record) for owner in _CLOSERS for record in found.get(owner, ())]
+
+
+def plan_finalization(root: Path, identities: dict, previous) -> FinalizationSelection:
+    """Predecessor-mode closure (read-only); marked prospective."""
+    from literate_ai.adapters.project_layout_predecessor import mark_prospective
+
+    rows = [
+        _record_row(owner, record, _source_node(root, record["source_root"]))
+        for owner, record in _chain_records(previous)
+    ]
+    selection = _admit(Path(root), identities, _statement(identities, rows))
+    return mark_prospective(selection, previous)
+
+
+def native_finalization(root: Path, identities: dict) -> FinalizationSelection:
+    """The SAME closure from the APPLIED owners' bound journals (native)."""
+    import os
+
+    from literate_ai.adapters import project_layout_continuation as catalog
+    from literate_ai.adapters import project_layout_framework_transaction as tx
+
+    root = Path(root)
+    rows = []
+    catalog_identity = identities.get("catalog")
+    if catalog_identity is not None and os.path.lexists(
+        catalog.journal_path(root, catalog_identity)
+    ):
+        journal, intent = catalog._decode_intent(root, catalog_identity)
+        if not catalog.marker_present(
+            journal, intent, "completed"
+        ) or catalog.marker_present(journal, intent, "rolled-back"):
+            _fail("closure_changed", "catalog placement is not completed")
+        rows.extend(
+            _record_row("catalog", record, _source_node(root, record["source_root"]))
+            for record in intent["components"]
+        )
+    framework_identity = identities.get("framework")
+    if framework_identity is None:
+        _fail("predecessor_unavailable", "finalization needs the framework step")
+    _journal, intent = tx._decode(root, framework_identity)
+    rows.extend(
+        _record_row("framework", record, _source_node(root, record["source_root"]))
+        for record in intent["components"]
+    )
+    return _admit(root, identities, _statement(identities, rows))
+
+
+def apply_finalization(selection) -> dict:
+    """The ONE mutating finalization entrypoint (fresh native selection only)."""
+    from literate_ai.adapters.project_layout_catalog_finalization import (
+        finalize_catalog_components,
+    )
+    from literate_ai.adapters.project_layout_framework_finalization import (
+        finalize_framework_components,
+    )
+    from literate_ai.adapters.project_layout_predecessor import refuse_prospective
+
+    require_original_finalization(selection)
+    refuse_prospective(selection)
+    statement = selection.plain()
+    if not statement["effects"]:
+        return {"owner": OWNER, "status": "no-op", "statement": statement}
+    owners = {row["owner"] for row in statement["effects"]}
+    results = {}
+    if "catalog" in owners:
+        results["catalog"] = finalize_catalog_components(
+            selection.root,
+            statement["catalog"],
+            successor_plan_identity=statement["framework"],
+        )
+    if "framework" in owners:
+        results["framework"] = finalize_framework_components(
+            selection.root, statement["framework"]
+        )
+    return {"owner": OWNER, "status": "applied", "results": results}
+
+
+def admit_finalization_residue(root, base, expected) -> set[str]:
+    """Closed residue dispatch (G8): this owner writes no journal and no node
+    of its own (closing records belong to the framework/catalog journals and
+    their decoders), so it admits NOTHING; anything else stays observed and
+    refuses in the metadata rollback."""
+    if type(expected) is not str or not expected.startswith("sha256:"):
+        _fail("recovery_conflict", "finalization step identity required")
+    return set()
+
+
+def _issue(root: Path, previous, selection: FinalizationSelection):
+    """P_fin: own snapshot/context. A non-empty closure removes each closed
+    namespace's members from the chain's prospective view: ONE real
+    predecessor-mode capture (re-proving the chain), every observed node and
+    source root charged to the shared read budget R."""
+    from literate_ai.adapters.project_layout_planning import _capture
+    from literate_ai.adapters.project_layout_predecessor import issue_predecessor
+    from literate_ai.projects import ProjectConfigurationSnapshot, ProjectContext
+
+    removed = {}
+    rows = selection.plain()["effects"]
+    if rows:
+        roots = tuple(sorted(row["path"] for row in rows))
+        # The single capture owner, selected to EXACTLY the old namespaces it
+        # keeps in the returned prospective view (never a fabricated row).
+        observations, _contents = _capture(
+            Path(root), selected_scopes=roots, predecessor=previous
+        )
+        for row in rows:
+            prefix = row["path"]
+            members = {
+                path: dict(value)
+                for path, value in observations.items()
+                if path == prefix or path.startswith(prefix + "/")
+            }
+            if members.get(prefix, {}).get("kind") != "directory":
+                _fail("capture_changed", f"closed namespace is not observed: {prefix}")
+            removed.update(members)
+        del observations, _contents
+    snapshot = ProjectConfigurationSnapshot(
+        previous.snapshot.root,
+        previous.snapshot.definition,
+        previous.snapshot.content,
+        previous.snapshot.manifest_path,
+        None,
+    )
+    context = ProjectContext(
+        previous.context.root, previous.context.framework_root, None
+    )
+
+    def current():
+        for row in rows:
+            if list(_source_node(root, row["path"])) != row["node"]:
+                _fail("capture_changed", "closed namespace node changed")
+
+    return issue_predecessor(
+        owner=OWNER,
+        plan_identity=canonical_identity(selection.plain()).uri,
+        root=Path(root),
+        root_node=previous.root_node,
+        created={},
+        contents={},
+        renamed={},
+        removed=removed,
+        snapshot=snapshot,
+        context=context,
+        current=current,
+        previous=previous,
+    )
+
+
+@contextmanager
+def _budgeted():
+    """ONE shared read budget R for this owner's planning; every capture-owner
+    read is charged before it happens."""
+    from literate_ai.adapters.project_layout_framework_observation import (
+        _charge_framework_read,
+        framework_read_budget,
+    )
+    from literate_ai.adapters.project_layout_planning import charged_captures
+
+    with framework_read_budget() as budget:
+
+        def charge(root, path):
+            _charge_framework_read(budget, Path(root), path)
+
+        with charged_captures(charge):
+            yield budget
+
+
+def _blocked(code: str, message: str, rows=()) -> tuple[str, tuple[dict, ...]]:
+    blockers = (
+        {"code": code, "path": "litai", "owner": OWNER, "reason": message},
+        *rows,
+    )
+    identity = canonical_identity({"owner": OWNER, "blockers": list(blockers)}).uri
+    return identity, blockers
+
+
+def finalization_step():
+    from literate_ai.adapters.project_layout_catalog_step import latest_predecessor
+    from literate_ai.adapters.project_layout_update import OwnerStep, StepPlan
+
+    class FinalizationStep(OwnerStep):
+        name = OWNER
+        successor = True
+
+        def plan(self, root: Path, decisions: dict) -> StepPlan:
+            raise ProjectLayoutPlanError(
+                "predecessor_unavailable",
+                "the finalization step plans only after its predecessors",
+            )
+
+        def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
+            previous = latest_predecessor(planned)
+            steps = {item.owner: item for item in planned}
+            if previous is None or "framework" not in steps:
+                identity, blockers = _blocked(
+                    "project.layout.predecessor_unavailable",
+                    "no issued framework predecessor to finalize",
+                )
+                return StepPlan(self.name, identity, (), False, blockers)
+            identities = {
+                owner: steps[owner].plan_identity
+                for owner in ("catalog", "framework", "renewal")
+                if owner in steps
+            }
+            try:
+                with _budgeted():
+                    return self._plan(root, identities, previous, steps)
+            except ProjectLayoutPlanError as exc:
+                identity, blockers = _blocked(exc.code, str(exc))
+                return StepPlan(self.name, identity, (), False, blockers)
+
+        def _plan(self, root, identities, previous, steps) -> StepPlan:
+            selection = plan_finalization(Path(root), identities, previous)
+            statement = selection.plain()
+            if statement["effects"] and (
+                "renewal" not in steps or not steps["renewal"].applicable
+            ):
+                identity, blockers = _blocked(
+                    "project.layout.owner_planning_pending",
+                    "closing Component source namespaces requires the "
+                    "renewal owner's planned step",
+                    tuple(
+                        {
+                            "code": "project.layout.owner_planning_pending",
+                            "path": row["path"],
+                            "owners": ["renewal"],
+                        }
+                        for row in statement["effects"]
+                    ),
+                )
+                return StepPlan(self.name, identity, (), False, blockers)
+            value = _issue(Path(root), previous, selection)
+            return StepPlan(
+                self.name,
+                canonical_identity(statement).uri,
+                (statement,),
+                True,
+                (),
+                selection,
+                value,
+            )
+
+        def apply_bound(self, root: Path, bound: dict, decisions: dict, plan) -> dict:
+            identities = {
+                row["owner"]: row["plan_identity"]
+                for row in plan["steps"]
+                if row["owner"] in ("catalog", "framework", "renewal")
+            }
+            selection = native_finalization(Path(root), identities)
+            statement = selection.plain()
+            if (
+                not bound["applicable"]
+                or bound["effects"] != [statement]
+                or bound["plan_identity"] != canonical_identity(statement).uri
+            ):
+                raise ProjectLayoutPlanError(
+                    "closure_changed",
+                    "the finalization owner's native closure differs from the "
+                    "bound one; refused before it wrote",
+                )
+            return apply_finalization(selection)
+
+        def applied(self, root: Path, plan_identity: str) -> bool:
+            # No journal of its own: closing records belong to the
+            # framework/catalog journals (their owners' recovery, §7.1).
+            return False
+
+        def compensate(self, root: Path, plan_identity: str) -> dict:
+            return {"owner": OWNER, "delegated": list(_CLOSERS)}
+
+        def archive(self, root: Path, plan_identity: str) -> dict:
+            return {"owner": OWNER, "retained_in": list(_CLOSERS)}
+
+    return FinalizationStep()
+
+
+__all__ = [
+    "OWNER",
+    "FinalizationSelection",
+    "admit_finalization_residue",
+    "apply_finalization",
+    "finalization_step",
+    "native_finalization",
+    "plan_finalization",
+    "require_original_finalization",
+]

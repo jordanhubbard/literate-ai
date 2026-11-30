@@ -286,6 +286,7 @@ def _intent(value, decode):
     if result.get("schema") not in (
         "literate-ai/project-layout-catalog-continuation-journal@1",
         "literate-ai/project-layout-catalog-continuation-journal@2",
+        "literate-ai/project-layout-catalog-continuation-journal@3",
     ):
         raise ValueError("original catalog intent schema required")
     result["entries"] = _rows(result["entries"], ("node", "after_node"), decode)

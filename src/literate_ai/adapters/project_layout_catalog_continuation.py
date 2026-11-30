@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from literate_ai.adapters import project_layout_predecessor as _predecessor_facts
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_boundaries as _bind_native_identity_boundaries,
 )
@@ -78,7 +79,7 @@ class CatalogComponentEndpoint:
     producer_transition: object | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class CatalogContinuationSelection:
     public_plan: dict
     placements: object
@@ -163,11 +164,20 @@ def select_contained_catalog_continuation(
             "exact current planner/provenance inputs required",
         )
     manifest = "litai/" + PROJECT_FILENAME
+    # S6 predecessor mode: the framework directory does not exist yet, so the
+    # context has no native binding. Admitted ONLY when an ISSUED predecessor
+    # owns exactly this snapshot/context pair (object identity, never a name);
+    # its root node is the live witness and ``litai`` its planned token.
+    predecessor = (
+        _predecessor_facts.predecessor_for(snapshot, context)
+        if context.directory_binding is None
+        else None
+    )
     if (
         context.root != snapshot.root
         or context.framework_root != snapshot.root / "litai"
         or snapshot.manifest_path != context.manifest_path
-        or context.directory_binding is None
+        or (predecessor is None and context.directory_binding is None)
         or snapshot.directory_binding != context.directory_binding
         or parse_project_configuration(snapshot.content) != snapshot.definition
         or snapshot.definition.framework_directory != "litai"
@@ -728,8 +738,14 @@ def select_contained_catalog_continuation(
         "project_id": snapshot.definition.project_id,
         "framework_directory": "litai",
         "inventory_identity": inventory["plan_identity"],
-        "root_node": wire_node(context.directory_binding[0][:3]),
-        "framework_node": wire_node(context.directory_binding[1][:3]),
+        "root_node": wire_node(
+            context.directory_binding[0][:3]
+            if predecessor is None
+            else predecessor.root_node[:3]
+        ),
+        "framework_node": wire_node(context.directory_binding[1][:3])
+        if predecessor is None
+        else _predecessor_facts.planned_directory_token(predecessor, "litai"),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],
         "placements": placements,
@@ -811,7 +827,7 @@ def select_contained_catalog_continuation(
 
 def decode_catalog_continuation_plan(value):
     """Strict public data codec. A valid plan is never a writer authorization."""
-    from literate_ai.contracts import ContentIdentity
+    from literate_ai.contracts import ContentIdentity, ContractValidationError
 
     def fields(row, expected):
         if type(row) is not dict or set(row) != set(expected):
@@ -823,7 +839,10 @@ def decode_catalog_continuation_plan(value):
 
     def identity(value):
         text(value)
-        ContentIdentity.parse_uri(value)
+        try:
+            ContentIdentity.parse_uri(value)
+        except ContractValidationError as error:
+            _fail("continuation_plan_invalid", str(error))
 
     def integer(value, minimum=0, maximum=2**64 - 1):
         if type(value) is not int or not minimum <= value <= maximum:
@@ -835,7 +854,10 @@ def decode_catalog_continuation_plan(value):
 
     def path(value):
         text(value)
-        canonical_relative_posix_path(value, label="public continuation path")
+        try:
+            canonical_relative_posix_path(value, label="public continuation path")
+        except ValueError as error:
+            _fail("continuation_plan_invalid", str(error))
 
     fields(
         value,
@@ -881,6 +903,21 @@ def decode_catalog_continuation_plan(value):
     for key in ("inventory_identity", "plan_identity"):
         identity(value[key])
     for key in ("root_node", "framework_node"):
+        if key == "framework_node" and type(value[key]) is dict:
+            # S6 prospective plan: the framework directory a predecessor
+            # CREATES has only a planned token, never a native identity. Such
+            # a plan decodes for comparison but never applies.
+            if (
+                set(value[key]) != {"planned", "mode"}
+                or type(value[key]["mode"]) is not int
+                or not 0 <= value[key]["mode"] <= 0o7777
+            ):
+                _fail(
+                    "continuation_plan_invalid",
+                    "exact planned framework directory token required",
+                )
+            identity(value[key]["planned"])
+            continue
         array(value[key])
         if len(value[key]) != 3:
             _fail("continuation_plan_invalid", "exact native directory tuple required")
@@ -962,6 +999,35 @@ def decode_catalog_continuation_plan(value):
     ):
         _fail("plan_stale", "public continuation identity differs")
     return copy.deepcopy(value)
+
+
+def bound_catalog_plan_identity(plan, token):
+    """The prospective identity of a NATIVE catalog ``plan`` under the ONE
+    declared normalization: ``framework_node`` -> the predecessor's planned
+    token, the canonical plan identity RECOMPUTED (never copied).
+
+    The native plan is planned over the lock-normalized inventory
+    (``normalize_owner_lock_inventory``), so every other field, including the
+    inventory identity, must already be the bound plan's. The reconstructed
+    prospective plan must pass the canonical PUBLIC codec.
+    """
+    plan = decode_catalog_continuation_plan(plan)
+    if (
+        type(plan["framework_node"]) is dict
+        or type(token) is not dict
+        or set(token) != {"planned", "mode"}
+    ):
+        _fail(
+            "continuation_plan_invalid",
+            "bound catalog identity needs a native plan and a planned token",
+        )
+    body = {
+        **{key: value for key, value in plan.items() if key != "plan_identity"},
+        "framework_node": token,
+    }
+    identity = canonical_identity(body).uri
+    decode_catalog_continuation_plan({**body, "plan_identity": identity})
+    return identity
 
 
 globals().update(

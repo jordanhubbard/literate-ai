@@ -119,9 +119,11 @@ class ComposerTests(unittest.TestCase):
         second = composer.plan_update_layout(self.root / "docs", _DECISIONS)
         self.assertEqual(first, second)
         self.assertEqual(first["state"], composer.LEGACY)
-        # S8 integration: the output/config owner is registered after metadata.
+        # S8 integration: the output/config owner is registered after metadata
+        # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
-            [row["owner"] for row in first["steps"]], ["metadata", "output/config"]
+            [row["owner"] for row in first["steps"]],
+            ["metadata", "catalog", "framework", "finalization", "output/config"],
         )
         # Owners without predecessor-bound planning stay typed blockers; the
         # plan is never applicable on a partial closure.
@@ -246,6 +248,63 @@ class ComposerTests(unittest.TestCase):
         self.assertNotIn("compensate", self.injected.calls)
         self.assertTrue((self.root / "litai/literate.project.json").is_file())
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+
+    def crash_at(self, stage):
+        plan = self.plan()
+
+        class Crash(BaseException):
+            pass
+
+        def crash(owner):
+            if owner == stage:
+                raise Crash
+
+        with self.assertRaises(Crash):
+            self.apply(plan, after_step=crash, audit=passing_audit)
+        # Codex finalization counter: every post-commit stage resumes from the
+        # one canonically validated committed envelope; never compensates.
+        result = composer.recover_update_layout(
+            self.root, plan["update_plan_identity"], steps=self.steps
+        )
+        self.assertEqual(result["status"], "applied", result)
+        self.assertNotIn("compensate", self.injected.calls)
+        self.assertTrue((self.root / "litai/literate.project.json").is_file())
+        self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
+        self.assertFalse(os.path.lexists(self.root / ".litai-locks"))
+        self.assertNotIn(".litai-locks", result.get("post_commit_residue", []))
+        self.assertEqual(
+            result["full_containment"], not result.get("post_commit_residue")
+        )
+
+    def test_crash_after_root_archive_resumes_finalization(self):
+        self.crash_at("root-archived")
+
+    def test_crash_after_lock_release_resumes_finalization(self):
+        self.crash_at("locks-released")
+
+    def test_crash_after_lock_retirement_resumes_finalization(self):
+        self.crash_at("locks-retired")
+
+    def test_foreign_lock_member_stays_and_blocks_full_containment(self):
+        # Codex lock-directory counter: a foreign entry that arrives in the
+        # held lock parent after release is never archived with it; the
+        # directory stays at its original coordinate and the canonical audit
+        # reports it (no silent full containment).
+        plan = self.plan()
+
+        def arrive(owner):
+            if owner == "locks-released":
+                (self.root / ".litai-locks" / "foreign").write_bytes(b"x")
+
+        result = self.apply(plan, after_step=arrive, audit=passing_audit)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertTrue((self.root / ".litai-locks" / "foreign").is_file())
+        self.assertIn(
+            {"path": ".litai-locks", "state": "live"},
+            [{k: row[k] for k in ("path", "state")} for row in result["retired_locks"]],
+        )
+        self.assertFalse(result["full_containment"])
+        self.assertIn(".litai-locks", result["post_commit_residue"])
 
     def test_crash_inside_the_envelope_is_recovered_by_compensation(self):
         plan = self.plan()
@@ -457,6 +516,211 @@ class ComposerTests(unittest.TestCase):
                 )
                 self.assertEqual(result["status"], "compensated")
                 self.assert_restored()
+
+
+_PENDING = {
+    "path": "litai/literate.project.json",
+    "owner": "source intelligence",
+    "reason": "not invoked inside the containment update; renewed afterwards",
+    "renewal_command": "litai project source-intelligence sync",
+}
+
+
+class PendingStep(InjectedStep):
+    """An injected owner whose plan leaves one row pending qualification."""
+
+    def __init__(self, rows=(_PENDING,)):
+        super().__init__()
+        self.rows = rows
+
+    def plan(self, root, decisions):
+        plan = super().plan(root, decisions)
+        return composer.StepPlan(
+            plan.owner,
+            plan.plan_identity,
+            plan.effects,
+            pending_qualification=self.rows,
+        )
+
+
+@unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
+class PendingQualificationChannelTests(unittest.TestCase):
+    """The StepPlan pending channel (content-4 spec, BATCH-PLAN core-12):
+    a step's rows reach the public plan after the fixed rows, in step order,
+    bind ``update_plan_identity`` and reach the public apply result."""
+
+    setUpClass = ComposerTests.__dict__["setUpClass"]
+    setUp = ComposerTests.setUp
+    plan = ComposerTests.plan
+    apply = ComposerTests.apply
+
+    def _with(self, rows):
+        self.injected = PendingStep(rows)
+        self.steps = (composer.MetadataStep(), self.injected)
+        return self.plan()
+
+    def test_step_rows_follow_the_fixed_rows_and_reach_the_public_result(self):
+        plan = self._with((_PENDING,))
+        rows = plan["pending_qualification"]
+        self.assertEqual(
+            [row["owner"] for row in rows],
+            ["test receipt", "documentation authority", "source intelligence"],
+        )
+        self.assertEqual(rows[-1], _PENDING)
+        self.assertEqual(plan["steps"][-1]["pending_qualification"], [_PENDING])
+        result = self.apply(plan, audit=passing_audit)
+        self.assertEqual(result["status"], "applied")
+        self.assertIn(_PENDING, result["pending_qualification"])
+
+    def test_rows_bind_the_update_plan_identity(self):
+        with_row = self._with((_PENDING,))
+        without = self._with(())
+        self.assertNotEqual(
+            with_row["update_plan_identity"], without["update_plan_identity"]
+        )
+        self.assertNotEqual(
+            with_row["steps"][-1]["closure"], without["steps"][-1]["closure"]
+        )
+        # An empty channel leaves the pre-channel closure byte-identical.
+        self.assertEqual(
+            without["steps"][-1]["closure"],
+            composer.canonical_identity(
+                {
+                    "owner": "injected",
+                    "plan_identity": "sha256:" + "1" * 64,
+                    "effects": list(self.injected.plan(self.root, {}).effects),
+                }
+            ).uri,
+        )
+
+    def _crash_then_recover(self, stage, *, envelope_view=None):
+        plan = self._with((_PENDING,))
+
+        class Crash(BaseException):
+            pass
+
+        def crash(owner):
+            if owner == stage:
+                raise Crash
+
+        with self.assertRaises(Crash):
+            self.apply(plan, after_step=crash, audit=passing_audit)
+        if envelope_view is None:
+            result = composer.recover_update_layout(
+                self.root, plan["update_plan_identity"], steps=self.steps
+            )
+        else:
+            from literate_ai.adapters import project_layout_update_envelope as stored
+
+            original = stored.load_envelope
+
+            def load(*arguments):
+                value = original(*arguments)
+                return None if value is None else envelope_view(value)
+
+            with patch.object(stored, "load_envelope", load):
+                result = composer.recover_update_layout(
+                    self.root, plan["update_plan_identity"], steps=self.steps
+                )
+        return plan, result
+
+    def test_committed_crash_recovery_reports_exactly_the_reviewed_pending(self):
+        for stage in ("committed", "envelope-archived"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                plan, result = self._crash_then_recover(stage)
+                self.assertEqual(result["status"], "applied", result)
+                self.assertEqual(
+                    result["pending_qualification"], plan["pending_qualification"]
+                )
+                self.assertIn(_PENDING, result["pending_qualification"])
+                self.assertNotIn("pending_qualification_unrecorded", result)
+
+    def test_legacy_envelope_recovery_reports_unrecorded_typed_never_empty(self):
+        """BRANCH-MODEL evidence only: a decoded @2 value with the field
+        removed stands in for a decoded @1 envelope (no real canonical @1
+        envelope is created or decoded here; the strict decoder test covers
+        @1 decoding separately). A real @1 fixture remains to be added."""
+        def legacy(value):
+            value = dict(value)
+            value.pop("pending_qualification")
+            return value
+
+        _plan, result = self._crash_then_recover("committed", envelope_view=legacy)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertIsNone(result["pending_qualification"])
+        self.assertEqual(
+            result["pending_qualification_unrecorded"]["code"],
+            "project.layout.pending_qualification_unrecorded",
+        )
+
+    def test_envelope_decoder_is_strict_about_the_pending_aggregate(self):
+        import json
+
+        from literate_ai.adapters import project_layout_update_envelope as envelope
+        from literate_ai.contracts import canonical_json_bytes
+
+        base = {
+            "project": str(self.root),
+            "update_plan_identity": "sha256:" + "2" * 64,
+            "declared_application": [],
+            "lock_directories": {},
+            "steps": [],
+            "node": [1, 2, 3],
+        }
+        cases = {
+            "v2-ok": ({"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]}, True),
+            "v1-ok": ({"schema": envelope.SCHEMA_V1}, True),
+            "v2-missing": ({"schema": envelope.SCHEMA}, False),
+            "v2-malformed": (
+                {"schema": envelope.SCHEMA, "pending_qualification": [{"path": "x"}]},
+                False,
+            ),
+            "v1-with-field": (
+                {"schema": envelope.SCHEMA_V1, "pending_qualification": []},
+                False,
+            ),
+        }
+        for name, (fields, admitted) in cases.items():
+            with self.subTest(case=name):
+                directory = self.root.parent / f"envelope-{name}"
+                directory.mkdir(mode=0o700)
+                value = {**base, **fields}
+                value["identity"] = composer.canonical_identity(value).uri
+                (directory / "envelope.json").write_bytes(
+                    canonical_json_bytes(value) + b"\n"
+                )
+                os.chmod(directory / "envelope.json", 0o600)
+                if admitted:
+                    decoded = envelope._validated(directory, self.root)
+                    self.assertEqual(
+                        decoded.get("pending_qualification"),
+                        fields.get("pending_qualification"),
+                    )
+                    self.assertEqual(
+                        "pending_qualification" in decoded,
+                        fields["schema"] == envelope.SCHEMA,
+                    )
+                else:
+                    with self.assertRaises(ProjectLayoutPlanError):
+                        envelope._validated(directory, self.root)
+                json.loads((directory / "envelope.json").read_text())
+
+    def test_malformed_rows_refuse_typed_never_dropped(self):
+        for rows in (
+            [_PENDING],
+            ({**_PENDING, "extra": "x"},),
+            ({key: value for key, value in _PENDING.items() if key != "reason"},),
+            ({**_PENDING, "path": ""},),
+            ({**_PENDING, "owner": 1},),
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    self._with(rows)
+                self.assertEqual(
+                    raised.exception.code,
+                    "project.layout.pending_qualification_invalid",
+                )
 
 
 class SelfAuthoringExclusionTests(unittest.TestCase):

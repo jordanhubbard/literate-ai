@@ -61,6 +61,10 @@ class PlannedPredecessor:
     context: object
     previous: PlannedPredecessor | None
     _current: object  # the issuing owner's own currentness callback
+    # The issuing owner's OWN Component transition records (frozen): the
+    # source namespaces its plan leaves for the finalization owner to close
+    # (design §5.2 "finalization: planned with them"). Never a name list.
+    components: object = ()
 
     @property
     def identity(self) -> str:
@@ -73,8 +77,21 @@ class PlannedPredecessor:
         ).uri
 
     def require_current(self) -> None:
+        from literate_ai.adapters.retained_layout import RetainedLayoutError
+
         require_original_predecessor(self)
-        self._current()
+        try:
+            self._current()
+        except RetainedLayoutError as exc:
+            # The issuing owner's input (its recorded retained layout) was
+            # invalidated after issue: a typed, public layout refusal at the
+            # predecessor currentness boundary (cause preserved), never a raw
+            # owner-internal error.
+            raise ProjectLayoutPlanError(
+                "plan_stale",
+                f"the {self.owner} predecessor's recorded inputs are no longer "
+                f"valid: {exc}",
+            ) from exc
         if self.previous is not None:
             self.previous.require_current()
 
@@ -209,6 +226,7 @@ def issue_predecessor(
     current,
     rewritten: dict | None = None,
     previous: PlannedPredecessor | None = None,
+    components: tuple = (),
 ) -> PlannedPredecessor:
     """Issue one predecessor from an owner's planner (internal to owners)."""
     if previous is not None:
@@ -236,6 +254,7 @@ def issue_predecessor(
         context,
         previous,
         current,
+        _freeze(list(components)),
     )
     return _register(value)
 
@@ -432,6 +451,31 @@ def normalize_declared(rows: dict, bound: dict, declared: dict) -> dict:
                     "foreign_state", f"owner lock coordinate was substituted: {path}"
                 )
             continue
+        if decision["kind"] == "owner-journal":
+            # A LATER owner's own retained journal member, declared by its
+            # durable intent: the recorded native node (directories, moved
+            # preimages) and/or the exact owner bytes (its intent document and
+            # markers). Exempt from the closure only when it is exactly that;
+            # an undeclared journal member stays and differs.
+            node = decision.get("node")
+            if (
+                row.get("kind") != decision.get("node_kind")
+                # Complete custody: the security witness the owner recorded
+                # when it created the member (mode, owner, group, ACL), and
+                # the node's mode; never node and bytes alone.
+                or not _security_shape(decision.get("security"))
+                or decision.get("live_security") != decision.get("security")
+                or (node is not None and list(row["stamp"][:3]) != list(node[:3]))
+                or (
+                    decision.get("identity") is not None
+                    and row.get("identity") != decision["identity"]
+                )
+                or (node is None and decision.get("identity") is None)
+            ):
+                raise ProjectLayoutPlanError(
+                    "foreign_state", f"owner journal member was substituted: {path}"
+                )
+            continue
         if decision["kind"] == "parent":
             # A parent directory of declared effects keeps its native identity
             # and mode; its entry-list times change (``_producer_namespace``).
@@ -625,12 +669,16 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
     return value, plan
 
 
-def metadata_declarations(root: Path, intent: dict) -> dict:
+def metadata_declarations(
+    root: Path, intent: dict, *, superseded: frozenset = frozenset()
+) -> dict:
     """Journal-declared created nodes of an APPLIED metadata placement.
 
     Native nodes come from the owner's journal (placed copies, created
     directories, edited documents); the security identity is read from the
     live node now, so normalization compares it with the planned policy.
+    ``superseded``: coordinates a LATER issued chain link removed (its own
+    journal declares their successors); they are not declared here.
     """
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity,
@@ -640,6 +688,8 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
     declared = {}
     for path, row in intent["files"].items():
         target = "litai/" + path
+        if target in superseded:
+            continue
         declared[target] = {
             "kind": "created",
             "node": row["placed_node"],
@@ -648,12 +698,16 @@ def metadata_declarations(root: Path, intent: dict) -> dict:
     for target, node in intent["future_nodes"].items():
         if target == "litai":
             node = intent["future_node"]
+        if target in superseded:
+            continue
         declared[target] = {
             "kind": "created",
             "node": node,
             "security": native_security_identity(root / target),
         }
     for path, row in intent["edits"].items():
+        if path in superseded:
+            continue
         declared[path] = {
             "kind": "created",
             "node": row["edited_node"],
@@ -954,3 +1008,59 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     nodes += ((record.st_dev, record.st_ino, record.st_mode, record.st_size),)
     prefixes = tuple(path.relative_to(root).as_posix() for path in directories[1:])
     return prefixes, nodes
+
+
+_OWNER_LOCK_DECISION = "recorded owner lock custody"
+
+
+def normalize_owner_lock_inventory(inventory: dict, observations, contents) -> tuple:
+    """The ONE declared lock normalization of a native contained inventory.
+
+    A native observation taken with ``lock_custody`` admits the metadata
+    owner's decoder-validated, live-checked lock coordinates as custody rows
+    (``owner_lock_custody``); the predecessor's prospective view never has
+    them (they are created on demand). Remove EXACTLY those coordinates: each
+    member row must carry the custody decision, each listed path must be such
+    a member or a topology directory, nothing else changes, and the canonical
+    inventory identity is RECOMPUTED (never waived). Returns
+    ``(inventory, observations, contents)``; without custody all are returned
+    as is.
+    """
+    locks = inventory.get("owner_lock_custody")
+    if locks is None:
+        return inventory, observations, contents
+    if type(locks) is not list or any(type(path) is not str for path in locks):
+        _fail("owner lock custody record is malformed")
+    declared = set(locks)
+    members, removed = [], set()
+    for row in inventory["members"]:
+        if row["path"] in declared:
+            if row.get("decision") != _OWNER_LOCK_DECISION:
+                _fail(f"owner lock coordinate is not a custody row: {row['path']}")
+            removed.add(row["path"])
+            continue
+        members.append(row)
+    topology = []
+    for row in inventory.get("topology", ()):
+        if row["path"] in declared:
+            if row.get("kind") != "directory":
+                _fail(f"owner lock parent is not a directory: {row['path']}")
+            removed.add(row["path"])
+            continue
+        topology.append(row)
+    if removed != declared:
+        _fail("owner lock custody names coordinates the inventory lacks")
+    result = {
+        key: value
+        for key, value in inventory.items()
+        if key not in {"owner_lock_custody", "plan_identity"}
+    }
+    result["members"] = members
+    if "topology" in inventory:
+        result["topology"] = topology
+    result["plan_identity"] = canonical_identity(result).uri
+    return (
+        result,
+        {path: row for path, row in observations.items() if path not in declared},
+        {path: data for path, data in contents.items() if path not in declared},
+    )

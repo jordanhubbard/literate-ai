@@ -88,6 +88,98 @@ class FrameworkAuthorityResultTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validator.validate(changed)
 
+    def standard_validators(self):
+        from jsonschema import Draft202012Validator
+        from referencing import Registry, Resource
+
+        registry, documents = Registry(), {}
+        for name in (
+            "project-layout-framework-authority",
+            "project-layout-framework-authority-result",
+        ):
+            document = json.loads((V2_ROOT / (name + ".schema.json")).read_bytes())
+            documents[name] = document
+            registry = registry.with_resource(
+                document["$id"], Resource.from_contents(document)
+            )
+        registry = registry.crawl()
+        return tuple(
+            Draft202012Validator(documents[name], registry=registry)
+            for name in (
+                "project-layout-framework-authority",
+                "project-layout-framework-authority-result",
+            )
+        )
+
+    def test_standard_schema_and_codec_agree_on_prospective_and_bound(self):
+        # Codex public-contract parity counter
+        # (codex-project-layout-public-schema-parity-counter.json): the real
+        # Draft 2020-12 validator and the Python codecs accept and refuse the
+        # SAME prospective plan token and bound apply/recover results.
+        from jsonschema.exceptions import ValidationError
+
+        from literate_ai.adapters.project_layout_framework_plan import (
+            bound_plan_identity,
+            decode_framework_authority_plan,
+        )
+
+        plans, results = self.standard_validators()
+        native = self.value["plan"]
+        token = {"planned": "sha256:" + "1" * 64, "mode": 0o755}
+        body = {k: v for k, v in native.items() if k != "plan_identity"}
+        prospective = {**body, "framework_node": token}
+        prospective["plan_identity"] = canonical_identity(prospective).uri
+        plans.validate(prospective)
+        decode_framework_authority_plan(prospective)
+        for bad in (
+            {"planned": "not-an-identity", "mode": 0o755},
+            {"planned": token["planned"], "mode": 0o10000},
+            {"planned": token["planned"]},
+            {**token, "extra": 1},
+            {"not_a_planned_token": True},
+        ):
+            with self.subTest(token=bad):
+                changed = {**body, "framework_node": bad}
+                changed["plan_identity"] = canonical_identity(changed).uri
+                with self.assertRaises(ValidationError):
+                    plans.validate(changed)
+                with self.assertRaises(ProjectLayoutPlanError):
+                    decode_framework_authority_plan(changed)
+        bound = {
+            "plan_identity": bound_plan_identity(native, token),
+            "framework_node": token,
+        }
+        journal = str(
+            Path(native["project"])
+            / "litai/.literate"
+            / (
+                "framework-placement-"
+                + canonical_identity({"layout_plan": bound["plan_identity"]}).digest
+            )
+        )
+        for operation in ("apply", "recover"):
+            value = {**copy.deepcopy(self.value), "journal": journal, "bound": bound}
+            if operation == "recover":
+                value["operation"] = operation
+                value.pop("applied")
+                value.pop("producer_state")
+                value["rolled_back"] = True
+                value["retained_scaffolding"] = []
+            with self.subTest(operation=operation):
+                results.validate(value)
+                self.assertEqual(decode_framework_authority_result(value), value)
+                for bad in (
+                    {**bound, "extra": 1},
+                    {"plan_identity": bound["plan_identity"]},
+                    {**bound, "framework_node": {"not_a_planned_token": True}},
+                    {**bound, "plan_identity": "sha256:bad"},
+                ):
+                    changed = {**value, "bound": bad}
+                    with self.assertRaises(ValidationError):
+                        results.validate(changed)
+                    with self.assertRaises(ProjectLayoutPlanError):
+                        decode_framework_authority_result(changed)
+
     def test_codec_never_reopens_source_or_journal(self):
         with (
             patch.object(Path, "open", side_effect=AssertionError("codec opened")),

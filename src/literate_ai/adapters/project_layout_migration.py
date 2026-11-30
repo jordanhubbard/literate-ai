@@ -30,6 +30,7 @@ from literate_ai.adapters.project_layout_filesystem import (
     flush_migration_directory,
     read_migration_file,
     write_migration_file,
+    write_witnessed_file,
 )
 from literate_ai.adapters.project_layout_held_controls import seal_dependencies
 from literate_ai.adapters.project_layout_native_identity import (
@@ -537,6 +538,11 @@ def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
     write_migration_file(path, content, mode)
 
 
+def _write_witnessed(path: Path, build, mode: int = 0o600):
+    """A fresh owned leaf binding its creating descriptor's native witness."""
+    return write_witnessed_file(path, build, mode)
+
+
 def _reference_framework_base_transition(root, files, rewritten, edits, documents):
     """Build a current base only for original owned before-bytes, never review pins.
 
@@ -1021,19 +1027,51 @@ def _known_locks(root: Path, framework: Path) -> tuple[Path, ...]:
     )
 
 
-def _hold_framework_locks(held: ExitStack, root: Path, framework: Path) -> None:
-    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+_ALL_LEVELS = ("L2", "L3", "L4")
 
-    lifecycle, *others = _known_locks(root, framework)
-    require_safe_directory(lifecycle.parent, allow_missing=True)
-    # The lifecycle coordinate is held as a live original owner, so the
-    # migration's own nested Component writes can borrow it.
-    held.enter_context(
-        hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
+
+def _hold_framework_locks(
+    held: ExitStack,
+    root: Path,
+    framework: Path,
+    descriptors: dict | None = None,
+    levels: tuple = _ALL_LEVELS,
+) -> None:
+    """Hold this owner's lock coordinates at ``levels``; record each held
+    descriptor (for read-only security reads through the holder, never a
+    second open). S7: a caller holding several coordinate sets acquires them
+    LEVEL BY LEVEL (both L2, then L3s, then L4s; design §8.3)."""
+    from literate_ai._lock_order import acquiring
+    from literate_ai.adapters.lifecycle_lock import (
+        held_lifecycle_descriptor,
+        hold_lifecycle_lock_coordinate,
     )
+
+    descriptors = {} if descriptors is None else descriptors
+    lifecycle, *others = _known_locks(root, framework)
+    if "L2" in levels:
+        require_safe_directory(lifecycle.parent, allow_missing=True)
+        # The lifecycle coordinate is held as a live original owner, so the
+        # migration's own nested Component writes can borrow it.
+        owner = held.enter_context(
+            hold_lifecycle_lock_coordinate(lifecycle, operation="layout.migration")
+        )
+        descriptors[lifecycle] = held_lifecycle_descriptor(owner)
+
+    # S7: ``_known_locks`` order is L2, producer records (L3), manifest (L4).
+    *producers, manifest = others
     for path in others:
+        if ("L4" if path is manifest else "L3") not in levels:
+            continue
         require_safe_directory(path.parent, allow_missing=True)
-        held.enter_context(exclusive_cache_lock(path, timeout_seconds=0))
+        held.enter_context(acquiring("L4" if path is manifest else "L3", path))
+        held.enter_context(
+            exclusive_cache_lock(
+                path,
+                timeout_seconds=0,
+                on_locked=lambda fd, path=path: descriptors.__setitem__(path, fd),
+            )
+        )
 
 
 def _lock_file_identity(path: Path):
@@ -1054,11 +1092,31 @@ def _lock_file_identity(path: Path):
 class _Reservation:
     """Held current and framework-coordinate locks for one metadata step."""
 
-    def __init__(self, root: Path, held: ExitStack, framework: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        held: ExitStack,
+        framework: Path,
+        descriptors: dict | None = None,
+        levels: tuple = _ALL_LEVELS,
+    ) -> None:
         self._root, self._held, self._framework = root, held, framework
+        self.descriptors = {} if descriptors is None else descriptors
         self._stack = ExitStack()
         held.enter_context(self._stack)
-        _hold_framework_locks(self._stack, root, framework)
+        _hold_framework_locks(self._stack, root, framework, self.descriptors, levels)
+
+    def hold(self, levels: tuple) -> None:
+        """Acquire this reservation's remaining coordinates at ``levels``."""
+        _hold_framework_locks(
+            self._stack, self._root, self._framework, self.descriptors, levels
+        )
+
+    def _rebase(self, source: Path, target: Path) -> None:
+        for path in [p for p in self.descriptors if p.is_relative_to(source)]:
+            self.descriptors[target / path.relative_to(source)] = self.descriptors.pop(
+                path
+            )
 
     @contextmanager
     def moving(self, source: Path, target: Path):
@@ -1075,10 +1133,15 @@ class _Reservation:
         """
         if os.name != "nt" or source != self._framework:
             yield
+            if source == self._framework:
+                # POSIX: the same held descriptors now name the target.
+                self._rebase(source, target)
             return
         names = [path.relative_to(source) for path in _known_locks(self._root, source)]
         identities = {name: _lock_file_identity(source / name) for name in names}
         self._stack.close()
+        for path in [p for p in self.descriptors if p.is_relative_to(source)]:
+            self.descriptors.pop(path)
         yield
         if list(_known_locks(self._root, target)) != [target / n for n in names]:
             _fail("recovery_conflict", "framework lock coordinates differ at target")
@@ -1087,7 +1150,7 @@ class _Reservation:
                 _fail("recovery_conflict", "framework lock changed during handoff")
         self._framework, self._stack = target, ExitStack()
         self._held.enter_context(self._stack)
-        _hold_framework_locks(self._stack, self._root, target)
+        _hold_framework_locks(self._stack, self._root, target, self.descriptors)
         for name, identity in identities.items():
             if _lock_file_identity(target / name) != identity:
                 _fail("recovery_conflict", "framework lock changed during handoff")
@@ -1114,8 +1177,14 @@ def _reserve(root: Path, future: Path):
         path for path in _root_lock_candidates(root) if not os.path.lexists(root / path)
     )
     with ExitStack() as held:
-        _hold_framework_locks(held, root, root)
-        reservation = _Reservation(root, held, future)
+        descriptors: dict = {}
+        # S7 (§8.3): L2-legacy then L2-future, then both L3 sets, then both
+        # L4 manifest locks; never a lower level after a higher one.
+        _hold_framework_locks(held, root, root, descriptors, ("L2",))
+        reservation = _Reservation(root, held, future, descriptors, ("L2",))
+        for level in ("L3", "L4"):
+            _hold_framework_locks(held, root, root, descriptors, (level,))
+            reservation.hold((level,))
         reservation.created_root = created_root
         yield reservation
 
@@ -1148,18 +1217,103 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
         _require_worktree_members(root, ("litai/" + PROJECT_FILENAME,))
 
 
-def _inspect(root: Path, path: Path, files: dict, *, successors: bool = False) -> None:
+# G8 / design §7.2: the successor owners whose RETAINED residue (rolled-back
+# journal, retained coordination inodes, scaffolding) the metadata rollback
+# may carry inside the placed directory, each ONLY through that owner's ONE
+# canonical decoder of its own journal, bound to the EXPECTED step identity
+# and verified against its RECORDED nodes (never a name or prefix scan).
+# CLOSED dispatch: a fixed owner set resolved by explicit imports, each
+# delegate pinned (function object and code) on first use; no caller- or
+# plugin-supplied callback. Decoder: ``(root, base, plan_identity) ->
+# set[str]`` of names relative to ``base`` (placed ``litai`` or ``future``).
+# EXTENSION POINT (integrator, content merge): add ``"content"`` here with
+# an adapter binding the EXPECTED content step identity to the content
+# owner's canonical decoder (its ``admit_content_residue(root, base)`` scans
+# journals; the adapter must never admit unrelated history).
+_SUCCESSOR_OWNERS = frozenset({"catalog", "finalization", "framework"})
+
+
+def _residue_delegates():
+    from literate_ai.adapters.project_layout_continuation import (
+        admit_catalog_residue,
+    )
+    from literate_ai.adapters.project_layout_finalization_step import (
+        admit_finalization_residue,
+    )
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        admit_framework_residue,
+    )
+
+    return {
+        "catalog": admit_catalog_residue,
+        "finalization": admit_finalization_residue,
+        "framework": admit_framework_residue,
+    }
+
+
+_RESIDUE_PINS: dict = {}
+
+
+def _successor_residue(root: Path, base: Path, journals) -> set[str]:
+    delegates = _residue_delegates()
+    if set(delegates) != _SUCCESSOR_OWNERS:
+        _fail("recovery_conflict", "successor residue owners changed")
+    if not _RESIDUE_PINS:
+        _RESIDUE_PINS.update(
+            {owner: (fn, fn.__code__) for owner, fn in delegates.items()}
+        )
+    for owner, fn in delegates.items():
+        pinned, code = _RESIDUE_PINS[owner]
+        if fn is not pinned or fn.__code__ is not code:
+            _fail("recovery_conflict", "original successor residue decoder changed")
+    admitted: set[str] = set()
+    for owner, identity in journals:
+        if owner in delegates:
+            admitted |= delegates[owner](root, base, identity)
+    return admitted
+
+
+def _validate_successor_journals(journals) -> tuple:
+    if type(journals) is not tuple or any(
+        type(row) is not tuple
+        or len(row) != 2
+        or type(row[0]) is not str
+        or type(row[1]) is not str
+        for row in journals
+    ):
+        _fail("recovery_conflict", "successor journals must be (owner, identity)")
+    return journals
+
+
+def _inspect(
+    root: Path,
+    path: Path,
+    files: dict,
+    *,
+    successors: bool = False,
+    journals: tuple = (),
+) -> None:
     _require_framework_git_boundary(root, path)
     _held_current()
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
     _held_current()
     if successors:
-        # G8 is OPEN (Codex G8 foreign-residue counter): no later owner's
-        # residue is admitted until that owner's journal records exact,
-        # owner-issued native/bytes/security custody for each file it
-        # created. Until then any residue refuses here (fail closed) and
-        # stays in place.
-        pass
+        # The composer's successor steps (owner, bound identity): their own
+        # canonical decoders admit exactly their recorded residue.
+        for name in _successor_residue(root, path, journals):
+            observed.pop(name, None)
+        # G8 (rollback only): residue the output/config owner ISSUED inside
+        # the placed directory is admitted only through that owner's ONE
+        # canonical decoder of its journal custody records (native node,
+        # bytes, security; exact journal membership). Anything unissued,
+        # replaced, foreign or unknown stays in ``observed`` and refuses below
+        # before any effect; with no issued journal nothing is admitted.
+        from literate_ai.adapters.project_layout_output_owner import (
+            admit_output_config_residue,
+        )
+
+        for name in admit_output_config_residue(root, path):
+            observed.pop(name, None)
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
     expected = {name: (item["mode"], item["to"]) for name, item in files.items()}
@@ -1486,16 +1640,15 @@ def lock_custody_coordinates(root: Path, plan: dict) -> frozenset[str]:
     return frozenset(coordinates)
 
 
-def _lock_custody(root: Path, plan: dict, created_root: tuple = ()) -> dict:
+def _lock_custody(
+    root: Path, plan: dict, created_root: tuple = (), descriptors: dict | None = None
+) -> dict:
     """Native custody of this owner's held lock files and their lock-only
     parents (directories the placement itself creates are declared, and
     validated, as created directories instead), bound to project and plan.
 
     ROOT-location coordinates (F3) are recorded only when this owner's own
     reservation created them (``created_root``)."""
-    from literate_ai.adapters.project_layout_native_security import (
-        native_security_identity,
-    )
 
     rows = {}
     for relative in sorted(lock_custody_coordinates(root, plan)):
@@ -1504,11 +1657,27 @@ def _lock_custody(root: Path, plan: dict, created_root: tuple = ()) -> dict:
             continue
         if not relative.startswith("litai/") and relative not in created_root:
             continue
-        node = path.lstat()
+        descriptor = (descriptors or {}).get(path)
+        node = path.lstat() if descriptor is None else _held_witness(path, descriptor)
+        # A lock file this owner HOLDS is read through its holder's
+        # descriptor (a second Windows open without write sharing would
+        # conflict with the held O_RDWR handle); shared-lock semantics are
+        # untouched (metadata only, no read, seek or lock). Its node is the
+        # ORIGINAL held identity (fstat), bound to the named path before and
+        # after the security read, so a record never mixes a replacement
+        # node with the held descriptor's security.
+        security = _held_lock_security(path, descriptor)
+        if descriptor is not None and (
+            (lambda after: (after.st_dev, after.st_ino, after.st_mode))(
+                _held_witness(path, descriptor)
+            )
+            != (node.st_dev, node.st_ino, node.st_mode)
+        ):
+            _fail("recovery_conflict", f"held lock {relative} changed during custody")
         rows[relative] = {
             "node": [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)],
             "kind": "directory" if stat.S_ISDIR(node.st_mode) else "file",
-            "security": native_security_identity(path),
+            "security": security,
         }
     return {
         "schema": LOCK_CUSTODY_SCHEMA,
@@ -1516,6 +1685,36 @@ def _lock_custody(root: Path, plan: dict, created_root: tuple = ()) -> dict:
         "plan_identity": plan["plan_identity"],
         "rows": rows,
     }
+
+
+def _held_witness(path: Path, descriptor: int) -> os.stat_result:
+    """The held descriptor's fstat, refused unless the named path still IS
+    that node (native file ID on Windows, (dev, ino) on POSIX)."""
+    from literate_ai._cache_lock import _identity_matches
+
+    opened = os.fstat(descriptor)
+    named = path.lstat()
+    if not _identity_matches(path, named, descriptor, opened) or (
+        os.name != "nt"
+        and (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino)
+    ):
+        _fail("recovery_conflict", f"held lock {path.name} was replaced")
+    return opened
+
+
+def _held_lock_security(path: Path, descriptor: int | None) -> dict:
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+        native_security_identity_of_handle,
+    )
+
+    if descriptor is None:
+        return native_security_identity(path)
+    if os.name == "nt":
+        import msvcrt
+
+        return native_security_identity_of_handle(msvcrt.get_osfhandle(descriptor))
+    return native_security_identity_of_handle(descriptor)
 
 
 def created_directory_sources(plan: dict) -> dict[str, str]:
@@ -1626,7 +1825,9 @@ def _load_journal(
     return journal, intent
 
 
-def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None:
+def _rollback(
+    root: Path, directory: Path, intent: dict, namespace=None, journals: tuple = ()
+) -> None:
     plan, files = intent["plan"], intent["files"]
     edits = intent.get("edits", {})
     _guard_git(root, plan)
@@ -1640,9 +1841,9 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
     current = placed if visible else future
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
-    _inspect(root, current, files, successors=True)
+    _inspect(root, current, files, successors=True, journals=journals)
     with _reserve(root, current) as reservation:
-        _inspect(root, current, files, successors=True)
+        _inspect(root, current, files, successors=True, journals=journals)
         for path, item in files.items():
             old, backup = root / path, directory / "original" / path
             old_present, backup_present = os.path.lexists(old), os.path.lexists(backup)
@@ -1689,7 +1890,7 @@ def _rollback(root: Path, directory: Path, intent: dict, namespace=None) -> None
             ):
                 _fail("recovery_conflict", f"edited reference changed: {path}")
         if visible:
-            _inspect(root, placed, files, successors=True)
+            _inspect(root, placed, files, successors=True, journals=journals)
             with reservation.moving(placed, future):
                 _move_directory(
                     placed, future, intent["future_node"], namespace=namespace
@@ -1833,7 +2034,12 @@ def _apply_legacy_layout_migration(
                 _write(
                     journal / LOCK_CUSTODY,
                     canonical_json_bytes(
-                        _lock_custody(root, plan, reservation.created_root)
+                        _lock_custody(
+                            root,
+                            plan,
+                            reservation.created_root,
+                            reservation.descriptors,
+                        )
                     )
                     + b"\n",
                 )
@@ -1858,7 +2064,11 @@ def recover_legacy_layout_migration(
     *,
     acknowledge: bool,
     successor_plan_identity: str | None = None,
+    successor_journals: tuple = (),
 ) -> dict:
+    """``successor_journals``: the update composer's LATER steps as
+    ``(owner, bound plan identity)``; their retained residue inside the placed
+    directory is admitted only by each owner's canonical decoder."""
     if not acknowledge:
         _fail("acknowledgement_required", "acknowledge rollback of the exact migration")
     root = Path(root).absolute()
@@ -1868,12 +2078,16 @@ def recover_legacy_layout_migration(
     ) as namespace:
         bind_coordination_custody(namespace, coordination)
         return _recover_legacy_layout_migration(
-            root, expected, successor_plan_identity, namespace
+            root,
+            expected,
+            successor_plan_identity,
+            namespace,
+            _validate_successor_journals(successor_journals),
         )
 
 
 def _recover_legacy_layout_migration(
-    root, expected, successor_plan_identity, namespace
+    root, expected, successor_plan_identity, namespace, journals=()
 ):
     layout_coordination(root)
     with ProjectConfigurationStore.layout_lock(root):
@@ -1904,7 +2118,7 @@ def _recover_legacy_layout_migration(
         journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
-        _rollback(root, journal, intent, namespace)
+        _rollback(root, journal, intent, namespace, journals)
         archive = coordination.rolled_back(journal.stat().st_ino)
         _move_directory(
             journal, archive, list(directory_node(journal)), namespace=namespace

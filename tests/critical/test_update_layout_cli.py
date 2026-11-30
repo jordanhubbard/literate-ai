@@ -285,7 +285,7 @@ class UpdateLayoutCliTests(unittest.TestCase):
         _claim_container(coordination)
         publish_envelope(
             coordination,
-            {"project": str(root), "update_plan_identity": "x", "steps": []},
+            {"pending_qualification": [], "project": str(root), "update_plan_identity": "x", "steps": []},
         )
         (envelope_path(coordination) / "envelope.json").chmod(0o600)
         (envelope_path(coordination) / "envelope.json").write_text("{}")

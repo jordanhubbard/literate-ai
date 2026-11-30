@@ -578,9 +578,10 @@ def renew_placed_catalog_component(
         else None
     )
     _guard(root, parent, intent, layout_lease, None, successor=successor)
-    if not os.path.lexists(parent / "completed") or os.path.lexists(
-        parent / "rolled-back"
-    ):
+    # The ONE canonical catalog marker reader (owner-issued, witnessed).
+    if not native.marker_present(
+        parent, intent, "completed"
+    ) or native.marker_present(parent, intent, "rolled-back"):
         _fail("normal catalog renewal requires completed original placement")
     matches = [
         row
@@ -864,6 +865,7 @@ def _bind():
                 native,
                 (
                     "_decode_intent",
+                    "marker_present",
                     "_current",
                     "_guard",
                     "_guard_journal",

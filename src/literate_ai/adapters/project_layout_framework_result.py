@@ -60,6 +60,7 @@ def decode_framework_authority_result(value):
         "full_containment",
         "qualification",
         *operation_fields,
+        *(("bound",) if "bound" in value else ()),
     }:
         _fail("unknown or missing framework result field")
     if (
@@ -81,14 +82,28 @@ def decode_framework_authority_result(value):
     root = path_type(project)
     if not root.is_absolute():
         _fail("framework outcome requires its original absolute project root")
+    # A composer-bound journal is NAMED by its bound prospective identity,
+    # which must be exactly this native plan under the declared normalization.
+    named = plan["plan_identity"]
+    if "bound" in value:
+        from literate_ai.adapters.project_layout_framework_plan import (
+            bound_plan_identity,
+        )
+
+        bound = value["bound"]
+        if (
+            type(bound) is not dict
+            or set(bound) != {"plan_identity", "framework_node"}
+            or bound_plan_identity(plan, bound["framework_node"])
+            != bound["plan_identity"]
+        ):
+            _fail("framework bound step identity is not this native plan's")
+        named = bound["plan_identity"]
     expected = (
         root
         / "litai"
         / ".literate"
-        / (
-            "framework-placement-"
-            + canonical_identity({"layout_plan": plan["plan_identity"]}).digest
-        )
+        / ("framework-placement-" + canonical_identity({"layout_plan": named}).digest)
     )
     if type(value["journal"]) is not str or value["journal"] != str(expected):
         _fail("framework journal differs from its acknowledged project and plan")
@@ -107,9 +122,12 @@ def decode_framework_authority_result(value):
             for row in plan[group].values()
         } | set(plan["owned_creations"])
         for path in retained:
-            canonical_relative_posix_path(
-                path, label="retained framework coordination scaffold"
-            )
+            try:
+                canonical_relative_posix_path(
+                    path, label="retained framework coordination scaffold"
+                )
+            except ValueError as error:
+                _fail(str(error))
             if not path.startswith("litai/") or not any(
                 destination.startswith(path + "/") for destination in destinations
             ):
