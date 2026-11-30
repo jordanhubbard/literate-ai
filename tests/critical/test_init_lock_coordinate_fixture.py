@@ -9,6 +9,7 @@ detected and budgeted data for the retained forest.
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,7 @@ class TemplateLockNormalizationTests(unittest.TestCase):
             holder.wait(timeout=120)
 
 
+@unittest.skipUnless(os.name == "posix", "native retained forest custody is POSIX-only")
 class CopiedStaleCoordinateForestTests(unittest.TestCase):
     """A copied stale coordinate stays data: budgeted, preserved, exactly refused."""
 
