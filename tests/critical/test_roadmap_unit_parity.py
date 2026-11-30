@@ -364,6 +364,8 @@ class RoadmapUnitParityTests(unittest.TestCase):
         self.assertEqual(report["unit"]["state"], "observed", report["unit"])
         self.assertIs(report["parity"], True, report)
         self.assertEqual(report["canonical"]["status"], "pass")
+        # Residual until S4: the observation does not hold project context.
+        self.assertIs(report["project_context_held"], False)
 
     def test_failing_project_roadmaps_on_disk(self):
         for name, files, framework, additional in FAILING_ROADMAPS:

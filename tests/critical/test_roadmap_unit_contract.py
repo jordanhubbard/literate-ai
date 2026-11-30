@@ -267,6 +267,81 @@ class RoadmapUnitUnknownControlTests(unittest.TestCase):
         observation = self.run_unit(files)
         self.assertEqual(observation.reason, "unit_unsupported:non_string_coordinate")
 
+    def test_one_deadline_bounds_every_restart(self):
+        """Restarts share one deadline; each child gets only what remains."""
+
+        import literate_ai.adapters.builders._process as process
+
+        now = [1000.0]
+        grants = []
+        original = process.run_bounded_process
+
+        def spy(command, **keywords):
+            grants.append(
+                (keywords["timeout_seconds"], keywords["deadline_monotonic"], now[0])
+            )
+            return original(command, **keywords)
+
+        files = {
+            "literate.release.json": (
+                b'{"contributions": {"roadmap_goal_manifest": "goals.json"}}'
+            ),
+            "goals.json": b'{"roadmap": "custom.md", "releases": {}}',
+            "custom.md": _CLEAN,
+        }
+
+        def read(relative):
+            now[0] += 40.0  # each served coordinate costs 40 s of the budget
+            return files.get(relative)
+
+        with patch.object(process, "run_bounded_process", spy):
+            observation = run_roadmap_unit(
+                read,
+                framework_directory=None,
+                toolchain=self.toolchain,
+                timeout_seconds=100.0,
+                clock=lambda: now[0],
+            )
+        # Four reads would need five children; the budget allows only three.
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertEqual(observation.child_runs, 3)
+        self.assertEqual([grant for grant, _, _ in grants], [100.0, 60.0, 20.0])
+        for grant, deadline, launched in grants:
+            self.assertEqual(deadline, 1100.0)
+            self.assertEqual(grant, deadline - launched)
+        # A reset per child would have granted 100 s three times.
+        self.assertLessEqual(
+            max(launched + grant for grant, _, launched in grants), 1100.0
+        )
+
+    def test_total_wall_time_stays_within_the_call_budget(self):
+        import time
+
+        def read(relative):
+            time.sleep(0.6)
+            return {_QUEUE: _CLEAN}.get(relative)
+
+        started = time.monotonic()
+        observation = run_roadmap_unit(
+            read,
+            framework_directory=None,
+            additional_queue="extra.md",
+            toolchain=self.toolchain,
+            timeout_seconds=1.0,
+        )
+        elapsed = time.monotonic() - started
+        self.assertTrue(observation.unknown)
+        self.assertIn(
+            observation.reason,
+            {"deadline_expired", "child_process:roadmap_unit.child_timeout"},
+        )
+        # Bound: the budget, one in-flight read and process teardown.
+        self.assertLess(elapsed, 1.0 + 0.6 + 1.5)
+
+    def test_non_positive_budget_is_refused(self):
+        with self.assertRaises(ValueError):
+            run_roadmap_unit({}.get, framework_directory=None, timeout_seconds=0)
+
     def test_owned_working_directory_is_removed(self):
         created = []
         original = tempfile.mkdtemp

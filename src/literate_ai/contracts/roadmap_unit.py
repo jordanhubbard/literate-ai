@@ -152,6 +152,12 @@ NOT_CLAIMED = (
     "the stdlib closure is imported from the runtime's own files and is not "
     "served, digested or reviewed per module",
     "native images, startup sources and mappings are not held or compared",
+    "project context and manifest are not held: the framework directory comes "
+    "from one unheld ProjectConfigurationStore.context call that is never pinned, "
+    "snapshotted or rechecked; only the roadmap coordinates read are held "
+    "(residual until S4)",
+    "the call deadline bounds runtime discovery and child runs only; project "
+    "context lookup and local custody checks are ordinary bounded file work",
     "no sandbox: the child is an ordinary process of the invoking user",
     "a double run that agrees is a sanity check, not proof of determinism",
     "no coverage, marker, record, signing, trust, skip or reuse authority",

@@ -53,6 +53,13 @@ execution contract.
   through its read port. For project files, present coordinates are pinned
   regular files and absent ones are pinned `ENOENT` absences. A symlink, a
   permission error, a non-directory ancestor or a change before close is Unknown.
+  Only those roadmap coordinates are held. The framework directory comes from
+  one `ProjectConfigurationStore.context` call that is not pinned, snapshotted
+  or rechecked, so project authority as a whole is not held.
+- **One deadline.** A call has one total time budget on a monotonic clock,
+  measured from entry. Runtime discovery and every fresh child run share it.
+  Each child gets only the budget that remains, so restarts cannot extend the
+  call. An exhausted budget is Unknown.
 - **Observation only.** The outcome is compared with the canonical gate. It is
   not coverage, not a marker, not a record, and not signed or trusted. It never
   justifies a skip or reuse. No gate decision reads it. The only entry point is
@@ -72,6 +79,10 @@ The following are not claimed and remain open:
 - The stdlib closure is imported from the runtime's own files. It is not served,
   digested or reviewed per module.
 - Native images, startup sources and memory mappings are not held or compared.
+- The project context and manifest are not held. The framework directory is
+  read once through `ProjectConfigurationStore.context`, and neither it nor the
+  manifest bytes or layout shape is pinned or rechecked. This stays a residual
+  until S4 binds them through the existing observation and snapshot owners.
 - The child is an ordinary process of the invoking user. This is no sandbox.
 - Bound coverage, result reuse, markers, records, keys, signing, trust and any
   gate wiring each need a separate reviewed decision.

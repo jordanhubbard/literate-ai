@@ -26,6 +26,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +51,9 @@ _STDOUT_LIMIT_BYTES = 4 * 1024 * 1024
 _MAXIMUM_DATA_FILE_BYTES = 16 * 1024 * 1024
 _MAXIMUM_DATA_TOTAL_BYTES = 48 * 1024 * 1024
 _STDERR_LIMIT_BYTES = 64 * 1024
+# ONE monotonic deadline bounds a whole ``run_roadmap_unit`` call: runtime
+# discovery and every fresh child run share it, and each child is granted only
+# the budget that remains. Restarts never reset it.
 DEFAULT_UNIT_TIMEOUT_SECONDS = 120.0
 
 # The child bootstrap. Its exact UTF-8 bytes are approved by digest in the unit
@@ -296,10 +300,17 @@ def _served_modules(package_root: Path):
     return closure, tuple(modules), None
 
 
-def _default_toolchain():
-    from literate_ai.adapters.builders.python import discover_python_toolchain
+def _default_toolchain(timeout_seconds: float):
+    from literate_ai.adapters.builders.python import (
+        DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
+        discover_python_toolchain,
+    )
 
-    return discover_python_toolchain({}, pinned_command=(sys.executable,))
+    return discover_python_toolchain(
+        {},
+        pinned_command=(sys.executable,),
+        timeout_seconds=min(DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS, timeout_seconds),
+    )
 
 
 def _child_input(
@@ -386,18 +397,27 @@ def run_roadmap_unit(
     prefetch: Mapping[str, bytes | None] | None = None,
     package_root: Path | None = None,
     timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RoadmapUnitObservation:
     """Execute the unit fresh in a child and observe its outcome, or Unknown.
 
     ``read`` is the parent-side port; it returns bytes, None for absence, or
     raises ``RoadmapUnitReadRefused``. ``prefetch`` supplies answers before the
     first child run. Every child run is a new process; none is reused.
+
+    ``timeout_seconds`` is the TOTAL budget of this call, measured from entry on
+    ``clock`` (monotonic). Each child receives only the remaining budget and the
+    same absolute deadline, so restarts cannot extend the call; an exhausted
+    budget is Unknown (``deadline_expired``). Time spent inside ``read`` counts.
     """
 
     from literate_ai.adapters.builders._process import run_bounded_process
     from literate_ai.adapters.builders.python import BuildError
     from literate_ai.projects import PinnedInputClosureError
 
+    if not timeout_seconds > 0:
+        raise ValueError("roadmap unit timeout must be positive")
+    deadline = clock() + timeout_seconds
     if sys.platform != SUPPORTED_PLATFORM:
         return _unknown("unsupported_platform")
     if roadmap_unit_bootstrap_digest() != APPROVED_BOOTSTRAP_DIGEST:
@@ -410,7 +430,7 @@ def run_roadmap_unit(
     if reason is not None:
         return _unknown(reason)
     try:
-        toolchain = toolchain or _default_toolchain()
+        toolchain = toolchain or _default_toolchain(deadline - clock())
     except BuildError as exc:
         return _unknown(f"runtime_unavailable:{exc.code}")
     answers: dict[str, bytes | None] = {}
@@ -434,13 +454,18 @@ def run_roadmap_unit(
             )
             if len(payload) > _MAXIMUM_INPUT_BYTES:
                 return _unknown("input_limit", child_runs=runs)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return _unknown("deadline_expired", child_runs=runs)
             runs += 1
             try:
                 completed = run_bounded_process(
                     command,
                     cwd=owned,
                     environment=environment,
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=remaining,
+                    deadline_monotonic=deadline,
+                    clock=clock,
                     stdout_limit_bytes=_STDOUT_LIMIT_BYTES,
                     stderr_limit_bytes=_STDERR_LIMIT_BYTES,
                     error_prefix="roadmap_unit.child",
@@ -539,6 +564,12 @@ def observe_project_roadmap_unit(
     absences. A symlink, permission error, non-directory ancestor, non-regular
     file or change before the observation closes is Unknown. Returns the
     observation and, when observed, the data closure identity.
+
+    Residual until S4: the framework directory comes from one unheld
+    ``ProjectConfigurationStore.context`` call. The project context, the manifest
+    bytes and the layout shape are NOT pinned, snapshotted or rechecked; only the
+    roadmap coordinates the unit read are held. Project authority as a whole is
+    not held by this observation.
     """
 
     from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
@@ -609,5 +640,7 @@ def project_roadmap_unit_parity(
         "canonical": canonical.to_dict(),
         "unit": observation.to_dict(),
         "data_closure_identity": data_identity,
+        # Residual until S4: context and manifest are read once and not held.
+        "project_context_held": False,
         "parity": None if observation.unknown else observation.outcome == canonical,
     }
