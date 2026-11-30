@@ -284,7 +284,6 @@ class JUnitAdmissionTests(unittest.TestCase):
         )
 
 
-
 def _discovery_archive(members: dict[str, bytes]) -> bytes:
     import io
     import zipfile
