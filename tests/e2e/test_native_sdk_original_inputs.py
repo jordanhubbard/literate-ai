@@ -66,16 +66,23 @@ class OriginalSdkInputToolBindingTests(unittest.TestCase):
         self.paths = {
             name: Path(shutil.which(name)).resolve(strict=True) for name in TOOLS
         }
-        self.assertNotEqual(
-            LocalComponentToolBinding(str(self.paths["cmake"])).toolchain_identity,
-            LocalComponentToolBinding(str(self.paths["ctest"])).toolchain_identity,
-        )
+        self.identities = {
+            name: LocalComponentToolBinding(str(path)).toolchain_identity
+            for name, path in self.paths.items()
+        }
+        self.assertNotEqual(self.identities["cmake"], self.identities["ctest"])
 
     def tool_path(self, bindings: dict[str, Path]) -> str:
+        """A private PATH directory binding each tool name to a copy of a tool.
+
+        Copies keep the exact content identity without symbolic-link privilege
+        and carry the original's native suffix (for example ``.exe``), so
+        ``shutil.which`` resolves them through PATHEXT on Windows.
+        """
         directory = Path(tempfile.mkdtemp(prefix="sdk-tools-"))
         self.addCleanup(shutil.rmtree, directory)
-        for name, target in bindings.items():
-            (directory / name).symlink_to(target)
+        for name, original in bindings.items():
+            shutil.copy2(original, directory / (name + original.suffix))
         return str(directory)
 
     def test_original_bindings_are_accepted(self):
@@ -89,11 +96,22 @@ class OriginalSdkInputToolBindingTests(unittest.TestCase):
 
     def test_permuted_tool_names_with_the_same_identity_set_are_refused(self):
         permuted = {"cmake": self.paths["ctest"], "ctest": self.paths["cmake"]}
+        path = self.tool_path(permuted)
+        # The copies keep the same identity set, bound to swapped names.
+        self.assertEqual(
+            {
+                name: LocalComponentToolBinding(
+                    str(Path(shutil.which(name, path=path)).resolve(strict=True))
+                ).toolchain_identity
+                for name in TOOLS
+            },
+            {"cmake": self.identities["ctest"], "ctest": self.identities["cmake"]},
+        )
         with self.assertRaises(GenerationPreparationError) as refused:
             require_original_native_sdk_inputs(
                 self.inputs,
                 self.snapshot,
-                environment={"PATH": self.tool_path(permuted)},
+                environment={"PATH": path},
             )
         self.assertEqual(refused.exception.code, "native_sdk.original_inputs_changed")
 
