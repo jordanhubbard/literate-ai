@@ -421,6 +421,51 @@ class BoundFixtureTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(observation.child_runs, 3)
 
+    def test_deadline_expiring_in_the_first_serialization_stops_the_rest(self) -> None:
+        import literate_ai.contracts as contracts
+
+        root = _project(self.base, {_QUEUE: _CLEAN})
+        now = [0.0]
+        serializations = []
+        original = contracts.canonical_json_bytes
+
+        def expire_during(document):
+            serializations.append(now[0])
+            now[0] = 121.0
+            return original(document)
+
+        with patch.object(contracts, "canonical_json_bytes", expire_during):
+            observation = self._bound(root, clock=lambda: now[0], timeout_seconds=120)
+        self.assertEqual(serializations, [0.0])
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertIsNone(observation.pin_identity)
+        self.assertEqual(observation.documents, {})
+        self.assertIsNone(observation.observed)
+
+    def test_deadline_expiring_after_the_final_checks_builds_no_document(self) -> None:
+        import literate_ai.contracts as contracts
+
+        root = _project(self.base, {_QUEUE: _CLEAN})
+        now = [0.0]
+        original = runner._bound_final_checks
+
+        def expire_after(state):
+            original(state)
+            now[0] = 121.0
+
+        with (
+            patch.object(runner, "_bound_final_checks", expire_after),
+            patch.object(
+                contracts,
+                "canonical_json_bytes",
+                side_effect=AssertionError("serialized after expiry"),
+            ),
+        ):
+            observation = self._bound(root, clock=lambda: now[0], timeout_seconds=120)
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertIsNone(observation.pin_identity)
+        self.assertEqual(observation.documents, {})
+
 
 if __name__ == "__main__":
     unittest.main()

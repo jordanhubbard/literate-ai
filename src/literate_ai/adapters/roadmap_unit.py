@@ -1538,7 +1538,13 @@ def _bound_final_checks(state: _BoundState) -> None:
 
 
 def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
-    """The deterministic R/B/M/S/J documents and the pin; nothing is published."""
+    """The deterministic R/B/M/S/J documents and the pin; nothing is published.
+
+    The call's one deadline is checked before and after every identity and
+    serialization phase and again before returning. Once it has expired the
+    observation is ``deadline_expired`` with no pin and no documents. A phase
+    already running is not interrupted; no further phase starts.
+    """
 
     from literate_ai.application.pinned_test_dispatch import (
         Pin,
@@ -1565,6 +1571,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         require_tested_pin_binding,
     )
 
+    state.remaining()
     subject = state.final.subject
     open_residuals = tuple(sorted(set(subject.residuals) - set(CLOSED_BY_CONTRACT)))
     context, snapshot = state.context, state.snapshot
@@ -1581,6 +1588,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
             "shape": state.shape,
         }
     )
+    state.remaining()
     served = tuple(
         sorted(name for name, kind, _ in state.inventory if kind == "served-stdlib")
     )
@@ -1592,6 +1600,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
     }
     if state.outcome != RoadmapOutcome("pass"):
         # A failed observation is never a receipt; only its outcome is reported.
+        state.remaining()
         return _bound_unknown("residuals_open", observed=state.outcome, **values)
     consumer = _identity(
         {
@@ -1625,6 +1634,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         declared_inputs=(_BOUND_COORDINATE,),
         own_identity=consumer,
     )
+    state.remaining()
     plan = pin_plan_identity(pin)
     observation_document = {
         "schema": "literate-ai/roadmap-bound-unit-subject@1",
@@ -1698,6 +1708,7 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
     require_tested_pin_binding(
         receipt, binding_document, subject_correspondence=TESTED_PIN_BINDING_SUBJECT_PIN
     )
+    state.remaining()
     manifests = {
         "schema": "literate-ai/roadmap-bound-unit-closures@1",
         "data": state.data.to_dict(),
@@ -1721,13 +1732,18 @@ def _bound_documents(state: _BoundState) -> BoundRoadmapUnitObservation:
         }
     except UnicodeError as exc:
         raise _BoundUnknown("child_protocol", child_runs=state.runs) from exc
-    documents = {
-        "R": canonical_json_bytes(receipt.to_dict()),
-        "B": canonical_json_bytes(binding_document.to_dict()),
-        "M": canonical_json_bytes(manifests),
-        "S": canonical_json_bytes(observation_document),
-        "J": canonical_json_bytes(journal),
-    }
+    documents = {}
+    for name, document in (
+        ("R", receipt.to_dict),
+        ("B", binding_document.to_dict),
+        ("M", lambda: manifests),
+        ("S", lambda: observation_document),
+        ("J", lambda: journal),
+    ):
+        state.remaining()
+        documents[name] = canonical_json_bytes(document())
+        state.remaining()
+    state.remaining()
     return _bound_unknown(
         "residuals_open",
         observed=state.outcome,
