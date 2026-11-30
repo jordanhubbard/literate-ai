@@ -57,6 +57,34 @@ class InitializedFrameworkFileProof:
     identity: str
 
 
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class LocalEditFrameworkFileProof:
+    """P2-local (content §5 / constraint 1): a WHOLE initialized framework
+    file the user edited locally. The SAME origin/resource/base/role and
+    protected/import joins as P2, but the current bytes differ from the
+    proved framework base; the proof binds both identities and judges
+    nothing about the bytes. ``base_bytes`` is always None: this proof never
+    authorizes a projection, only a move of the exact current bytes and node,
+    conditional on the content owner's three-way disposition."""
+
+    snapshot: object
+    context: object
+    resources: object
+    logical: str
+    source_path: str
+    source_bytes: bytes
+    source_identity: str
+    mode: int
+    native_observation: object
+    role: str
+    resource_identity: str
+    base_identity: str
+    base_bytes: None
+    initialization_origin_identity: str
+    initialization_baseline_identity: str
+    identity: str
+
+
 def _data_namespace(cls):
     namespace = dict(vars(cls))
     if cls is UpdateBases and "__slotnames__" in namespace:
@@ -70,7 +98,7 @@ def _data_namespace(cls):
 
 _DATA_NAMESPACES = tuple(
     (cls, tuple(_data_namespace(cls).items()), cls.__bases__, cls.__mro__)
-    for cls in (InitializedFrameworkFileProof, UpdateBases)
+    for cls in (InitializedFrameworkFileProof, LocalEditFrameworkFileProof, UpdateBases)
 )
 
 
@@ -137,11 +165,90 @@ def _proof_admissions():
 
 
 _register_proof, _require_proof = _proof_admissions()
+_register_local, _require_local = _proof_admissions()
+if tuple(f.name for f in fields(LocalEditFrameworkFileProof)) != _PROOF_FIELDS:
+    raise RuntimeError("P2-local proof fields must mirror the P2 proof fields")
 
 
 def require_original_initialized_framework_file_proof(proof):
-    """Pure issuer/data custody only; caller still needs original live guards."""
-    _require_proof(proof)
+    """Pure issuer/data custody only; caller still needs original live guards.
+
+    Dispatches on the EXACT proof type to that type's own issuer registry: a
+    P2-local proof is admitted only as issued by
+    ``prove_locally_edited_framework_file``. Consumers that need P2 semantics
+    (bytes == proved base) must also require
+    ``type(proof) is InitializedFrameworkFileProof``."""
+    if type(proof) is LocalEditFrameworkFileProof:
+        _require_local(proof)
+    else:
+        _require_proof(proof)
+
+
+# The ONE excluded set: coordinates with their own original transformation
+# owner (reviewed bootstrap rewrite, review-marker transition) never become
+# P2-local; they keep their existing owner or stay blocked.
+_LOCAL_EDIT_EXCLUDED = frozenset({"scripts/bootstrap_litai.py"})
+
+
+def prove_locally_edited_framework_file(
+    snapshot,
+    context,
+    *,
+    logical,
+    source_path,
+    resources,
+    update_bases,
+    contents,
+    observations,
+    protected_paths=frozenset(),
+    imported_paths=frozenset(),
+):
+    """Issue P2-local: the whole-file proof of a locally edited initialized
+    framework file at its OLD root coordinate (moving to ``litai/``).
+
+    Requires every P2 join (``_joined``) with ``local_edit=True``: actual
+    resource ownership with role ``framework`` (never catalog, delegate,
+    ignore or application seed), current exact regular bytes + native
+    witness, the admitted original initialization records, the original
+    update-base store, and a KNOWN framework base identity that DIFFERS from
+    the current bytes. Typed refusals (``framework_source_unproven``; an
+    imported/protected/shadowed coordinate is ``ownership_ambiguous``). It
+    is never a baseline-membership grant: an unknown base refuses (the
+    coordinate stays ``unknown_member``)."""
+    from .project_initialization import DEFAULT_AUTHORITY_REVIEW_DOCUMENT
+
+    if (
+        source_path in protected_paths
+        or source_path in imported_paths
+        or ("litai/" + logical) in contents
+    ):
+        raise ProjectLayoutPlanError(
+            "ownership_ambiguous",
+            f"locally edited framework coordinate is not solely owned: {source_path}",
+        )
+    if (
+        source_path != logical
+        or logical in _LOCAL_EDIT_EXCLUDED
+        or logical == DEFAULT_AUTHORITY_REVIEW_DOCUMENT
+        or resources.roles.get(logical) != "framework"
+    ):
+        _fail("P2-local admits only an old-coordinate framework-role file")
+    values, document = _joined(
+        snapshot,
+        context,
+        logical=logical,
+        source_path=source_path,
+        resources=resources,
+        update_bases=update_bases,
+        contents=contents,
+        observations=observations,
+        protected_paths=protected_paths,
+        imported_paths=imported_paths,
+        local_edit=True,
+    )
+    proof = LocalEditFrameworkFileProof(*values)
+    _register_local(proof, values)
+    return proof
 
 
 def prove_initialized_framework_file(
@@ -170,6 +277,39 @@ def prove_initialized_framework_file(
     and a planned (created) source row is admitted only as exactly its
     issuing link's fact (``require_planned_row``), never with a native witness.
     """
+    values, _document = _joined(
+        snapshot,
+        context,
+        logical=logical,
+        source_path=source_path,
+        resources=resources,
+        update_bases=update_bases,
+        contents=contents,
+        observations=observations,
+        protected_paths=protected_paths,
+        imported_paths=imported_paths,
+        local_edit=False,
+    )
+    proof = InitializedFrameworkFileProof(*values)
+    _register_proof(proof, values)
+    return proof
+
+
+def _joined(
+    snapshot,
+    context,
+    *,
+    logical,
+    source_path,
+    resources,
+    update_bases,
+    contents,
+    observations,
+    protected_paths,
+    imported_paths,
+    local_edit,
+):
+    """The ONE join of P2 and P2-local (see their docstrings)."""
     _data_current()
     require_original_framework_resources(resources)
     predecessor = resources.predecessor
@@ -312,8 +452,19 @@ def prove_initialized_framework_file(
     if base_identity is None:
         _fail("whole source differs from original initialization/framework base")
     ContentIdentity.parse_uri(base_identity)
-    base = update_bases.blobs.get(base_identity)
-    if base is None:
+    if local_edit:
+        # P2-local: the base identity is admitted ONLY from the validated
+        # original update-base store or the admitted initialization baseline
+        # (above); it must DIFFER from the current bytes (equal bytes are P2).
+        # No base preimage is needed or invented: nothing is projected.
+        if base_identity == source_identity:
+            _fail("unchanged initialized source is P2, not P2-local")
+        base = None
+    else:
+        base = update_bases.blobs.get(base_identity)
+    if local_edit:
+        pass
+    elif base is None:
         # Legacy identity-only bases require an INDEPENDENT actual resource byte
         # match. Unknown historical preimages require the original update reader.
         base = resources.files[logical]
@@ -330,10 +481,10 @@ def prove_initialized_framework_file(
             ):
                 _fail("historical base preimage unavailable from original owner")
             base = content
-    if type(base) is not bytes or _identity(base) != base_identity:
+    if not local_edit and (type(base) is not bytes or _identity(base) != base_identity):
         _fail("framework base preimage does not bind current source")
     review_marker_transition = False
-    if base != content:
+    if not local_edit and base != content:
         from .project_initialization import DEFAULT_AUTHORITY_REVIEW_DOCUMENT
 
         # Explicit review recording changes this token without advancing the
@@ -365,6 +516,9 @@ def prove_initialized_framework_file(
     }
     if review_marker_transition:
         document["historical_review_marker_transition"] = True
+    if local_edit:
+        document["domain"] = "initialized-framework-local-edit-proof-v1"
+        document["proof"] = "P2-local"
     identity = canonical_identity(document).uri
     require_original_framework_resources(resources)
     values = (
@@ -380,11 +534,9 @@ def prove_initialized_framework_file(
         resources.roles[logical],
         resources.resource_identities[logical],
         base_identity,
-        base,
+        None if local_edit else base,
         origin.identity.uri,
         baseline.identity.uri,
         identity,
     )
-    proof = InitializedFrameworkFileProof(*values)
-    _register_proof(proof, values)
-    return proof
+    return values, document

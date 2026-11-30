@@ -42,7 +42,9 @@ from literate_ai.adapters.project_layout_framework_resources import (
     require_original_framework_resources,
 )
 from literate_ai.adapters.project_layout_framework_source_proofs import (
+    LocalEditFrameworkFileProof,
     prove_initialized_framework_file,
+    prove_locally_edited_framework_file,
     require_original_initialized_framework_file_proof,
 )
 from literate_ai.adapters.project_layout_initialized_items import (
@@ -409,7 +411,13 @@ def select_existing_framework_authority(
             or observations.get(proof.source_path) != dict(proof.native_observation)
         ):
             _fail("original initialized source proof/capture pairing changed")
-        rechecked = prove_initialized_framework_file(
+        # The proof's OWN issuer re-proves it (exact type dispatch): P2-local
+        # is never re-admitted as P2, nor P2 as P2-local.
+        rechecked = (
+            prove_locally_edited_framework_file
+            if type(proof) is LocalEditFrameworkFileProof
+            else prove_initialized_framework_file
+        )(
             snapshot,
             context,
             logical=proof.logical,
@@ -767,6 +775,38 @@ def select_existing_framework_authority(
     for logical, destination in sorted(destinations.items()):
         proof = proofs[logical]
         source, before = proof.source_path, proof.source_bytes
+        if type(proof) is LocalEditFrameworkFileProof:
+            # P2-local: move the EXACT current bytes and node (the staged
+            # journal re-checks both); no projection, no judgment of the
+            # bytes. Its references are framework-owned and the content
+            # owner's three-way disposition decides the bytes later, so it is
+            # owned here and never an original-reference-consumer. Admission
+            # stays CONDITIONAL: the composer refuses unless a later step
+            # binds a disposition for this coordinate (binds_local_edits).
+            if source != logical or destination != "litai/" + logical:
+                _fail("P2-local moves only an old coordinate into litai/")
+            placements[source] = {
+                "from": proof.source_identity,
+                "to": proof.source_identity,
+                "mode": proof.mode,
+                "logical": logical,
+                "source_proof": proof.identity,
+                "resource_identity": resources.identity,
+                "owner": "local-edit-framework-file",
+                "projection": "original-bytes",
+                "projection_identity": canonical_identity(
+                    {
+                        "domain": "local-edit-framework-placement-v1",
+                        "source": source,
+                        "destination": destination,
+                        "proof": proof.identity,
+                        "base": proof.base_identity,
+                    }
+                ).uri,
+                "destination": destination,
+            }
+            after[destination] = before
+            continue
         if source == destination and proof.role != "root-delegate":
             rewritten = before
         elif proof.role == "immutable-catalog":

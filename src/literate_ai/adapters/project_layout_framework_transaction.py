@@ -725,7 +725,13 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
 
 
 def apply_framework_authority(
-    selection, expected, *, lock_custody=None, metadata_journal=None, bound=None
+    selection,
+    expected,
+    *,
+    lock_custody=None,
+    metadata_journal=None,
+    bound=None,
+    local_edit_authorization=None,
 ):
     """Use only actual observed ownership under the original caller's live lease.
 
@@ -753,6 +759,27 @@ def apply_framework_authority(
         _fail("original acknowledged framework plan differs")
     entries = _entries(plan)
     _bound(bound, plan)
+    # P2-local is CONDITIONAL (content §5 b): the mutating owner moves a
+    # locally edited file only under the composer's issued authorization for
+    # exactly this bound plan and exactly these coordinates; a standalone or
+    # unbound apply refuses typed before any write.
+    local = {
+        source
+        for source, row in plan["placements"].items()
+        if row["owner"] == "local-edit-framework-file"
+    }
+    if local:
+        from literate_ai.adapters.project_layout_local_edit import (
+            require_local_edit_authorization,
+        )
+
+        require_local_edit_authorization(
+            local_edit_authorization,
+            framework_plan_identity=None if bound is None else bound["plan_identity"],
+            paths=local,
+        )
+    elif local_edit_authorization is not None:
+        _fail("local edit authorization for a plan without P2-local placements")
     require_current_observed_framework_selection(selection)
     components = _component_records(selection, entries)
     # Reserving/creating known coordination can alter the source census. Retire

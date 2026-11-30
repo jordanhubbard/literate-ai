@@ -138,7 +138,9 @@ def framework_step():
                 lambda: close_observed_framework_selection(selection),
             )
 
-        def apply_bound(self, root: Path, bound: dict, decisions: dict, plan) -> dict:
+        def apply_bound(
+            self, root: Path, bound: dict, decisions: dict, plan, local_edits=None
+        ) -> dict:
             from literate_ai.adapters.project_layout_framework_ingress import (
                 close_observed_framework_selection,
                 read_existing_framework_authority,
@@ -171,6 +173,7 @@ def framework_step():
                         "plan_identity": bound["plan_identity"],
                         "framework_node": token,
                     },
+                    local_edit_authorization=local_edits,
                     **options,
                 )
             finally:

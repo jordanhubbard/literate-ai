@@ -28,6 +28,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from literate_ai._filesystem import require_safe_directory
@@ -429,6 +430,17 @@ class OwnerStep:
     def plan(self, root: Path, decisions: dict) -> StepPlan:  # pragma: no cover
         raise NotImplementedError
 
+    def binds_local_edits(self, plan: StepPlan):
+        """P2-local conditional admission (content §5 b): the coordinates for
+        which THIS step's plan (``plan``, bound into its own plan identity)
+        holds the content owner's three-way disposition (local-only,
+        mergeable or conflict) computed against the SAME issued predecessor
+        chain, as ``{path: "local-only" | "mergeable" | "conflict"}`` (the
+        no-write ``local-only`` too, explicitly). Only a step planned AFTER
+        the framework step counts. Default: binds nothing, so a P2-local
+        placement stays a typed blocker."""
+        return MappingProxyType({})
+
     def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
         return self.plan(root, decisions)
 
@@ -726,6 +738,10 @@ def plan_update_layout(
             planned = list(planned)
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
+        local_blockers, plan["local_edit_dispositions"] = _local_edit_requirements(
+            selected, planned
+        )
+        blockers.extend(local_blockers)
         if steps is None and state.state == LEGACY:
             blockers.extend(
                 _pending_owner_blockers(planned[0], frozenset(_owner_covered(planned)))
@@ -773,12 +789,82 @@ def plan_update_layout(
             "state": plan["state"],
             "project_id": plan["project_id"],
             "blockers": plan["blockers"],
+            # Bound only when present: every other identity is unchanged.
+            **(
+                {"local_edit_dispositions": plan["local_edit_dispositions"]}
+                if plan.get("local_edit_dispositions")
+                else {}
+            ),
         }
     ).uri
     return plan
 
 
 _PENDING_KEYS = ("owner", "path", "reason", "renewal_command")
+
+
+def _local_edit_requirements(selected, planned):
+    """P2-local conditional admission (content §5 b).
+
+    REQUIRED coordinates come from the PLANNED side alone (every framework
+    placement row owned ``local-edit-framework-file``). Each must be bound by
+    exactly one step planned AFTER it whose ``binds_local_edits`` returns an
+    explicit disposition (``local-only`` included). A step/plan pairing
+    mismatch refuses typed; it never grants. Returns (blockers,
+    dispositions)."""
+    from literate_ai.adapters.project_layout_local_edit import DISPOSITIONS
+
+    required = {}
+    for index, item in enumerate(planned):
+        for effect in item.effects:
+            row = effect.get("row") if type(effect) is dict else None
+            if (
+                effect.get("kind") == "placements"
+                and type(row) is dict
+                and row.get("owner") == "local-edit-framework-file"
+            ):
+                required.setdefault(effect["path"], index)
+    if not required:
+        return [], {}
+    if len(selected) != len(planned) or any(
+        step.name != item.owner for step, item in zip(selected, planned, strict=True)
+    ):
+        _fail("local_edit_binding_invalid", "composer step/plan pairing differs")
+    bound = {}
+    for index, (step, item) in enumerate(zip(selected, planned, strict=True)):
+        mine = step.binds_local_edits(item)
+        if type(mine) not in (dict, MappingProxyType):
+            _fail("local_edit_binding_invalid", f"{step.name}: not a mapping")
+        for path, disposition in mine.items():
+            if type(path) is not str or disposition not in DISPOSITIONS:
+                _fail(
+                    "local_edit_binding_invalid",
+                    f"{step.name}: malformed local edit disposition",
+                )
+            if path not in required or index <= required[path]:
+                continue
+            if path in bound:
+                _fail("local_edit_binding_invalid", f"two dispositions for {path}")
+            bound[path] = {
+                "disposition": disposition,
+                "owner": item.owner,
+                "plan_identity": item.plan_identity,
+            }
+    blockers = [
+        {
+            "code": "project.layout.local_edit_disposition_pending",
+            "path": path,
+            "owner": "content",
+            "owners": ["content"],
+            "reason": (
+                "locally edited framework file (P2-local) needs the content "
+                "owner's three-way disposition before it can move"
+            ),
+        }
+        for path in sorted(required)
+        if path not in bound
+    ]
+    return blockers, dict(sorted(bound.items()))
 
 
 def _step_pending_qualification(planned) -> list[dict]:
@@ -922,6 +1008,27 @@ def apply_update_layout(
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed update plan is not applicable")
         bound = {row["owner"]: row for row in plan["steps"]}
+        # P2-local: ONE issued authorization for the re-planned, identity-
+        # checked whole plan; handed only to the step whose bound effects
+        # carry the P2-local placements (data, not a step name).
+        local_authorization, local_owner = None, None
+        if plan.get("local_edit_dispositions"):
+            from literate_ai.adapters.project_layout_local_edit import (
+                issue_local_edit_authorization,
+            )
+
+            (local_owner,) = {
+                row["owner"]
+                for row in plan["steps"]
+                for effect in row["effects"]
+                if type(effect.get("row")) is dict
+                and effect["row"].get("owner") == "local-edit-framework-file"
+            }
+            local_authorization = issue_local_edit_authorization(
+                update_plan_identity=expected,
+                framework_plan_identity=bound[local_owner]["plan_identity"],
+                dispositions=plan["local_edit_dispositions"],
+            )
         coordination = layout_coordination(root)
         _claim_container(coordination)
         declared = tuple(sorted(decisions.get("declare_application", ())))
@@ -958,7 +1065,17 @@ def apply_update_layout(
                 if step.successor:
                     # Native re-plan under L1 against the published
                     # predecessors; compared with the bound closure inside.
-                    outcome = step.apply_bound(root, bound[step.name], decisions, plan)
+                    outcome = step.apply_bound(
+                        root,
+                        bound[step.name],
+                        decisions,
+                        plan,
+                        **(
+                            {"local_edits": local_authorization}
+                            if step.name == local_owner
+                            else {}
+                        ),
+                    )
                     results.append({"owner": step.name, "status": "applied"})
                     del outcome
                     if after_step is not None:
