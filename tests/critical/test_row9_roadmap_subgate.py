@@ -432,11 +432,12 @@ class RoutingHintTests(unittest.TestCase):
         from literate_ai.adapters import development_evidence_configuration as owner
         from literate_ai.adapters.user_paths import resolve_user_paths
 
-        self.assertEqual(
-            owner.development_evidence_configuration_path(),
-            Path(resolve_user_paths().config_root) / subgate.CONFIGURATION_FILE,
-        )
-        with mock.patch.dict(os.environ, {"LITAI_CONFIG_DIR": str(self.directory)}):
+        isolated = {"LITAI_CONFIG_DIR": str(self.directory)}
+        with mock.patch.dict(os.environ, isolated):
+            self.assertEqual(
+                owner.development_evidence_configuration_path(),
+                Path(resolve_user_paths().config_root) / subgate.CONFIGURATION_FILE,
+            )
             self.assertEqual(subgate.routing_hint().reason, "not_configured")
             self.write('{"enabled": true, "mediated_profile": "unreviewed"}')
             self.assertEqual(subgate.routing_hint().reason, "profile_unreviewed")

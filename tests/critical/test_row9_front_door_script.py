@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -60,13 +61,41 @@ def canonical(root: Path) -> tuple[int, str, str]:
     return 0, subgate.CANONICAL_PASS_LINE + "\n", ""
 
 
+# D72 (open defect, owner): the DSSE decoder's base64 alt alphabet raises a
+# DeprecationWarning on Python 3.15. It is unrelated to this front door and is
+# not suppressed anywhere; this test only records it and excludes exactly that
+# one warning from the comparison. Any other warning fails the test.
+D72_WARNING_CATEGORY = DeprecationWarning
+D72_WARNING_FILE = ("literate_ai", "security", "evidence", "dsse.py")
+
+
+def is_d72_warning(caught: warnings.WarningMessage) -> bool:
+    return (
+        issubclass(caught.category, D72_WARNING_CATEGORY)
+        and Path(caught.filename).parts[-len(D72_WARNING_FILE) :] == D72_WARNING_FILE
+    )
+
+
 def script_main(root: Path) -> tuple[int, str, str]:
+    """Run the real script's ``main``; return its exit status, stdout and stderr.
+
+    Warnings are recorded rather than printed, so stderr is the script's own
+    output. Only the named D72 warning is excluded; any other fails here.
+    """
     import runpy
 
     namespace = runpy.run_path(str(SCRIPT))
     out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
+    with (
+        redirect_stdout(out),
+        redirect_stderr(err),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
         status = namespace["main"](["check_roadmap_dependencies.py", str(root)])
+    unexpected = [str(w.message) for w in caught if not is_d72_warning(w)]
+    if unexpected:
+        raise AssertionError(f"unexpected warnings from the script: {unexpected}")
     return status, out.getvalue(), err.getvalue()
 
 
@@ -155,6 +184,17 @@ class ConfiguredRouteTests(_SignedFixture):
             reviewed == subgate.default_toolchain_discovery(30).identity
         )
         commit_fixture(self.root, "fixture")
+        # The isolated per-measurement TEST configuration, selected the way the
+        # routing contract says: LITAI_CONFIG_DIR / LITAI_STATE_DIR only.
+        isolated = mock.patch.dict(
+            os.environ,
+            {
+                "LITAI_CONFIG_DIR": str(self.inputs.config_root),
+                "LITAI_STATE_DIR": str(self.inputs.state_root),
+            },
+        )
+        isolated.start()
+        self.addCleanup(isolated.stop)
 
     def counted_units(self):
         """Count every real unit start (the gate) and process start."""
