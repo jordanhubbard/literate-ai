@@ -16,7 +16,7 @@ PROGRAM = '''"""Starter greeting implementation written by the fake coding CLI."
 
 import json
 import sys
-
+{sdk_imports}
 CARDS = {cards!r}
 CASES = {cases!r}
 
@@ -25,7 +25,7 @@ def main(payload):
     if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
         raise ValueError("payload requires a name")
     name = payload["name"]
-    if not CARDS:
+{sdk_checks}    if not CARDS:
         return {{"greeting": f"Hello, {{name}}!", "name": name}}
     messages = payload.get("messages")
     if not isinstance(messages, list) or not all(
@@ -93,6 +93,78 @@ def _expected(name, messages, cards):
     }
 
 
+SDK_SECTION = "## Required admitted native SDK imports"
+
+
+def _sdk_dependencies(request):
+    if SDK_SECTION not in request:
+        return []
+    block = request[request.index(SDK_SECTION) :]
+    start = block.index("```json") + len("```json")
+    return json.loads(block[start : block.index("```", start)])
+
+
+def _add_sdk_components(document, dependencies):
+    """Declare each imported admitted SDK in the source BOM, as a model must."""
+    if not dependencies:
+        return
+    root = document["metadata"]["component"]["bom-ref"]
+    components = document.setdefault("components", [])
+    edges = document.setdefault("dependencies", [])
+    refs = []
+    for item in dependencies:
+        snapshot = item["sdk_snapshot_identity"]
+        ref = "urn:literate-ai:native-sdk:" + item["input_identity"]["digest"]
+        refs.append(ref)
+        components.append(
+            {
+                "type": "library",
+                "bom-ref": ref,
+                "name": item["import_surface"]["package"],
+                "version": snapshot["algorithm"] + ":" + snapshot["digest"],
+                "hashes": [{"alg": "SHA-256", "content": snapshot["digest"]}],
+                "properties": [
+                    {"name": "literate-ai:dependency-kind", "value": "runtime"},
+                    {"name": "literate-ai:dependency-scope", "value": "runtime"},
+                ],
+            }
+        )
+    edges.extend({"ref": ref, "dependsOn": []} for ref in refs)
+    for edge in edges:
+        if edge.get("ref") == root:
+            edge["dependsOn"] = sorted({*edge.get("dependsOn", []), *refs})
+            break
+    else:
+        edges.append({"ref": root, "dependsOn": sorted(refs)})
+
+
+def _sdk_code(request):
+    """Use every required admitted SDK's declared capability at runtime.
+
+    The fixture SDK capability `scale(value, factor)` returns their product, so
+    the program checks that native result on every call and fails without the
+    verified SDK the lifecycle supplies; its observable output is unchanged.
+    """
+    dependencies = _sdk_dependencies(request)
+    if not dependencies:
+        return "", ""
+    imports, checks = [], []
+    for item in dependencies:
+        surface = item["import_surface"]
+        if surface["language"] != "python":
+            raise ValueError("the fake provider writes Python SDK consumers only")
+        package = surface["package"]
+        imports.append(f"import {package}")
+        for capability in surface["capabilities"]:
+            if "scale" not in capability["symbols"]:
+                raise ValueError("the fake provider knows only the scale capability")
+            checks.append(
+                f"    if {package}.scale(len(name), 3) != len(name) * 3:\n"
+                f"        raise RuntimeError('native SDK {package} disagreed')\n"
+            )
+    return "\n".join(imports) + "\n", "".join(checks)
+
+
 def _citable_paths(request):
     lines = request.splitlines()
     start = next(i for i, line in enumerate(lines) if "chosen only from:" in line)
@@ -119,6 +191,7 @@ def generate(workspace):
     document, _end = json.JSONDecoder().raw_decode(
         request, request.rindex("{", 0, marker)
     )
+    _add_sdk_components(document, _sdk_dependencies(request))
     sbom = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
     cards = "| `messages` |" in request
     references = _citable_paths(request)[:1]
@@ -142,8 +215,12 @@ def generate(workspace):
     source = workspace / "source"
     (source / "tests").mkdir(parents=True)
     (source / ".literate").mkdir()
+    sdk_imports, sdk_checks = _sdk_code(request)
     (workspace / entrypoint).write_text(
-        PROGRAM.format(cards=cards, cases=cases), "utf-8"
+        PROGRAM.format(
+            cards=cards, cases=cases, sdk_imports=sdk_imports, sdk_checks=sdk_checks
+        ),
+        "utf-8",
     )
     if "build.system=make" in request:
         (source / "Makefile").write_text(MAKEFILE, "utf-8")

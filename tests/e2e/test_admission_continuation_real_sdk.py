@@ -1,0 +1,535 @@
+"""S5: admitted-source continuation over a real repository-sourced native SDK.
+
+The starter Component declares one repository source, `portable-lib`, at the
+commit of a real local git repository holding the committed
+`tests/fixtures/native_sdk` CMake/C vendor. The project's Python Flavor
+contributes the SDK build recipe. Public `litai lock` resolves the source into a
+RepositorySourceLock. Public `litai generate --admit --rebuild-after-admit
+--allow-host-execution` then:
+
+1. acquires the SDK once, through the real NativeSdkProjectAcquisition (real git
+   transport, CMake configure and build with the host C compiler, CAS custody),
+   under a validated borrow of the command's one lifecycle lock;
+2. generates with only the model provider faked (`tests/support/fake_claude.py`
+   writes a program that calls the SDK's native `scale` on every run);
+3. admits and publishes the generated source; and
+4. continues with an accepted-source Standard rebuild that reuses exactly the
+   original live SDK inputs under its own validated borrow (no second build),
+   then builds, runs generated tests, executes, packages and independently
+   accepts the product with the real SDK runtime.
+
+The only transport seam is the existing fixture mapping of the declared
+`https://example.test/...` repository URL to the local vendor repository's
+`file://` URI for git (repository URLs must be https or ssh). The admission
+verifier command is an operator-supplied syntax check, because the SDK exists
+only inside the lifecycle's scoped SDK custody; actual SDK use is proved by the
+continuation's generated tests, execution and independent acceptance.
+
+Reading locked authority re-resolves the repository source lock, which fetches
+the locked commit into a temporary checkout without building; that existing
+lock-currency check precedes every SDK decision in `generate`, `plan` and
+`rebuild`. The refusal controls therefore require that no SDK acquisition fetch,
+native command or publication happens, and record the verification fetches
+separately.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import hashlib
+import json
+import os
+import shutil
+import sys
+import threading
+import unittest
+from dataclasses import dataclass, field
+from unittest.mock import patch
+
+import literate_ai.adapters.lifecycle_lock as lifecycle_lock_module
+import literate_ai.adapters.native_sdk_build as native_sdk_build
+import literate_ai.cli.rebuild as rebuild_cli
+from literate_ai.adapters.builders._process import run_bounded_process
+from literate_ai.adapters.lifecycle_lock import current_lifecycle_owner
+from literate_ai.adapters.native_sdk_acquisition import NativeSdkProjectAcquisition
+from literate_ai.adapters.native_sdk_generation import native_sdk_generation_identities
+from literate_ai.contracts import (
+    RepositoryRevisionKind,
+    RepositoryRevisionSelector,
+)
+from literate_ai.contracts.authoring_markdown import (
+    parse_authoring_markdown,
+    render_authoring_markdown,
+)
+from literate_ai.contracts.identity import ContentIdentity, HashAlgorithm
+from literate_ai.contracts.native_sdks import NativeSdkBuildRecipe
+from tests.e2e.test_admission_continuation_identity import (
+    SAMPLE,
+    _PublicAdmissionContinuation,
+    observe_owners,
+)
+from tests.support import fixtures_test_native_sdk_build as native_sdk_fixture
+from tests.support.fixtures_test_repository_sources import dependency
+
+# Operator-supplied admission verifier: the generated program imports the SDK,
+# which exists only inside the lifecycle's scoped SDK custody.
+SOURCE_CHECK = json.dumps(
+    [sys.executable, "-c", "import ast;ast.parse(open('source/main.py').read())"]
+)
+# A changed recipe changes its Flavor revision, which the lock no longer names.
+RECIPE_DRIFT_CODE = "locked_generation.flavor_stale"
+CONTRACT = b"The vendor.math public scale(value, factor) returns their product.\n"
+
+
+@dataclass
+class SdkObservation:
+    """What the real SDK owners did during one public command."""
+
+    # Git commands naming the repository, split by owner: the locked-authority
+    # reader re-resolves the source lock (a fetch into a temporary checkout, no
+    # build) before any SDK acquisition; the acquisition fetches to build.
+    verification_transport: list[tuple[str, ...]] = field(default_factory=list)
+    transport: list[tuple[str, ...]] = field(default_factory=list)
+    acquiring: bool = False
+    native: list[tuple[str, ...]] = field(default_factory=list)
+    acquired: list[object] = field(default_factory=list)
+    borrows: list[tuple[str, object]] = field(default_factory=list)
+    reused: list[object] = field(default_factory=list)
+
+
+def _host_compiler() -> str | None:
+    return shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+
+
+@unittest.skipUnless(
+    shutil.which("cmake") and _host_compiler() and shutil.which("git"),
+    "the real repository-sourced SDK needs git, CMake and a host C compiler",
+)
+class _RealSdkContinuation(_PublicAdmissionContinuation):
+    def setUp(self) -> None:
+        super().setUp()
+        vendor = native_sdk_fixture.NativeSdkBuildTests(
+            "test_real_repository_pipeline_retains_native_sdk_for_relocation"
+        )
+        self.addCleanup(vendor.doCleanups)
+        vendor.setUp()
+        self.vendor = vendor
+        self.component = self.project / SAMPLE
+        self.sdk = SdkObservation()
+        self._author_repository_source()
+
+        def local_transport(command, **kwargs):
+            command = tuple(command)
+            if dependency().repository_url in command:
+                (
+                    self.sdk.transport
+                    if self.sdk.acquiring
+                    else self.sdk.verification_transport
+                ).append(command)
+            return run_bounded_process(
+                tuple(
+                    vendor.source.as_uri()
+                    if item == dependency().repository_url
+                    else item
+                    for item in command
+                ),
+                **kwargs,
+            )
+
+        transport = patch(
+            "literate_ai.adapters.source.repository_git.run_bounded_process",
+            side_effect=local_transport,
+        )
+        transport.start()
+        self.addCleanup(transport.stop)
+        (self.component / "component.lock.json").unlink()
+        status, envelope = self.invoke("lock", str(self.component))
+        self.assertEqual(status, 0, envelope)
+        # The starter lock has one node, the root.
+        [root] = json.loads((self.component / "component.lock.json").read_text())[
+            "nodes"
+        ]
+        [source] = root["revision"]["repository_sources"]
+        self.assertEqual(source["dependency"]["dependency_id"], "portable-lib")
+        self.assertEqual(source["resolved_commit"], vendor.checkout.resolved_commit)
+        specification = root["revision"]["specification_set_identity"]
+        # The added integration contract changes the locked specification set;
+        # the reviewed expected results are unchanged, so rebind the oracle.
+        oracle_path = (
+            self.project / "litai/verification/acceptance/hello-component.json"
+        )
+        oracle = json.loads(oracle_path.read_text())
+        oracle["specification_set_identity"] = (
+            f"{specification['algorithm']}:{specification['digest']}"
+        )
+        oracle_path.write_text(json.dumps(oracle, indent=2) + "\n")
+        status, envelope = self.invoke(
+            "project", "documentation-review", str(self.project), "--record"
+        )
+        self.assertEqual(status, 0, envelope)
+        self.sdk.transport.clear()
+        self.sdk.verification_transport.clear()
+
+    def _author_repository_source(self) -> None:
+        (self.component / "integration.md").write_bytes(CONTRACT)
+        interface = ContentIdentity(
+            HashAlgorithm.SHA256, hashlib.sha256(CONTRACT).hexdigest()
+        )
+        layout = self.vendor.layout
+        surface = dataclasses.replace(
+            layout.import_surface,
+            capabilities=tuple(
+                dataclasses.replace(item, interface_identity=interface)
+                for item in layout.import_surface.capabilities
+            ),
+        )
+        recipe = NativeSdkBuildRecipe(
+            dependency().dependency_id,
+            dataclasses.replace(layout, import_surface=surface),
+            tuple(self.vendor.tools),
+            self.vendor.plan.commands,
+        )
+        path = self.component / "component.md"
+        document, body = parse_authoring_markdown(path.read_bytes(), source=str(path))
+        selected = dataclasses.replace(
+            dependency(),
+            revision_selector=RepositoryRevisionSelector(
+                RepositoryRevisionKind.COMMIT, self.vendor.checkout.resolved_commit
+            ),
+        ).to_dict()
+        selected.pop("schema")
+        selected["integration_contract"] = {
+            "kind": "integration-contract",
+            "uri": "integration.md",
+            "pin": None,
+        }
+        document["source_dependencies"] = [selected]
+        path.write_bytes(render_authoring_markdown(document, body))
+        self.recipe_path = self.project / "litai/flavors/lang-python/sdk-recipe.json"
+        self.recipe_path.write_text(json.dumps(recipe.to_dict(), indent=2) + "\n")
+        flavor = self.recipe_path.parent / "flavor.md"
+        document, body = parse_authoring_markdown(
+            flavor.read_bytes(), source=str(flavor)
+        )
+        document["contributions"].append(
+            {
+                "contribution_id": "fixture-native-sdk",
+                "kind": "builder",
+                "merge_operator": "exact-singleton",
+                "slot": "native-sdk:" + recipe.dependency_id,
+                "content": {
+                    "kind": "native-sdk-build-recipe",
+                    "uri": "sdk-recipe.json",
+                },
+            }
+        )
+        flavor.write_bytes(render_authoring_markdown(document, body))
+
+    @contextlib.contextmanager
+    def observe_sdk(self, *, reuse_borrow=None):
+        """Wrap the real SDK owners; every wrapper delegates unchanged."""
+
+        seen = self.sdk
+        run = native_sdk_build.run_bounded_process
+        call = NativeSdkProjectAcquisition.__call__
+        borrow = lifecycle_lock_module.borrow_project_lifecycle_lock
+        reuse = rebuild_cli.require_original_native_sdk_inputs
+
+        def observed_run(command, **kwargs):
+            seen.native.append(tuple(command)[:3])
+            return run(command, **kwargs)
+
+        def observed_call(acquisition, snapshot):
+            seen.acquiring = True
+            try:
+                inputs = call(acquisition, snapshot)
+            finally:
+                seen.acquiring = False
+            seen.acquired.append(inputs)
+            return inputs
+
+        @contextlib.contextmanager
+        def observed_borrow(root, *, operation):
+            selected = (
+                reuse_borrow
+                if reuse_borrow is not None and operation == "sdk-reuse"
+                else borrow
+            )
+            with selected(root, operation=operation) as owner:
+                seen.borrows.append((operation, owner))
+                yield owner
+
+        def observed_reuse(inputs, snapshot, **kwargs):
+            result = reuse(inputs, snapshot, **kwargs)
+            seen.reused.append(result)
+            return result
+
+        with (
+            patch.object(native_sdk_build, "run_bounded_process", observed_run),
+            patch.object(NativeSdkProjectAcquisition, "__call__", observed_call),
+            patch.object(
+                lifecycle_lock_module, "borrow_project_lifecycle_lock", observed_borrow
+            ),
+            patch.object(rebuild_cli, "borrow_project_lifecycle_lock", observed_borrow),
+            patch.object(
+                rebuild_cli, "require_original_native_sdk_inputs", observed_reuse
+            ),
+        ):
+            yield seen
+
+    def generate(self, label: str, *extra: str) -> tuple[int, dict]:
+        return self.invoke(
+            "generate",
+            str(self.component),
+            "--output",
+            str(self.root / "build" / f"generated-{label}"),
+            "--admit",
+            "--source-test-command",
+            SOURCE_CHECK,
+            *extra,
+        )
+
+    def continued(self, label: str, *, reuse_borrow=None):
+        with self.observe_sdk(reuse_borrow=reuse_borrow), observe_owners() as seen:
+            status, envelope = self.generate(
+                label, "--rebuild-after-admit", "--allow-host-execution"
+            )
+        return status, envelope, seen
+
+    def require_one_real_sdk_build(self) -> None:
+        cmake = shutil.which("cmake")
+        self.assertEqual(
+            [command[1:] for command in self.sdk.native],
+            [("-S", "."), ("--build", "_build")],
+        )
+        self.assertEqual(
+            {os.path.realpath(command[0]) for command in self.sdk.native},
+            {os.path.realpath(cmake)},
+        )
+        [inputs] = self.sdk.acquired
+        self.assertIsNotNone(inputs)
+        # The acquisition fetched the locked commit through real git.
+        self.assertTrue(self.sdk.transport)
+        self.assertTrue(
+            any("fetch" in command for command in self.sdk.transport), self.sdk
+        )
+
+    def require_nothing_fetched_built_or_published(self) -> None:
+        self.assertEqual(self.sdk.transport, [])
+        self.assertEqual(self.sdk.native, [])
+        self.assertEqual(self.sdk.acquired, [])
+        self.assertEqual(self.accepted_entries(), ())
+
+    def require_refused_after_admission(self, status, envelope, seen, codes):
+        self.assertNotEqual(status, 0, envelope)
+        self.assertIn(envelope["error"]["code"], codes, envelope)
+        [published] = seen.publications
+        self.assertIn("source admission completed", envelope["error"]["message"])
+        self.assertIn(published, envelope["error"]["message"])
+        # Only the admission is published; it is not rolled back.
+        [entry] = self.accepted_entries()
+        self.assertEqual(entry.membership.identity.uri, published)
+        self.require_one_real_sdk_build()
+        self.assertEqual(self.sdk.reused, [])
+        self.assertEqual(len(seen.generated_nodes), 1)
+        self.assertEqual(seen.locks, ["rebuild"])
+
+
+class RealRepositorySdkContinuationTests(_RealSdkContinuation):
+    def test_one_owner_builds_once_and_the_continuation_reuses_the_sdk(self):
+        status, envelope, seen = self.continued("owner")
+        self.assertEqual(status, 0, envelope)
+        result = envelope["result"]
+        rebuilt = result["admitted_rebuild"]
+        self.assertTrue(rebuilt["passed"], rebuilt)
+        [admission] = result["source_admissions"]
+        # One real SDK build, by the producer, under the one lifecycle lock.
+        self.require_one_real_sdk_build()
+        [inputs] = self.sdk.acquired
+        self.assertEqual(seen.locks, ["rebuild"])
+        [(acquired, producer_owner), (reused, continuation_owner)] = self.sdk.borrows
+        self.assertEqual((acquired, reused), ("sdk-acquisition", "sdk-reuse"))
+        self.assertIs(producer_owner, continuation_owner)
+        # The continuation reused exactly the original live inputs.
+        self.assertEqual(len(self.sdk.reused), 1)
+        self.assertIs(self.sdk.reused[0], inputs)
+        identities = native_sdk_generation_identities(inputs, inputs.snapshot)
+        [(revision, sdk_inputs)] = identities.items()
+        self.assertTrue(sdk_inputs)
+        # Generation and admission ran once; the continuation regenerated
+        # nothing and its plan and key (which bind the SDK input identities)
+        # equal the producer's.
+        self.assertEqual(len(seen.generated_nodes), 1)
+        self.assertEqual(seen.admission_calls, ["admit", "prepare"])
+        self.assertEqual(seen.publications, [admission["membership_identity"]])
+        [generate_nodes] = seen.generated_nodes
+        [_, continued_nodes] = seen.prepared_nodes
+        self.assertEqual(
+            {uri: (n["plan"], n["key"]) for uri, n in generate_nodes.items()},
+            {uri: (n["plan"], n["key"]) for uri, n in continued_nodes.items()},
+        )
+        self.assertEqual(admission["component_revision"], revision)
+        components = [
+            item for layer in rebuilt["dag"]["layers"] for item in layer["components"]
+        ]
+        self.assertEqual([item["revision"] for item in components], [revision])
+        self.assertEqual({item["source"] for item in components}, {"reused"})
+        # The generated program calls the native SDK on every run, so passing
+        # generated tests, execution and independent acceptance used it.
+        program = (self.root / "build" / "generated-owner").rglob("main.py")
+        self.assertTrue(
+            any("import vendor_math" in path.read_text() for path in program)
+        )
+        self.assertGreater(rebuilt["test_summary"]["passed"], 0, rebuilt)
+        # Its execute command binds scoped SDK custody, so no durable
+        # invocation is claimed.
+        self.assertNotIn("execution_command", rebuilt)
+
+    def test_continuation_borrow_from_a_non_owner_is_refused(self):
+        borrow = lifecycle_lock_module.borrow_project_lifecycle_lock
+
+        def foreign_borrow(root, *, operation):
+            raised: list[BaseException] = []
+
+            def enter():
+                try:
+                    with borrow(root, operation=operation):
+                        pass
+                except BaseException as exc:  # noqa: BLE001 - relayed below
+                    raised.append(exc)
+
+            thread = threading.Thread(target=enter)
+            thread.start()
+            thread.join()
+
+            @contextlib.contextmanager
+            def relayed():
+                if raised:
+                    raise raised[0]
+                raise AssertionError("a foreign thread borrowed the lifecycle lock")
+                yield
+
+            return relayed()
+
+        status, envelope, seen = self.continued(
+            "non-owner", reuse_borrow=foreign_borrow
+        )
+        self.require_refused_after_admission(
+            status, envelope, seen, {"lifecycle.owner_required"}
+        )
+
+    @unittest.skipUnless(os.name == "posix", "POSIX descriptor recycling control")
+    def test_continuation_borrow_after_descriptor_recycle_is_refused(self):
+        from tests.critical.test_lifecycle_lock_owner import _lock_references, _recycle
+
+        borrow = lifecycle_lock_module.borrow_project_lifecycle_lock
+
+        def stale_borrow(root, *, operation):
+            owner = current_lifecycle_owner(root)
+            self.assertIsNotNone(owner)
+            for descriptor in _lock_references(owner.lock_path):
+                _recycle(descriptor, owner.lock_path)
+            return borrow(root, operation=operation)
+
+        status, envelope, seen = self.continued("stale", reuse_borrow=stale_borrow)
+        self.require_refused_after_admission(
+            status,
+            envelope,
+            seen,
+            {"lifecycle.owner_required", "lifecycle.owner_lost"},
+        )
+
+    def test_continuation_without_the_original_sdk_inputs_never_builds(self):
+        from literate_ai.adapters import admitted_source_dispatch
+
+        continuation = admitted_source_dispatch.AdmittedRebuildContinuation
+
+        def without_inputs(handoff, schedule, entries, _inputs=None):
+            return continuation(handoff, schedule, entries)
+
+        with patch.object(
+            admitted_source_dispatch, "AdmittedRebuildContinuation", without_inputs
+        ):
+            status, envelope, seen = self.continued("no-inputs")
+        self.require_refused_after_admission(
+            status, envelope, seen, {"admission_dispatch.native_sdk_inputs_missing"}
+        )
+
+    def test_recipe_drift_after_acquisition_refuses_the_continuation(self):
+        original = rebuild_cli.FilesystemLockedGenerationApplicationAdapter
+        recipe = self.recipe_path
+        drifted = []
+
+        class DriftBeforeContinuation(original):
+            def prepare(self, request):
+                recipe.write_bytes(recipe.read_bytes() + b" ")
+                drifted.append(True)
+                return super().prepare(request)
+
+        with patch.object(
+            rebuild_cli,
+            "FilesystemLockedGenerationApplicationAdapter",
+            DriftBeforeContinuation,
+        ):
+            status, envelope, seen = self.continued("recipe-drift")
+        self.assertEqual(drifted, [True])
+        self.require_refused_after_admission(
+            status, envelope, seen, {RECIPE_DRIFT_CODE}
+        )
+
+    def test_producer_without_a_lock_owner_is_refused_before_any_build(self):
+        with (
+            patch.object(
+                lifecycle_lock_module,
+                "project_lifecycle_lock",
+                lambda *_args, **_kwargs: contextlib.nullcontext(),
+            ),
+            self.observe_sdk(),
+        ):
+            status, envelope = self.generate(
+                "producer-non-owner", "--rebuild-after-admit", "--allow-host-execution"
+            )
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], "lifecycle.owner_required")
+        self.require_nothing_fetched_built_or_published()
+
+
+class RealRepositorySdkRefusalTests(_RealSdkContinuation):
+    """Missing acknowledgement or authority, or recipe drift, refuse first."""
+
+    def test_missing_acknowledgement_authority_or_recipe_refuses_before_effects(self):
+        guide = self.project / "litai/docs/user/bootstrap.md"
+        cases = (
+            ("unacknowledged", (), None, {"native_sdk.host_build_not_acknowledged"}),
+            (
+                "stale authority",
+                ("--allow-host-execution",),
+                lambda: guide.write_text(guide.read_text() + "\nUnreviewed.\n"),
+                {"project.documentation_authority_review_stale"},
+            ),
+            (
+                "recipe drift",
+                ("--allow-host-execution",),
+                lambda: self.recipe_path.write_bytes(
+                    self.recipe_path.read_bytes() + b" "
+                ),
+                None,
+            ),
+        )
+        for label, extra, change, codes in cases:
+            with self.subTest(label):
+                if change is not None:
+                    change()
+                with self.observe_sdk(), observe_owners() as seen:
+                    status, envelope = self.generate(label.replace(" ", "-"), *extra)
+                self.assertNotEqual(status, 0, envelope)
+                if codes is not None:
+                    self.assertIn(envelope["error"]["code"], codes, envelope)
+                self.require_nothing_fetched_built_or_published()
+                self.assertEqual(seen.generated_nodes, [])
+                self.assertEqual(seen.admission_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

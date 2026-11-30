@@ -41,6 +41,10 @@ Facts recorded here:
    rebuilt and retested once). An older member, even with an equal
    deterministic request identity, never becomes an event or a handed-off
    member, and a mismatched request, publication or authority is refused.
+
+The repository-sourced SDK continuation and its lifecycle-lock borrow controls
+run against a real locked repository source and native SDK build in
+`test_admission_continuation_real_sdk`.
 """
 
 from __future__ import annotations
@@ -72,7 +76,6 @@ from literate_ai.adapters.cache.standard import (
     FilesystemStandardSourceAdmissionPublisher,
     FilesystemStandardSourceRestorer,
 )
-from literate_ai.adapters.lifecycle_lock import current_lifecycle_owner
 from literate_ai.adapters.project_validation import (
     FilesystemProjectValidationAdapter,
     ProjectValidationError,
@@ -912,153 +915,6 @@ class AdmittedRebuildTests(_PublicAdmissionContinuation):
             self.assertEqual(
                 refused.exception.code, "admission_dispatch.catalog_mapping_invalid"
             )
-
-
-class _RepositorySourceView:
-    """A locked snapshot whose nodes report one repository source each.
-
-    The fixture provider authors no repository source, so the real SDK hook of
-    the public continuation is invoked once with this view; everything else is
-    the real snapshot and the real public command.
-    """
-
-    s5_repository_source_view = True
-
-    def __init__(self, snapshot) -> None:
-        nodes = tuple(
-            SimpleNamespace(revision=SimpleNamespace(repository_sources=("source",)))
-            for _node in snapshot.authority.lock.nodes
-        )
-        self.authority = SimpleNamespace(lock=SimpleNamespace(nodes=nodes))
-
-
-class RepositorySourceSdkBorrowTests(_PublicAdmissionContinuation):
-    """Repository-source SDK acquisition borrows the continuation's held lock.
-
-    Under --rebuild-after-admit the producer command holds the project lifecycle
-    lock, so the real `acquire_sdk_inputs` hook of the continuation must borrow
-    it with `borrow_project_lifecycle_lock` rather than acquire it again. The
-    view above is the only injected input; acquisition for the view records
-    whether a live original owner was present and builds nothing.
-    """
-
-    admit_and_rebuild = AdmittedRebuildTests.admit_and_rebuild
-    continued = AdmittedRebuildTests.continued
-
-    @contextlib.contextmanager
-    def repository_source_hook(self, before_borrow=None):
-        acquisitions: list[bool] = []
-        real_acquisition = rebuild_cli.NativeSdkProjectAcquisition
-        real_application = rebuild_cli.FilesystemLockedGenerationApplicationAdapter
-        real_preparation = rebuild_cli.FilesystemLockedGenerationPreparationAdapter
-        project_root = self.project
-        builders = []
-
-        def acquisition(*args, **kwargs):
-            real = real_acquisition(*args, **kwargs)
-
-            def acquire(snapshot):
-                if getattr(snapshot, "s5_repository_source_view", False):
-                    acquisitions.append(
-                        current_lifecycle_owner(project_root) is not None
-                    )
-                    return None
-                return real(snapshot)
-
-            return acquire
-
-        def preparation(**kwargs):
-            builders.append(kwargs["native_sdk_builder"])
-            return real_preparation(**kwargs)
-
-        class Application:
-            def __init__(self, prepared):
-                self.real = real_application(prepared)
-
-            def prepare(self, request):
-                prepared = self.real.prepare(request)
-                if before_borrow is not None:
-                    before_borrow()
-                builders[-1](_RepositorySourceView(prepared.locked_authority_snapshot))
-                return prepared
-
-        with (
-            patch.object(rebuild_cli, "NativeSdkProjectAcquisition", acquisition),
-            patch.object(
-                rebuild_cli, "FilesystemLockedGenerationPreparationAdapter", preparation
-            ),
-            patch.object(
-                rebuild_cli, "FilesystemLockedGenerationApplicationAdapter", Application
-            ),
-        ):
-            yield acquisitions
-
-    def test_owner_borrows_without_reacquiring(self):
-        with self.repository_source_hook() as acquisitions:
-            result, seen = self.continued("sdk-owner")
-        self.assertTrue(result["admitted_rebuild"]["passed"])
-        # The view was acquired under the live original owner, and the lifecycle
-        # lock was acquired exactly once, by the producer command.
-        self.assertEqual(acquisitions, [True])
-        self.assertEqual(seen.locks, ["rebuild"])
-        self.assertEqual(len(seen.generated_nodes), 1)
-
-    def test_non_owner_borrow_is_refused(self):
-        # The command runs without its own lifecycle lock, so the continuation's
-        # SDK hook has no live original owner to borrow from.
-        with (
-            patch.object(
-                lifecycle_lock_module,
-                "project_lifecycle_lock",
-                lambda *_args, **_kwargs: contextlib.nullcontext(),
-            ),
-            self.repository_source_hook() as acquisitions,
-        ):
-            status, envelope = self.invoke(
-                "generate",
-                str(self.project / SAMPLE),
-                "--output",
-                str(self.root / "build" / "generated-sdk-non-owner"),
-                "--admit",
-                "--source-test-command",
-                json.dumps([sys.executable, "source/main.py", "--litai-test"]),
-                "--rebuild-after-admit",
-                "--allow-host-execution",
-            )
-        self.assertNotEqual(status, 0, envelope)
-        self.assertEqual(envelope["error"]["code"], "lifecycle.owner_required")
-        self.assertIn("source admission completed", envelope["error"]["message"])
-        self.assertEqual(acquisitions, [])
-
-    @unittest.skipUnless(os.name == "posix", "POSIX descriptor recycling control")
-    def test_stale_borrow_after_descriptor_recycle_is_refused(self):
-        from tests.critical.test_lifecycle_lock_owner import (
-            _lock_references,
-            _recycle,
-        )
-
-        def recycle_owner_descriptors():
-            owner = current_lifecycle_owner(self.project)
-            self.assertIsNotNone(owner)
-            for descriptor in _lock_references(owner.lock_path):
-                _recycle(descriptor, owner.lock_path)
-
-        with self.repository_source_hook(recycle_owner_descriptors) as acquisitions:
-            status, envelope = self.invoke(
-                "generate",
-                str(self.project / SAMPLE),
-                "--output",
-                str(self.root / "build" / "generated-sdk-stale"),
-                "--admit",
-                "--source-test-command",
-                json.dumps([sys.executable, "source/main.py", "--litai-test"]),
-                "--rebuild-after-admit",
-                "--allow-host-execution",
-            )
-        self.assertNotEqual(status, 0, envelope)
-        self.assertEqual(envelope["error"]["code"], "lifecycle.owner_required")
-        self.assertIn("source admission completed", envelope["error"]["message"])
-        self.assertEqual(acquisitions, [])
 
 
 if __name__ == "__main__":
