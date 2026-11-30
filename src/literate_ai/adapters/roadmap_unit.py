@@ -2492,6 +2492,7 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     subject = state.final.subject
     residuals = set(subject.residuals)
     mediation_section = None
+    kernel_closure = None
     if state.mediation:
         from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
         from literate_ai.contracts import native_mediation as mediation_policy
@@ -2501,12 +2502,26 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
         # mediated-only kernel-inputs closure removes it only through the final
         # child's live witness (KERNEL_INPUTS_CLOSURE), never from a type.
         residuals |= set(mediation_policy.OPEN_RESIDUALS)
-        residuals -= set(
-            state.authority.closed_residuals(
-                getattr(state.final, "mediation_witness", None),
-                subject.observation_identity,
-            )
-        )
+        witness = getattr(state.final, "mediation_witness", None)
+        closed = state.authority.closed_residuals(witness, subject.observation_identity)
+        residuals -= set(closed)
+        if closed:
+            # The producer attestation a zero-child consumer checks
+            # (KERNEL_INPUTS_CLOSURE): present only when the live witness
+            # closed the residual; every identity in it is one the consumer
+            # recomputes, except the enforced-profile record it trusts
+            # through the pinned S.
+            identities = witness.identities
+            kernel_closure = {
+                "schema": mediation_policy.KERNEL_INPUTS_CLOSURE_SCHEMA,
+                "closed": sorted(closed),
+                "policy": identities["policy"],
+                "kernel_inputs": identities["kernel_inputs"],
+                "projection": state.projection.identity,
+                "enforced_profile": identities["enforced_profile"],
+            }
+        else:
+            kernel_closure = None
         mediation_section = {
             "policy": subject.mediation.policy,
             "namespace": subject.mediation.namespace,
@@ -2556,6 +2571,8 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     }
     if mediation_section is not None:
         observation_document["mediation"] = mediation_section
+        if kernel_closure is not None:
+            observation_document["kernel_inputs_closure"] = kernel_closure
     manifests = _bound_manifests_document(
         data=state.data,
         units=state.units,

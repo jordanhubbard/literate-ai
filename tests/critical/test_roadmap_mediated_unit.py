@@ -695,11 +695,27 @@ class MediatedBoundUnitTests(_MediatedHost):
             closed.add(policy.KERNEL_INPUTS_RESIDUAL)
             self.assertEqual(set(observation.open_residuals) & closed, set())
             self.assertEqual(observation.open_residuals, ())
+            # The producer attestation the consumer checks (D70).
+            attestation = json.loads(observation.documents["S"])[
+                "kernel_inputs_closure"
+            ]
+            mediation_section = json.loads(observation.documents["S"])["mediation"]
+            self.assertEqual(attestation["schema"], policy.KERNEL_INPUTS_CLOSURE_SCHEMA)
+            self.assertEqual(attestation["closed"], [policy.KERNEL_INPUTS_RESIDUAL])
+            self.assertEqual(attestation["policy"], mediation_section["policy"])
+            self.assertEqual(
+                attestation["kernel_inputs"], mediation_section["kernel_inputs"]
+            )
+            self.assertEqual(attestation["projection"], mediation_section["projection"])
+            self.assertTrue(attestation["enforced_profile"].startswith("sha256:"))
             # The unmediated oracle keeps every required residual.
             self.assertLessEqual(
                 set(REQUIRED_OPEN_RESIDUALS), set(self.oracle.open_residuals)
             )
             self.assertNotIn(policy.KERNEL_INPUTS_RESIDUAL, self.oracle.open_residuals)
+        self.assertNotIn(
+            "kernel_inputs_closure", json.loads(self.oracle.documents["S"])
+        )
 
     def test_parity_with_the_unmediated_oracle_and_canonical(self) -> None:
         canonical = canonical_roadmap_outcome(
