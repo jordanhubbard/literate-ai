@@ -41,6 +41,9 @@ from literate_ai.contracts.native_cargo_provider_graph import (
     NativeCargoProviderNode as Node,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 def identity(label):
     return canonical_identity({"native-cargo-projection-test": label})

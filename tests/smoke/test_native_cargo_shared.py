@@ -24,6 +24,9 @@ from tests.support import (
     fixtures_test_component_node_generation_preparation as preparation,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class NativeCargoSharedTests(unittest.TestCase):
     def setUp(self):

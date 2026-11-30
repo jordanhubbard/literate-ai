@@ -21,6 +21,13 @@ from literate_ai.adapters._processes import (
     create_process_tree_ownership,
     terminate_process_tree,
 )
+from literate_ai.parallel_unittest_cargo_custody import (
+    NativeCargoCustody,
+    NativeCargoCustodyError,
+    NativeCargoCustodyPolicy,
+    declares_native_cargo,
+    prepare_native_cargo_custody,
+)
 from literate_ai.parallel_unittest_timing import ModuleTiming
 
 PROTOCOL = "literate-ai/parallel-unittest@1"
@@ -69,6 +76,7 @@ class ModuleGroup:
     module: str
     indices: tuple[int, ...]
     serial: bool
+    native_cargo: bool = False
 
 
 @dataclass
@@ -90,6 +98,7 @@ class RunningModule:
     invalid: bool = False
     timing_disposition: str = "normal"
     exit_observed: bool = False
+    custody: NativeCargoCustody | None = None
 
 
 def available_workers(value: str | int = "auto") -> int:
@@ -107,9 +116,18 @@ def available_workers(value: str | int = "auto") -> int:
     return count
 
 
+def requires_native_cargo_custody(tests: Sequence[unittest.TestCase]) -> bool:
+    """Whether any selected module opted into native Cargo custody."""
+    return any(
+        declares_native_cargo(sys.modules.get(type(test).__module__), type(test))
+        for test in tests
+    )
+
+
 def module_groups(tests: Sequence[unittest.TestCase]) -> tuple[ModuleGroup, ...]:
     grouped: dict[str, list[int]] = {}
     serial: set[str] = set()
+    native: set[str] = set()
     for index, test in enumerate(tests):
         cls = type(test)
         module = cls.__module__
@@ -122,8 +140,10 @@ def module_groups(tests: Sequence[unittest.TestCase]) -> tuple[ModuleGroup, ...]
             cls, "LITAI_TEST_SERIAL", False
         ):
             serial.add(module)
+        if declares_native_cargo(sys.modules.get(module), cls):
+            native.add(module)
     groups = tuple(
-        ModuleGroup(module, tuple(indices), module in serial)
+        ModuleGroup(module, tuple(indices), module in serial, module in native)
         for module, indices in grouped.items()
     )
     priorities = {}
@@ -164,8 +184,10 @@ class ParallelSuite:
         outcome: Callable[[int, Mapping[str, object]], None],
         invalidate: Callable[[Sequence[int]], None],
         timeout: float = 3600,
+        cargo_custody: NativeCargoCustodyPolicy | None = None,
     ) -> None:
         self.tests = tuple(tests)
+        self.cargo_custody = cargo_custody or NativeCargoCustodyPolicy()
         self.pending = list(module_groups(tests))
         self.root = root.resolve()
         self.directory = directory / uuid.uuid4().hex[:12]
@@ -199,6 +221,21 @@ class ParallelSuite:
         environment = dict(os.environ)
         for key in ("LITAI_EVIDENCE_RUN", "LITAI_EVIDENCE_PARENT"):
             environment.pop(key, None)
+        custody = None
+        if group.native_cargo:
+            try:
+                custody = prepare_native_cargo_custody(
+                    scratch, environment=environment, policy=self.cargo_custody
+                )
+                custody.write_record(directory)
+            except BaseException:
+                if custody is not None:
+                    custody.release()
+                # Nothing ran: the empty backing scratch is not diagnostic.
+                shutil.rmtree(scratch)
+                raise
+            environment.update(custody.environment())
+        visible = scratch if custody is None else custody.visible_scratch
         for key, name in (
             ("TMPDIR", "tmp"),
             ("TEMP", "tmp"),
@@ -208,16 +245,15 @@ class ParallelSuite:
             ("LITAI_CONFIG_DIR", "config"),
             ("LITAI_STATE_DIR", "state"),
         ):
-            path = scratch / name
-            path.mkdir(exist_ok=True)
-            environment[key] = str(path)
+            (scratch / name).mkdir(exist_ok=True)
+            environment[key] = str(visible / name)
         environment["LITAI_TEST_WORKER"] = str(group.indices[0])
         environment["LITAI_SESSION_ID"] = "pt" + str(group.indices[0])
         environment["PYTHON_TEST_WORKERS"] = "1"
         request = {
             "schema": PROTOCOL,
             "root": str(self.root),
-            "scratch": str(scratch),
+            "scratch": str(visible),
             "cases": [{"index": i, "id": self.tests[i].id()} for i in group.indices],
         }
         request_path = directory / "request.json"
@@ -227,13 +263,14 @@ class ParallelSuite:
         process = None
         try:
             self._timing(group, "spawn_begin")
+            argv = [
+                sys.executable,
+                "-m",
+                "literate_ai.parallel_unittest_worker",
+                str(request_path),
+            ]
             process = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "literate_ai.parallel_unittest_worker",
-                    str(request_path),
-                ],
+                argv if custody is None else custody.command(argv, cwd=self.root),
                 cwd=self.root,
                 env=environment,
                 stdin=subprocess.DEVNULL,
@@ -253,10 +290,19 @@ class ParallelSuite:
                 process.wait(timeout=5)
             log.close()
             ownership.release()
+            if custody is not None:
+                custody.release()
             shutil.rmtree(scratch)
             raise
         return RunningModule(
-            group, directory, process, ownership, log, time.monotonic(), scratch
+            group,
+            directory,
+            process,
+            ownership,
+            log,
+            time.monotonic(),
+            scratch,
+            custody=custody,
         )
 
     def _display(self, event: Mapping[str, object], symbol: str) -> None:
@@ -457,6 +503,12 @@ class ParallelSuite:
             "deadline" if isinstance(error, TimeoutError) else "worker-error"
         )
         print(f"\n{message}; output retained at {worker.root}", file=self.stream)
+        if worker.custody is not None and worker.custody.alias is not None:
+            print(
+                f"native Cargo namespace alias {worker.custody.alias} is backed by "
+                f"{worker.custody.backing}",
+                file=self.stream,
+            )
 
     def _close(self, worker: RunningModule, *, retain_scratch: bool = False) -> None:
         self._observe_exit(worker)
@@ -475,11 +527,39 @@ class ParallelSuite:
             worker.ownership.release()
             worker.log.close()
         self._observe_exit(worker)
+        self._close_custody(worker, retain_scratch=retain_scratch)
         self._timing(worker.group, "cleanup_complete")
         if retain_scratch:
             # Record the existing policy at process close, before draining any
             # remaining reports; this does not inspect or alter retained files.
             self._timing(worker.group, "scratch_retained")
+
+    def _close_custody(self, worker: RunningModule, *, retain_scratch: bool) -> None:
+        """Record the module's footprint and release its empty alias."""
+        custody = worker.custody
+        if custody is None:
+            return
+        problem = None
+        try:
+            custody.measure()
+        except OSError as exc:
+            problem = f"footprint unavailable ({type(exc).__name__})"
+        try:
+            custody.release()
+        except NativeCargoCustodyError as exc:
+            problem = str(exc)
+        try:
+            custody.write_record(worker.root)
+        except OSError as exc:
+            problem = problem or f"custody record unavailable ({type(exc).__name__})"
+        if problem is not None:
+            print(f"\nnative Cargo custody: {problem}", file=self.stream)
+        if retain_scratch:
+            alias = "" if custody.alias is None else f" (worker alias {custody.alias})"
+            print(
+                f"native Cargo scratch retained at {custody.backing}{alias}",
+                file=self.stream,
+            )
 
     def _finish_failures(self, result: Any) -> None:
         # Other modules stop immediately. Give the failing module's ordinary
@@ -562,6 +642,8 @@ class ParallelSuite:
                             raise ValueError("worker output exceeds its bound")
                         if time.monotonic() - worker.started > self.timeout:
                             raise TimeoutError("worker exceeded its finite deadline")
+                        if worker.custody is not None:
+                            worker.custody.sample(time.monotonic())
                         if worker.process.poll() is not None:
                             self._observe_exit(worker)
                             if self._drain(worker, result):

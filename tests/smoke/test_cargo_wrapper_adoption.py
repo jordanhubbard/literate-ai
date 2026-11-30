@@ -12,6 +12,9 @@ from literate_ai.projects import load_project
 from tests.support.fixtures_test_project_update_adapter import _origin
 from tests.support.root_parent_adapter import RootParentProjectInitializationAdapter
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class CargoWrapperAdoptionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cargo"), "Cargo required for native adoption")
