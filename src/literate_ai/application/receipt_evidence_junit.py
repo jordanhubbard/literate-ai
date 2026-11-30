@@ -31,17 +31,27 @@ def _error(code: str, message: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class JUnitRequirement:
-    """One reviewed JUnit file: its node selection and optional exact counts."""
+    """One reviewed JUnit file: its node arguments, exact selection and counts.
+
+    ``selection`` is the exact ordered pytest node-ID list an independent
+    ``--collect-only`` run with the same arguments produced at the same head and
+    platform. The JUnit file must hold exactly these nodes, once each.
+    """
 
     file: str
     nodes: tuple[str, ...]
     expected: tuple[tuple[str, int], ...] = ()
+    selection: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.file, str) or not self.file.endswith(".xml"):
             _error("junit.requirement_invalid", "JUnit file must be an XML path")
         if not self.nodes:
             _error("junit.requirement_invalid", "a JUnit step selects nodes")
+        if not isinstance(self.selection, tuple) or len(set(self.selection)) != len(
+            self.selection
+        ):
+            _error("junit.requirement_invalid", "selection must be unique node IDs")
         names = tuple(name for name, _ in self.expected)
         if not set(names) <= set(_COUNTS):
             _error("junit.requirement_invalid", "unknown expected count")
@@ -84,6 +94,37 @@ def junit_requirement_from_step(
     return JUnitRequirement(junit_file, nodes, expected)
 
 
+def parse_pytest_collection(output: str) -> tuple[str, ...]:
+    """Node IDs from ``pytest --collect-only -q`` output, in collection order."""
+
+    nodes = []
+    for line in output.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if "::" not in text or " " in text:
+            if re.fullmatch(r"\d+ tests? collected.*|no tests collected.*", text):
+                continue
+            if text.startswith(("=", "-", "warnings summary")):
+                continue
+            continue
+        nodes.append(text)
+    if not nodes or len(set(nodes)) != len(nodes):
+        _error("junit.selection_invalid", "collection produced no unique nodes")
+    return tuple(nodes)
+
+
+def junit_case_identity(node: str) -> tuple[str, str]:
+    """The (classname, name) pytest's JUnit writer records for one node ID."""
+
+    path, separator, rest = node.replace("\\", "/").partition("::")
+    if not separator or not path.endswith(".py"):
+        _error("junit.selection_invalid", f"not a test node ID: {node}")
+    module = path.removesuffix(".py").replace("/", ".")
+    parts = rest.split("::")
+    return ".".join([module, *parts[:-1]]), parts[-1]
+
+
 def _node_matches(node: str, classname: str, name: str) -> bool:
     path, _, rest = node.replace("\\", "/").partition("::")
     module = path.removesuffix(".py").replace("/", ".")
@@ -92,8 +133,11 @@ def _node_matches(node: str, classname: str, name: str) -> bool:
         return classname == module or classname.startswith(module + ".")
     parts = rest.split("::")
     target_class = ".".join([module, *parts[:-1]])
-    base = name.split("[", 1)[0]
-    return classname == target_class and base == parts[-1]
+    wanted = parts[-1]
+    # An explicit node names one parametrization ("t[x]") or every one ("t").
+    if "[" in wanted:
+        return classname == target_class and name == wanted
+    return classname == target_class and name.split("[", 1)[0] == wanted
 
 
 def junit_counts(content: bytes, requirement: JUnitRequirement) -> dict[str, int]:
@@ -141,6 +185,23 @@ def junit_counts(content: bytes, requirement: JUnitRequirement) -> dict[str, int
             "junit.expectation_unmet",
             "counts differ from the workflow's exact native expectation",
         )
+    if not requirement.selection:
+        _error(
+            "junit.selection_missing",
+            "a JUnit step needs its independently collected node selection",
+        )
+    observed_cases = [
+        (case.attrib.get("classname", ""), case.attrib.get("name", ""))
+        for case in cases
+    ]
+    expected_cases = [junit_case_identity(node) for node in requirement.selection]
+    if len(set(observed_cases)) != len(observed_cases):
+        _error("junit.membership_mismatch", "a node appears twice in the JUnit file")
+    if set(observed_cases) != set(expected_cases):
+        _error(
+            "junit.membership_mismatch",
+            "JUnit cases are not exactly the independently collected selection",
+        )
     for node in requirement.nodes:
         if not any(
             _node_matches(
@@ -166,5 +227,7 @@ __all__ = [
     "ReceiptEvidenceJUnitError",
     "junit_counts",
     "junit_expectation",
+    "junit_case_identity",
     "junit_requirement_from_step",
+    "parse_pytest_collection",
 ]
