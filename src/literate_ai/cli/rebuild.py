@@ -26,6 +26,7 @@ from literate_ai.adapters.generation_preparation import (
 from literate_ai.adapters.lifecycle import LocalStandardLifecycleError
 from literate_ai.adapters.lifecycle_lock import (
     ProjectLifecycleLockError,
+    borrow_project_lifecycle_lock,
     project_lifecycle_lock,
 )
 from literate_ai.adapters.locked_generation_authority import (
@@ -113,6 +114,7 @@ from literate_ai.projects import (
 from literate_ai.test_receipts import (
     load_project_test_receipt_candidate,
     load_project_test_receipt_provisional,
+    publish_new_candidate_bytes,
     update_project_test_receipt_finalized_value,
     validate_project_test_receipt_provisional,
 )
@@ -352,58 +354,37 @@ def _resolve_standard_binding(
         raise CliFailure(code, exc.message) from exc
 
 
-def _write_standard_candidate(path: Path, finalized: object) -> None:
-    """Write the finalized in-process Standard receipt to one new external path."""
+def _write_standard_candidate(
+    path: Path,
+    finalized: object,
+    *,
+    require_current: Callable[[], None] | None = None,
+) -> None:
+    """Publish the finalized in-process Standard receipt as one new external file.
+
+    ``require_current`` is the caller's local-only finalization guard. It runs
+    after this owner's last effectful callback. The final path stays absent until
+    both have accepted the staged bytes, then a no-clobber link publishes them.
+    """
 
     content = canonical_json_bytes(finalized.to_dict()) + b"\n"
     require_scoped_runtime_candidate(path)
     owner = current_native_root_run()
-    descriptor = -1
-    created = None
-    try:
-        require_scoped_runtime_candidate(path)
-        descriptor = os.open(
-            path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-            0o600,
-        )
+
+    def current() -> None:
         if owner is not None:
-            created = os.fstat(descriptor)
-        with os.fdopen(descriptor, "wb") as stream:
-            descriptor = -1
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if owner is not None:
-                owner.require_current()
-    except BaseException as exc:
-        if descriptor >= 0:
-            os.close(descriptor)
-            descriptor = -1
-        if created is not None:
-            try:
-                observed = path.lstat()
-                if (observed.st_dev, observed.st_ino) == (
-                    created.st_dev,
-                    created.st_ino,
-                ):
-                    path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as cleanup_error:
-                raise CliFailure(
-                    "rebuild.candidate_cleanup_failed",
-                    "The refused candidate receipt could not be removed",
-                ) from cleanup_error
-        if isinstance(exc, OSError):
-            raise CliFailure(
-                "rebuild.candidate_write_failed",
-                "Standard candidate receipt could not be written atomically",
-            ) from exc
-        raise
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
+            owner.require_current()
+        require_scoped_runtime_candidate(path)
+        if require_current is not None:
+            require_current()
+
+    try:
+        publish_new_candidate_bytes(path, content, current)
+    except OSError as exc:
+        raise CliFailure(
+            "rebuild.candidate_write_failed",
+            "Standard candidate receipt could not be written atomically",
+        ) from exc
 
 
 def _standard_root_product_result(
@@ -659,19 +640,35 @@ def _standard_rebuild_from_args(
                 live_run.require_current()
             aggregated = _aggregate_standard_rebuild_results(results)
             if multiple:
-                binding.require_unchanged()
-                for snapshot in snapshots:
-                    snapshot.require_unchanged()
-                if (
-                    _locked_standard_component_roots(project) != components
-                    or current_project_component_lock_identities(project) != locks
-                    or validated_project_authority_identity(project.root) != validated
-                ):
+
+                def require_finalization_current() -> None:
+                    # Local reads only: no provider, binding or other effect runs
+                    # after these observations and before the following commit.
+                    for snapshot in snapshots:
+                        snapshot.require_unchanged()
+                    if (
+                        load_project(project.root).definition != project.definition
+                        or _locked_standard_component_roots(project) != components
+                        or current_project_component_lock_identities(project) != locks
+                    ):
+                        raise CliFailure(
+                            "rebuild.standard_lock_set_changed",
+                            "project authority or Component lock set changed "
+                            "during execution",
+                        )
+
+                # Every effectful probe runs first: validation may invoke the
+                # project-configured source-intelligence provider command.
+                if validated_project_authority_identity(project.root) != validated:
                     raise CliFailure(
                         "rebuild.standard_lock_set_changed",
                         "project authority or Component lock set changed "
                         "during execution",
                     )
+                binding.require_unchanged()
+                if live_run is not None:
+                    live_run.require_current()
+                require_finalization_current()
                 finalized = combine_standard_project_test_receipts(
                     tuple(candidates),
                     project_id=project.definition.project_id,
@@ -682,17 +679,22 @@ def _standard_rebuild_from_args(
                 )
                 if live_run is not None:
                     live_run.require_current()
-                receipt_update = (
-                    update_project_test_receipt_finalized_value(
-                        project, finalized, project_revision_identity=validated
+                receipt_update = None
+                if getattr(args, "update_receipt", False):
+                    receipt_update = update_project_test_receipt_finalized_value(
+                        project,
+                        finalized,
+                        project_revision_identity=validated,
+                        require_current=require_finalization_current,
                     )
-                    if getattr(args, "update_receipt", False)
-                    else None
-                )
                 if candidate_path is not None:
                     if live_run is not None:
                         live_run.require_current()
-                    _write_standard_candidate(candidate_path, finalized)
+                    _write_standard_candidate(
+                        candidate_path,
+                        finalized,
+                        require_current=require_finalization_current,
+                    )
                 aggregated.update(
                     project_revision_identity=project_revision.uri,
                     validated_project_authority_identity=validated.uri,
@@ -732,27 +734,6 @@ def _standard_rebuild_from_args(
     ) as exc:
         raise CliFailure(exc.code, exc.message) from exc
     return aggregated
-
-
-def _sdk_acquisition_lock(project: LoadedProject, *, caller_holds_lock: bool):
-    """Return the lifecycle-lock scope for repository-source SDK acquisition.
-
-    An ordinary rebuild acquires the project lifecycle lock here. An admitted
-    continuation already runs under its producer command's lock, and a second
-    acquisition in the same process would contend with itself. Until the
-    cooperative lifecycle-lock owner provides validated borrowing of the held
-    lock, this path refuses immediately instead of timing out against itself.
-    """
-
-    if not caller_holds_lock:
-        return project_lifecycle_lock(project.root, operation="sdk-acquisition")
-    raise CliFailure(
-        "admission_dispatch.lock_borrowing_unavailable",
-        "repository-source SDK acquisition under --rebuild-after-admit needs "
-        "validated borrowing of the held project lifecycle lock, which is not "
-        "available yet; run generate --admit and rebuild --from-accepted-source "
-        "separately",
-    )
 
 
 def _admitted_continuation_invalidation(
@@ -934,9 +915,17 @@ def _standard_rebuild_one_component_impl(
                 node.revision.repository_sources
                 for node in snapshot.authority.lock.nodes
             ):
-                with _sdk_acquisition_lock(
-                    project, caller_holds_lock=admitted_continuation is not None
-                ):
+                if not hold_lock:
+                    # The caller contract says the outer operation already holds
+                    # the lock; only its validated live original owner grants it.
+                    try:
+                        with borrow_project_lifecycle_lock(
+                            project.root, operation="sdk-acquisition"
+                        ):
+                            return acquisition(snapshot)
+                    except ProjectLifecycleLockError as exc:
+                        raise CliFailure(exc.code, exc.message) from exc
+                with project_lifecycle_lock(project.root, operation="sdk-acquisition"):
                     return acquisition(snapshot)
             return acquisition(snapshot)
 

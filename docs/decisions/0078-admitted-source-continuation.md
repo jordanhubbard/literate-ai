@@ -1,4 +1,4 @@
-# ADR 0077: Continue from admitted source in the admitting command
+# ADR 0078: Continue from admitted source in the admitting command
 
 - Status: Accepted as a bounded implementation decision; source, emitted API and tests remain subject to independent frozen-head review
 - Date: 2026-11-30

@@ -89,13 +89,11 @@ from literate_ai.application import (
 )
 from literate_ai.application.pinned_test_dispatch import AdmissionEvent, DispatchAction
 from literate_ai.cli import main
-from literate_ai.cli.errors import CliFailure
 from literate_ai.contracts import (
     ContentIdentity,
     StandardSourceAdmissionMembership,
     canonical_identity,
 )
-from literate_ai.projects import discover_project
 from tests.e2e import test_cli_model_free_rebuild as fixture
 
 SAMPLE = "litai/samples/hello-component"
@@ -800,26 +798,6 @@ class AdmittedRebuildTests(_PublicAdmissionContinuation):
                 self.assertEqual(added.membership.identity.uri, published)
                 self.assertIn("source admission completed", error["message"])
                 self.assertIn(published, error["message"])
-
-    def test_sdk_acquisition_does_not_reacquire_the_held_lifecycle_lock(self):
-        """Seam control only, not the required real repository-source SDK control.
-
-        Under --rebuild-after-admit the producer command already holds the
-        project lifecycle lock, so repository-source SDK acquisition must borrow
-        it. Until the cooperative owner provides validated borrowing, the seam
-        refuses at once rather than contending with its own lock.
-        """
-
-        project = discover_project(self.project)
-        with self.assertRaises(CliFailure) as refused:
-            rebuild_cli._sdk_acquisition_lock(project, caller_holds_lock=True)
-        self.assertEqual(
-            refused.exception.code, "admission_dispatch.lock_borrowing_unavailable"
-        )
-        with observe_owners() as seen:
-            with rebuild_cli._sdk_acquisition_lock(project, caller_holds_lock=False):
-                pass
-        self.assertEqual(seen.locks, ["sdk-acquisition"])
 
     def test_continuation_requires_admit_and_host_acknowledgement(self):
         for extra, code in (

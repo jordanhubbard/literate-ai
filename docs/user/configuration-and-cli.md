@@ -1507,7 +1507,7 @@ members never do. The result keeps `source_admissions` and adds
 and `admitted_rebuild` (the unchanged `litai rebuild` result). Every node is
 rebuilt and retested once and nothing is regenerated. If the continuation fails,
 the command exits nonzero and its message names the admissions that remain
-published. See [ADR 0077](../decisions/0077-admitted-source-continuation.md).
+published. See [ADR 0078](../decisions/0078-admitted-source-continuation.md).
 
 ```console
 litai lock samples/full-stack-rust-js \

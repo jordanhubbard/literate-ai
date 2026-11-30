@@ -154,6 +154,88 @@ class OriginalOracleWitnessTests(unittest.TestCase):
         finally:
             control.root.chmod(mode)
 
+    def test_original_empty_absences_are_fenced_storage(self):
+        _control, oracle = self.fixture()
+        authority = loader._LOADED[id(oracle)].authority
+        self.assertIs(type(vars(authority)["_absences"]), dict)
+        self.assertEqual(vars(authority)["_absences"], {})
+        self.assertIn("_absences", witness._DICT_NAMES[type(authority)])
+        _charge, guard, _release = self.capture(oracle)
+        guard()
+
+    def absence_shapes(self, control):
+        key = (control.path, control.root)
+
+        class Substituted(dict):
+            pass
+
+        return (
+            ("non-empty", {key: (object(), lambda: None)}, "absences"),
+            ("substituted", Substituted(), "absences"),
+            ("callable", lambda: {}, "absences"),
+        )
+
+    def test_initial_absence_storage_other_than_empty_original_refuses(self):
+        control, oracle = self.fixture()
+        storage = vars(loader._LOADED[id(oracle)].authority)
+        original = storage["_absences"]
+        for name, replacement, message in self.absence_shapes(control):
+            with self.subTest(shape=name):
+                storage["_absences"] = replacement
+                try:
+                    with self.assertRaisesRegex(ValueError, message):
+                        witness.capture_node_oracle_observation(oracle)
+                finally:
+                    storage["_absences"] = original
+        storage["_extra"] = {}
+        try:
+            with self.assertRaisesRegex(ValueError, "dictionary storage changed"):
+                witness.capture_node_oracle_observation(oracle)
+        finally:
+            del storage["_extra"]
+
+    def test_absence_storage_changes_after_capture_refuse_and_stick(self):
+        control, _oracle = self.fixture()
+        key = (control.path, control.root)
+
+        class Substituted(dict):
+            pass
+
+        # In-place change keeps the original dictionary; every other shape
+        # replaces it and is caught by the original-reference comparison.
+        shapes = (
+            ("non-empty", "absences"),
+            ("replaced", "authority storage changed"),
+            ("substituted", "authority storage changed"),
+            ("callable", "authority storage changed"),
+            ("extra field", "dictionary storage changed"),
+        )
+        for name, message in shapes:
+            with self.subTest(shape=name):
+                oracle = control.load()
+                storage = vars(loader._LOADED[id(oracle)].authority)
+                original = storage["_absences"]
+                _charge, guard, _release = self.capture(oracle)
+                if name == "non-empty":
+                    original[key] = (object(), lambda: None)
+                elif name == "replaced":
+                    storage["_absences"] = {}
+                elif name == "substituted":
+                    storage["_absences"] = Substituted()
+                elif name == "callable":
+                    storage["_absences"] = lambda: {}
+                else:
+                    storage["_extra"] = {}
+                try:
+                    with self.assertRaisesRegex(ValueError, message):
+                        guard()
+                finally:
+                    original.clear()
+                    storage["_absences"] = original
+                    storage.pop("_extra", None)
+                with self.assertRaisesRegex(ValueError, "failed"):
+                    guard()
+
     def test_unrelated_sibling_activity_is_allowed(self):
         control, oracle = self.fixture()
         _charge, guard, _release = self.capture(oracle)
