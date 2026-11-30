@@ -777,7 +777,17 @@ class BuildAuthorization:
         if current < _utc(self.issued_at):
             raise AuthorizationError("security.authorization_not_yet_valid")
         if current >= _utc(self.expires_at):
-            raise AuthorizationError("security.authorization_expired")
+            raise AuthorizationError(
+                "security.authorization_expired",
+                detail=(
+                    f"{self.authorization_id} issued "
+                    f"{_utc(self.issued_at).isoformat()}, expired "
+                    f"{_utc(self.expires_at).isoformat()}, checked "
+                    f"{current.isoformat()} "
+                    f"({(current - _utc(self.issued_at)).total_seconds():.3f}s "
+                    "after issuance)"
+                ),
+            )
         if self.effective_revision_digest != request.effective_revision_digest:
             raise AuthorizationError("security.authorization_revision_mismatch")
         if self.request_digest != _canonical_digest(request.to_dict()):
@@ -968,9 +978,12 @@ class ObservationExecutionAuthorization:
 class AuthorizationError(RuntimeError):
     """Stable fail-closed authorization error."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, detail: str | None = None) -> None:
         super().__init__(code)
         self.code = code
+        # Observability only: which grant and which instants. The string form
+        # stays the stable code.
+        self.detail = detail
 
 
 class BuildAuthorizationVerifier(Protocol):

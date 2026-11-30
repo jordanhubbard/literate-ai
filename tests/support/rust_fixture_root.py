@@ -95,3 +95,41 @@ def owned_rust_fixture_root(
     # Re-check the actual root: a configuration may appear between the checks.
     _require_no_ambient_configuration(root, origin=origin)
     return root
+
+
+def require_native_cargo_custody(path: Path) -> None:
+    """Fail loudly unless a real-native Cargo workspace is free of ambient config.
+
+    Modules that opt into ``LITAI_TEST_NATIVE_CARGO`` receive this from the test
+    runner's custody owner. Outside that owner (for example a direct
+    ``python -m unittest`` from a TMPDIR under an operator home) this refuses
+    before Cargo can merge an ancestor configuration. Inside a private
+    namespace it also proves the workspace is really on the bound backing
+    scratch. Clean direct roots (macOS, Windows, CI) need no namespace.
+    """
+    from literate_ai.parallel_unittest_cargo_custody import (
+        CUSTODY_ENVIRONMENT,
+        DEVICE_ENVIRONMENT,
+    )
+
+    found = cargo_configuration_ancestors(path)
+    if found:
+        raise AmbientCargoConfigurationError(
+            "real-native Cargo workspace "
+            + str(path)
+            + " has ambient Cargo configuration in its ancestor chain: "
+            + ", ".join(str(item) for item in found)
+            + "; run this module through the test runner (its module declares "
+            "LITAI_TEST_NATIVE_CARGO) or from a TMPDIR outside any tree with "
+            ".cargo/config or .cargo/config.toml. The harness guard is not weakened."
+        )
+    alias = os.environ.get(CUSTODY_ENVIRONMENT)
+    if alias:
+        device = int(os.environ[DEVICE_ENVIRONMENT])
+        if not path.is_relative_to(alias) or os.stat(path).st_dev != device:
+            raise AmbientCargoConfigurationError(
+                "real-native Cargo workspace "
+                + str(path)
+                + " is not on its namespace-bound backing scratch "
+                + alias
+            )

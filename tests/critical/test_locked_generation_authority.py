@@ -22,6 +22,7 @@ from literate_ai.adapters.locked_generation_authority import (
 )
 from literate_ai.application.component_lock_resolution import ComponentLockResolver
 from literate_ai.contracts.identity import canonical_json_bytes
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 from tests.support.fixtures_test_component_lock_planning import (
     _fixture,
 )
@@ -46,8 +47,9 @@ def _write_lock(
     result = ComponentLockResolver().resolve(
         plan, expected_input_evidence_identity=plan.identity
     )
-    ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
-    ComponentLockStore(component).update(result.lock)
+    with cooperating_component_writer(component):
+        ComponentResolutionAuditStore(component, target).update(result.catalog_audit)
+        ComponentLockStore(component).update(result.lock)
     return result.lock
 
 

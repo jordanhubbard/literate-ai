@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -581,6 +582,47 @@ def _generated_suite_cases(
     return cases
 
 
+def _generated_capability_stub(name: str, cases: list[dict[str, object]]) -> str:
+    """Stub the runtime provider in-test, as each capability interface requires.
+
+    The capability variable is bound only when the consumer executes; generated
+    tests exercise the consumer against an in-test stub of the process contract.
+    """
+
+    if name == "money-calculation":
+        return ""
+    if name == "invoice-service":
+        variable = "LITAI_CAPABILITY_MONEY_CALCULATION"
+        stub = (
+            "import json, sys\n"
+            "subtotal, basis_points = json.loads(sys.argv[1])\n"
+            "discount = (subtotal * basis_points + 5000) // 10000\n"
+            'print(json.dumps({"subtotal_cents": subtotal, '
+            '"discount_cents": discount, "total_cents": subtotal - discount}))\n'
+        )
+    else:
+        variable = "LITAI_CAPABILITY_INVOICE_SERVICE"
+        table = {
+            json.dumps(case["arguments"], sort_keys=True): case["expected_result"]
+            for case in cases
+        }
+        stub = (
+            "import json, sys\n"
+            f"TABLE = {table!r}\n"
+            "key = json.dumps(json.loads(sys.argv[1]), sort_keys=True)\n"
+            "print(json.dumps(TABLE[key]))\n"
+        )
+    return (
+        "import atexit, os, shutil, tempfile\n"
+        "_stub_root = tempfile.mkdtemp(prefix='litai-capability-stub-')\n"
+        "atexit.register(shutil.rmtree, _stub_root, True)\n"
+        "_stub = os.path.join(_stub_root, 'provider.py')\n"
+        "with open(_stub, 'w', encoding='utf-8') as handle:\n"
+        f"    handle.write({stub!r})\n"
+        f"os.environ[{variable!r}] = _stub\n"
+    )
+
+
 def _generated_test_source(name: str, cases: list[dict[str, object]]) -> str:
     callable_name = {
         "money-calculation": "calculate",
@@ -594,6 +636,7 @@ def _generated_test_source(name: str, cases: list[dict[str, object]]) -> str:
     )
     return (
         "import json\n"
+        f"{_generated_capability_stub(name, cases)}"
         f"from main import {callable_name}\n"
         f"CASES = {cases!r}\n"
         "results = []\n"
@@ -814,6 +857,246 @@ class _SpecificationBoundGenerator:
         return output
 
 
+class _IndexCustodyResolver:
+    """Pass resolution through to source custody, noting each resolved path."""
+
+    def __init__(self, source_trees) -> None:
+        self._source_trees = source_trees
+        self._active = threading.local()
+
+    def resolve(self, identity: ContentIdentity) -> Path:
+        path = self._source_trees.resolve(identity)
+        resolved = getattr(self._active, "resolved", None)
+        if resolved is not None:
+            resolved.append((identity.uri, str(path)))
+        return path
+
+    def evidence(self, identity: ContentIdentity):
+        return self._source_trees.evidence(identity)
+
+
+class _RecordingGenerationIndexer(DisabledGenerationIndexer):
+    """Observe SOURCE_INDEX calls and the custody paths the real indexer resolved."""
+
+    def __init__(self, source_trees) -> None:
+        self._resolver = _IndexCustodyResolver(source_trees)
+        super().__init__(self._resolver, artifact_root=None)
+        self.invocations: list[tuple[str, str, tuple[tuple[str, str], ...]]] = []
+        self._lock = threading.Lock()
+
+    def index(
+        self, component_revision: ContentIdentity, source: ContentIdentity
+    ) -> ContentIdentity:
+        resolved: list[tuple[str, str]] = []
+        self._resolver._active.resolved = resolved
+        try:
+            identity = super().index(component_revision, source)
+        finally:
+            self._resolver._active.resolved = None
+        with self._lock:
+            self.invocations.append(
+                (component_revision.uri, source.uri, tuple(resolved))
+            )
+        return identity
+
+
+_EXPECTED_RUNTIME_CAPABILITIES = {
+    "money-calculation": (),
+    "invoice-service": (("LITAI_CAPABILITY_MONEY_CALCULATION", "money-calculation"),),
+    "service-stack": (
+        ("LITAI_CAPABILITY_INVOICE_SERVICE", "invoice-service"),
+        # The transitive provider is bound for the direct provider's process.
+        ("LITAI_CAPABILITY_MONEY_CALCULATION", "money-calculation"),
+    ),
+}
+
+
+def _capabilities(environment: dict[str, str]) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in environment.items()
+        if name.casefold().startswith("litai_capability_")
+    }
+
+
+def _record_capability_bindings(
+    ports,
+    by_revision: dict[str, str],
+    provider_environment: dict[str, tuple[str, str]],
+) -> tuple[list, list]:
+    """Observe the final LITAI_CAPABILITY_* projection of every local command.
+
+    Ordinary commands and packaged-root commands are observed separately; each
+    packaged observation also derives the expected entrypoints independently
+    from the package's own materialized provider exports.
+    """
+
+    observed: list[tuple[str | None, str | None, dict[str, str]]] = []
+    packaged: list[tuple[str, str, dict[str, str], dict[str, str], str]] = []
+    lock = threading.Lock()
+    project = ports._runtime_capability_environment
+    project_packaged = ports._packaged_runtime_environment
+
+    def recording(environment, providers, component_revision, phase):
+        result = project(environment, providers, component_revision, phase)
+        with lock:
+            observed.append(
+                (
+                    None
+                    if component_revision is None
+                    else by_revision.get(component_revision.uri, "<foreign>"),
+                    None if phase is None else phase.value,
+                    _capabilities(result),
+                )
+            )
+        return result
+
+    def recording_packaged(environment, custody, phase, package_entrypoint=None):
+        result = project_packaged(environment, custody, phase, package_entrypoint)
+        consumer = (
+            custody.root_plan.component_revision
+            if package_entrypoint is None
+            else ports._exports_by_identity[
+                package_entrypoint.source_identity.uri
+            ].component_revision
+        )
+        expected: dict[str, str] = {}
+        for identity_uri, path in custody.artifact_paths.items():
+            export = ports._exports_by_identity[identity_uri]
+            if export.export_id not in provider_environment:
+                continue
+            relative = Path(provider_environment[export.export_id][1])
+            try:
+                target = path / relative.relative_to(export.export_id)
+            except ValueError:
+                target = path.parent / relative
+            expected[by_revision[export.component_revision.uri]] = str(
+                target.resolve(strict=True)
+            )
+        with lock:
+            packaged.append(
+                (
+                    by_revision.get(consumer.uri, "<foreign>"),
+                    phase.value,
+                    _capabilities(result),
+                    expected,
+                    str(custody.root.resolve(strict=True)),
+                )
+            )
+        return result
+
+    ports._runtime_capability_environment = recording
+    ports._packaged_runtime_environment = recording_packaged
+    return observed, packaged
+
+
+def assert_execute_capability_bindings(report: dict[str, object]) -> None:
+    """Require exact EXECUTE-only bindings to the current provider entrypoints."""
+
+    entrypoints = report["provider_entrypoints"]
+    executed: dict[str, int] = {}
+    for name, phase, bindings in report["capability_bindings"]:
+        if phase != "execute":
+            if bindings:
+                raise AssertionError(
+                    f"runtime capability injected outside EXECUTE ({phase}, {name})"
+                )
+            continue
+        expected = {
+            variable: entrypoints[provider]
+            for variable, provider in _EXPECTED_RUNTIME_CAPABILITIES[name]
+        }
+        if set(expected) - set(bindings):
+            raise AssertionError(f"withheld runtime capability binding for {name}")
+        if bindings != expected:
+            raise AssertionError(f"foreign runtime capability binding for {name}")
+        executed[name] = executed.get(name, 0) + 1
+    if set(executed) != set(_EXPECTED_RUNTIME_CAPABILITIES):
+        raise AssertionError("not every Component executed with observed bindings")
+    packaged_executions = 0
+    packaged_tests = 0
+    for name, phase, bindings, packaged_entrypoints, root in report[
+        "packaged_capability_bindings"
+    ]:
+        if phase != "execute":
+            # Packaged generated tests run against in-test stubs: not even the
+            # package's own provider binding may reach a non-EXECUTE command.
+            if bindings:
+                raise AssertionError(
+                    f"runtime capability injected outside packaged EXECUTE "
+                    f"({phase}, {name})"
+                )
+            packaged_tests += phase == "test"
+            continue
+        expected = {
+            variable: packaged_entrypoints[provider]
+            for variable, provider in _EXPECTED_RUNTIME_CAPABILITIES[name]
+        }
+        if set(expected) - set(bindings):
+            raise AssertionError(
+                f"withheld packaged runtime capability binding for {name}"
+            )
+        if bindings != expected or any(
+            not Path(value).is_relative_to(root) for value in bindings.values()
+        ):
+            raise AssertionError(
+                f"foreign packaged runtime capability binding for {name}"
+            )
+        packaged_executions += 1
+    if not packaged_executions:
+        raise AssertionError("packaged root EXECUTE bindings were not observed")
+    if not packaged_tests:
+        # The lifecycle succeeded, so the packaged generated test passed with
+        # its in-test stubs and no lifecycle binding: the stub positive.
+        raise AssertionError("packaged root TEST was not observed")
+
+
+def assert_sources_reindexed_in_final_custody(
+    first: dict[str, object], final: dict[str, object]
+) -> None:
+    """Require every reused source to be indexed again from its final custody.
+
+    The disabled index identity is deliberately path-independent, so identity
+    inequality cannot show re-indexing; observe the index calls and paths instead.
+    """
+
+    names = {"money-calculation", "invoice-service", "service-stack"}
+    if set(final["source_generation_dispositions"].values()) != {"reused"}:
+        raise AssertionError("final run did not reuse every cached source")
+    paths: dict[str, set[Path]] = {}
+    for label, report in (("first", first), ("final", final)):
+        invocations = report["source_index_invocations"]
+        if set(invocations) != names:
+            raise AssertionError(f"{label} run did not index every Component")
+        root = Path(report["source_workspace_root"])
+        paths[label] = set()
+        for name in sorted(names):
+            calls = invocations[name]
+            expected = report["source_tree_identities"][name]
+            if len(calls) != 1 or calls[0][0] != expected:
+                raise AssertionError(
+                    f"{label} run did not index {name} exactly once "
+                    "with its exact source identity"
+                )
+            resolved = calls[0][1]
+            if not resolved or any(uri != expected for uri, _path in resolved):
+                raise AssertionError(
+                    f"{label} run did not resolve {name} source custody"
+                )
+            for _uri, value in resolved:
+                path = Path(value)
+                if not path.is_relative_to(root):
+                    raise AssertionError(
+                        f"{label} run indexed {name} outside its own workspace"
+                    )
+                paths[label].add(path)
+    first_root = Path(first["source_workspace_root"])
+    if paths["final"] & paths["first"] or any(
+        path.is_relative_to(first_root) for path in paths["final"]
+    ):
+        raise AssertionError("final run re-indexed a first-workspace path")
+
+
 def execute_standard_service_stack(
     *,
     authority,
@@ -845,6 +1128,7 @@ def execute_standard_service_stack(
     generator = _SpecificationBoundGenerator(
         authority.lock.root_revision, build_system=build_system
     )
+    index_recorder: _RecordingGenerationIndexer | None = None
     from literate_ai.application.standard_project_services import (
         StandardProjectApplicationService,
     )
@@ -923,15 +1207,13 @@ def execute_standard_service_stack(
         )
         store = FileSystemSourceCache(target.target_id, source_cache_root)
         resolver = SourceCacheResolver(configuration, {target.target_id: store})
+        index_recorder = _RecordingGenerationIndexer(source_registry)
         runtime = compose_filesystem_standard_source_cache(
             runtime,
             generator=generator,
             resolver=resolver,
             caller_cas=FileSystemCAS(scratch / "standard-cas"),
-            indexer=DisabledGenerationIndexer(
-                source_registry,
-                artifact_root=None,
-            ),
+            indexer=index_recorder,
             materializer=SourceCacheMaterializer(),
         )
     revisions = tuple(
@@ -948,6 +1230,9 @@ def execute_standard_service_stack(
         revisions if source_cache_root is None and checkpoint_root is None else (),
         revisions,
         revisions,
+    )
+    capability_bindings, packaged_capability_bindings = _record_capability_bindings(
+        runtime.lifecycle_ports, by_revision, provider_environment
     )
     executed = runtime.execute(
         snapshot,
@@ -1022,6 +1307,28 @@ def execute_standard_service_stack(
         "source_index_identities": {
             name: item.index_identity.uri for name, item in sorted(results.items())
         },
+        "source_tree_identities": {
+            name: item.build_evidence.source_tree_identity.uri
+            for name, item in sorted(results.items())
+        },
+        "source_index_invocations": {
+            by_revision[revision]: tuple(
+                (source, resolved)
+                for item_revision, source, resolved in (
+                    () if index_recorder is None else index_recorder.invocations
+                )
+                if item_revision == revision
+            )
+            for revision in sorted(
+                {
+                    item[0]
+                    for item in (
+                        () if index_recorder is None else index_recorder.invocations
+                    )
+                }
+            )
+        },
+        "source_workspace_root": str((scratch / "standard-workspaces").resolve()),
         "root_result": json.loads(root_stdout),
         "build_cache": ports.build_cache_report(),
         "tested_components": tuple(
@@ -1042,6 +1349,18 @@ def execute_standard_service_stack(
         "artifact_identities": {
             name: export.identity.uri for name, export in exports.items()
         },
+        "provider_entrypoints": {
+            name: str(
+                (
+                    ports._artifact_paths[export.identity.uri].resolve(strict=True)
+                    / provider_environment[export.export_id][1]
+                ).resolve(strict=True)
+            )
+            for name, export in exports.items()
+            if export.export_id in provider_environment
+        },
+        "capability_bindings": tuple(capability_bindings),
+        "packaged_capability_bindings": tuple(packaged_capability_bindings),
         "post_source_evidence": {
             name: {
                 "build": item.build_evidence.identity.uri,
@@ -1370,6 +1689,8 @@ def execute_live_standard_service_stack(
 
 
 __all__ = [
+    "assert_execute_capability_bindings",
+    "assert_sources_reindexed_in_final_custody",
     "execute_live_standard_service_stack",
     "execute_standard_service_stack",
 ]

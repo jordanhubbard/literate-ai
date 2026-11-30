@@ -312,8 +312,25 @@ class NativeSdkExecutionInputs:
         )
         try:
             yield scope
-        finally:
-            after = require_authority()
+        except BaseException as primary:
+            # The command's own failure stays primary. A failed postcheck or
+            # revocation check is attached as secondary evidence, never in its
+            # place; the scope still never becomes completed evidence.
+            try:
+                require_authority()
+            except Exception as secondary:
+                failures = getattr(primary, "sdk_scope_postcheck_failures", ())
+                try:
+                    primary.sdk_scope_postcheck_failures = (*failures, secondary)
+                except AttributeError:
+                    pass
+                primary.add_note(
+                    "SDK scope postcheck also failed: "
+                    f"{type(secondary).__name__}: {secondary}"
+                )
+            raise
+        # A command that completed still refuses success when its postcheck fails.
+        after = require_authority()
         manifest = _manifest_document(
             self.revision, self.target, self.values, self.manifest.parent
         )

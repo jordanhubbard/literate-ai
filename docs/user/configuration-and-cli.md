@@ -254,6 +254,26 @@ multi-entrypoint Component. Without `--entrypoint`, the first declared entrypoin
 the stable default. Single-entrypoint Components keep the original `litai run
 COMPONENT` form and reject a named selector.
 
+A product whose lock names repository sources consumes locked native SDKs. Local
+`litai build` for it requires `--allow-host-execution` (refusal:
+`native_sdk.host_build_not_acknowledged`) and runs on the local worker only
+(`build.native_sdk_worker_unsupported`). One build lock spans the single SDK
+acquisition, planning, rebuild and export; the rebuild reuses those SDK inputs.
+When the root's EXECUTE binds scoped SDK inputs, the export records the SDK
+completion by identity and size, the consumer, target, locked EXECUTE command
+template and bound tool (including its stable executable locator), and no
+durable command: the SDK exists only inside an authorized scope. A root whose
+SDKs serve only its build or other Components keeps its ordinary durable command
+plus the completion reference, and a library root keeps its library export. `litai run` of such a product requires
+`--sdk-revocations PATH`, the operator's current revocation set (refusals:
+`run.sdk_revocations_required`, `run.sdk_revocations_invalid`). It replays the
+recorded lock without fetching or building, reopens the SDK completion against
+current authority, tools and revocations (`run.native_sdk_completion_invalid`,
+`run.native_sdk_authorization_revoked`), re-derives the command and tool from
+current locked authority (`run.native_sdk_command_changed`,
+`run.native_sdk_tool_changed`) and runs once in a fresh SDK scope under a new
+short-lived grant.
+
 Recommended later combinable verbs (not implemented; do not treat as aliases
 today): `catalog graph` with `graph`; `project validate` with
 `verify --gate=authority`; `really-clean` with `clean --all`;
@@ -1502,6 +1522,21 @@ acceptance, or publication. With `--admit`, it performs only verifier-owned sour
 tests and source-only publication; object and later claims remain absent. Cache hits
 are consumed only when previously accepted membership exists; new candidates do not
 become reusable merely because generation succeeded.
+
+`--rebuild-after-admit` (which requires `--admit` and `--allow-host-execution`)
+continues in the same command, under one project lifecycle lock, with an
+accepted-source Standard rebuild of the explicit Component. Only the members this
+command's admission returned become admission events; restored, selected or older
+members never do. The result keeps `source_admissions` and adds
+`admission_dispatch` (events, the scheduled pins and the invalidation identity)
+and `admitted_rebuild` (the unchanged `litai rebuild` result). Every node is
+rebuilt and retested once and nothing is regenerated. If the continuation fails,
+the command exits nonzero and its message names the admissions that remain
+published. When the locked Component has repository sources, `generate` needs
+`--allow-host-execution` to build their locked SDKs once before generation; the
+continuation reuses exactly those SDK inputs and builds nothing again. An SDK
+consumer's rebuild result has no `execution_command`, because it runs only inside
+scoped SDK custody. See [ADR 0080](../decisions/0080-admitted-source-continuation.md).
 
 ```console
 litai lock samples/full-stack-rust-js \

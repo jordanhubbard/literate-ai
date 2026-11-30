@@ -21,6 +21,10 @@ stages:
 The strictest, release-authorizing named workflow. It extends `staging` and tightens
 the generate token bound further. Pair it with `routing/production/routing.json`.
 
+The matching agent posture,
+`skills/agent/develop-in-production-workflow/SKILL.md`, keeps published state
+individually gated and never batched.
+
 ## Stage: generate
 
 Generate the complete source tree for the exact approved plan and recipe.

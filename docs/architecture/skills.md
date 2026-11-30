@@ -80,7 +80,9 @@ a directory-owned sentinel (`SKILL.md`, `workflow.md`, `routing.json`,
 
 Agent skills inherit by that nesting. `skills/agent/SKILL.md` is the shared wrap-Python
 rule. `develop-in-production-workflow/` is the outer development posture;
-`staging/` and `staging/dev/` underneath it are deltas, not copies. `dev` also
+`staging/` and `staging/dev/` underneath it are deltas, not copies. `dev`
+records implementation batches and `staging` runs one coordinated repair wave and
+one broad qualification per batch; production keeps published state unbatched. `dev` also
 nests `survey-peer-work/` (green PRs and leftover worktrees) and `land/` (forge
 PR/MR). An agent following a nested skill reads every ancestor `SKILL.md` from
 the catalog root down to that file.

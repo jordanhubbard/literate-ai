@@ -1347,11 +1347,20 @@ def _reserve(root, namespace):
         _fail(
             "component_fencing_unavailable", "original matrix storage owner is required"
         )
+    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
     with ExitStack() as held:
-        for path in _owner()._known_locks(root, root / "litai"):
+        lifecycle, *others = _owner()._known_locks(root, root / "litai")
+        for path in (lifecycle, *others):
             _ensure_parent(root, path.parent, namespace)
             held.enter_context(_parent_scope(namespace, path.parent))
-            held.enter_context(exclusive_cache_lock(path, timeout_seconds=0))
+            # The lifecycle coordinate is held as a live original owner, so the
+            # continuation's own nested Component writes can borrow it.
+            held.enter_context(
+                hold_lifecycle_lock_coordinate(path, operation="layout.continuation")
+                if path is lifecycle
+                else exclusive_cache_lock(path, timeout_seconds=0)
+            )
         if namespace is not None:
             namespace.require_current()
         yield

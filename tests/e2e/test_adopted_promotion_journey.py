@@ -26,6 +26,9 @@ from tests.support.fixtures_test_retained_harness_receipts import (
     _selectors,
 )
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class AdoptedPromotionJourneyTests(unittest.TestCase):
     def test_retained_harness_receipt_then_signed_static_drafting(self):

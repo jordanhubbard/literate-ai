@@ -33,6 +33,9 @@ from tests.smoke import test_standard_cargo_lifecycle as fixture
 from tests.support.fixtures_test_component_node_generation_preparation import _fixture
 from tests.support.standard_source_evidence_fixture import register_strict_source
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 @unittest.skipUnless(
     shutil.which("cargo") and shutil.which("rustc"), "native Rust tools unavailable"

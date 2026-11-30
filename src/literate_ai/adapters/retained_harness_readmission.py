@@ -2235,7 +2235,8 @@ def apply_retained_harness_readmission(
                                 check=False,
                                 diff=False,
                                 large_review=None,
-                            )
+                            ),
+                            lifecycle_owned=True,
                         )
                         if lock_status != 0:
                             _fail(

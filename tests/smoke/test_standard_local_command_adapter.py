@@ -942,6 +942,29 @@ class StandardLocalCommandAdapterTests(unittest.TestCase):
                     execution=replace(execution, stdout_identity=forged),
                 )
 
+    def test_identical_tree_at_second_path_is_refused_with_named_cause(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first"
+            second = Path(directory) / "second"
+            for root in (first, second):
+                root.mkdir()
+                (root / "main.py").write_text("print('same')\n", encoding="utf-8")
+            candidate = SimpleNamespace(
+                tree_identity=local_generated_source_tree_identity(first)
+            )
+            registry = LocalSourceTreeRegistry()
+            registry.register(candidate, first)
+            registry.register(candidate, first)
+            with self.assertRaisesRegex(
+                LocalStandardLifecycleError,
+                "^source identity has competing custody paths: an identical "
+                "source tree is already registered at another path$",
+            ):
+                registry.register(candidate, second)
+            self.assertEqual(registry.resolve(candidate.tree_identity), first)
+
     def test_library_build_test_execute_and_accept_without_entrypoint(self) -> None:
         snapshot, execution = _fixture()
         generation_plan = next(

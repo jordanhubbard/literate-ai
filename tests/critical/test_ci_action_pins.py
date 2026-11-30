@@ -845,7 +845,16 @@ class CiActionPinTests(unittest.TestCase):
         workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
         profile_steps = workflow["jobs"]["profile"]["steps"]
         profile = next(step for step in profile_steps if step.get("id") == "select")
-        self.assertEqual(workflow["jobs"]["checks"]["needs"], "profile")
+        # The inactive receipt-evidence discovery job is a need whose result is
+        # never consulted; checks still require only a successful profile.
+        self.assertEqual(
+            workflow["jobs"]["checks"]["needs"],
+            ["profile", "receipt-evidence-discovery"],
+        )
+        self.assertEqual(
+            workflow["jobs"]["checks"]["if"],
+            "${{ !cancelled() && needs.profile.result == 'success' }}",
+        )
         [schema_check] = [
             step for step in profile_steps if "make schema-check" in step.get("run", "")
         ]
@@ -868,9 +877,13 @@ class CiActionPinTests(unittest.TestCase):
         self.assertEqual(freebsd["needs"], "profile")
         self.assertEqual(freebsd["if"], "needs.profile.outputs.freebsd_acl == 'true'")
         macos = workflow["jobs"]["macos-qualification"]
-        self.assertEqual(macos["needs"], "profile")
         self.assertEqual(
-            macos["if"], "needs.profile.outputs.full_qualification == 'true'"
+            macos["needs"], ["profile", "receipt-evidence-discovery-macos"]
+        )
+        self.assertEqual(
+            macos["if"],
+            "${{ !cancelled() && needs.profile.result == 'success' && "
+            "needs.profile.outputs.full_qualification == 'true' }}",
         )
         steps = workflow["jobs"]["checks"]["steps"]
         documentation_steps = [
@@ -1058,7 +1071,8 @@ class CiActionPinTests(unittest.TestCase):
                 "test_repository_[!r]*.py",
                 "test_repository_r*.py",
             ),
-            "3.14": ("test_[!nr]*.py",),
+            # 3.14 additionally runs the retained-interpreter module (E owner F1).
+            "3.14": ("test_[!nr]*.py", "test_retained_python_interpreter.py"),
         }
         modules = []
         for path in (ROOT / "tests").rglob("test*.py"):
@@ -1475,3 +1489,99 @@ class CiActionPinTests(unittest.TestCase):
                 "pull_request", "main", paths, delta=selector.WorkflowDelta()
             )["include"]
             self.assertFalse(expected & {row["name"] for row in selected})
+
+
+class NativeLadderCellTests(unittest.TestCase):
+    """D21: the real-Bazel ladder runs in the covered Linux native cell, loudly."""
+
+    def test_the_native_ladder_runs_with_the_opt_in_in_the_linux_native_cell(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        self.assertNotIn("native-ladder", workflow["jobs"])
+        steps = workflow["jobs"]["checks"]["steps"]
+        condition = "matrix.task == 'cpp-native' && (runner.os != 'Windows')"
+        order = [
+            "Install the framework for the real-Bazel ladder",
+            "Require a direct Bazel or Bazelisk executable before the ladder",
+            "Run the real-Bazel sample ladder",
+            "Require the real-Bazel ladder cases to have passed",
+        ]
+        selected = [s for s in steps if s.get("name") in order]
+        self.assertEqual([s["name"] for s in selected], order)
+        for step in selected:
+            self.assertEqual(step["if"], condition)
+            self.assertFalse(step.get("continue-on-error"))
+        ladder = selected[2]
+        self.assertEqual(ladder["env"]["LITERATE_AI_NATIVE_TOOLCHAIN_TESTS"], "1")
+        self.assertIn("PYTHON_TEST_PATTERN=test_sample_ladder.py", ladder["run"])
+        self.assertEqual(ladder["timeout-minutes"], 90)
+        guard = selected[3]["run"]
+        for case in (
+            "test_service_stack_uses_standard_three_node_lifecycle_with_real_bazel",
+            "test_service_stack_bazel_target_produces_bytecode_and_hits_cache",
+        ):
+            self.assertIn(case, guard)
+        # The native cell's own steps stay before the ladder.
+        names = [s.get("name") for s in steps]
+        self.assertLess(
+            names.index("Upload native qualification evidence"), names.index(order[0])
+        )
+
+
+class WindowsGateLaunchTests(unittest.TestCase):
+    """The step harness launches argv without a shell, so the npm shim is explicit."""
+
+    def test_windows_npm_gates_launch_the_cmd_shim_explicitly(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        step = next(
+            s
+            for s in workflow["jobs"]["checks"]["steps"]
+            if s.get("name") == "Validate OpenSpec and documentation"
+        )
+        lines = [line for line in step["run"].splitlines() if "litai_step" in line]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertIn(" -- cmd.exe /d /s /c npm.cmd --prefix ", line)
+        self.assertEqual(
+            step["run"].count("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"), 2
+        )
+
+
+class ReleaseGateInputTests(unittest.TestCase):
+    """The E4 job checks its pre-E4 inputs before the long gate, never fakes them."""
+
+    def test_pre_e4_inputs_are_required_on_release_workers(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        job = workflow["jobs"]["release-gate"]
+        # Only the single-use runner minted for this exact run and platform
+        # matches, and the job refuses any other run, head, ref or checkout.
+        self.assertEqual(
+            job["runs-on"],
+            ["self-hosted", "litai-e4-${{ github.run_id }}-${{ matrix.platform }}"],
+        )
+        names = [step.get("name") for step in job["steps"]]
+        self.assertEqual(names[0], "Require the run this runner was minted for")
+        self.assertEqual(names[2], "Require the checkout to be the minted head")
+        for variable in (
+            "LITAI_E4_EXPECTED_RUN_ID",
+            "LITAI_E4_EXPECTED_RUN_ATTEMPT",
+            "LITAI_E4_EXPECTED_SHA",
+            "LITAI_E4_EXPECTED_REF",
+        ):
+            self.assertIn(variable, job["steps"][0]["run"])
+        assertion = (
+            "Require the committed current test assertion before the release gate"
+        )
+        cli = "Require the live coding CLI the samples gate runs"
+        self.assertLess(names.index(assertion), names.index("Run the release gate"))
+        self.assertLess(names.index(cli), names.index("Run the release gate"))
+        steps = {step.get("name"): step for step in job["steps"]}
+        self.assertEqual(
+            steps[assertion]["run"],
+            "python -m literate_ai.cli project test-receipt require-current "
+            "--project .",
+        )
+        # Nothing in the job writes or updates a receipt.
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        job_text = text[text.index("\n  release-gate:\n") :]
+        for forbidden in ("test-receipt update", "test-receipt finalize", "--update"):
+            self.assertNotIn(forbidden, job_text)

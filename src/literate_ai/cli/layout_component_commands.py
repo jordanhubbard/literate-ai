@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from literate_ai.adapters import component_lock_operations as operations
@@ -31,8 +33,29 @@ from literate_ai.contracts import canonical_identity
 from literate_ai.contracts.paths import canonical_relative_posix_path
 from literate_ai.projects import ProjectConfigurationStore
 
+from .errors import CliFailure
+
 globals().update(_bind_native_identity_calls(globals(), ("catalog_intent_wire",)))
 del _bind_native_identity_calls
+
+
+@contextmanager
+def _layout_lifecycle(root: Path, operation: str) -> Iterator[None]:
+    """Hold the project lifecycle lock inside the held layout lock.
+
+    Layout publication writes Component locks and audits, which require the
+    live lifecycle owner. Acquisition here never waits while layout_lock is held.
+    """
+    from literate_ai.adapters.lifecycle_lock import (
+        ProjectLifecycleLockError,
+        project_lifecycle_lock,
+    )
+
+    try:
+        with project_lifecycle_lock(root, operation=operation, layout_locked=True):
+            yield
+    except ProjectLifecycleLockError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
 
 
 def _root(args):
@@ -66,7 +89,10 @@ def renew_catalog_from_args(args):
         raise ProjectLayoutPlanError(
             "catalog_producer_selection", str(error)
         ) from error
-    with ProjectConfigurationStore.layout_lock(root):
+    with (
+        ProjectConfigurationStore.layout_lock(root),
+        _layout_lifecycle(root, "layout.catalog-renew"),
+    ):
         lease = current_layout_lease(root)
         parent, intent = native._decode_intent(root, args.plan_identity)
         binding = (
@@ -129,7 +155,10 @@ def renew_catalog_from_args(args):
 def finalize_layout_from_args(args):
     root = _root(args)
     scope = "framework" if args.place_framework_authority else "catalog"
-    with ProjectConfigurationStore.layout_lock(root):
+    with (
+        ProjectConfigurationStore.layout_lock(root),
+        _layout_lifecycle(root, f"layout.{scope}-finalize"),
+    ):
         if scope == "framework":
             from literate_ai.adapters.project_layout_framework_finalization import (
                 finalize_framework_components,

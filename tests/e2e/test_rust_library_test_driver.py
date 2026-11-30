@@ -15,6 +15,9 @@ from pathlib import Path
 from literate_ai.adapters.standard_project import _STANDARD_LIBRARY_TEST_DRIVER
 from literate_ai.projects import load_project
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 class RustLibraryTestDriverTests(unittest.TestCase):
     def setUp(self):

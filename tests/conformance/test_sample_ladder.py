@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from unittest import mock
 
 from literate_ai.adapters.cache import CachedCodingCliSourceGenerator
 from literate_ai.adapters.flavor_markdown import parse_flavor_markdown
+from literate_ai.adapters.intelligence import DisabledGenerationIndexer
 from literate_ai.adapters.models import (
     CODING_CLIS,
     CodingCliSourceGenerator,
@@ -58,12 +60,41 @@ from tests.conformance.support.sample_runner import (
     main as sample_main,
 )
 from tests.conformance.support.standard_service_stack import (
+    _SOURCES as _SERVICE_STACK_SOURCES,
+)
+from tests.conformance.support.standard_service_stack import (
+    _generated_suite_cases,
+    _generated_test_source,
+    assert_execute_capability_bindings,
+    assert_sources_reindexed_in_final_custody,
     execute_standard_service_stack,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLES = REPO_ROOT / "samples"
 NATIVE_TOOLCHAIN_TEST_ENVIRONMENT = "LITERATE_AI_NATIVE_TOOLCHAIN_TESTS"
+
+
+# Operator-ambient runtime capability values are a hostile tripwire: lifecycle
+# commands must never receive them (LITAI_CAPABILITY_* is lifecycle-owned).
+HOSTILE_AMBIENT_CAPABILITIES = {
+    "LITAI_CAPABILITY_MONEY_CALCULATION": "/hostile/operator/money-calculation.py",
+    "LITAI_CAPABILITY_INVOICE_SERVICE": "/hostile/operator/invoice-service.py",
+    "LITAI_CAPABILITY_GHOST": "/hostile/operator/ghost.py",
+}
+
+
+def observed_capability_values(report: Mapping[str, object]) -> set[tuple[str, str]]:
+    """Every (name, value) capability pair any observed command received."""
+
+    return {
+        item
+        for entry in (
+            *report["capability_bindings"],
+            *report["packaged_capability_bindings"],
+        )
+        for item in entry[2].items()
+    }
 
 
 def native_toolchain_tests_enabled(
@@ -368,6 +399,238 @@ class NeutralSampleLadderTests(unittest.TestCase):
         self.assertNotIn("lifecycle_steps", executed.report)
         self.assertNotIn("build_security_profile", executed.report)
 
+    def test_service_stack_generated_consumer_tests_stub_runtime_capabilities(self):
+        # Capability interfaces bind LITAI_CAPABILITY_* only when the consumer
+        # executes; generated tests must run against an in-test provider stub.
+        environment = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("LITAI_CAPABILITY_")
+        }
+        for name in ("invoice-service", "service-stack"):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                (root / "main.py").write_text(
+                    _SERVICE_STACK_SOURCES[name]["main.py"], encoding="utf-8"
+                )
+                cases = _generated_suite_cases(name, "interfaces/contract.md")
+                (root / "test_component.py").write_text(
+                    _generated_test_source(name, cases), encoding="utf-8"
+                )
+                completed = subprocess.run(
+                    [sys.executable, "test_component.py"],
+                    cwd=root,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                results = json.loads(completed.stdout)["cases"]
+                self.assertEqual(
+                    [item["case_id"] for item in results],
+                    [case["case_id"] for case in cases],
+                )
+                self.assertTrue(all(item["outcome"] == "passed" for item in results))
+
+    def test_service_stack_uses_standard_three_node_lifecycle_natively(self):
+        sample = SAMPLES / "service-stack"
+        _metadata, definition, loaded, closures = _load_sample(sample)
+        contract, _document = _execution_contract(sample, definition, loaded)
+        variant = _ExecutionVariant(
+            "python",
+            (
+                ("build-system", "bazel"),
+                ("language", "python"),
+                ("os", "host"),
+            ),
+            ("python",),
+        )
+        authority, catalog = _sample_runtime_recipe(
+            sample,
+            definition,
+            loaded.specification_set,
+            contract,
+            variant,
+            closures.generation,
+        )[3:5]
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory).resolve()
+            with mock.patch.dict(os.environ, HOSTILE_AMBIENT_CAPABILITIES):
+                result = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=temporary / "runtime",
+                    object_root=temporary / "objects",
+                    build_system="native",
+                )
+        self.assertEqual(
+            sorted(result["generation_calls"]),
+            ["invoice-service", "money-calculation", "service-stack"],
+        )
+        self.assertEqual(set(result["provider_artifact_edges"].values()), {()})
+        assert_execute_capability_bindings(result)
+        self.assertFalse(
+            {
+                name
+                for name, value in observed_capability_values(result)
+                if name == "LITAI_CAPABILITY_GHOST"
+                or value in HOSTILE_AMBIENT_CAPABILITIES.values()
+            }
+        )
+
+        # Controls: a withheld, a foreign, or a pre-EXECUTE binding must fail,
+        # for ordinary and for packaged-root commands alike.
+        def mutated(change, field="capability_bindings"):
+            bindings = [
+                (entry[0], entry[1], dict(entry[2]), *entry[3:])
+                for entry in result[field]
+            ]
+            change(bindings)
+            return {**result, field: tuple(bindings)}
+
+        def packaged_withhold(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase == "execute":
+                    del values["LITAI_CAPABILITY_INVOICE_SERVICE"]
+
+        def packaged_ambient(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase == "execute":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = (
+                        HOSTILE_AMBIENT_CAPABILITIES[
+                            "LITAI_CAPABILITY_MONEY_CALCULATION"
+                        ]
+                    )
+
+        def packaged_ambient_at_test(bindings):
+            for _name, phase, values, *_rest in bindings:
+                if phase != "execute":
+                    values["LITAI_CAPABILITY_GHOST"] = HOSTILE_AMBIENT_CAPABILITIES[
+                        "LITAI_CAPABILITY_GHOST"
+                    ]
+
+        def packaged_own_binding_at_test(bindings):
+            # Package-owned tripwire: even the package's own validated
+            # provider binding must not reach a packaged generated test.
+            for _name, phase, values, entrypoints, _root in bindings:
+                if phase != "execute":
+                    values["LITAI_CAPABILITY_INVOICE_SERVICE"] = entrypoints[
+                        "invoice-service"
+                    ]
+
+        for change, message in (
+            (packaged_withhold, "withheld packaged runtime capability binding"),
+            (packaged_ambient, "foreign packaged runtime capability binding"),
+            (packaged_ambient_at_test, "injected outside packaged EXECUTE"),
+            (packaged_own_binding_at_test, "injected outside packaged EXECUTE"),
+        ):
+            with (
+                self.subTest(control=change.__name__),
+                self.assertRaisesRegex(AssertionError, message),
+            ):
+                assert_execute_capability_bindings(
+                    mutated(change, "packaged_capability_bindings")
+                )
+
+        def withhold(bindings):
+            for name, phase, values in bindings:
+                if name == "service-stack" and phase == "execute":
+                    del values["LITAI_CAPABILITY_MONEY_CALCULATION"]
+
+        def foreign(bindings):
+            for name, phase, values in bindings:
+                if name == "invoice-service" and phase == "execute":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = result[
+                        "provider_entrypoints"
+                    ]["invoice-service"]
+
+        def inject_at_test(bindings):
+            for name, phase, values in bindings:
+                if name == "invoice-service" and phase == "test":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = result[
+                        "provider_entrypoints"
+                    ]["money-calculation"]
+
+        for change, message in (
+            (withhold, "withheld runtime capability binding"),
+            (foreign, "foreign runtime capability binding"),
+            (inject_at_test, "injected outside EXECUTE"),
+        ):
+            with (
+                self.subTest(control=change.__name__),
+                self.assertRaisesRegex(AssertionError, message),
+            ):
+                assert_execute_capability_bindings(mutated(change))
+
+    def test_service_stack_cache_hits_are_reindexed_in_final_custody(self):
+        sample = SAMPLES / "service-stack"
+        _metadata, definition, loaded, closures = _load_sample(sample)
+        contract, _document = _execution_contract(sample, definition, loaded)
+        variant = _ExecutionVariant(
+            "python",
+            (
+                ("build-system", "bazel"),
+                ("language", "python"),
+                ("os", "host"),
+            ),
+            ("python",),
+        )
+        authority, catalog = _sample_runtime_recipe(
+            sample,
+            definition,
+            loaded.specification_set,
+            contract,
+            variant,
+            closures.generation,
+        )[3:5]
+
+        def generate_then_reuse(temporary: Path):
+            arguments = {
+                "authority": authority,
+                "catalog": catalog,
+                "object_root": temporary / "objects",
+                "build_system": "native",
+                "source_cache_root": temporary / "accepted-source-cache",
+            }
+            first = execute_standard_service_stack(
+                scratch=temporary / "first", **arguments
+            )
+            final = execute_standard_service_stack(
+                scratch=temporary / "second", **arguments
+            )
+            return first, final
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, final = generate_then_reuse(Path(directory).resolve())
+        self.assertEqual(
+            first["source_index_identities"], final["source_index_identities"]
+        )
+        assert_sources_reindexed_in_final_custody(first, final)
+
+        # Mutation control: an inert index that never resolves current custody
+        # keeps the same stable identity but must fail the re-index check.
+        def inert_index(indexer, component_revision, source):
+            return canonical_identity(
+                {
+                    "schema": "literate-ai/disabled-source-index@1",
+                    "component_revision": component_revision.uri,
+                    "source": source.uri,
+                }
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(DisabledGenerationIndexer, "index", inert_index),
+        ):
+            first, final = generate_then_reuse(Path(directory).resolve())
+        self.assertEqual(
+            first["source_index_identities"], final["source_index_identities"]
+        )
+        with self.assertRaisesRegex(AssertionError, "resolve .* source custody"):
+            assert_sources_reindexed_in_final_custody(first, final)
+
     @unittest.skipUnless(
         native_toolchain_tests_enabled()
         and (shutil.which("bazel") or shutil.which("bazelisk")),
@@ -407,21 +670,22 @@ class NeutralSampleLadderTests(unittest.TestCase):
             scratch = temporary / "first"
             object_root = temporary / "objects"
             source_cache_root = temporary / "accepted-source-cache"
-            result = execute_standard_service_stack(
-                authority=authority,
-                catalog=catalog,
-                scratch=scratch,
-                object_root=object_root,
-                source_cache_root=source_cache_root,
-                include_lifecycle_result=True,
-            )
-            cached = execute_standard_service_stack(
-                authority=authority,
-                catalog=catalog,
-                scratch=temporary / "second",
-                object_root=object_root,
-                source_cache_root=source_cache_root,
-            )
+            with mock.patch.dict(os.environ, HOSTILE_AMBIENT_CAPABILITIES):
+                result = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=scratch,
+                    object_root=object_root,
+                    source_cache_root=source_cache_root,
+                    include_lifecycle_result=True,
+                )
+                cached = execute_standard_service_stack(
+                    authority=authority,
+                    catalog=catalog,
+                    scratch=temporary / "second",
+                    object_root=object_root,
+                    source_cache_root=source_cache_root,
+                )
             lifecycle_result = result["_lifecycle_result"]
             standard_report = project_standard_sample_execution_report(
                 lifecycle_result,
@@ -534,35 +798,45 @@ class NeutralSampleLadderTests(unittest.TestCase):
             set(result["source_index_identities"]),
             set(cached["source_index_identities"]),
         )
-        self.assertTrue(
-            all(
-                result["source_index_identities"][name]
-                != cached["source_index_identities"][name]
-                for name in result["source_index_identities"]
-            ),
-            "cache hits must be re-indexed under current final-path custody",
-        )
+        # The disabled index identity binds only the Component revision and
+        # exact source tree, so a cache hit keeps the same identity. The former
+        # inequality proxy therefore never held, even at the initial public
+        # release (fcc40bc61); observe the re-index in final custody instead.
         self.assertEqual(
-            result["dependency_artifact_counts"],
-            {
-                "money-calculation": 0,
-                "invoice-service": 1,
-                "service-stack": 1,
-            },
+            result["source_index_identities"], cached["source_index_identities"]
         )
+        assert_sources_reindexed_in_final_custody(result, cached)
+        # Runtime capabilities are execute-only: runtime-only providers are not
+        # build dependencies, and are bound only to EXECUTE commands.
+        for report in (result, cached):
+            self.assertEqual(
+                report["dependency_artifact_counts"],
+                {
+                    "money-calculation": 0,
+                    "invoice-service": 0,
+                    "service-stack": 0,
+                },
+            )
+            self.assertEqual(
+                report["provider_artifact_edges"],
+                {
+                    "money-calculation": (),
+                    "invoice-service": (),
+                    "service-stack": (),
+                },
+            )
+            assert_execute_capability_bindings(report)
+            self.assertFalse(
+                {
+                    name
+                    for name, value in observed_capability_values(report)
+                    if name == "LITAI_CAPABILITY_GHOST"
+                    or value in HOSTILE_AMBIENT_CAPABILITIES.values()
+                }
+            )
         self.assertEqual(
             result["tested_components"],
             ("invoice-service", "money-calculation", "service-stack"),
-        )
-        self.assertEqual(
-            result["provider_artifact_edges"],
-            {
-                "money-calculation": (),
-                "invoice-service": (
-                    result["artifact_identities"]["money-calculation"],
-                ),
-                "service-stack": (result["artifact_identities"]["invoice-service"],),
-            },
         )
         self.assertEqual(
             result["root_result"],

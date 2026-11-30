@@ -28,6 +28,9 @@ from literate_ai.contracts.identity import (
 from literate_ai.contracts.native_cargo_provider_graph import NativeCargoProviderGraph
 from tests.smoke import test_native_cargo_standard as native_fixture
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 @unittest.skipUnless(
     shutil.which("cargo") and shutil.which("rustc"), "native Rust tools unavailable"

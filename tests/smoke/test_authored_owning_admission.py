@@ -21,6 +21,10 @@ from literate_ai.contracts.retained_cargo_native_custody import (
 from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
 from tests.support.fixtures_authored_owning_admission import owning_admission_fixture
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
+
 LITAI_TEST_PRIORITY = 10
 LITAI_TEST_SERIAL = True
 

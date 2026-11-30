@@ -218,6 +218,13 @@ class LocalStandardLifecycleError(RuntimeError):
     pass
 
 
+def _failure_diagnostic_text(error: BaseException) -> str:
+    """Name a failure, with any authorization detail its typed error carries."""
+    text = f"{type(error).__name__}: {error}"
+    detail = getattr(error, "detail", None)
+    return text if not isinstance(detail, str) or not detail else f"{text} ({detail})"
+
+
 def _require_legacy_library_oracle(oracle):
     # Node oracles add original input custody, a second runtime and independent
     # declaration checks. Subclass compatibility cannot discard those duties.
@@ -292,6 +299,21 @@ _HOST_PROCESS_ENVIRONMENT_KEYS = (
     "WINDIR",
     "__CF_USER_TEXT_ENCODING",
 )
+
+
+def _operator_environment() -> dict[str, str]:
+    """Inherit the operator environment without its runtime capability bindings.
+
+    ``LITAI_CAPABILITY_*`` values are lifecycle-owned: only the validated
+    provider closure may bind them, and only for EXECUTE. Ambient operator
+    values never reach a lifecycle command; every other field is unchanged.
+    """
+
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.casefold().startswith("litai_capability_")
+    }
 
 
 def _host_process_environment() -> dict[str, str]:
@@ -636,8 +658,11 @@ class LocalSourceTreeRegistry:
             )
         existing = self._paths.get(candidate.tree_identity.uri)
         if existing is not None and existing != path:
+            # Refusal is the custody rule; the message names the usual cause,
+            # e.g. a repair that reproduced an already rejected identical tree.
             raise LocalStandardLifecycleError(
-                "source identity has competing custody paths"
+                "source identity has competing custody paths: an identical "
+                "source tree is already registered at another path"
             )
         custody = None
         if recipe is not None:
@@ -2016,7 +2041,7 @@ class LocalStandardLifecyclePorts:
         return tuple(materials)
 
     def _environment(self, providers: tuple[ArtifactExport, ...]) -> dict[str, str]:
-        environment = dict(os.environ)
+        environment = _operator_environment()
         environment.update(self._provider_environment_values(providers))
         controlled = {
             name: value
@@ -3467,7 +3492,7 @@ class LocalStandardLifecyclePorts:
                 return self._build_locked(plan, provider_artifacts, contract)
             except Exception as exc:
                 self._record_failure_diagnostic(
-                    plan.component_revision.uri, f"{type(exc).__name__}: {exc}"
+                    plan.component_revision.uri, _failure_diagnostic_text(exc)
                 )
                 raise
 
@@ -5564,6 +5589,75 @@ class LocalStandardLifecyclePorts:
             raise LocalStandardLifecycleError("built export path escaped custody")
         return target
 
+    def execution_requires_native_sdk_scope(
+        self,
+        plan: StandardComponentBuildPlan,
+        *,
+        entrypoint_identity: ContentIdentity | None = None,
+    ) -> bool:
+        """Whether the locked execute command binds scoped native SDK inputs.
+
+        Such a command runs only inside ``prepare_native_sdk_execution``: its
+        ``native-sdk-inputs`` manifest and materialized SDK exist for one
+        authorized execution and are removed afterwards, so no durable rerun
+        invocation exists for it.
+        """
+        if not isinstance(plan, StandardComponentBuildPlan):
+            raise TypeError("plan must be a StandardComponentBuildPlan")
+        contract = self._contract(plan.component_revision)
+        selected = (
+            contract.entrypoint_command_contract(entrypoint_identity)
+            if contract.is_multi_entrypoint
+            else contract
+        )
+        command = selected.command(ComponentCommandPhase.EXECUTE)
+        return ComponentCommandRole.NATIVE_SDK_INPUTS in command.roles
+
+    def native_sdk_execution_template(
+        self, plan: StandardComponentBuildPlan
+    ) -> dict[str, object]:
+        """Describe the locked SDK execute command for a later fresh scope.
+
+        It carries the unsubstituted locked argv (role placeholders, including
+        ``{native_sdk_inputs}``), the bound tool command and environment with
+        their content-derived identity, and the consumer and target identities.
+        It names no SDK, manifest or temporary path and grants nothing: a later
+        run must reopen current SDK custody and authorize a new scope.
+        """
+        self._require_command_phase(ComponentCommandPhase.EXECUTE)
+        if self.execution_requires_native_sdk_scope(plan) is not True:
+            raise LocalStandardLifecycleError(
+                "execute command binds no scoped native SDK inputs"
+            )
+        contract = self._contract(plan.component_revision)
+        if contract.is_multi_entrypoint:
+            raise LocalStandardLifecycleError(
+                "multi-entrypoint native SDK products have no export template"
+            )
+        command = contract.command(ComponentCommandPhase.EXECUTE)
+        binding = self.tool_bindings[
+            contract.tool_binding(ComponentCommandPhase.EXECUTE).toolchain_identity.uri
+        ]
+        binding.require_unchanged()
+        content = LocalComponentToolBinding(
+            binding.executable,
+            binding.arguments,
+            environment=binding.environment,
+        )
+        return {
+            "schema": "literate-ai/native-sdk-execution-template@1",
+            "consumer_revision": plan.component_revision.uri,
+            "target_identity": contract.artifact_export.target_identity.uri,
+            "command_contract_identity": contract.identity.uri,
+            "argv": list(command.argv),
+            "tool": {
+                "executable": content.executable,
+                "arguments": list(content.arguments),
+                "environment": {name: value for name, value in content.environment},
+                "identity": content.toolchain_identity.uri,
+            },
+        }
+
     def execution_command(
         self,
         plan: StandardComponentBuildPlan,
@@ -5573,6 +5667,13 @@ class LocalStandardLifecyclePorts:
     ) -> LocalResolvedExecutionCommand:
         """Resolve the accepted export's ordinary product invocation prefix."""
         self._require_command_phase(ComponentCommandPhase.EXECUTE)
+        if self.execution_requires_native_sdk_scope(
+            plan, entrypoint_identity=entrypoint_identity
+        ):
+            raise LocalStandardLifecycleError(
+                "native SDK consumer executions run only inside scoped SDK "
+                "custody; no durable invocation exists outside it"
+            )
 
         if not isinstance(plan, StandardComponentBuildPlan):
             raise TypeError("plan must be a StandardComponentBuildPlan")
@@ -5653,7 +5754,7 @@ class LocalStandardLifecyclePorts:
                 raise attributed from error
             except Exception as error:
                 self._record_failure_diagnostic(
-                    plan.component_revision.uri, f"{type(error).__name__}: {error}"
+                    plan.component_revision.uri, _failure_diagnostic_text(error)
                 )
                 raise
 
@@ -6356,7 +6457,7 @@ class LocalStandardLifecyclePorts:
             authorized_at = self._require_execution_authority(authority, providers)
         except Exception as error:
             self._record_failure_diagnostic(
-                plan.component_revision.uri, f"{type(error).__name__}: {error}"
+                plan.component_revision.uri, _failure_diagnostic_text(error)
             )
             raise
         if local_tree_identity(artifact) != before:
@@ -6454,7 +6555,7 @@ class LocalStandardLifecyclePorts:
             except Exception as error:
                 self._record_failure_diagnostic(
                     plan.component_revision.uri,
-                    f"{type(error).__name__}: {error}",
+                    _failure_diagnostic_text(error),
                 )
                 raise
             stdout_by_unit[entrypoint.deployment_unit] = result.stdout
@@ -7875,7 +7976,7 @@ class LocalStandardLifecyclePorts:
     def _packaged_environment(
         self, custody: LocalProjectPackageCustody
     ) -> dict[str, str]:
-        environment = dict(os.environ)
+        environment = _operator_environment()
         environment.pop("PYTHONPATH", None)
         environment.update(self._packaged_provider_environment_values(custody))
         return environment
@@ -7919,10 +8020,17 @@ class LocalStandardLifecyclePorts:
         phase: ComponentCommandPhase,
         package_entrypoint: PackageEntrypoint | None = None,
     ) -> dict[str, str]:
-        if (
-            phase is not ComponentCommandPhase.EXECUTE
-            or self._checked_runtime_execution_plan() is None
-        ):
+        if phase is not ComponentCommandPhase.EXECUTE:
+            # Runtime capabilities are execute-only, packaged roots included:
+            # packaged generated tests use their own in-test stubs. Only the
+            # LITAI_CAPABILITY_* namespace is removed; provider tool fields
+            # and every other variable are preserved.
+            return {
+                name: value
+                for name, value in environment.items()
+                if not name.casefold().startswith("litai_capability_")
+            }
+        if self._checked_runtime_execution_plan() is None:
             return environment
         if local_tree_identity(custody.root) != custody.tree_identity:
             raise LocalStandardLifecycleError("runtime package custody changed")

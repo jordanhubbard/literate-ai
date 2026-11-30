@@ -691,6 +691,91 @@ def run_gates(
     return 0
 
 
+def _suite_selection(
+    suite: unittest.TestSuite,
+) -> tuple[tuple[unittest.TestCase, ...], tuple[str, ...]]:
+    """The runner's exact ordered tests and their unique report keys."""
+
+    tests = tuple(_flatten(suite))
+    test_ids = tuple(test.id() for test in tests)
+    if not test_ids:
+        raise ValueError("test discovery must return at least one test")
+    totals = Counter(test_ids)
+    occurrences: Counter[str] = Counter()
+    test_keys: list[str] = []
+    for test_id in test_ids:
+        occurrences[test_id] += 1
+        test_keys.append(
+            test_id if totals[test_id] == 1 else f"{test_id}#{occurrences[test_id]}"
+        )
+    return tests, tuple(test_keys)
+
+
+UNITTEST_SELECTION_SCHEMA = "literate-ai/python-unittest-selection@1"
+
+
+def unittest_selection(
+    root: Path,
+    *,
+    start_directory: str = "tests",
+    pattern: str = "test*.py",
+) -> dict[str, object]:
+    """Discover exactly what the runner would run, before running anything.
+
+    Uses the runner's own discovery, ordering, keys, source members and pin, so a
+    later report from the same head, platform and selection must carry this pin and
+    exactly these keys. Nothing here executes a test.
+    """
+
+    root = root.resolve()
+    start = Path(start_directory)
+    suite = unittest.defaultTestLoader.discover(
+        str(start if start.is_absolute() else root / start),
+        pattern=pattern,
+        top_level_dir=str(root),
+    )
+    tests, test_keys = _suite_selection(suite)
+    framework = _try_framework_pins(root)
+    authority = (
+        suite_fallback_pin("python-unittest", test_keys)
+        if framework is None
+        else replace(
+            framework[0],
+            pipeline=test_keys,
+            declared_inputs=("python-unittest",),
+        )
+    ).identity
+    members, complete = _unittest_source_members(root, tests, test_keys)
+    pin = _resolve_unittest_pin(root, test_keys, tests)
+    return {
+        "schema": UNITTEST_SELECTION_SCHEMA,
+        "start_directory": start_directory,
+        "pattern": pattern,
+        "keys": list(test_keys),
+        "authority": authority.uri,
+        "members": list(members),
+        "complete": complete,
+        "pin": pin.identity.uri,
+    }
+
+
+def unittest_selection_pin(
+    authority: ContentIdentity,
+    members: Sequence[Mapping[str, str]],
+    complete: bool,
+) -> ContentIdentity:
+    """Recompute the runner's source pin from an authority and source members."""
+
+    return canonical_identity(
+        {
+            "schema": "literate-ai/python-unittest-source-pin@1",
+            "authority": authority.uri,
+            "tests": [dict(item) for item in members],
+            "complete": complete,
+        }
+    )
+
+
 def _flatten(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
     for test in suite:
         if isinstance(test, unittest.TestSuite):
@@ -924,24 +1009,19 @@ def run_unittest_suite(
     workers: str | int = 1,
     worker_timeout: float = 3600,
 ) -> int:
-    from literate_ai.parallel_unittests import ParallelSuite, available_workers
+    from literate_ai.parallel_unittests import (
+        ParallelSuite,
+        available_workers,
+        requires_native_cargo_custody,
+    )
 
     worker_count = available_workers(workers)
     if not 0 < worker_timeout < float("inf"):
         raise ValueError("worker timeout must be positive and finite")
     state_path = state_path.resolve()
-    tests = tuple(_flatten(suite))
+    tests, test_keys_tuple = _suite_selection(suite)
     test_ids = tuple(test.id() for test in tests)
-    if not test_ids:
-        raise ValueError("test discovery must return at least one test")
-    totals = Counter(test_ids)
-    occurrences: Counter[str] = Counter()
-    test_keys: list[str] = []
-    for test_id in test_ids:
-        occurrences[test_id] += 1
-        test_keys.append(
-            test_id if totals[test_id] == 1 else f"{test_id}#{occurrences[test_id]}"
-        )
+    test_keys: list[str] = list(test_keys_tuple)
     test_key_by_object: dict[int, list[str]] = {}
     for test, key in zip(tests, test_keys, strict=True):
         test_key_by_object.setdefault(id(test), []).append(key)
@@ -1025,7 +1105,9 @@ def run_unittest_suite(
             )
 
     remaining: unittest.TestSuite = unittest.TestSuite(tests)
-    if worker_count > 1:
+    # Native Cargo custody is owned by the module worker launcher alone, so a
+    # single-worker selection containing such a module uses that same owner.
+    if worker_count > 1 or requires_native_cargo_custody(tests):
         selected = list(zip(tests, test_keys, strict=True))
 
         def worker_outcome(index: int, event: Mapping[str, object]) -> None:

@@ -263,6 +263,7 @@ from .standard_project_services import (
     assemble_standard_project_application_service,
 )
 from .standard_source_admission import (
+    StandardAdmittedSourceHandoff,
     StandardGeneratedSourceVerifier,
     StandardSourceAdmissionError,
     StandardSourceAdmissionPublisher,
@@ -457,6 +458,7 @@ __all__ = [
     "rebind_standard_source_admission_generation",
     "rebind_standard_source_cache_generation",
     "rebind_standard_source_checkpoint_generation",
+    "StandardAdmittedSourceHandoff",
     "require_source_admission_for_worker",
     "StandardLifecycleMembershipError",
     "SpecificationCorpusError",

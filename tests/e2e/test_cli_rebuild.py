@@ -727,6 +727,8 @@ class RebuildCliTests(unittest.TestCase):
                 # This controller runs Component commands itself.
                 ports.command_phases = tuple(ComponentCommandPhase)
                 ports.contracts = {revision.uri: contract}
+                # The fixture product binds no native SDK inputs.
+                ports.execution_requires_native_sdk_scope.return_value = False
                 ports.artifact_path.return_value = artifact
                 if product == "library":
                     ports.execution_command.side_effect = ValueError(

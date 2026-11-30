@@ -18,6 +18,7 @@ from literate_ai.contracts.authoring_markdown import (
     parse_authoring_markdown,
     render_authoring_markdown,
 )
+from tests.support.cooperating_lock_writer import cooperating_component_writer
 from tests.support.fixtures_test_component_lock_planning import _fixture
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -81,8 +82,9 @@ def _write_lock(component: Path, flavors: Path):
     result = ComponentLockResolver().resolve(
         plan, expected_input_evidence_identity=plan.identity
     )
-    ComponentResolutionAuditStore(component, _TARGET).update(result.catalog_audit)
-    ComponentLockStore(component).update(result.lock)
+    with cooperating_component_writer(component):
+        ComponentResolutionAuditStore(component, _TARGET).update(result.catalog_audit)
+        ComponentLockStore(component).update(result.lock)
     return result.lock
 
 

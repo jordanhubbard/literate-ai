@@ -95,6 +95,39 @@ class RetainedLayoutOwnershipTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "owner ended"):
                 owner.require_current()
 
+    def test_explicit_caller_budget_keeps_its_ownership_refusals(self):
+        # Only source discovery's SHARED remainder is reported as allowance
+        # exhaustion; an explicit caller budget keeps the ownership refusals.
+        for entries, message in (
+            (3, "ownership input metadata exceeds its explicit budget"),
+            (8, "initialization origin, file inventory or bound disagrees"),
+        ):
+            files = min(self.namespace_budget.maximum_files, entries)
+            total = min(
+                self.namespace_budget.maximum_total_bytes,
+                files * self.namespace_budget.maximum_file_bytes,
+            )
+            budget = RetainedCargoInputBudget(
+                files,
+                entries,
+                min(self.namespace_budget.maximum_file_bytes, total),
+                total,
+            )
+            with (
+                self.subTest(entries=entries),
+                ExitStack() as providers,
+                self.assertRaises(ValueError) as refused,
+            ):
+                ownership._initializer_role_inputs(
+                    self.project,
+                    self.source.parent.relative_to(self.project).as_posix(),
+                    budget,
+                    512 * 1024**2,
+                    providers=providers,
+                    provider_checkout=None,
+                )
+            self.assertEqual(str(refused.exception), "layout.ownership: " + message)
+
     def test_canonical_role_calculation_needs_no_acquired_source_phase(self):
         unknown = self.project / ".literate/unclaimed.py"
         unknown.write_bytes(b"unknown stays unclaimed\n")

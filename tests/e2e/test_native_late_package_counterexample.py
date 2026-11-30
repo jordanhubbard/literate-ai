@@ -34,6 +34,10 @@ from unittest.mock import patch
 from tests.e2e import test_native_candidate_repair as native_fixtures
 from tests.support import fixtures_public_rust_harness as public_fixtures
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
+
 LATE_NATIVE_PREFIX = """pub fn answer(input: &str) -> String {
  if input.len() > 50 && std::env::current_exe()
      .map(|path| path.to_string_lossy().contains("litai-library-acceptance-"))

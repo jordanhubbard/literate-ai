@@ -265,6 +265,75 @@ def _apply(plan) -> None:
             os.unlink(operation["dst"])
 
 
+def member_executor(control: Path, members: list):
+    """Accepted member execution with real snapshots; arms the provider at the end."""
+
+    def execute(current, _binding, _args, component, label, **kwargs):
+        validated = validated_project_authority_identity(
+            current.root, synchronize_source_intelligence=False
+        )
+        snapshot = FilesystemLockedGenerationAuthorityReader().read(
+            component,
+            target_name="host",
+            flavor_selectors=current.flavor_selectors_for(component, ()),
+            flavor_roots=current.roots("flavor"),
+        )
+        lock = snapshot.authority.lock.identity
+        evidence = {
+            kind: canonical_identity((label, kind))
+            for kind in POLICY.required_evidence_kinds
+        }
+        evidence["test-runner"] = RUNNER
+        receipt = ProjectTestReceipt(
+            project_id="fixture",
+            project_revision_identity=rebuild_project_authority_identity(
+                validated, (lock,)
+            ),
+            subject_identity=canonical_identity((label, "subject")),
+            suite=VersionedContentRef(
+                "test-suite",
+                POLICY.policy_id,
+                POLICY.policy_version,
+                POLICY.identity,
+            ),
+            outcome="passed",
+            summary=ProjectTestSummary(3, 3, 0, 0),
+            result_identity=canonical_identity((label, "result")),
+            evidence=tuple(
+                ProjectTestEvidence(k, v) for k, v in sorted(evidence.items())
+            ),
+        )
+        member = ProjectTestReceiptFinalizedCandidate.finalize(
+            ProjectTestReceiptProvisional(
+                evidence["lifecycle-request"],
+                evidence["lifecycle-command"],
+                canonical_identity((label, "cache-control")),
+                (lock,),
+                receipt.identity,
+                receipt,
+            ),
+            source_cache_decision_identity=evidence["source-cache-decision"],
+            source_cache_lifecycle_identity=evidence["source-cache-lifecycle"],
+        )
+        kwargs["observer"](
+            SimpleNamespace(finalized_receipt=member),
+            None,
+            SimpleNamespace(locked_authority_snapshot=snapshot),
+            None,
+        )
+        members.append(label)
+        if len(members) == len(ROOTS):
+            (control / "armed").write_text("1")
+        result = cli_fixture.RebuildCliTests()._component_rebuild_result(
+            label, update_receipt=False
+        )
+        result["component_lock_identity"] = lock.uri
+        result["component_lock_identities"] = [lock.uri]
+        return result
+
+    return execute
+
+
 class _DistributionObserver:
     """The installed-binding callback; once armed it mutates exactly once.
 
@@ -444,68 +513,7 @@ class StandardRootProviderMutationTests(unittest.TestCase):
         before = current_project_component_lock_identities(load_project(project))
         members = []
 
-        def execute(current, _binding, _args, component, label, **kwargs):
-            validated = validated_project_authority_identity(
-                current.root, synchronize_source_intelligence=False
-            )
-            snapshot = FilesystemLockedGenerationAuthorityReader().read(
-                component,
-                target_name="host",
-                flavor_selectors=current.flavor_selectors_for(component, ()),
-                flavor_roots=current.roots("flavor"),
-            )
-            lock = snapshot.authority.lock.identity
-            evidence = {
-                kind: canonical_identity((label, kind))
-                for kind in POLICY.required_evidence_kinds
-            }
-            evidence["test-runner"] = RUNNER
-            receipt = ProjectTestReceipt(
-                project_id="fixture",
-                project_revision_identity=rebuild_project_authority_identity(
-                    validated, (lock,)
-                ),
-                subject_identity=canonical_identity((label, "subject")),
-                suite=VersionedContentRef(
-                    "test-suite",
-                    POLICY.policy_id,
-                    POLICY.policy_version,
-                    POLICY.identity,
-                ),
-                outcome="passed",
-                summary=ProjectTestSummary(3, 3, 0, 0),
-                result_identity=canonical_identity((label, "result")),
-                evidence=tuple(
-                    ProjectTestEvidence(k, v) for k, v in sorted(evidence.items())
-                ),
-            )
-            member = ProjectTestReceiptFinalizedCandidate.finalize(
-                ProjectTestReceiptProvisional(
-                    evidence["lifecycle-request"],
-                    evidence["lifecycle-command"],
-                    canonical_identity((label, "cache-control")),
-                    (lock,),
-                    receipt.identity,
-                    receipt,
-                ),
-                source_cache_decision_identity=evidence["source-cache-decision"],
-                source_cache_lifecycle_identity=evidence["source-cache-lifecycle"],
-            )
-            kwargs["observer"](
-                SimpleNamespace(finalized_receipt=member),
-                None,
-                SimpleNamespace(locked_authority_snapshot=snapshot),
-                None,
-            )
-            members.append(label)
-            if len(members) == len(ROOTS):
-                (control / "armed").write_text("1")
-            result = cli_fixture.RebuildCliTests()._component_rebuild_result(
-                label, update_receipt=False
-            )
-            result["component_lock_identity"] = lock.uri
-            result["component_lock_identities"] = [lock.uri]
-            return result
+        execute = member_executor(control, members)
 
         with (
             _Path(control),

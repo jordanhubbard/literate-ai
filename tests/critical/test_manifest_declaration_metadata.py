@@ -1,12 +1,14 @@
 """Full-schema syntax DATA reuse preserves every live context observation."""
 
 import contextvars
+import errno
 import json
 import mmap
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from literate_ai import projects
@@ -188,3 +190,60 @@ class ManifestDeclarationMetadataTests(unittest.TestCase):
         self.assertIs(caught.exception, primary)
         self.assertFalse(owner.statistics()["active"])
         self.assertEqual(owner.statistics()["entries"], 0)
+
+
+class ManifestOpenDiagnosticTests(unittest.TestCase):
+    """A refused manifest open keeps its error; a note names flags and path."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.manifest = self.root / "literate.project.json"
+        self.store = SimpleNamespace(maximum_bytes=1 << 20)
+        self.flags = (
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+
+    def read(self):
+        with self.assertRaises(projects.ProjectError) as caught:
+            projects.ProjectConfigurationStore._read_manifest(self.store, self.manifest)
+        error = caught.exception
+        self.assertEqual(error.code, "project.manifest_unavailable")
+        self.assertEqual(
+            error.message, "project root must contain literate.project.json"
+        )
+        self.assertEqual(len(error.__notes__), 1)
+        return error, error.__notes__[0]
+
+    def test_refused_open_notes_phase_path_flags_and_native_error(self):
+        self.manifest.write_bytes(b"{}")
+        refusal = OSError(errno.EINVAL, "Invalid argument", str(self.manifest))
+        with patch.object(projects.os, "open", side_effect=refusal) as opened:
+            error, note = self.read()
+        opened.assert_called_once_with(self.manifest, self.flags)
+        self.assertIs(error.__cause__, refusal)
+        self.assertTrue(
+            note.startswith("project manifest open diagnostic: phase=open ")
+        )
+        self.assertIn(f" path={str(self.manifest)!r} ", note)
+        self.assertIn(f" flags={self.flags:#x} (O_RDONLY", note)
+        self.assertIn(" errno=22 ", note)
+        self.assertIn(f" size=2 nlink={self.manifest.lstat().st_nlink} ", note)
+        if os.name != "nt":
+            self.assertIn(" crt_doserrno=None ", note)
+
+    def test_non_regular_manifest_notes_its_phase_without_opening(self):
+        self.manifest.mkdir()
+        with patch.object(projects.os, "open") as opened:
+            _error, note = self.read()
+        opened.assert_not_called()
+        self.assertIn(" phase=not-regular ", note)
+        self.assertIn(" crt_doserrno=None ", note)
+
+    def test_missing_manifest_notes_the_lstat_phase(self):
+        _error, note = self.read()
+        self.assertIn(" phase=lstat ", note)
+        self.assertNotIn(" before: ", note)

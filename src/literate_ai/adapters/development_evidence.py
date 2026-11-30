@@ -1022,6 +1022,34 @@ class DevelopmentEvidenceProduction:
     # The selection key K of the published zero-child selection hint, or None
     # when the configuration names no mediated profile (S4d item 5).
     selection: ContentIdentity | None = None
+    # The owner's final currentness of ``result`` (proposed P1, row 9 front
+    # door): "current" when the owned local checks of the held observation
+    # (``require_current``) and the operation deadline both held at the moment
+    # the outcome was decided, else the refusing code; None when no observation
+    # with documents was held. It never changes ``published``.
+    currentness: str | None = None
+
+
+def _final_currentness(observation, documents, deadline) -> str | None:
+    """P1: owned local currentness of a held observation's outcome, or the code.
+
+    Runs while the observation pass is still owned (before the operation's
+    resources are released): ``require_current`` makes owned local checks only,
+    then the operation's one deadline. No process, resolver, provider or signer.
+    Only an expected refusal becomes its code. Anything else (an interrupt or
+    an unexpected error) propagates to the caller, which releases every held
+    resource first (F1) and never swallows it (F2).
+    """
+    if observation is None or documents is None or deadline is None:
+        return None
+    try:
+        observation.require_current()
+        deadline.remaining()
+    except Exception as exc:
+        if not _expected(exc):
+            raise
+        return _code(exc)
+    return "current"
 
 
 def _selection_hint(
@@ -1202,6 +1230,7 @@ def produce_development_evidence(
                 documents,
                 prepared.entry,
                 selection=None if hint is None else hint[0],
+                currentness="current",
             )
         except BaseException as exc:
             if not isinstance(exc, Exception) or not _expected(exc):
@@ -1214,6 +1243,26 @@ def produce_development_evidence(
                 None if observation is None else observation.result,
                 documents,
             )
+            try:
+                currentness = _final_currentness(
+                    observation,
+                    documents,
+                    deadline if type(deadline) is DevelopmentEvidenceDeadline else None,
+                )
+            except BaseException as check:
+                # F1: an interrupt or exit in the owned check still releases
+                # the pass and the observation's held state, then propagates.
+                # F2: an unexpected error is never swallowed; the outcome
+                # decided before it is kept as a note.
+                _release_under(check, stack, operation)
+                _keep_outcome(
+                    check,
+                    production,
+                    f"published=False reason={production.reason} "
+                    f"result={production.result!r} currentness=unchecked",
+                )
+                raise
+            production = replace(production, currentness=currentness)
         # The pass (if still open) closes first, then the bound observation's
         # held state is released. Every step runs; the outcome stays truthful.
         failure = _release(stack, operation)

@@ -206,6 +206,14 @@ class CodingCliError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+        if code == "coding_cli.authentication_required":
+            # Row 9 intervention point: an operator must authenticate the CLI.
+            # Records only into an installed sink; never changes this error.
+            from literate_ai.intervention_points import record_intervention
+
+            record_intervention(
+                "provider.coding-cli-auth", kind="authentication-required"
+            )
 
 
 class _DuplicateGeneratedMetadataKey(ValueError):

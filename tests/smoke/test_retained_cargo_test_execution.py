@@ -25,6 +25,10 @@ from literate_ai.contracts.identity import canonical_identity
 from literate_ai.contracts.retained_cargo_tests import RetainedCargoTestTarget
 from tests.support.loader_environment import without_empty_loader_entries
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
+
 FILES = {
     "Cargo.toml": """[workspace]
 [package]

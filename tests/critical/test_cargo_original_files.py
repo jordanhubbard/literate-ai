@@ -15,6 +15,9 @@ from unittest.mock import patch
 from literate_ai.adapters.builders import cargo
 from literate_ai.adapters.builders.python import BuildError, executable_file_digest
 
+# Real Cargo runs here: the test runner owns its Cargo configuration custody.
+LITAI_TEST_NATIVE_CARGO = True
+
 
 @unittest.skipUnless(shutil.which("cargo"), "requires an installed Cargo launcher")
 class CargoOriginalFileTests(unittest.TestCase):

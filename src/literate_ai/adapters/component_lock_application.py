@@ -13,6 +13,7 @@ from literate_ai.contracts import (
 from literate_ai.projects import (
     LoadedProject,
     PinnedInputClosureError,
+    discover_project,
     project_observation_pass,
     read_only_project_configuration_parses,
 )
@@ -213,9 +214,47 @@ def update_component_lock(
     flavor_selectors: tuple[str, ...] = (),
     flavor_roots: tuple[Path, ...] = (),
 ) -> dict[str, object]:
-    """Resolve and atomically publish one exact lock/audit pair."""
+    """Resolve and atomically publish one exact lock/audit pair.
+
+    For a Component of a discoverable project, the project lifecycle lock is
+    held from planning through both commits: borrowed from this context's live
+    original owner when it already holds it, otherwise acquired (refusing on
+    contention). A Component without a project takes nothing.
+    """
 
     component = component_root.resolve(strict=True)
+    project = discover_project(component)
+    if project is None:
+        return _update_component_lock(
+            component,
+            target_name=target_name,
+            flavor_selectors=flavor_selectors,
+            flavor_roots=flavor_roots,
+        )
+    from literate_ai.adapters.lifecycle_lock import (
+        ProjectLifecycleLockError,
+        hold_project_lifecycle_lock,
+    )
+
+    try:
+        with hold_project_lifecycle_lock(project.root, operation="component-lock"):
+            return _update_component_lock(
+                component,
+                target_name=target_name,
+                flavor_selectors=flavor_selectors,
+                flavor_roots=flavor_roots,
+            )
+    except ProjectLifecycleLockError as exc:
+        raise ComponentLockStoreError(exc.code, exc.message) from exc
+
+
+def _update_component_lock(
+    component: Path,
+    *,
+    target_name: str,
+    flavor_selectors: tuple[str, ...],
+    flavor_roots: tuple[Path, ...],
+) -> dict[str, object]:
     planner = FilesystemComponentLockPlanner()
 
     def resolve():

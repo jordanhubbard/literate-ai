@@ -193,3 +193,49 @@ class CleanupOpenDiagnosticTests(unittest.TestCase):
         )
         self.assertEqual(counts, (1, 2, 0))
         self.assertFalse(hasattr(error, "__notes__"))
+
+
+class EntryRetirementDiagnosticTests(unittest.TestCase):
+    """A changed entry is refused unchanged; notes name what differed."""
+
+    def test_changed_entry_names_phase_entry_and_differing_facts(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            (root / "kept").write_bytes(b"original")
+            with cleanup._access(root) as access:
+                expected = cleanup._entry(access, ("kept",))
+            entries = {"": cleanup._optional(root)}
+            recorded = dict(expected, size="0", modified="1")
+            original_fail = cleanup._fail
+            with (
+                patch.object(cleanup, "_fail", side_effect=original_fail) as fail,
+                self.assertRaises(cleanup.RemoteCleanupError) as caught,
+            ):
+                cleanup._remove_entry(root, "kept", recorded, entries, lambda: None)
+            fail.assert_called_once_with("entry changed before retirement; preserved")
+            error = caught.exception
+            self.assertEqual(
+                str(error), "remote cleanup: entry changed before retirement; preserved"
+            )
+            self.assertEqual(
+                error.__notes__,
+                [
+                    "remote cleanup diagnostic: phase=before-retirement "
+                    f"root={root} entry=kept",
+                    "remote cleanup diagnostic: modified: "
+                    f"expected='1' current={expected['modified']!r}",
+                    "remote cleanup diagnostic: size: "
+                    f"expected='0' current={expected['size']!r}",
+                ],
+            )
+            self.assertEqual((root / "kept").read_bytes(), b"original")
+
+    def test_fact_differences_are_exact_and_ordered(self):
+        self.assertEqual(cleanup._fact_differences({"a": "1"}, {"a": "1"}), [])
+        self.assertEqual(
+            cleanup._fact_differences({"b": "1", "a": "2"}, {"a": "3", "c": "4"}),
+            [("a", "2", "3"), ("b", "1", None), ("c", None, "4")],
+        )
+        self.assertEqual(
+            cleanup._fact_differences(None, {"a": "1"}), [("facts", None, {"a": "1"})]
+        )

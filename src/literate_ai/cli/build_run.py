@@ -102,11 +102,48 @@ def _component_argument(args: Any, project: Any) -> str:
 def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str, Any]:
     """Run the gated lifecycle, then persist the artifact so `run` can find it."""
 
-    from .rebuild import rebuild_from_args
+    from .native_sdk_products import native_sdk_build_scope, repository_sourced_root
 
     project = _project(getattr(args, "project", "."))
-    root = project.root
     component = _component_argument(args, project)
+    if not repository_sourced_root(project.root, component):
+        return _build_scoped(args, action=action, project=project, component=component)
+    target_profile = getattr(args, "target", "host")
+    selected_worker = select_execution_worker(
+        args, project_root=project.root, target_profile=target_profile
+    )
+    if selected_worker.worker.kind is not ExecutionWorkerKind.LOCAL:
+        raise CliFailure(
+            "build.native_sdk_worker_unsupported",
+            "a product with locked SDK dependencies builds on the local worker",
+        )
+    # Worker health precedes any new work: no lock read, fetch or SDK build
+    # starts while health holds. The exact dispatch-bound check follows later.
+    admit_execution_worker_health(
+        args,
+        selected_worker,
+        _native_sdk_preflight_identity(
+            selected_worker, component, target_profile, action
+        ),
+    )
+    # One build lock spans SDK acquisition, planning, rebuild and export.
+    with native_sdk_build_scope(args, project, component, target_profile) as sdk:
+        return _build_scoped(
+            args, action=action, project=project, component=component, native_sdk=sdk
+        )
+
+
+def _build_scoped(
+    args: Any,
+    *,
+    action: LifecycleDispatchAction,
+    project: Any,
+    component: str,
+    native_sdk: Any = None,
+) -> dict[str, Any]:
+    from .rebuild import rebuild_from_args
+
+    root = project.root
     target_profile = getattr(args, "target", "host")
     selected_worker = select_execution_worker(
         args, project_root=root, target_profile=target_profile
@@ -117,6 +154,11 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
         component=component,
         selected=selected_worker,
         action=action,
+        **(
+            {}
+            if native_sdk is None
+            else {"native_sdk_builder": native_sdk.planning_builder(root)}
+        ),
     )
     health = admit_execution_worker_health(
         args, selected_worker, dispatch_request.identity
@@ -227,7 +269,14 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
             dispatch_request.accepted_source_provider_identity
         ),
     )
-    result = rebuild_from_args(request)
+    result = rebuild_from_args(
+        request,
+        **(
+            {}
+            if native_sdk is None
+            else {"reused_native_sdk_inputs": native_sdk.inputs}
+        ),
+    )
 
     runtime_root = result.get("runtime_root")
     coverage_gap_report = _scan_coverage_gaps(root, component, runtime_root)
@@ -264,6 +313,7 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
             worker=selected_worker.worker,
             dispatch_request=dispatch_request,
             library_product=library_product,
+            **({} if native_sdk is None else _native_sdk_export(native_sdk, result)),
         )
     except ArtifactExportError as exc:
         raise CliFailure(exc.code, exc.message) from exc
@@ -304,6 +354,33 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
             f"{getattr(export, 'default_entrypoint', retained_entrypoints[0].name)}"
         )
     return response
+
+
+def _native_sdk_preflight_identity(
+    selected_worker: Any, component: str, target_profile: str, action: Any
+) -> Any:
+    from literate_ai.contracts import canonical_identity
+
+    return canonical_identity(
+        {
+            "schema": "literate-ai/native-sdk-operation-preflight@1",
+            "worker_identity": selected_worker.worker.identity.uri,
+            "component": component,
+            "target_profile": target_profile,
+            "action": getattr(action, "value", str(action)),
+        }
+    )
+
+
+def _native_sdk_export(native_sdk: Any, result: dict[str, Any]) -> dict[str, Any]:
+    from .native_sdk_products import require_durable_export_values
+
+    fields = native_sdk.export_fields(result)
+    for record in fields.values():
+        require_durable_export_values(
+            record, result.get("runtime_root"), result.get("obj_dir")
+        )
+    return fields
 
 
 def _unimplemented_surface_message(report: object) -> str | None:
@@ -463,6 +540,30 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
             f"built artifact is bound to worker {export.worker_id!r}; select that "
             "exact worker or rebuild for the requested worker",
         )
+    reopened = None
+    scoped_sdk = export.native_sdk_execution is not None
+    if scoped_sdk or export.native_sdk_completion is not None:
+        from .native_sdk_products import reopen_native_sdk_export
+
+        if selected_worker.worker.kind is not ExecutionWorkerKind.LOCAL:
+            raise CliFailure(
+                "run.native_sdk_worker_unsupported",
+                "a product with locked SDK dependencies runs on the local worker",
+            )
+        # Worker health precedes reopening SDK custody.
+        admit_execution_worker_health(
+            args,
+            selected_worker,
+            _native_sdk_preflight_identity(
+                selected_worker,
+                export.component,
+                target_profile,
+                LifecycleDispatchAction.RUN,
+            ),
+        )
+        # Reopen current SDK custody before planning: no fetch, build or grant
+        # from the original operation is reused.
+        reopened = reopen_native_sdk_export(project, export, args)
     supplied = list(getattr(args, "arguments", None) or [])
     source = "supplied"
     if not supplied:
@@ -492,6 +593,15 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
         artifact_reference=export.artifact_reference,
         application_arguments=tuple(supplied),
         entrypoint=requested_entrypoint,
+        **(
+            {}
+            if reopened is None
+            else {
+                "native_sdk_builder": reopened.planning_builder(),
+                # A run never fetches or rebuilds: replay the recorded lock.
+                "replay_repository_sources": True,
+            }
+        ),
     )
     terminal_release = None
     if release_requested:
@@ -618,32 +728,44 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
             "rebuild after declaring multiple entrypoints",
         )
 
-    command_argv = export.argv if selected_command is None else selected_command.argv
-    command_environment = (
-        export.environment if selected_command is None else selected_command.environment
-    )
-    argv = [*command_argv, *supplied]
-    run_environment = inherited_verbose_environment(
-        {**os.environ, **command_environment}
-    )
-    command_cwd = export.artifact if export.entrypoints else export.artifact.parent
-    trace_subprocess(argv, cwd=command_cwd, environment=run_environment)
-    completed = subprocess.run(
-        argv,
-        cwd=str(command_cwd),
-        env=run_environment,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    trace_subprocess(
-        argv,
-        cwd=command_cwd,
-        environment=run_environment,
-        status=completed.returncode,
-        stdout=completed.stdout,
-        stderr=completed.stderr,
-    )
+    if scoped_sdk:
+        from .native_sdk_products import run_native_sdk_export
+
+        # A fresh owned SDK scope under a new short grant; nothing is reused.
+        sdk_run = run_native_sdk_export(project, reopened, export, supplied)
+        argv = list(sdk_run.argv)
+        completed = sdk_run.completed
+    else:
+        command_argv = (
+            export.argv if selected_command is None else selected_command.argv
+        )
+        command_environment = (
+            export.environment
+            if selected_command is None
+            else selected_command.environment
+        )
+        argv = [*command_argv, *supplied]
+        run_environment = inherited_verbose_environment(
+            {**os.environ, **command_environment}
+        )
+        command_cwd = export.artifact if export.entrypoints else export.artifact.parent
+        trace_subprocess(argv, cwd=command_cwd, environment=run_environment)
+        completed = subprocess.run(
+            argv,
+            cwd=str(command_cwd),
+            env=run_environment,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        trace_subprocess(
+            argv,
+            cwd=command_cwd,
+            environment=run_environment,
+            status=completed.returncode,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+        )
     # The application's own output must never share the stream with the JSON envelope:
     # a caller parsing stdout would read the application's first document and choke on
     # the envelope behind it. On a terminal the raw output is what a human wants, so

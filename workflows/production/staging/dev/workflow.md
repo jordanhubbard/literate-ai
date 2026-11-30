@@ -110,6 +110,11 @@ stages:
 The permissive, fast-iteration named workflow. Pair it with `routing/production/staging/dev/routing.json` for a
 routing policy that allows model fallback and ordinary source disclosure.
 
+The matching agent posture,
+`skills/agent/develop-in-production-workflow/staging/dev/SKILL.md`, batches
+implementation ahead of one coordinated repair wave. A generated candidate joins
+that batch; these stages do not qualify it.
+
 ## Stage: plan
 
 Plan the exact implementation for the supplied specification and selected Flavor recipe.

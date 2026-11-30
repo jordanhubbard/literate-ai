@@ -132,7 +132,51 @@ def standard_root_tested_pin_binding(
             "standard_binding.membership_empty",
             "tested-pin binding requires at least one accepted Component",
         )
-    revisions = tuple(node.component_revision for node in lifecycle.node_results)
+    return standard_root_binding_from_members(
+        revisions=tuple(node.component_revision for node in lifecycle.node_results),
+        aggregate_receipt_identity=lifecycle.aggregate_receipt.identity,
+        plan_identity=lifecycle.execution_plan_identity,
+        artifact_identities=standard_lifecycle_artifact_identities(lifecycle),
+        resolved_sbom_identities=standard_lifecycle_resolved_sbom_identities(lifecycle),
+        project_id=project_id,
+        project_revision_identity=project_revision_identity,
+        component_lock_identity=component_lock_identity,
+        lifecycle_policy_identity=lifecycle_policy_identity,
+        receipt_policy_identity=receipt_policy_identity,
+        lifecycle_request_identity=lifecycle_request_identity,
+        lifecycle_command_identity=lifecycle_command_identity,
+        runner_identity=runner_identity,
+    )
+
+
+def standard_root_binding_from_members(
+    *,
+    revisions: tuple[ContentIdentity, ...],
+    aggregate_receipt_identity: ContentIdentity,
+    plan_identity: ContentIdentity,
+    artifact_identities: Iterable[ContentIdentity],
+    resolved_sbom_identities: Iterable[ContentIdentity],
+    project_id: str,
+    project_revision_identity: ContentIdentity,
+    component_lock_identity: ContentIdentity,
+    lifecycle_policy_identity: ContentIdentity | None,
+    receipt_policy_identity: ContentIdentity | None,
+    lifecycle_request_identity: ContentIdentity | None,
+    lifecycle_command_identity: ContentIdentity | None,
+    runner_identity: ContentIdentity,
+) -> TestedPinBinding:
+    """The one Standard root-binding construction both producers and consumers use.
+
+    The lifecycle path supplies the accepted lifecycle's members; the conformance
+    consumer supplies independently locked revisions and the authenticated report's
+    execution products. Field order, pins and sets are identical by construction.
+    """
+
+    if not revisions:
+        _error(
+            "standard_binding.membership_empty",
+            "tested-pin binding requires at least one accepted Component",
+        )
     if len(set(revisions)) != len(revisions):
         _error(
             "standard_binding.membership_invalid",
@@ -163,11 +207,11 @@ def standard_root_tested_pin_binding(
     return TestedPinBinding(
         consumer_contract_identity=STANDARD_TESTED_PIN_BINDING_CONSUMER,
         subject_correspondence=TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
-        tested_subject_identity=lifecycle.aggregate_receipt.identity,
+        tested_subject_identity=aggregate_receipt_identity,
         pin_identity=pin_identity,
         pin_kind=PinKind.COMPONENT.value,
         pin_coordinate=component_lock_identity.uri,
-        plan_identity=lifecycle.execution_plan_identity,
+        plan_identity=plan_identity,
         project_id=project_id,
         project_revision_identity=project_revision_identity,
         participants=participants,
@@ -176,8 +220,8 @@ def standard_root_tested_pin_binding(
         runner_identity=runner_identity,
         lifecycle_request_identity=lifecycle_request_identity,
         lifecycle_command_identity=lifecycle_command_identity,
-        artifact_identities=standard_lifecycle_artifact_identities(lifecycle),
-        resolved_sbom_identities=standard_lifecycle_resolved_sbom_identities(lifecycle),
+        artifact_identities=_sorted_unique(artifact_identities),
+        resolved_sbom_identities=_sorted_unique(resolved_sbom_identities),
         native_step_coverage=TESTED_PIN_BINDING_COVERAGE_UNKNOWN,
     )
 
@@ -283,5 +327,6 @@ __all__ = [
     "standard_lifecycle_artifact_identities",
     "standard_lifecycle_resolved_sbom_identities",
     "standard_participant_pin_identity",
+    "standard_root_binding_from_members",
     "standard_root_tested_pin_binding",
 ]

@@ -81,7 +81,26 @@ def release_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return _release_from_args_body(args)
 
 
+def _record_operator_approval(args: argparse.Namespace) -> None:
+    """Row 9 intervention point: an explicit operator authorization was given."""
+
+    from literate_ai.intervention_points import record_intervention
+
+    command = str(getattr(args, "release_command", ""))
+    if getattr(args, "authorize_external_write", False) is True:
+        record_intervention(
+            "operator.release-approval",
+            kind="authorize-external-write",
+            detail=command,
+        )
+    if getattr(args, "break_glass_reason", None):
+        record_intervention(
+            "operator.release-approval", kind="break-glass", detail=command
+        )
+
+
 def _release_from_args_body(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    _record_operator_approval(args)
     try:
         if args.release_command == "contributions":
             from literate_ai.release_contributions import (

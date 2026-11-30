@@ -1,0 +1,90 @@
+{
+  "schema": "literate-ai/receipt-evidence-reviewed-steps@1",
+  "steps": [
+    {
+      "job": "checks",
+      "name": "Detect new or modified skills",
+      "sha256": "fa8ef95b371451d0efa6b422ef87b112855f43e46b02cadfbaa45cd3cf73fcb8",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Detect, install, and expose required native toolchains",
+      "sha256": "95366c2d7596aa8432f48dfa818c45cc74f07c402e72dd26ca03cfd1ec1b360e",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Detect, install, and expose required native toolchains",
+      "sha256": "f3abde42d7822bed95bc7d39f41c7c6b4aaee5e7df74b5525fb0ed6a896a6f51",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Expose Windows native qualification tools",
+      "sha256": "34e040ac862f8ef017be3fca3de35767c128cdf4cffdc4b46969a91e755ad0df",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight every required Windows tool",
+      "sha256": "16933e6183ed97ddaa1fa951e7bd560f9bc7ff07d09d4f90ea3f153b6c162731",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight every required Windows tool",
+      "sha256": "36eaca56342911266e472f9a5114b02500274847cb38951cece1e82b36a8795a",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Preflight exact Bazel and Conan versions",
+      "sha256": "dec7486a3bdd05478380e811eb2c7e68c2811b2e4de2cf2d327bb9649e6dd638",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Require a direct Bazel or Bazelisk executable before the ladder",
+      "sha256": "8f054fefcca8c3657d16f6a1b055213242563db5125ce2adee7f6133be7fb2ec",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "checks",
+      "name": "Verify pinned uv bootstrap",
+      "sha256": "f70ffb0606d1b6932f4e0cf895d4914c6fac382ca83e81b859982072137055bc",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    },
+    {
+      "job": "macos-qualification",
+      "name": "Require native Go toolchain before collection",
+      "sha256": "ebda12662faa38e80e6793137332636591fe83b1bfde261eaf40c424341a5138",
+      "kind": "provisioning",
+      "reason": "toolchain or input provisioning or preflight with no structured output; its success is attested by the API step conclusion"
+    }
+  ],
+  "required_cases": [
+    {
+      "job": "checks",
+      "row": {
+        "task": "cpp-native",
+        "os": "ubuntu-latest"
+      },
+      "pattern": "test_sample_ladder.py",
+      "cases": [
+        "test_service_stack_uses_standard_three_node_lifecycle_with_real_bazel",
+        "test_service_stack_bazel_target_produces_bytecode_and_hits_cache"
+      ],
+      "reason": "D21: the real-Bazel sample ladder must run and pass its two real-Bazel cases in the Linux native cell"
+    }
+  ]
+}
