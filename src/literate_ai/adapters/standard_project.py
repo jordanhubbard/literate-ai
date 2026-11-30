@@ -170,6 +170,7 @@ from literate_ai.application.standard_project_services import (
     assemble_standard_project_application_service,
 )
 from literate_ai.application.standard_source_admission import (
+    StandardAdmittedSourceHandoff,
     StandardSourceAdmissionError,
     require_source_admission_for_worker,
 )
@@ -3524,8 +3525,20 @@ class StandardProjectExecutionRequest:
     project_authority_identity: ContentIdentity | None = None
     # Eligibility metadata only; retained-source authority stays upstream.
     retained_source_identity: ContentIdentity | None = None
+    # Members this invocation's admission producer returned, in memory. Their
+    # bytes still come from the exact restored entry; the membership must equal.
+    admitted_source: StandardAdmittedSourceHandoff | None = None
 
     def __post_init__(self) -> None:
+        if self.admitted_source is not None and (
+            type(self.admitted_source) is not StandardAdmittedSourceHandoff
+            or not self.accepted_source_only
+            or self.source_cache_memberships
+        ):
+            raise TypeError(
+                "admitted source requires its typed producer handoff in "
+                "accepted-source mode without caller-supplied memberships"
+            )
         if (self.live_run is None) != (self.project_authority_identity is None):
             raise TypeError("live run and project authority must occur together")
         if self.live_run is not None and (
@@ -3824,6 +3837,26 @@ class FilesystemStandardProjectRuntime:
                 require_live_run()
                 if restored is not None:
                     cache_memberships[uri] = restored
+        handed = (
+            {}
+            if request.admitted_source is None
+            else request.admitted_source.by_revision()
+        )
+        for uri, (membership, _expected) in sorted(handed.items()):
+            # Restoration supplied only the bytes; the producer's own returned
+            # member must be exactly what the selected entry carries.
+            restored = cache_memberships.get(uri)
+            if (
+                uri not in prepared.nodes_by_revision
+                or not isinstance(restored, StandardSourceAdmissionMembership)
+                or restored.identity != membership.identity
+            ):
+                raise StandardAcceptedSourceContinuationError(
+                    "source_admission.handoff_mismatch",
+                    "restored accepted source is not the member this invocation "
+                    f"admitted: {uri}",
+                )
+            cache_memberships[uri] = membership
         if request.accepted_source_only:
             required = set(prepared.nodes_by_revision)
             admitted = {
@@ -3873,6 +3906,11 @@ class FilesystemStandardProjectRuntime:
                             request.expected_framework_distribution_identity
                         ),
                         worker_selectors=request.worker_source_selectors,
+                        # Correspondence with this command's producer request
+                        # only; ordinary restoration has no producer to name.
+                        expected_admission_orchestration_request_identity=(
+                            handed[uri][1] if uri in handed else None
+                        ),
                     )
                 except StandardSourceAdmissionError as exc:
                     raise StandardAcceptedSourceContinuationError(

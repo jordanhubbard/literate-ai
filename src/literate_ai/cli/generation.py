@@ -660,7 +660,16 @@ def _source_selectors(args) -> StandardSourceSelectorSet:
     )
 
 
-def _admit_generated_source(args, generated, project, directories):
+@dataclass(frozen=True, slots=True)
+class _AdmittedProducerReturn:
+    """One member exactly as `StandardSourceAdmissionService.admit` returned it."""
+
+    membership: Any
+    expected_orchestration_request_identity: ContentIdentity
+    published_entry_identity: ContentIdentity
+
+
+def _admit_generated_source(args, generated, project, directories, producer=None):
     commands = _source_test_commands(args)
     driver = project.definition.lifecycle_driver
     if not isinstance(driver, StandardProjectLifecycleDriver):
@@ -756,6 +765,20 @@ def _admit_generated_source(args, generated, project, directories):
                 "source_tree_identity": candidate.tree_identity.uri,
             }
         )
+        if producer is not None:
+            entry = publisher.published_entry_identity(membership.identity)
+            if not isinstance(entry, ContentIdentity):
+                raise CliFailure(
+                    "source_admission.publication_unobserved",
+                    "accepted-source publisher did not report its published entry",
+                )
+            producer.append(
+                _AdmittedProducerReturn(
+                    membership,
+                    candidate.source_generation_request_identity,
+                    entry,
+                )
+            )
     binding.require_unchanged()
     return admitted
 
@@ -774,6 +797,41 @@ def generate_from_args(args) -> dict[str, Any]:
 
 
 def _generate_from_args_body(args) -> dict[str, Any]:
+    if not getattr(args, "rebuild_after_admit", False):
+        return _generate_and_admit(args)
+    if not getattr(args, "admit", False):
+        raise CliFailure(
+            "generate.rebuild_after_admit_requires_admit",
+            "--rebuild-after-admit continues only from members admitted with --admit",
+        )
+    if not getattr(args, "allow_host_execution", False):
+        raise CliFailure(
+            "rebuild.host_execution_not_acknowledged",
+            "--rebuild-after-admit compiles and executes host code; rerun with "
+            "--allow-host-execution after reviewing the selected specification, "
+            "Flavors, skills, and lifecycle driver",
+        )
+    from literate_ai.adapters.lifecycle_lock import (
+        ProjectLifecycleLockError,
+        project_lifecycle_lock,
+    )
+
+    project = discover_project(Path(args.specification))
+    if project is None:
+        raise CliFailure(
+            "source_admission.project_required",
+            "source admission requires a discovered Literate AI project",
+        )
+    # One lifecycle lock spans generation, admission and the continuation, so the
+    # handed-off members are exactly this command's producer returns.
+    try:
+        with project_lifecycle_lock(project.root, operation="rebuild"):
+            return _generate_and_admit(args, continue_with=project)
+    except ProjectLifecycleLockError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+
+
+def _generate_and_admit(args, *, continue_with=None) -> dict[str, Any]:
     prepared = _prepare_generation(args)
     project_authority_identity = _require_reviewed_component_authority(prepared)
     component_lock = prepared.locked_authority_snapshot.authority.lock
@@ -854,10 +912,110 @@ def _generate_from_args_body(args) -> dict[str, Any]:
                 "source_admission.project_required",
                 "source admission requires a discovered Literate AI project",
             )
-        result["source_admissions"] = _admit_generated_source(
-            args, generated, project, directories
+        producer: list[_AdmittedProducerReturn] | None = (
+            [] if continue_with is not None else None
         )
+        result["source_admissions"] = _admit_generated_source(
+            args, generated, project, directories, producer
+        )
+        if continue_with is not None:
+            assert producer is not None
+            if project.root != continue_with.root:
+                raise CliFailure(
+                    "admission_dispatch.project_changed",
+                    "the admitting project differs from the locked project",
+                )
+            continued = _rebuild_after_admit(
+                args, project, prepared, tuple(producer), result["source_admissions"]
+            )
+            result.update(continued)
     return result
+
+
+def _rebuild_after_admit(args, project, prepared, producer, admissions):
+    """Continue with exactly this command's producer returns, in memory."""
+
+    from literate_ai.adapters.admitted_source_dispatch import (
+        AdmittedRebuildContinuation,
+        AdmittedSourceDispatchError,
+        admission_events,
+        admitted_pin_catalog,
+        schedule_admitted_rebuild,
+    )
+    from literate_ai.adapters.project_validation import (
+        FilesystemProjectValidationAdapter,
+        ProjectValidationError,
+    )
+    from literate_ai.application import StandardAdmittedSourceHandoff
+
+    from .dispatch import _parser
+    from .rebuild import rebuild_from_args
+
+    if not producer:
+        raise CliFailure(
+            "admission_dispatch.nothing_admitted",
+            "--rebuild-after-admit found no member admitted by this command",
+        )
+    lock = prepared.locked_authority_snapshot.authority.lock
+    try:
+        handoff = StandardAdmittedSourceHandoff(
+            tuple(item.membership for item in producer),
+            tuple(item.expected_orchestration_request_identity for item in producer),
+        )
+        inventory, authority = FilesystemProjectValidationAdapter().authority_inventory(
+            project.root, synchronize_source_intelligence=False
+        )
+        catalog = admitted_pin_catalog(
+            inventory,
+            authority_identity=authority,
+            lock=lock,
+            project_identity=project.definition.identity,
+        )
+        revisions = tuple(item.revision.identity for item in lock.nodes)
+        schedule = schedule_admitted_rebuild(
+            catalog,
+            admission_events(catalog, handoff),
+            root_revision=lock.root_revision,
+            revisions=revisions,
+        )
+        continuation = AdmittedRebuildContinuation(
+            handoff,
+            schedule,
+            tuple(item.published_entry_identity for item in producer),
+        )
+    except (AdmittedSourceDispatchError, ProjectValidationError) as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    arguments = [
+        "rebuild",
+        str(prepared.component_root),
+        "--project",
+        str(project.root),
+        "--allow-host-execution",
+        "--from-accepted-source",
+        "--target",
+        getattr(args, "target", "host"),
+        *(f"--flavor={item}" for item in getattr(args, "flavor", ())),
+    ]
+    for entry in continuation.entry_identities:
+        arguments.extend(("--source-cache-entry", entry.uri))
+    try:
+        rebuilt = rebuild_from_args(
+            _parser().parse_args(arguments), admitted_continuation=continuation
+        )
+    except CliFailure as exc:
+        admitted = ", ".join(item["membership_identity"] for item in admissions)
+        raise CliFailure(
+            exc.code,
+            f"{exc.message} (source admission completed and remains published: "
+            f"{admitted}; the admitted rebuild did not complete)",
+        ) from exc
+    return {
+        "admission_dispatch": {
+            **schedule.to_dict(),
+            "handoff_identity": handoff.identity.uri,
+        },
+        "admitted_rebuild": rebuilt,
+    }
 
 
 __all__ = [

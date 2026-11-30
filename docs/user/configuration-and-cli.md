@@ -1498,6 +1498,17 @@ tests and source-only publication; object and later claims remain absent. Cache 
 are consumed only when previously accepted membership exists; new candidates do not
 become reusable merely because generation succeeded.
 
+`--rebuild-after-admit` (which requires `--admit` and `--allow-host-execution`)
+continues in the same command, under one project lifecycle lock, with an
+accepted-source Standard rebuild of the explicit Component. Only the members this
+command's admission returned become admission events; restored, selected or older
+members never do. The result keeps `source_admissions` and adds
+`admission_dispatch` (events, the scheduled pins and the invalidation identity)
+and `admitted_rebuild` (the unchanged `litai rebuild` result). Every node is
+rebuilt and retested once and nothing is regenerated. If the continuation fails,
+the command exits nonzero and its message names the admissions that remain
+published. See [ADR 0077](../decisions/0077-admitted-source-continuation.md).
+
 ```console
 litai lock samples/full-stack-rust-js \
   --target macos-host \

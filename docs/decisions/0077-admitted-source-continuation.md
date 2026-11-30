@@ -1,0 +1,65 @@
+# ADR 0077: Continue from admitted source in the admitting command
+
+- Status: Accepted as a bounded implementation decision; source, emitted API and tests remain subject to independent frozen-head review
+- Date: 2026-11-30
+- Decision owners: directing user and literate-ai maintainers
+- Roadmap: existing TEST-CACHE-001 (S5 prerequisite facts, S5b selection eligibility, S5c producer handoff); all nine rows and full release scope remain open
+- Governance: [ADR 0006](0006-significant-feature-request-governance.md)
+- Approval: The independent reviewer's S5 next-slice decision record settled the public surface, pin catalog, event and ordering choices below under the directing user's release-resumption authorization for outstanding roadmap work. It activates no trust, skip, reuse or release claim.
+
+## Context
+
+`litai generate --admit` verifies generated source and publishes source-only
+accepted membership. A later `litai rebuild --from-accepted-source` restores
+that membership and checks it for each worker. Public-path tests showed:
+
+- generate's prepared node and rebuild's prepared node bind equal Component
+  lock, generation plan, generation key, Flavor set and skill closure;
+- the admission orchestration request identity is deterministic over locked
+  authority, so it is equal across invocations and cannot establish that a
+  member is fresh;
+- an explicitly selected generated member was refused, because selections were
+  keyed by a derivation key that binds a transaction-local planned request
+  (fixed separately by keying selections with the accepted-source lookup).
+
+Test-cache scheduling needs admission events that only the real producer
+emits in the current invocation, without trusting restored members, user
+selections or replayed identifiers.
+
+## Decision
+
+Add an explicit opt-in, `litai generate ... --admit --rebuild-after-admit
+--allow-host-execution`.
+
+- One project lifecycle lock is held across generation, admission and the
+  continuation. Ordinary `generate` and `generate --admit` are unchanged.
+- The members that `StandardSourceAdmissionService.admit` returned in this
+  command, with the producer candidates' request identities, form an in-memory
+  `StandardAdmittedSourceHandoff`. That control flow is the provenance. The
+  request identity is checked only as correspondence.
+- Pins come from the existing GRAPH-001 projections over the current reviewed
+  authority inventory, joined to the locked execution nodes by authoring
+  revision and canonical coordinate. Several participants also form one
+  full-participant composition through the existing helper. Missing, ambiguous
+  or mismatched mappings are refused.
+- One `AdmissionEvent` exists per producer-returned member. The existing
+  `PinDispatchService.schedule` runs with fresh in-memory stores and no trust,
+  so every scheduled owned pipeline runs. The schedule drives the existing
+  invalidation consumer: nothing is regenerated, and every execution node is
+  rebuilt and retested once because native coverage is Unknown.
+- The continuation is one ordinary accepted-source Standard rebuild. It
+  re-validates the catalog after preparation, restores exactly the entries this
+  command published, and requires each restored membership to equal the
+  handed-off member. Restored, selected or older members never become events.
+
+The result keeps `source_admissions` and adds `admission_dispatch` and
+`admitted_rebuild`, the unchanged Standard rebuild result. A failed
+continuation exits nonzero; its message names the already published admissions.
+
+## Consequences
+
+No new durable receipt, evidence kind, pin kind, authorization schema or
+transaction ledger is introduced. The test pin pipeline does not authorize
+skipping any native build step. S4 trust, signed producers and consumers,
+identity migration, platform, installed and live-model qualification, and all
+nine TEST-CACHE-001 rows remain required.

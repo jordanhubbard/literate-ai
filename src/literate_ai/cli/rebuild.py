@@ -462,6 +462,7 @@ def _standard_rebuild_from_args(
     cache_directories: CacheDirectories | None = None,
     observer: Callable[[Any, Any, Any, Any], None] | None = None,
     live_run: LiveNativeRootRun | None = None,
+    admitted_continuation: Any = None,
 ) -> dict[str, object]:
     """Route the ordinary command through the public in-process Standard adapter."""
 
@@ -499,8 +500,19 @@ def _standard_rebuild_from_args(
             observer=observer,
             update_receipt=bool(getattr(args, "update_receipt", False)),
             write_candidate=True,
-            hold_lock=True,
+            # An admitted continuation runs under its generate command's lock.
+            hold_lock=admitted_continuation is None,
             **({"live_run": live_run} if live_run is not None else {}),
+            **(
+                {"admitted_continuation": admitted_continuation}
+                if admitted_continuation is not None
+                else {}
+            ),
+        )
+    if admitted_continuation is not None:
+        raise CliFailure(
+            "admission_dispatch.component_required",
+            "an admitted-source continuation rebuilds one explicit Component",
         )
     if getattr(args, "qualified_library_receivers", None) is not None:
         raise CliFailure(
@@ -722,6 +734,58 @@ def _standard_rebuild_from_args(
     return aggregated
 
 
+def _admitted_continuation_invalidation(
+    project: LoadedProject, prepared, continuation, revisions
+) -> ComponentInvalidationDecision:
+    """Revalidate the producer's schedule against this continuation's preparation."""
+
+    from literate_ai.adapters.admitted_source_dispatch import (
+        AdmittedRebuildContinuation,
+        AdmittedSourceDispatchError,
+        admitted_catalog_identity,
+        admitted_pin_catalog,
+    )
+    from literate_ai.adapters.project_validation import (
+        FilesystemProjectValidationAdapter,
+        ProjectValidationError,
+    )
+
+    if type(continuation) is not AdmittedRebuildContinuation:
+        raise TypeError("continuation must be this command's admitted continuation")
+    lock = prepared.locked_authority_snapshot.authority.lock
+    schedule = continuation.schedule
+    try:
+        inventory, authority = FilesystemProjectValidationAdapter().authority_inventory(
+            project.root, synchronize_source_intelligence=False
+        )
+        current = admitted_pin_catalog(
+            inventory,
+            authority_identity=authority,
+            lock=lock,
+            project_identity=project.definition.identity,
+        )
+    except ProjectValidationError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    except AdmittedSourceDispatchError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    if (
+        lock.identity != schedule.catalog.component_lock_identity
+        or authority != schedule.catalog.authority_identity
+        or admitted_catalog_identity(current)
+        != admitted_catalog_identity(schedule.catalog)
+        or schedule.invalidation.rebuild != revisions
+        or schedule.invalidation.retest != revisions
+        or schedule.invalidation.regenerate
+        or schedule.invalidation.changed_component != lock.root_revision
+    ):
+        raise CliFailure(
+            "admission_dispatch.catalog_changed",
+            "current authority, lock or execution nodes differ from the admission "
+            "schedule",
+        )
+    return schedule.invalidation
+
+
 def _standard_rebuild_one_component(
     project: LoadedProject,
     binding: ResolvedStandardProjectLifecycleDriver,
@@ -736,6 +800,7 @@ def _standard_rebuild_one_component(
     hold_lock: bool,
     runtime_root_override: Path | None = None,
     live_run: LiveNativeRootRun | None = None,
+    admitted_continuation: Any = None,
 ) -> dict[str, object]:
     arguments = dict(locals())
     if getattr(args, "qualified_library_receivers", None) is None:
@@ -769,8 +834,20 @@ def _standard_rebuild_one_component_impl(
     runtime_root_override: Path | None = None,
     live_run: LiveNativeRootRun | None = None,
     qualified_library_builder=None,
+    admitted_continuation: Any = None,
 ) -> dict[str, object]:
     """Rebuild one locked Component through the public Standard adapter."""
+
+    if admitted_continuation is not None and (
+        hold_lock
+        or qualified_library_builder is not None
+        or not getattr(args, "from_accepted_source", False)
+    ):
+        raise CliFailure(
+            "admission_dispatch.continuation_invalid",
+            "an admitted continuation is accepted-source only and runs under "
+            "its producer command's lifecycle lock",
+        )
 
     if live_run is not None:
         live_run.require_current()
@@ -1016,6 +1093,10 @@ def _standard_rebuild_one_component_impl(
         revisions,
         revisions,
     )
+    if admitted_continuation is not None:
+        invalidation = _admitted_continuation_invalidation(
+            project, prepared, admitted_continuation, revisions
+        )
     operation = "update-receipt" if update_receipt else "rebuild"
     lock_context = (
         project_lifecycle_lock(project.root, operation=operation)
@@ -1083,6 +1164,11 @@ def _standard_rebuild_one_component_impl(
                         ),
                         directory_custody_identity=directories.identity,
                         **({"live_run": live_run} if live_run is not None else {}),
+                        **(
+                            {"admitted_source": admitted_continuation.handoff}
+                            if admitted_continuation is not None
+                            else {}
+                        ),
                     )
                 )
                 if observer is not None:
@@ -1724,9 +1810,20 @@ def rebuild_from_args(
     *,
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
+    admitted_continuation: Any = None,
 ) -> dict[str, object]:
     """Run one project-authorized full lifecycle and validate its external receipt."""
 
+    if admitted_continuation is not None:
+        from literate_ai.diagnostics import debug_stage
+
+        with debug_stage("rebuild", specification=str(args.specification)):
+            return _rebuild_from_args_body(
+                args,
+                cache_directories=cache_directories,
+                standard_observer=standard_observer,
+                admitted_continuation=admitted_continuation,
+            )
     if getattr(args, "retained_project_plan", False):
         from literate_ai.adapters.readonly_authority import strict_readonly_authority
 
@@ -1762,8 +1859,15 @@ def _rebuild_from_args_body(
     *,
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
+    admitted_continuation: Any = None,
 ) -> dict[str, object]:
     """Run one project-authorized full lifecycle and validate its external receipt."""
+
+    continuation = (
+        {}
+        if admitted_continuation is None
+        else {"admitted_continuation": admitted_continuation}
+    )
 
     if getattr(args, "qualified_library_receivers", None) is not None and any(
         getattr(args, name, None)
@@ -1822,6 +1926,11 @@ def _rebuild_from_args_body(
         ).load_optional()
     except ConversionAuthorityError as exc:
         raise CliFailure(exc.code, exc.message) from exc
+    if retained_project and admitted_continuation is not None:
+        raise CliFailure(
+            "admission_dispatch.continuation_invalid",
+            "an admitted continuation is not a retained-project admission",
+        )
     if retained_project:
         from .retained_project import retained_project_from_args
 
@@ -1883,6 +1992,7 @@ def _rebuild_from_args_body(
                     cache_directories=cache_directories,
                     observer=standard_observer,
                     live_run=live_run,
+                    **continuation,
                 )
                 live_run.require_current()
                 return {**result, "project_source_intelligence": project_index}
@@ -1912,8 +2022,14 @@ def _rebuild_from_args_body(
             args,
             cache_directories=cache_directories,
             observer=standard_observer,
+            **continuation,
         )
         return {**result, "project_source_intelligence": project_index}
+    if admitted_continuation is not None:
+        raise CliFailure(
+            "source_admission.standard_driver_required",
+            "an admitted continuation requires the Standard lifecycle",
+        )
     if retained_path:
         raise CliFailure(
             "retained_source.standard_required",

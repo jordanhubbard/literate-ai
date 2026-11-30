@@ -2859,6 +2859,23 @@ def _parser() -> JsonArgumentParser:
         default="target-specific",
         help="declare whether generated source is portable across target profiles",
     )
+    generate.add_argument(
+        "--rebuild-after-admit",
+        action="store_true",
+        help=(
+            "with --admit, continue in this command and under its project lifecycle "
+            "lock with an accepted-source Standard rebuild of exactly the members "
+            "admitted here; requires --allow-host-execution"
+        ),
+    )
+    generate.add_argument(
+        "--allow-host-execution",
+        action="store_true",
+        help=(
+            "acknowledge that --rebuild-after-admit compiles and executes host code "
+            "for the selected specification, Flavors, skills and lifecycle driver"
+        ),
+    )
     rebuild = commands.add_parser(
         "rebuild",
         help=(

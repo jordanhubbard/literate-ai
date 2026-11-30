@@ -1,4 +1,4 @@
-"""TEST-CACHE-001 S5 first slice: public admission-to-continuation facts.
+"""TEST-CACHE-001 S5: public admission-to-continuation facts and controls.
 
 These tests establish facts on today's public path before any producer handoff
 exists. `litai generate --admit` runs the real Standard generation adapter
@@ -18,25 +18,29 @@ Facts recorded here:
    rebuild's prepared node bind the same component lock, generation plan,
    generation key, Flavor set and skill closure, so the existing worker check
    accepts the member and the continuation runs once without generating.
-2. Producer request (CURRENT GAP, see `ProducerRequestCurrentGapTests`). The
-   public continuation never passes
-   `expected_admission_orchestration_request_identity`; the parameter has no
-   caller in `src/`. A member admitted by an earlier invocation is therefore
-   accepted whatever its admission transaction was. The owner check itself
-   refuses a wrong identity when one is supplied. A tripwire fails as soon as
-   any caller is added, so the handoff slice must replace the gap assertions
-   with the positive refusal control rather than leave them passing.
+2. Producer request (see `ProducerRequestTests`). The request identity is
+   deterministic over locked authority, so it is correspondence only. Only the
+   S5c same-process handoff supplies it to the worker check; an ordinary later
+   `rebuild` has no producer and supplies none.
 3. Old member. A member restored from an earlier admission, with or without
    explicit user selection, reaches the worker only through restoration: no
    admission producer, no admission publisher and no new accepted-cache entry.
-   This shows only that today's path never calls the producer; it is not a
-   freshness or event-dispatch claim, which the handoff slice must prove.
+   Such a member never creates an admission event (see 5).
 4. Explicit selection (S5b). A selected generated member is matched by the
    accepted-source lookup identity that the cache indexes, not by the full
    derivation key, whose planned coding-CLI request differs in every
    invocation. The exact selected entry is restored unchanged. Unknown entries,
    other Flavor selectors, targets or framework distributions, and a changed
    specification and lock are refused; unselected ambiguity is still refused.
+5. Admitted continuation (S5c, see `AdmittedRebuildTests`).
+   `litai generate --admit --rebuild-after-admit` holds one project lifecycle
+   lock across generation, admission and an accepted-source Standard rebuild.
+   One admission event exists per member the admission producer returned in
+   that command, joined to its current GRAPH-001 Component pin; the existing
+   pin schedule drives the invalidation (nothing regenerated, every node
+   rebuilt and retested once). An older member, even with an equal
+   deterministic request identity, never becomes an event or a handed-off
+   member, and a mismatched request, publication or authority is refused.
 """
 
 from __future__ import annotations
@@ -48,17 +52,27 @@ import json
 import os
 import sys
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import literate_ai
+import literate_ai.adapters.lifecycle_lock as lifecycle_lock_module
 import literate_ai.adapters.standard_project as standard_project
+import literate_ai.cli.generation as generation_cli
+import literate_ai.cli.rebuild as rebuild_cli
+from literate_ai.adapters.admitted_source_dispatch import (
+    AdmittedSourceDispatchError,
+    admitted_pin_catalog,
+    schedule_admitted_rebuild,
+)
 from literate_ai.adapters.cache import FileSystemSourceCache
 from literate_ai.adapters.cache.standard import (
     FilesystemStandardSourceAdmissionPublisher,
     FilesystemStandardSourceRestorer,
 )
+from literate_ai.adapters.project_validation import FilesystemProjectValidationAdapter
 from literate_ai.adapters.standard_lifecycle_binding import (
     InstalledFrameworkDistribution,
     InstalledFrameworkDistributionMember,
@@ -70,6 +84,7 @@ from literate_ai.application import (
     StandardSourceAdmissionService,
     require_source_admission_for_worker,
 )
+from literate_ai.application.pinned_test_dispatch import AdmissionEvent, DispatchAction
 from literate_ai.cli import main
 from literate_ai.contracts import (
     ContentIdentity,
@@ -94,6 +109,12 @@ class Observation:
     restored: list[object] = field(default_factory=list)
     admission_calls: list[str] = field(default_factory=list)
     publications: list[str] = field(default_factory=list)
+    # Lifecycle-lock acquisitions by operation, and the hold depth at each
+    # producer return and worker check.
+    locks: list[str] = field(default_factory=list)
+    held: int = 0
+    admit_depths: list[int] = field(default_factory=list)
+    check_depths: list[int] = field(default_factory=list)
 
 
 def _node_identities(prepared) -> dict[str, dict[str, str]]:
@@ -120,6 +141,17 @@ def observe_owners():
     admit = StandardSourceAdmissionService.admit
     admission_prepare = StandardSourceAdmissionService.prepare
     publish = FilesystemStandardSourceAdmissionPublisher.publish
+    lifecycle_lock = lifecycle_lock_module.project_lifecycle_lock
+
+    @contextlib.contextmanager
+    def observed_lock(root, *, operation, **kwargs):
+        with lifecycle_lock(root, operation=operation, **kwargs):
+            seen.locks.append(operation)
+            seen.held += 1
+            try:
+                yield
+            finally:
+                seen.held -= 1
 
     def observed_generate_sources(prepared, *args, **kwargs):
         seen.generated_nodes.append(_node_identities(prepared))
@@ -132,6 +164,7 @@ def observe_owners():
 
     def observed_worker_check(membership, **kwargs):
         seen.worker_checks.append((membership, dict(kwargs)))
+        seen.check_depths.append(seen.held)
         return worker_check(membership, **kwargs)
 
     def observed_restore(self, *args, **kwargs):
@@ -141,6 +174,7 @@ def observe_owners():
 
     def observed_admit(self, request):
         seen.admission_calls.append("admit")
+        seen.admit_depths.append(seen.held)
         return admit(self, request)
 
     def observed_admission_prepare(self, request):
@@ -175,6 +209,8 @@ def observe_owners():
         patch.object(
             FilesystemStandardSourceAdmissionPublisher, "publish", observed_publish
         ),
+        patch.object(lifecycle_lock_module, "project_lifecycle_lock", observed_lock),
+        patch.object(rebuild_cli, "project_lifecycle_lock", observed_lock),
     ):
         yield seen
 
@@ -339,25 +375,20 @@ def _orchestration_keyword_callers() -> list[str]:
     return callers
 
 
-class ProducerRequestCurrentGapTests(_PublicAdmissionContinuation):
-    """CURRENT GAP, pending the TEST-CACHE-001 S5 producer handoff slice.
+class ProducerRequestTests(_PublicAdmissionContinuation):
+    """Producer request identity: correspondence for the handoff, never freshness.
 
-    These assertions describe today's behaviour; they are not a desired property.
-    `test_current_gap_tripwire_no_caller_supplies_producer_request` fails as soon
-    as any source call supplies the keyword. The handoff slice must then replace
-    the CURRENT GAP assertions with its positive control instead of leaving them
-    passing.
+    Before S5c no caller supplied the producer request (the S5 CURRENT GAP). Now
+    only the same-process handoff does, and an ordinary cross-invocation
+    continuation still has no producer of its own.
     """
 
-    def test_current_gap_tripwire_no_caller_supplies_producer_request(self):
-        self.assertEqual(
-            _orchestration_keyword_callers(),
-            [],
-            "the producer handoff has landed: replace the CURRENT GAP assertions "
-            "in ProducerRequestCurrentGapTests with the positive refusal control",
-        )
+    def test_only_the_producer_handoff_supplies_the_producer_request(self):
+        callers = _orchestration_keyword_callers()
+        self.assertEqual(len(callers), 1, callers)
+        self.assertTrue(callers[0].startswith("adapters/standard_project.py:"))
 
-    def test_current_gap_continuation_does_not_check_the_producer_request(self):
+    def test_ordinary_continuation_has_no_producer_request(self):
         _, producer = self.generate_and_admit("producer")
         _, consumer = self.continue_from_accepted()
         self.require_continuation_without_production(consumer)
@@ -367,11 +398,11 @@ class ProducerRequestCurrentGapTests(_PublicAdmissionContinuation):
             admitted = membership.evidence.orchestration_request_identity
             # The evidence names the producer's prepared generation request.
             self.assertEqual(admitted.uri, generate_nodes[uri]["request"])
-            # CURRENT GAP: the public continuation never asks for it.
-            self.assertNotIn(ORCHESTRATION_KEYWORD, expected)
+            # A later rebuild invocation has no producer, so it asks for none.
+            self.assertIsNone(expected.pop(ORCHESTRATION_KEYWORD))
 
-            # The owner check itself is live: given the producer's identity it
-            # passes; given a different identity it refuses.
+            # The owner check is live: given the producer's identity it passes;
+            # given a different identity it refuses.
             self.assertIs(
                 require_source_admission_for_worker(
                     membership, **expected, **{ORCHESTRATION_KEYWORD: admitted}
@@ -389,8 +420,8 @@ class ProducerRequestCurrentGapTests(_PublicAdmissionContinuation):
                 "source_admission.orchestration_request_mismatch",
             )
 
-    def test_current_gap_request_identity_does_not_name_one_transaction(self):
-        """FINDING: the identity is the same in every invocation.
+    def test_request_identity_is_correspondence_not_freshness(self):
+        """FINDING (S5): the identity is the same in every invocation.
 
         `orchestration_request_identity` is the prepared node's generation request
         identity. It is derived from locked authority, not from the invocation, so
@@ -398,7 +429,8 @@ class ProducerRequestCurrentGapTests(_PublicAdmissionContinuation):
         the same value. A member admitted by an earlier invocation therefore
         passes the owner check even when the check is given the current
         producer's identity. Supplying this identity alone cannot tell this
-        transaction's members from older ones.
+        transaction's members from older ones; S5c's provenance is the producer's
+        own return value and control flow (see `AdmittedRebuildTests`).
         """
 
         _, earlier = self.generate_and_admit("earlier")
@@ -573,6 +605,288 @@ class OldMemberNoEventTests(_PublicAdmissionContinuation):
         self.assertEqual(seen.generated_nodes, [])
         self.assertEqual(seen.admission_calls, [])
         self.assertEqual(seen.publications, [])
+
+
+class AdmittedRebuildTests(_PublicAdmissionContinuation):
+    """S5c: `generate --admit --rebuild-after-admit` producer handoff and schedule."""
+
+    def admit_and_rebuild(
+        self, label: str, *extra: str, refused: str | None = None
+    ) -> tuple[dict, Observation]:
+        with observe_owners() as seen:
+            status, envelope = self.invoke(
+                "generate",
+                str(self.project / SAMPLE),
+                "--output",
+                str(self.root / "build" / f"generated-{label}"),
+                "--admit",
+                "--source-test-command",
+                json.dumps([sys.executable, "source/main.py", "--litai-test"]),
+                *extra,
+            )
+        if refused is not None:
+            self.assertNotEqual(status, 0, envelope)
+            self.assertEqual(envelope["error"]["code"], refused, envelope)
+            return envelope["error"], seen
+        self.assertEqual(status, 0, envelope)
+        return envelope["result"], seen
+
+    def continued(self, label: str, **kwargs) -> tuple[dict, Observation]:
+        return self.admit_and_rebuild(
+            label, "--rebuild-after-admit", "--allow-host-execution", **kwargs
+        )
+
+    def test_producer_return_is_the_one_event_and_drives_one_continuation(self):
+        result, seen = self.continued("one")
+        [admission] = result["source_admissions"]
+        dispatch = result["admission_dispatch"]
+        rebuilt = result["admitted_rebuild"]
+        self.assertTrue(rebuilt["passed"], rebuilt)
+        # One generation and one admission, both by the producer; the
+        # continuation neither regenerates nor admits nor publishes.
+        self.assertEqual(len(seen.generated_nodes), 1)
+        self.assertEqual(seen.admission_calls, ["admit", "prepare"])
+        self.assertEqual(seen.publications, [admission["membership_identity"]])
+        # One lifecycle lock spans the producer return and the worker check.
+        self.assertEqual(seen.locks, ["rebuild"])
+        self.assertEqual(seen.admit_depths, [1])
+        self.assertEqual(seen.check_depths, [1])
+        # Exactly one event: the producer's returned member on its current pin.
+        [event] = dispatch["events"]
+        self.assertEqual(event["admission_identity"], admission["membership_identity"])
+        [scheduled] = dispatch["scheduled"]
+        self.assertEqual(scheduled["pin_identity"], event["pin_identity"])
+        self.assertEqual(
+            (scheduled["kind"], scheduled["action"], scheduled["pipeline"]),
+            ("component", "run", ["generated-tests", "acceptance"]),
+        )
+        # The continuation restores the exact published bytes, hands the
+        # producer's member to the worker and checks its request correspondence.
+        [generate_nodes] = seen.generated_nodes
+        [_, continued_nodes] = seen.prepared_nodes
+        self.assertEqual(
+            {uri: (n["plan"], n["key"]) for uri, n in generate_nodes.items()},
+            {uri: (n["plan"], n["key"]) for uri, n in continued_nodes.items()},
+        )
+        self.assertEqual(
+            [item.identity.uri for item in seen.restored],
+            [admission["membership_identity"]],
+        )
+        [(membership, expected)] = seen.worker_checks
+        self.assertEqual(membership.identity.uri, admission["membership_identity"])
+        uri = admission["component_revision"]
+        self.assertEqual(
+            expected[ORCHESTRATION_KEYWORD].uri, generate_nodes[uri]["request"]
+        )
+        # Every execution node runs once from accepted source.
+        components = [
+            item for layer in rebuilt["dag"]["layers"] for item in layer["components"]
+        ]
+        self.assertEqual([item["revision"] for item in components], [uri])
+        self.assertEqual({item["source"] for item in components}, {"reused"})
+
+    def test_older_member_is_never_an_event_or_a_handed_off_member(self):
+        older, _ = self.generate_and_admit("older")
+        old_membership = older["source_admissions"][0]["membership_identity"]
+        [old_entry] = self.accepted_entries()
+        result, seen = self.continued("current")
+        [admission] = result["source_admissions"]
+        current = admission["membership_identity"]
+        self.assertNotEqual(current, old_membership)
+        self.assertEqual(
+            [
+                event["admission_identity"]
+                for event in result["admission_dispatch"]["events"]
+            ],
+            [current],
+        )
+        self.assertEqual([item.identity.uri for item in seen.restored], [current])
+        [(membership, expected)] = seen.worker_checks
+        self.assertEqual(membership.identity.uri, current)
+        # The older member binds the same deterministic request identity, yet
+        # it is not promoted: provenance is the producer return, not the hash.
+        self.assertEqual(
+            old_entry.membership.evidence.orchestration_request_identity,
+            expected[ORCHESTRATION_KEYWORD],
+        )
+        self.assertIn(old_entry, self.accepted_entries())
+        self.assertEqual(len(self.accepted_entries()), 2)
+
+    def test_mismatched_request_publication_or_authority_is_refused(self):
+        self.generate_and_admit("older")
+        [old_entry] = self.accepted_entries()
+        wrong = canonical_identity({"s5c-control": "another request identity"})
+        producer_return = generation_cli._AdmittedProducerReturn
+        authority_inventory = FilesystemProjectValidationAdapter.authority_inventory
+        calls = []
+
+        def changed_authority(adapter, *args, **kwargs):
+            inventory, identity = authority_inventory(adapter, *args, **kwargs)
+            calls.append(identity)
+            if len(calls) > 1:
+                identity = canonical_identity({"s5c-control": "changed authority"})
+            return inventory, identity
+
+        cases = (
+            (
+                "wrong producer request",
+                patch.object(
+                    generation_cli,
+                    "_AdmittedProducerReturn",
+                    lambda membership, _request, entry: producer_return(
+                        membership, wrong, entry
+                    ),
+                ),
+                "source_admission.orchestration_request_mismatch",
+            ),
+            (
+                "publisher names an older entry",
+                patch.object(
+                    FilesystemStandardSourceAdmissionPublisher,
+                    "published_entry_identity",
+                    lambda _publisher, _membership: old_entry.identity,
+                ),
+                "source_admission.handoff_mismatch",
+            ),
+            (
+                "publication unobserved",
+                patch.object(
+                    FilesystemStandardSourceAdmissionPublisher,
+                    "published_entry_identity",
+                    lambda _publisher, _membership: None,
+                ),
+                "source_admission.publication_unobserved",
+            ),
+            (
+                "authority changed before the continuation",
+                patch.object(
+                    FilesystemProjectValidationAdapter,
+                    "authority_inventory",
+                    changed_authority,
+                ),
+                "admission_dispatch.catalog_changed",
+            ),
+        )
+        for index, (label, fault, code) in enumerate(cases):
+            with self.subTest(label), fault:
+                error, seen = self.continued(f"refused-{index}", refused=code)
+                self.assertEqual(len(seen.generated_nodes), 1)
+                self.assertEqual(seen.locks, ["rebuild"])
+                if code != "source_admission.publication_unobserved":
+                    self.assertIn("source admission completed", error["message"])
+
+    def test_continuation_requires_admit_and_host_acknowledgement(self):
+        for extra, code in (
+            (("--rebuild-after-admit",), "rebuild.host_execution_not_acknowledged"),
+        ):
+            _, seen = self.admit_and_rebuild("unacknowledged", *extra, refused=code)
+            self.assertEqual(seen.generated_nodes, [])
+            self.assertEqual(seen.locks, [])
+        with observe_owners() as seen:
+            status, envelope = self.invoke(
+                "generate",
+                str(self.project / SAMPLE),
+                "--output",
+                str(self.root / "build" / "generated-unadmitted"),
+                "--rebuild-after-admit",
+                "--allow-host-execution",
+            )
+        self.assertNotEqual(status, 0)
+        self.assertEqual(
+            envelope["error"]["code"], "generate.rebuild_after_admit_requires_admit"
+        )
+        self.assertEqual(seen.generated_nodes, [])
+        self.assertEqual(seen.locks, [])
+
+    def test_shared_component_event_reaches_its_full_participant_composition(self):
+        """Schedule semantics over the real reviewed inventory of this project.
+
+        The fixture provider yields one Component, so a second locked node is
+        represented by a copy of the real inventory entry under another
+        coordinate; this exercises the existing composition helper and the
+        mapping refusals, not a public multi-Component build.
+        """
+
+        inventory, authority = FilesystemProjectValidationAdapter().authority_inventory(
+            self.project, synchronize_source_intelligence=False
+        )
+        [entry] = inventory.components
+        shared = replace(
+            entry,
+            coordinate="component://example/shared",
+            revision=canonical_identity({"s5c": "shared"}).uri,
+            input_closure=canonical_identity({"s5c": "shared-closure"}).uri,
+        )
+        widened = replace(inventory, components=(entry, shared))
+
+        def node(revision, authoring, coordinate):
+            return SimpleNamespace(
+                revision=SimpleNamespace(
+                    identity=_identity(revision),
+                    authoring_identity=_identity(authoring),
+                    coordinate=SimpleNamespace(uri=coordinate),
+                )
+            )
+
+        root = canonical_identity({"s5c": "root-revision"})
+        dependency = canonical_identity({"s5c": "dependency-revision"})
+        lock = SimpleNamespace(
+            identity=canonical_identity({"s5c": "lock"}),
+            root_revision=root,
+            nodes=(
+                node(root.uri, entry.revision, entry.coordinate),
+                node(dependency.uri, shared.revision, shared.coordinate),
+            ),
+        )
+        catalog = admitted_pin_catalog(
+            widened,
+            authority_identity=authority,
+            lock=lock,
+            project_identity=canonical_identity({"s5c": "project"}),
+        )
+        self.assertIsNotNone(catalog.composition)
+        dependency_pin = catalog.pin_for_revision(dependency.uri)
+        event = AdmissionEvent(
+            dependency_pin.identity, canonical_identity({"s5c": "member"})
+        )
+        schedule = schedule_admitted_rebuild(
+            catalog, (event,), root_revision=root, revisions=(root, dependency)
+        )
+        self.assertEqual(
+            [item.pin.identity for item in schedule.scheduled],
+            [dependency_pin.identity, catalog.composition.identity],
+        )
+        self.assertEqual(
+            {item.action for item in schedule.scheduled}, {DispatchAction.RUN}
+        )
+        self.assertEqual(schedule.invalidation.regenerate, ())
+        self.assertEqual(set(schedule.invalidation.retest), {root, dependency})
+        # A scheduled participant outside the continuation is refused.
+        with self.assertRaises(AdmittedSourceDispatchError) as outside:
+            schedule_admitted_rebuild(
+                catalog, (event,), root_revision=root, revisions=(root,)
+            )
+        self.assertEqual(
+            outside.exception.code, "admission_dispatch.scheduled_not_retested"
+        )
+        # Missing or mismatched mappings are refused, never synthesized.
+        for changed in (
+            replace(inventory, components=(entry,)),
+            replace(
+                widened,
+                components=(entry, replace(shared, coordinate="component://x/y")),
+            ),
+        ):
+            with self.assertRaises(AdmittedSourceDispatchError) as refused:
+                admitted_pin_catalog(
+                    changed,
+                    authority_identity=authority,
+                    lock=lock,
+                    project_identity=canonical_identity({"s5c": "project"}),
+                )
+            self.assertEqual(
+                refused.exception.code, "admission_dispatch.catalog_mapping_invalid"
+            )
 
 
 if __name__ == "__main__":

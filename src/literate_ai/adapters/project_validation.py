@@ -653,6 +653,7 @@ def _authority_review(
     routing: tuple[dict[str, object], ...],
     required: bool,
     capture_inputs: dict[str, object] | None = None,
+    capture_inventory: list[ProjectAuthorityInventory] | None = None,
 ) -> ProjectAuthorityReview:
     raw_documents = documentation["document_contents"]
     raw_assets = documentation["asset_contents"]
@@ -717,6 +718,8 @@ def _authority_review(
     )
     if capture_inputs is not None:
         capture_inputs.update(inventory.to_canonical_value())
+    if capture_inventory is not None:
+        capture_inventory.append(inventory)
     try:
         return review_project_authority(inventory, required=required)
     except ProjectAuthorityError as exc:
@@ -772,7 +775,7 @@ def _project_and_layout(selected: Path):
 
 
 def _read_project_authority_file_inputs(
-    project, *, require_authority_review, capture_inputs=None
+    project, *, require_authority_review, capture_inputs=None, capture_inventory=None
 ):
     """Compute local normative inventory without index/provider execution.
 
@@ -868,6 +871,7 @@ def _read_project_authority_file_inputs(
         routing=routing,
         required=require_authority_review,
         capture_inputs=capture_inputs,
+        capture_inventory=capture_inventory,
     )
     return (
         parent_selection,
@@ -915,6 +919,7 @@ class FilesystemProjectValidationAdapter:
         ),
         require_monorepo_current: bool = True,
         include_authority_inputs: bool = False,
+        capture_inventory: list[ProjectAuthorityInventory] | None = None,
     ) -> dict[str, Any]:
         # One pass reuses its own pure project observations and re-observes all
         # of them when it closes; nothing is shared with any other validation.
@@ -930,6 +935,11 @@ class FilesystemProjectValidationAdapter:
                     source_intelligence_stage=source_intelligence_stage,
                     require_monorepo_current=require_monorepo_current,
                     include_authority_inputs=include_authority_inputs,
+                    **(
+                        {"capture_inventory": capture_inventory}
+                        if capture_inventory is not None
+                        else {}
+                    ),
                 )
         except ProjectError as exc:
             if result is None:
@@ -947,6 +957,7 @@ class FilesystemProjectValidationAdapter:
         source_intelligence_stage: SourceIntelligenceStage,
         require_monorepo_current: bool,
         include_authority_inputs: bool,
+        capture_inventory: list[ProjectAuthorityInventory] | None = None,
     ) -> dict[str, Any]:
         project, layout = _project_and_layout(selected)
         monorepo_components: dict[str, object] | None = None
@@ -990,6 +1001,11 @@ class FilesystemProjectValidationAdapter:
             require_authority_review=require_authority_review,
             **(
                 {"capture_inputs": authority_inputs} if include_authority_inputs else {}
+            ),
+            **(
+                {"capture_inventory": capture_inventory}
+                if capture_inventory is not None
+                else {}
             ),
         )
         project_revision_identity = authority_review.authority_identity
@@ -1128,6 +1144,32 @@ class FilesystemProjectValidationAdapter:
         review = result["authority_review"]
         assert isinstance(review, dict)
         return ContentIdentity.parse_uri(str(review["authority_identity"]))
+
+    def authority_inventory(
+        self, selected: Path, *, synchronize_source_intelligence: bool = True
+    ) -> tuple[ProjectAuthorityInventory, ContentIdentity]:
+        """Return the reviewed inventory this validation actually built.
+
+        The inventory object is the one the authority review hashed; callers
+        never rebuild it from serialized review inputs.
+        """
+        captured: list[ProjectAuthorityInventory] = []
+        result = self.validate(
+            selected,
+            require_authority_review=True,
+            include_test_receipt=False,
+            synchronize_source_intelligence=synchronize_source_intelligence,
+            capture_inventory=captured,
+        )
+        review = result["authority_review"]
+        assert isinstance(review, dict)
+        identity = ContentIdentity.parse_uri(str(review["authority_identity"]))
+        if len(captured) != 1:
+            raise ProjectValidationError(
+                "project.authority_inventory_unavailable",
+                "validation did not produce exactly one reviewed inventory",
+            )
+        return captured[0], identity
 
     def documentation_review(
         self, selected: Path, *, include_inputs: bool = False
