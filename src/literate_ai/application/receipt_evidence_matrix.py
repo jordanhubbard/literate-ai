@@ -606,10 +606,116 @@ def _report_counts(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceSelection:
+    """One step's pre-execution selection from its own discovery job and artifact.
+
+    The discovery job runs before, and separately from, the job that executes the
+    tests; its artifact is listed and downloaded by the verifier on its own. The
+    test job's archive never supplies its own expected selection.
+    """
+
+    job: str
+    step: str
+    discovery_job_id: str
+    run_id: str
+    run_attempt: str
+    head_sha: str
+    platform: str
+    artifact_id: str
+    artifact_digest: str
+    content: bytes = field(repr=False)
+
+
+def _verify_selection_sources(selection: Mapping[str, object], source_root) -> None:
+    """Recompute every source member's SHA-256 from the verifier's head checkout.
+
+    The repository fixes LF line endings, so a path-labelled source has the same
+    bytes on every platform. A member without a repository path label cannot be
+    checked here and refuses.
+    """
+
+    from pathlib import Path, PurePosixPath
+
+    root = Path(source_root).resolve()
+    cache: dict[str, str] = {}
+    for member in selection["members"]:
+        label = member["source"]
+        relative = PurePosixPath(label)
+        if (
+            relative.is_absolute()
+            or ".." in relative.parts
+            or not label.endswith(".py")
+        ):
+            _error(
+                "receipt_evidence.selection_source_unverifiable",
+                "selection source is not a repository path",
+            )
+        if label not in cache:
+            path = root.joinpath(*relative.parts)
+            try:
+                if path.is_symlink() or not path.is_file():
+                    raise OSError(label)
+                cache[label] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ReceiptEvidenceError(
+                    "receipt_evidence.selection_source_unverifiable",
+                    "selection source is absent at the head",
+                ) from exc
+        if cache[label] != member["sha256"]:
+            _error(
+                "receipt_evidence.selection_source_mismatch",
+                "selection source bytes are not the head's",
+            )
+
+
+def _independent_selection(
+    manifest: ReceiptEvidenceManifest,
+    job: ReceiptEvidenceJob,
+    step: ReceiptEvidenceStepRequirement,
+    selection: ReceiptEvidenceSelection | None,
+    source_root,
+) -> dict[str, object]:
+    if selection is None:
+        _error(
+            "receipt_evidence.selection_missing",
+            "every step needs its independently discovered selection",
+        )
+    if (
+        selection.run_id != manifest.run_id
+        or selection.run_attempt != manifest.run_attempt
+        or selection.head_sha != manifest.head_sha
+    ):
+        _error(
+            "receipt_evidence.selection_foreign",
+            "selection was discovered in another run, attempt or head",
+        )
+    if selection.discovery_job_id == job.job_id or not _NUMBER.fullmatch(
+        selection.discovery_job_id
+    ):
+        _error(
+            "receipt_evidence.selection_not_independent",
+            "the executing job cannot supply its own selection",
+        )
+    if not isinstance(selection.artifact_digest, str) or (
+        "sha256:" + hashlib.sha256(selection.content).hexdigest()
+        != selection.artifact_digest
+    ):
+        _error(
+            "receipt_evidence.selection_digest_mismatch",
+            "selection bytes are not the listed discovery artifact",
+        )
+    value = _selection(selection.content, step)
+    _verify_selection_sources(json.loads(selection.content), source_root)
+    return value
+
+
 def _admit_job(
     manifest: ReceiptEvidenceManifest,
     requirement: ReceiptEvidenceJobRequirement,
     job: ReceiptEvidenceJob,
+    selections_by_step: Mapping[str, ReceiptEvidenceSelection],
+    source_root,
 ) -> tuple[dict[str, object], list[tuple[str, bytes]]]:
     if (
         job.run_id != manifest.run_id
@@ -674,9 +780,20 @@ def _admit_job(
             "receipt_evidence.report_overwritten",
             "two steps retained the same report bytes",
         )
+    for step in requirement.steps:
+        independent = selections_by_step.get(step.step)
+        if independent is not None and selections[step.step] != independent.content:
+            _error(
+                "receipt_evidence.selection_mismatch",
+                "the job ran a selection other than the independently discovered one",
+            )
     counts = {
         step.step: _report_counts(
-            reports[step.step], step, _selection(selections[step.step], step)
+            reports[step.step],
+            step,
+            _independent_selection(
+                manifest, job, step, selections_by_step.get(step.step), source_root
+            ),
         )
         for step in requirement.steps
     }
@@ -700,7 +817,11 @@ def _admit_job(
 
 
 def receipt_evidence_cells(
-    manifest: ReceiptEvidenceManifest, jobs: tuple[ReceiptEvidenceJob, ...]
+    manifest: ReceiptEvidenceManifest,
+    jobs: tuple[ReceiptEvidenceJob, ...],
+    *,
+    selections: tuple[ReceiptEvidenceSelection, ...],
+    source_root,
 ) -> tuple[ReceiptEvidenceCell, ...]:
     """Admit exactly the manifest's required jobs and steps; anything else refuses."""
 
@@ -730,6 +851,26 @@ def receipt_evidence_cells(
     ):
         if len(set(values)) != len(values):
             _error("receipt_evidence.artifact_duplicate", "one artifact for two jobs")
+    if not isinstance(selections, tuple) or any(
+        not isinstance(item, ReceiptEvidenceSelection) for item in selections
+    ):
+        raise TypeError("selections must be ReceiptEvidenceSelection values")
+    by_job: dict[str, dict[str, ReceiptEvidenceSelection]] = {}
+    for item in selections:
+        if item.step in by_job.setdefault(item.job, {}):
+            _error("receipt_evidence.selection_duplicate", "one step, two selections")
+        by_job[item.job][item.step] = item
+    expected_steps = {
+        (requirement.name, step.step)
+        for _, requirements in manifest.required_jobs
+        for requirement in requirements
+        for step in requirement.steps
+    }
+    if {(item.job, item.step) for item in selections} != expected_steps:
+        _error(
+            "receipt_evidence.selection_set_mismatch",
+            "selections must be exactly the required steps",
+        )
     cells = []
     for cell, _requirements in manifest.required_jobs:
         environment: dict[str, object] = {"manifest": manifest.to_dict(), "jobs": []}
@@ -738,7 +879,11 @@ def receipt_evidence_cells(
             (item for item in jobs if item.cell == cell), key=lambda item: item.name
         ):
             coordinates, job_checks = _admit_job(
-                manifest, required[(cell, job.name)], job
+                manifest,
+                required[(cell, job.name)],
+                job,
+                by_job.get(job.name, {}),
+                source_root,
             )
             environment["jobs"].append(coordinates)
             checks.extend(job_checks)
@@ -811,6 +956,8 @@ def prepare_receipt_evidence_matrix(
     receipt_policy: ProjectTestReceiptPolicy,
     manifest: ReceiptEvidenceManifest,
     jobs: tuple[ReceiptEvidenceJob, ...],
+    selections: tuple[ReceiptEvidenceSelection, ...],
+    source_root,
     signer,
     store_id: str,
     retained_until: int,
@@ -833,7 +980,9 @@ def prepare_receipt_evidence_matrix(
         raise TypeError("candidate must be a finalized project test receipt")
     if not isinstance(receipt_policy, ProjectTestReceiptPolicy):
         raise TypeError("receipt_policy must be a ProjectTestReceiptPolicy")
-    cells = receipt_evidence_cells(manifest, jobs)
+    cells = receipt_evidence_cells(
+        manifest, jobs, selections=selections, source_root=source_root
+    )
     run = manifest.run
     names = tuple(item.name for item in cells)
     receipt = candidate.receipt
@@ -1055,6 +1204,7 @@ __all__ = [
     "ReceiptEvidenceManifest",
     "ReceiptEvidenceStepRequirement",
     "ReceiptEvidenceRun",
+    "ReceiptEvidenceSelection",
     "prepare_receipt_evidence_matrix",
     "receipt_evidence_cells",
     "receipt_evidence_job_archive",

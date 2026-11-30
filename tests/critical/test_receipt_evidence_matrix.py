@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import tempfile
 import unittest
 from dataclasses import replace
@@ -33,6 +34,8 @@ from tests.support.standard_tested_pin_fixtures import (
     evidence_job,
     evidence_jobs,
     evidence_manifest,
+    fixture_source_root,
+    independent_selections,
     private_signer,
     signed_chain,
     step_report,
@@ -498,6 +501,8 @@ class ClosedManifestTests(unittest.TestCase):
                 )
             )
             others = evidence_jobs(manifest=manifest)[1:]
+            # The other fixture jobs' sources live in the same head checkout.
+            shutil.copytree(fixture_source_root() / "tests", root / "tests")
 
             def reports(fresh):
                 return {
@@ -526,11 +531,59 @@ class ClosedManifestTests(unittest.TestCase):
                 ],
                 json.loads(selections["python-check"])["keys"],
             )
+            originals = jobs(fresh)
+            independent = independent_selections(manifest, originals)
             _verify(
                 signed_chain(
-                    self.candidate, self.binding, manifest=manifest, jobs=jobs(fresh)
+                    self.candidate,
+                    self.binding,
+                    manifest=manifest,
+                    jobs=originals,
+                    selections=independent,
+                    source_root=root,
                 )
             )
+            # Paired substitution: the executing job's archive carries a
+            # self-consistent one-case subset (its own selection with a
+            # recomputed pin, and the real report for it). The independently
+            # discovered selection still refuses it.
+            (root / "gcases" / "test_g_subset.py").write_text(_SUBSET)
+            subset_selection = canonical_json_bytes(
+                unittest_selection(
+                    root, start_directory="gcases", pattern="test_g_subset.py"
+                )
+            )
+            subset_report = _run_real(root, "test_g_subset.py", fresh=True)
+            subset = {**fresh, "python-check": subset_report}
+            subset_selections = {**selections, "python-check": subset_selection}
+            with self.assertRaises(ReceiptEvidenceError) as caught:
+                signed_chain(
+                    self.candidate,
+                    self.binding,
+                    manifest=manifest,
+                    jobs=jobs(subset, subset_selections),
+                    selections=independent,
+                    source_root=root,
+                )
+            self.assertEqual(
+                caught.exception.code, "receipt_evidence.selection_mismatch"
+            )
+            # Source-hash substitution: the head's test source differs from the
+            # bytes the discovery job hashed.
+            (root / "gcases" / "test_g_alpha.py").write_text(_ALPHA + "# changed\n")
+            with self.assertRaises(ReceiptEvidenceError) as caught:
+                signed_chain(
+                    self.candidate,
+                    self.binding,
+                    manifest=manifest,
+                    jobs=originals,
+                    selections=independent,
+                    source_root=root,
+                )
+            self.assertEqual(
+                caught.exception.code, "receipt_evidence.selection_source_mismatch"
+            )
+            (root / "gcases" / "test_g_alpha.py").write_text(_ALPHA)
             cases = {
                 "receipt_evidence.report_not_fresh": (reports(False), None),
                 "receipt_evidence.report_foreign": (
@@ -559,8 +612,44 @@ class ClosedManifestTests(unittest.TestCase):
                             self.binding,
                             manifest=manifest,
                             jobs=jobs(step_reports_by_name, step_selections),
+                            selections=independent_selections(
+                                manifest, jobs(fresh, step_selections)
+                            ),
+                            source_root=root,
                         )
                     self.assertEqual(caught.exception.code, code)
+
+    def test_selection_must_come_from_an_independent_discovery_job(self):
+        manifest = self.manifest
+        jobs = self.jobs
+        independent = independent_selections(manifest, jobs)
+        first = independent[0]
+        cases = {
+            "receipt_evidence.selection_not_independent": replace(
+                first, discovery_job_id=jobs[0].job_id
+            ),
+            "receipt_evidence.selection_foreign": replace(first, head_sha="e" * 40),
+            "receipt_evidence.selection_digest_mismatch": replace(
+                first, artifact_digest="sha256:" + "0" * 64
+            ),
+        }
+        for code, changed in cases.items():
+            with self.subTest(code=code):
+                with self.assertRaises(ReceiptEvidenceError) as caught:
+                    signed_chain(
+                        self.candidate,
+                        self.binding,
+                        jobs=jobs,
+                        selections=(changed, *independent[1:]),
+                    )
+                self.assertEqual(caught.exception.code, code)
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(
+                self.candidate, self.binding, jobs=jobs, selections=independent[1:]
+            )
+        self.assertEqual(
+            caught.exception.code, "receipt_evidence.selection_set_mismatch"
+        )
 
     def test_skips_are_retained_but_never_counted_as_passes(self):
         _, requirement = self.first()
@@ -600,6 +689,13 @@ class Alpha(unittest.TestCase):
 
     def test_two(self):
         self.assertEqual(1 + 1, 2)
+"""
+_SUBSET = """import unittest
+
+
+class Alpha(unittest.TestCase):
+    def test_one(self):
+        self.assertTrue(True)
 """
 _BETA = """import unittest
 

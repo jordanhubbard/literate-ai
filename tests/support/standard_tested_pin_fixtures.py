@@ -436,6 +436,33 @@ def report_keys(passed=3, skipped=0, failed=0, known=0):
     ]
 
 
+_SOURCES = None
+
+
+def fixture_source_root():
+    """A head checkout stand-in holding every fixture step's test source."""
+
+    global _SOURCES
+    if _SOURCES is None:
+        import atexit
+        import tempfile
+
+        _SOURCES = tempfile.TemporaryDirectory()
+        atexit.register(_SOURCES.cleanup)
+    from pathlib import Path
+
+    return Path(_SOURCES.name)
+
+
+def fixture_source(job, step):
+    label = f"tests/g/{job}/{step.pattern}"
+    path = fixture_source_root().joinpath(*label.split("/"))
+    content = f"# fixture source for {job} {step.step}\n".encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return label, hashlib.sha256(content).hexdigest()
+
+
 def step_selection(step, keys, *, job="job", authority=None, complete=True):
     """A pre-execution selection document in the runner's exact shape."""
 
@@ -445,14 +472,8 @@ def step_selection(step, keys, *, job="job", authority=None, complete=True):
     )
 
     authority = authority or step.authority_identity
-    members = [
-        {
-            "test_key": key,
-            "source": f"tests/g/{step.pattern}",
-            "sha256": hashlib.sha256(f"{job}/{step.step}/{key}".encode()).hexdigest(),
-        }
-        for key in keys
-    ]
+    label, digest = fixture_source(job, step)
+    members = [{"test_key": key, "source": label, "sha256": digest} for key in keys]
     return canonical_json_bytes(
         {
             "schema": UNITTEST_SELECTION_SCHEMA,
@@ -540,6 +561,58 @@ def evidence_job(
     from dataclasses import replace
 
     return replace(job, **edits)
+
+
+def independent_selections(manifest, jobs, *, offset=5000, fallback=()):
+    """Selections as a separate discovery job published them (read from jobs).
+
+    Tests that substitute an executing job's archive pass the originals here, so
+    the archive never supplies its own expected selection.
+    """
+
+    import io
+    import zipfile
+
+    from literate_ai.application.receipt_evidence_matrix import (
+        ReceiptEvidenceSelection,
+    )
+
+    pristine = {item.name: item for item in fallback}
+    result = []
+    for job in jobs:
+        source = job
+        try:
+            with zipfile.ZipFile(io.BytesIO(job.archive)) as archive:
+                if not any(n.startswith("selections/") for n in archive.namelist()):
+                    raise zipfile.BadZipFile
+        except zipfile.BadZipFile:
+            source = pristine.get(job.name, job)
+        try:
+            with zipfile.ZipFile(io.BytesIO(source.archive)) as archive:
+                names = sorted(
+                    name
+                    for name in archive.namelist()
+                    if name.startswith("selections/")
+                )
+                contents = [(name, archive.read(name)) for name in names]
+        except zipfile.BadZipFile:
+            continue
+        for name, content in contents:
+            result.append(
+                ReceiptEvidenceSelection(
+                    job.name,
+                    name.removeprefix("selections/").removesuffix(".json"),
+                    str(int(job.job_id) + offset),
+                    manifest.run_id,
+                    manifest.run_attempt,
+                    manifest.head_sha,
+                    job.cell,
+                    str(int(job.artifact_id) + offset),
+                    "sha256:" + hashlib.sha256(content).hexdigest(),
+                    content,
+                )
+            )
+    return tuple(result)
 
 
 def evidence_jobs(*, required=REQUIRED_JOBS, manifest=None):
@@ -630,18 +703,34 @@ def bound_root(fixture=None):
 
 
 def signed_chain(
-    candidate, binding, *, signer=None, manifest=None, jobs=None, **kwargs
+    candidate,
+    binding,
+    *,
+    signer=None,
+    manifest=None,
+    jobs=None,
+    selections=None,
+    source_root=None,
+    **kwargs,
 ):
     from literate_ai.application.receipt_evidence_matrix import (
         prepare_receipt_evidence_matrix,
     )
 
+    manifest = manifest or evidence_manifest()
+    jobs = evidence_jobs(manifest=manifest) if jobs is None else jobs
     return prepare_receipt_evidence_matrix(
         candidate,
         project_authority=kwargs.pop("project_authority", VALIDATED),
         receipt_policy=RECEIPT_POLICY,
-        manifest=manifest or evidence_manifest(),
-        jobs=evidence_jobs() if jobs is None else jobs,
+        manifest=manifest,
+        jobs=jobs,
+        selections=independent_selections(
+            manifest, jobs, fallback=evidence_jobs(manifest=manifest)
+        )
+        if selections is None
+        else selections,
+        source_root=source_root or fixture_source_root(),
         signer=signer or private_signer(),
         store_id=STORE_ID,
         retained_until=kwargs.pop("retained_until", 10_000),
