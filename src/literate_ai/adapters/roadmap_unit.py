@@ -2547,6 +2547,14 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     }
     if mediation_section is not None:
         observation_document["mediation"] = mediation_section
+        # S4d item 3: the final witnessed child's exact hashed sections, so a
+        # zero-child consumer can recompute and check subject_observation.
+        # Mediated only: the unmediated S stays byte-identical.
+        from literate_ai.adapters.builders.python import subject_observation_payload
+
+        observation_document["subject_sections"] = subject_observation_payload(
+            subject._sections()
+        )
     manifests = _bound_manifests_document(
         data=state.data,
         units=state.units,
