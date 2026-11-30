@@ -287,6 +287,50 @@ class RewriteSecurityTests(unittest.TestCase):
         self.assertEqual(step_module.producer_identity(), before)
         framework._bindings()
 
+    def test_changed_policy_values_and_private_helpers_change_identity_or_refuse(
+        self,
+    ):
+        # Mirrors Codex's producer-mode identity counter: patching ONLY a
+        # policy global (bytecode unchanged) or a private helper must change
+        # the producer identity AND be refused by both owners and the helper.
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        before = step_module.producer_identity()
+        staged = self.predecessor(mode=0o600)
+        for name, value in (
+            ("ORDINARY_REPLACEMENT_MODE", 0o640),
+            ("STAGING_MODE", 0o755),
+            ("_FLAGS", security._FLAGS & ~os.O_NOFOLLOW),
+            ("_node", lambda value: [0, 0, 0]),
+            ("_create_windows", lambda *args: None),
+        ):
+            with self.subTest(name=name), patch.object(security, name, value):
+                self.assertNotEqual(step_module.producer_identity(), before)
+                for owner in (framework, catalog):
+                    with self.assertRaises(ProjectLayoutPlanError):
+                        owner._bindings()
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    security.stage_after_image(
+                        self.base / ("after-" + name),
+                        b"renewed\n",
+                        staged,
+                        framework._fail,
+                    )
+                self.assertIn("closure changed", str(raised.exception))
+                self.assertFalse((self.base / ("after-" + name)).exists())
+        # A delegate's private helper or its pinned value, likewise.
+        for module, name, value in (
+            (security.secured_filesystem, "_windows", lambda: False),
+            (security.native_security, "_POSIX_ACL_ATTRIBUTES", ()),
+        ):
+            with self.subTest(name=name), patch.object(module, name, value):
+                self.assertNotEqual(step_module.producer_identity(), before)
+                with self.assertRaises(ProjectLayoutPlanError):
+                    framework._bindings()
+        self.assertEqual(step_module.producer_identity(), before)
+        framework._bindings()
+        catalog._bindings()
+
 
 if __name__ == "__main__":
     unittest.main()

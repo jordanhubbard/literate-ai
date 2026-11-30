@@ -1221,21 +1221,6 @@ _ORIGINALS = tuple(
         (component_locks, ("publish_atomic_file_if_scoped",)),
         (component_resolution_audits, ("publish_atomic_file_if_scoped",)),
         (
-            renewal_security,
-            (
-                "create_owned_staging",
-                "stage_after_image",
-                "require_rewrite_policy",
-                "rewrite_policy",
-                "_create_child",
-                "_private_security",
-            ),
-        ),
-        (
-            renewal_security.secured_filesystem,
-            ("write_secured_copy", "_creation_witness"),
-        ),
-        (
             framework,
             (
                 "_decode",
@@ -1325,12 +1310,15 @@ def _bind_original_delegates():
             "publication",
         )
     )
-    delegates = _ORIGINALS
+    # The renewal security path's whole invoked closure, policy values included.
+    delegates = _ORIGINALS + renewal_security.ORIGINAL_CLOSURE
     error_type = ProjectLayoutPlanError
+    closure_current = renewal_security.closure_current
 
     def check():
         if (
             namespace.get("_bindings") is not check
+            or not closure_current()
             or any(namespace.get(name) is not original for name, original in aliases)
             or any(
                 vars(module).get(name) is not original

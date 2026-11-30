@@ -1343,24 +1343,11 @@ def _bind():
                     "_require_worktree_members",
                 ),
             ),
-            (
-                renewal_security,
-                (
-                    "create_owned_staging",
-                    "stage_after_image",
-                    "require_rewrite_policy",
-                    "rewrite_policy",
-                    "_create_child",
-                    "_private_security",
-                ),
-            ),
-            (
-                renewal_security.secured_filesystem,
-                ("write_secured_copy", "_creation_witness"),
-            ),
         )
         for name in names
     )
+    # The renewal security path's whole invoked closure, policy values included.
+    originals = originals + renewal_security.ORIGINAL_CLOSURE
     directory_functions = tuple(
         (
             value,
@@ -1385,6 +1372,7 @@ def _bind():
             or module is successor_owner
         )
     )
+    closure_current = renewal_security.closure_current
     identity_guard = namespace["_native_identity_guard"]
     identity_ports = tuple(
         (function, function.__code__, function.__defaults__, function.__kwdefaults__)
@@ -1426,6 +1414,7 @@ def _bind():
                 vars(module).get(name) is not original
                 for module, name, original in originals
             )
+            or not closure_current()
         ):
             raise error_type(
                 "catalog_producer_renewal_conflict",

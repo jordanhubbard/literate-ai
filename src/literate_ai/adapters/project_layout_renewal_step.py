@@ -45,7 +45,6 @@ recovers its renewals (design §7.1, no double renewal recovery).
 from __future__ import annotations
 
 import hashlib
-import marshal
 import os
 from pathlib import Path
 
@@ -108,21 +107,18 @@ def producer_identity() -> str:
         catalog._write_marker,
         catalog._marker_present,
         publication.publish_prepared_pair,
-        # Constraint 4: the rewrite-security staging both owners invoke.
-        renewal_security.create_owned_staging,
-        renewal_security._create_child,
-        renewal_security._private_security,
-        renewal_security.stage_after_image,
-        renewal_security.require_rewrite_policy,
-        renewal_security.rewrite_policy,
-        renewal_security.secured_filesystem.write_secured_copy,
-        renewal_security.secured_filesystem._creation_witness,
     )
     digest = hashlib.sha256()
     for function in functions:
         code = getattr(function, "__wrapped__", function).__code__
         digest.update(function.__qualname__.encode("utf-8") + b"\0")
-        digest.update(marshal.dumps(code))
+        # Deterministic: ``marshal`` output varies with live refcounts.
+        digest.update(renewal_security.code_fingerprint(code).encode())
+    # Constraint 4: the rewrite-security path both owners invoke, as its
+    # CURRENT whole closure: functions (code and defaults), private helpers,
+    # policy VALUES and module references (a changed global changes this).
+    for part in renewal_security.closure_identity_parts():
+        digest.update(part + b"\0")
     return "sha256:" + digest.hexdigest()
 
 
