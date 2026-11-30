@@ -3245,7 +3245,12 @@ def _read_fetched(path: Path, maximum_bytes: int) -> bytes:
     by the caller.
     """
 
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    # O_NONBLOCK: a FIFO (or other special file) at the fetched name must be
+    # refused by the fstat check below, never block the open (D78).
+    descriptor = os.open(
+        path,
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
     try:
         node = os.fstat(descriptor)
         if (

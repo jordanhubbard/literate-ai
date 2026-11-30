@@ -1135,6 +1135,34 @@ class SshKindDownloadBoundTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 project_releases._read_fetched(root, len(content))
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFOs are POSIX-only")
+    def test_a_fifo_at_the_fetched_name_is_refused_promptly(self) -> None:
+        """D78: the open itself must not block on a FIFO with no writer."""
+
+        import threading
+
+        with tempfile.TemporaryDirectory() as raw:
+            fifo = Path(raw) / "fetched.log"
+            os.mkfifo(fifo)
+            outcome = []
+
+            def read():
+                try:
+                    project_releases._read_fetched(fifo, 1024)
+                except OSError as exc:
+                    outcome.append(exc)
+
+            worker = threading.Thread(target=read, daemon=True)
+            worker.start()
+            worker.join(timeout=2)
+            if worker.is_alive():
+                # Release the blocked open so the test process can exit.
+                with open(fifo, "wb"):
+                    pass
+                worker.join(timeout=2)
+                self.fail("opening a FIFO at the fetched name blocked")
+            self.assertEqual(len(outcome), 1)
+
     def test_an_over_bound_scp_download_is_unknown_not_read(self) -> None:
         """Through the controller: a fetched log larger than the bound."""
 
