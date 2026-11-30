@@ -27,6 +27,15 @@ _SSH_KEEPALIVE_INTERVAL_SECONDS = 30
 _SSH_KEEPALIVE_COUNT_MAX = 3
 _ENDPOINT = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$")
 _TRANSPORT = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
+# Worker evidence handoff: the ONLY other names scp may fetch. They are the
+# token-named archive and retained gate logs inside one reserved release
+# checkout below a home-relative workspace. No "." or ".." component, no
+# absolute path, no other file.
+_RESERVED_CHECKOUT_FILE = re.compile(
+    r"~/(?:(?!\.\.?/)[A-Za-z0-9._-]+/)+?"
+    r"\.litai-release-v2/[0-9a-f]{32}/\.git/"
+    r"litai-(?:evidence-[0-9a-f]{32}\.tar\.gz|gate-[0-9a-f]{32}\.(?:stdout|stderr)\.log)"
+)
 
 
 class SshTransportError(RuntimeError):
@@ -293,14 +302,23 @@ def scp_download_arguments(
     *,
     transport: str = "ssh",
 ) -> tuple[str, ...]:
-    """Build one noninteractive SCP argv for one transport-defined remote file."""
+    """Build one noninteractive SCP argv for one transport-defined remote file.
 
-    if (
-        not isinstance(source, str)
-        or not source
-        or "\x00" in source
-        or any(character in source for character in "\r\n")
-        or not source.endswith("/remote-evidence.tar.gz")
+    That is the transport-defined evidence bundle, or exactly one token-named
+    worker evidence handoff file (``_RESERVED_CHECKOUT_FILE``). A home-relative
+    handoff name is given to scp without its ``~/``, as the upload path does:
+    scp resolves a relative name in the account's home directory.
+    """
+
+    if not isinstance(source, str) or not source or "\x00" in source:
+        raise SshTransportError(
+            "execution.scp_source_invalid",
+            "SCP evidence source must be the transport-defined bundle path",
+        )
+    if _RESERVED_CHECKOUT_FILE.fullmatch(source):
+        source = source[2:]
+    elif any(character in source for character in "\r\n") or not source.endswith(
+        "/remote-evidence.tar.gz"
     ):
         raise SshTransportError(
             "execution.scp_source_invalid",
