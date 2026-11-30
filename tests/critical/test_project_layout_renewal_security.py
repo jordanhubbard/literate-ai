@@ -435,6 +435,98 @@ class CodeFingerprintTests(unittest.TestCase):
         self.assertNotEqual(security.function_fingerprint(other), reference)
 
 
+class _Box:
+    def __init__(self, value):
+        self.value = value
+
+
+class _Slotted:
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+class ValueStateFingerprintTests(unittest.TestCase):
+    """Codex helper counters (d9418da78 replay): captured objects are bound
+    by their OWNED STATE, cycles are typed and deterministic."""
+
+    def test_mutated_captured_object_changes_fingerprint_and_state(self):
+        for box in (_Box(1), _Slotted(1)):
+            with self.subTest(kind=type(box).__name__):
+
+                def read(box=None, _captured=box):
+                    return _captured.value
+
+                def make(captured):
+                    return lambda: captured.value
+
+                function = make(box)
+                before = security.function_fingerprint(function)
+                state = security._state_fingerprint(function)
+                cells = security._cells(function)
+                self.assertEqual(function(), 1)
+                box.value = 2
+                self.assertEqual(function(), 2)
+                # Identity alone cannot see it; the state does.
+                self.assertTrue(security._same_cells(security._cells(function), cells))
+                self.assertNotEqual(security.function_fingerprint(function), before)
+                self.assertNotEqual(security._state_fingerprint(function), state)
+                self.assertEqual(read(), 2)
+
+    def test_self_referencing_containers_are_typed_deterministic_cycles(self):
+        first = [1]
+        first.append(first)
+        second = [1]
+        second.append(second)
+        mapping = {"k": None}
+        mapping["k"] = mapping
+        self.assertEqual(
+            security.value_fingerprint(first), security.value_fingerprint(second)
+        )
+        self.assertIn("cycle", repr(security.value_fingerprint(first)))
+        self.assertIn("cycle", repr(security.value_fingerprint(mapping)))
+        # A cycle is not confused with the same list holding a different tail.
+        third = [1]
+        third.append([1, third])
+        self.assertNotEqual(
+            security.value_fingerprint(first), security.value_fingerprint(third)
+        )
+
+        def captured():
+            return first
+
+        self.assertTrue(security.function_fingerprint(captured))
+        # Too deep a structure refuses typed, never a raw RecursionError.
+        deep = []
+        for _ in range(5000):
+            deep = [deep]
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            security.value_fingerprint(deep)
+        self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+
+    def test_values_without_bindable_state_refuse_typed(self):
+        import threading
+
+        for value in (threading.Lock(), iter(()), memoryview(b"x")):
+            with self.subTest(kind=type(value).__name__):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    security.value_fingerprint(value)
+                self.assertEqual(
+                    raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE
+                )
+
+    def test_memoization_is_per_call_only(self):
+        box = _Box(1)
+        shared = (box, box)
+        fingerprinter = security.Fingerprinter()
+        first = fingerprinter.value(shared)
+        self.assertEqual(fingerprinter.value(shared), first)
+        box.value = 2
+        # A NEW pass (as every producer_identity call makes) sees the change.
+        self.assertNotEqual(security.value_fingerprint(shared), first)
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX renewal owners")
 class InvokedClosureFingerprintCounters(unittest.TestCase):
     """Real producer/closure functions: an execution-relevant change that
@@ -477,6 +569,26 @@ class InvokedClosureFingerprintCounters(unittest.TestCase):
                     owner._bindings()
         finally:
             function.__defaults__ = original
+        self.assertEqual(step_module.producer_identity(), before)
+
+    def test_in_place_mutated_kwdefaults_in_the_closure_change_identity_and_refuse(
+        self,
+    ):
+        # Same dict object, mutated in place: identity checks cannot see it.
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        keywords = security.native_security.native_security_identity.__kwdefaults__
+        before = step_module.producer_identity()
+        keywords["descriptor"] = 5
+        try:
+            self.assertFalse(security.closure_current())
+            self.assertNotEqual(step_module.producer_identity(), before)
+            for owner in (framework, catalog):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    owner._bindings()
+        finally:
+            keywords["descriptor"] = None
+        self.assertTrue(security.closure_current())
         self.assertEqual(step_module.producer_identity(), before)
 
     def test_producer_function_kwdefaults_and_closure_cells_change_identity(self):
