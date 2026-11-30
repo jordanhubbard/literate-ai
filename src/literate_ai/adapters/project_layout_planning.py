@@ -22,6 +22,7 @@ from literate_ai._filesystem import (
     stat_is_link_or_reparse,
 )
 from literate_ai.adapters.builders._process import run_bounded_process
+from literate_ai.adapters.project_layout_held_controls import held_read
 from literate_ai.adapters.update_merge import UpdateBases
 from literate_ai.contracts import (
     CatalogImportsFile,
@@ -180,10 +181,6 @@ def _capture(
                     observations[relative] = record
                     continue
                 if os.name == "nt":
-                    from literate_ai.adapters.project_layout_held_controls import (
-                        held_read,
-                    )
-
                     # A lock byte this process holds is readable only through
                     # its holder's descriptor (mandatory Windows locks).
                     held = held_read(path)

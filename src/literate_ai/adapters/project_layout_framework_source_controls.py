@@ -18,7 +18,6 @@ from pathlib import Path
 from literate_ai._cache_lock import _acquire, _release
 from literate_ai.adapters import component_namespace_closing as physical
 from literate_ai.adapters import project_layout_continuation as native
-from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -213,8 +212,9 @@ def _held(root, journal, intent, record, path, lease, namespace):
     frame._current(root, journal, intent, lease, namespace)
     with ExitStack() as stack:
         source_path = root / record["source_root"]
-        source = held_controls.HeldDirectory(source_path, stack)
-        archive = held_controls.HeldDirectory(path / "controls", stack)
+        physical._held_current()
+        source = physical.hold_directory(source_path, stack)
+        archive = physical.hold_directory(path / "controls", stack)
         held = {}
         actuals = locations(root, journal, intent)
         for coordinate, row in record["controls"].items():
@@ -230,7 +230,9 @@ def _held(root, journal, intent, record, path, lease, namespace):
             _acquire(fd, actual, timeout_seconds=0)
             stack.callback(_release, fd)
             held[coordinate] = fd
-        stack.enter_context(held_controls.registered(held.values()))
+        physical._held_current()
+        stack.enter_context(physical.registered(held.values()))
+        physical._held_current()
 
         def current():
             frame._current(root, journal, intent, lease, namespace)

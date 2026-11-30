@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import types
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -18,10 +19,14 @@ from pathlib import Path
 
 from literate_ai._cache_lock import exclusive_cache_lock
 from literate_ai._filesystem import require_safe_directory
-from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters.exclusive_directory import directory_node
 from literate_ai.adapters.project_layout_component_transition import (
     require_original_inherited_component_transition as _admit_inherited_component,
+)
+from literate_ai.adapters.project_layout_held_controls import (
+    held_view,
+    registered,
+    seal_dependencies,
 )
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_boundaries as _bind_native_identity_boundaries,
@@ -791,7 +796,9 @@ def _coordination_view(path):
         _fail("recovery_conflict", "unsafe coordination endpoint")
     # Windows byte-range locks are mandatory: a coordination byte this process
     # holds is read only through its holder's descriptor (POSIX: always None).
-    held = held_controls.held_view(path)
+    _held_current()
+    held = held_view(path)
+    _held_current()
     if held is not None:
         return held
     flags = (
@@ -1733,7 +1740,9 @@ def _component_fences(
 
         token = _FENCES.set((*_FENCES.get(), require_current))
         try:
-            with held_controls.registered(descriptors):
+            _held_current()
+            with registered(descriptors):
+                _held_current()
                 require_current()
                 yield require_current
                 require_current()
@@ -2194,6 +2203,13 @@ def _bind_catalog_recovery(query):
 
 
 recover_catalog_continuation = _bind_catalog_recovery(_successor_directory_query)
+
+_held_current = seal_dependencies(
+    lambda message: _fail("recovery_conflict", message),
+    (sys.modules[__name__], "held_view"),
+    (sys.modules[__name__], "registered"),
+    binding=(sys.modules[__name__], "_held_current"),
+)
 
 
 globals().update(

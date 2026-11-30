@@ -16,6 +16,14 @@ Windows differs in two ways that the original owners must respect:
   sharing, so the owner's own exclusive rename of the held namespace remains
   possible while every identity check stays bound to the native file ID.
 
+Every entry point is a plain module function whose dependencies are module
+globals it names directly (closures receive them as captured locals). Consumers
+keep the existing original-delegate discipline of ``catalog_finalization._bind``:
+the originals of ``BOUND_DEPENDENCIES`` (and the consumer's own imported names)
+are captured at the consumer's import, and every use is preceded and followed by
+a check that each attribute is still the same function with the same code,
+defaults and keyword defaults. A callback that substitutes any of them refuses.
+This module imports no layout planner at import time, so the planner may bind it.
 Nothing here is serialized, reconstructed from a journal, or used as a writer.
 """
 
@@ -24,12 +32,13 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 
+from literate_ai._cache_lock import _identity_matches
 from literate_ai._filesystem import stat_is_link_or_reparse
-from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError, _stamp
 
 _MAX_CONTROL_BYTES = 1024 * 1024
 _HELD: ContextVar[tuple[int, ...]] = ContextVar(
@@ -53,8 +62,22 @@ def _osfhandle(descriptor: int) -> int:
     return msvcrt.get_osfhandle(descriptor)
 
 
+def _open_osfhandle(handle: int) -> int:
+    import msvcrt
+
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
+
 def _fail(message: str) -> None:
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
     raise ProjectLayoutPlanError("recovery_conflict", message)
+
+
+def _stamp_of(value: os.stat_result) -> tuple[int, ...]:
+    from literate_ai.adapters.project_layout_planning import _stamp
+
+    return _stamp(value)
 
 
 def descriptor_native(descriptor: int) -> tuple[str, list[int]]:
@@ -66,19 +89,22 @@ def descriptor_native(descriptor: int) -> tuple[str, list[int]]:
 
 
 @contextmanager
+def _registration(held, descriptors):
+    token = held.set((*held.get(), *descriptors))
+    try:
+        yield
+    finally:
+        held.reset(token)
+
+
 def registered(descriptors):
     """Expose held lock descriptors to same-thread observers (Windows only)."""
     descriptors = tuple(descriptors)
     if not _windows() or not descriptors:
-        yield
-        return
+        return nullcontext()
     if any(type(fd) is not int or fd < 0 for fd in descriptors):
         raise TypeError("held coordination descriptors must be open integers")
-    token = _HELD.set((*_HELD.get(), *descriptors))
-    try:
-        yield
-    finally:
-        _HELD.reset(token)
+    return _registration(_HELD, descriptors)
 
 
 def held_view(path: Path):
@@ -120,8 +146,6 @@ def held_read(path: Path):
     )
     if descriptor is None:
         return None
-    from literate_ai._cache_lock import _identity_matches
-
     opened = os.fstat(descriptor)
     position = os.lseek(descriptor, 0, os.SEEK_CUR)
     try:
@@ -142,8 +166,8 @@ def held_read(path: Path):
         or kernel.file_identity(_osfhandle(descriptor)) != identity
         or len(payload) != opened.st_size
         or len(payload) > _MAX_CONTROL_BYTES
-        or _stamp(opened) != _stamp(after)
-        or _stamp(before) != _stamp(closing)
+        or _stamp_of(opened) != _stamp_of(after)
+        or _stamp_of(before) != _stamp_of(closing)
     ):
         _fail("held coordination endpoint changed during read")
     return {
@@ -156,102 +180,170 @@ def held_read(path: Path):
     }, bytes(payload)
 
 
-class HeldDirectory:
-    """One held original directory; callers compare its node with their record."""
+def hold_directory(path: Path, stack):
+    """Hold one original directory; callers compare ``node(path)`` with records.
 
-    def __init__(self, path: Path, stack) -> None:
-        path = Path(path)
-        if not _windows():
-            self._fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            stack.callback(os.close, self._fd)
-            return
-        named = path.lstat()
-        if stat_is_link_or_reparse(named) or not stat.S_ISDIR(named.st_mode):
-            _fail("held coordination directory is redirected")
-        self._kernel = _kernel()
-        # Delete sharing permits the owner's own exclusive rename of this
-        # directory; every later use proves the native ID is unchanged.
-        self._handle = self._kernel.open_reparse_aware(
-            str(path), share_delete=True, share_write=True
-        )
-        stack.callback(self._kernel.close, self._handle)
-        self._identity = self._kernel.file_identity(self._handle)
-        if self.node(path) is None:
-            _fail("held coordination directory changed while opening")
+    Returns ``node(path)`` and ``open_control(name, path)``. POSIX: the held
+    descriptor's node and a ``dir_fd`` open (``path`` unused). Windows: the node
+    at ``path`` only while that name resolves to the held native directory (else
+    None), and a delete-sharing control open whose parent is re-proved after it.
+    """
+    path = Path(path)
+    windows, fail, stamp = _windows(), _fail, _stamp_of
+    reparse, lstat_of, wrap = stat_is_link_or_reparse, Path.lstat, _open_osfhandle
+    if not windows:
+        held = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, held)
 
-    def node(self, path: Path) -> list[int] | None:
-        """POSIX: the held descriptor's node. Windows: the node at ``path`` only
-        when that name still resolves to the held native directory, else None."""
-        if not _windows():
-            observed = os.fstat(self._fd)
+        def node(_path):
+            observed = os.fstat(held)
             return [observed.st_dev, observed.st_ino, observed.st_mode]
-        path = Path(path)
+
+        def open_control(name, _path):
+            return os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=held)
+
+        return SimpleNamespace(node=node, open_control=open_control)
+
+    named = lstat_of(path)
+    if reparse(named) or not stat.S_ISDIR(named.st_mode):
+        fail("held coordination directory is redirected")
+    kernel = _kernel()
+    # Delete sharing permits the owner's own exclusive rename of this
+    # directory; every later use proves the native ID is unchanged.
+    handle = kernel.open_reparse_aware(str(path), share_delete=True, share_write=True)
+    stack.callback(kernel.close, handle)
+    identity = kernel.file_identity(handle)
+
+    def node(current):
+        current = Path(current)
         try:
-            named = path.lstat()
-            probe = self._kernel.open_reparse_aware(str(path))
+            first = lstat_of(current)
+            probe = kernel.open_reparse_aware(str(current))
         except OSError:
             return None
         try:
             same = (
-                self._kernel.file_identity(probe)
-                == self._kernel.file_identity(self._handle)
-                == self._identity
+                kernel.file_identity(probe) == kernel.file_identity(handle) == identity
             )
         finally:
-            self._kernel.close(probe)
-        closing = path.lstat()
+            kernel.close(probe)
+        closing = lstat_of(current)
         if (
             not same
-            or stat_is_link_or_reparse(closing)
+            or reparse(closing)
             or not stat.S_ISDIR(closing.st_mode)
-            or _stamp(named)[:3] != _stamp(closing)[:3]
+            or stamp(first)[:3] != stamp(closing)[:3]
         ):
             return None
         return [closing.st_dev, closing.st_ino, closing.st_mode]
 
-    def open_control(self, name: str, path: Path) -> int:
-        """Open one direct control leaf of this directory, currently at ``path``."""
-        if not _windows():
-            return os.open(
-                name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self._fd
-            )
-        import msvcrt
-
+    def open_control(name, current):
         if Path(name).name != name or name in {"", ".", ".."}:
-            _fail("held coordination control must be a direct leaf")
-        leaf = Path(path) / name
-        named = leaf.lstat()
+            fail("held coordination control must be a direct leaf")
+        leaf = Path(current) / name
+        observed = lstat_of(leaf)
         if (
-            stat_is_link_or_reparse(named)
-            or not stat.S_ISREG(named.st_mode)
-            or named.st_nlink != 1
+            reparse(observed)
+            or not stat.S_ISREG(observed.st_mode)
+            or observed.st_nlink != 1
         ):
-            _fail("held coordination control is redirected or not direct data")
-        handle = self._kernel.open_reparse_aware(
+            fail("held coordination control is redirected or not direct data")
+        opened = kernel.open_reparse_aware(
             str(leaf), share_delete=True, share_write=True
         )
         try:
-            descriptor = msvcrt.open_osfhandle(
-                handle, os.O_RDONLY | getattr(os, "O_BINARY", 0)
-            )
+            descriptor = wrap(opened)
         except BaseException:
-            self._kernel.close(handle)
+            kernel.close(opened)
             raise
         try:
             # The parent name must still be this held directory after the open;
             # callers then bind the leaf to its recorded native file ID.
-            if self.node(path) is None or stat_is_link_or_reparse(leaf.lstat()):
-                _fail("held coordination directory changed while opening control")
+            if node(current) is None or reparse(lstat_of(leaf)):
+                fail("held coordination directory changed while opening control")
         except BaseException:
             os.close(descriptor)
             raise
         return descriptor
 
+    if node(path) is None:
+        fail("held coordination directory changed while opening")
+    return SimpleNamespace(node=node, open_control=open_control)
 
-__all__ = [
-    "HeldDirectory",
+
+# The functions a consumer must bind through its existing delegate checks.
+BOUND_ENTRY_POINTS = (
     "descriptor_native",
     "held_read",
     "held_view",
+    "hold_directory",
+    "registered",
+)
+# Module attributes those entry points reach.
+BOUND_DEPENDENCIES = (
+    *BOUND_ENTRY_POINTS,
+    "_fail",
+    "_kernel",
+    "_open_osfhandle",
+    "_osfhandle",
+    "_registration",
+    "_stamp_of",
+    "_windows",
+    "_identity_matches",
+    "stat_is_link_or_reparse",
+)
+
+
+def seal_dependencies(fail, *extra, binding=None):
+    """Capture original delegates now; return ``check()`` that calls ``fail``.
+
+    The same identity + code/defaults seal as ``catalog_finalization._bind``.
+    ``extra`` adds ``(module, name)`` pairs owned by the consumer (its imported
+    names, or another module's attribute that reaches this one). ``binding``
+    names the consumer's ``(module, name)`` that must keep holding the check.
+    """
+    import sys
+
+    module = sys.modules[__name__]
+    rows = []
+    for owner, name in (*((module, name) for name in BOUND_DEPENDENCIES), *extra):
+        value = vars(owner)[name]
+        rows.append(
+            (
+                owner,
+                name,
+                value,
+                getattr(value, "__code__", None),
+                getattr(value, "__defaults__", None),
+                getattr(value, "__kwdefaults__", None),
+            )
+        )
+    rows = tuple(rows)
+
+    def check():
+        if binding is not None and vars(binding[0]).get(binding[1]) is not check:
+            fail("original held-control delegate check changed")
+        for owner, name, value, code, defaults, keywords in rows:
+            if vars(owner).get(name) is not value or (
+                code is not None
+                and (
+                    value.__code__ is not code
+                    or value.__defaults__ is not defaults
+                    or value.__kwdefaults__ is not keywords
+                )
+            ):
+                fail("original held-control delegate changed")
+
+    return check
+
+
+__all__ = [
+    "BOUND_DEPENDENCIES",
+    "seal_dependencies",
+    "BOUND_ENTRY_POINTS",
+    "descriptor_native",
+    "held_read",
+    "held_view",
+    "hold_directory",
     "registered",
 ]

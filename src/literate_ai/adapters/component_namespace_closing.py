@@ -13,6 +13,7 @@ import json
 import os
 import re
 import stat
+import sys
 import unicodedata
 import uuid
 import weakref
@@ -21,7 +22,6 @@ from pathlib import Path
 
 from literate_ai._cache_lock import _acquire, _identity_matches, _release
 from literate_ai._filesystem import stat_is_link_or_reparse
-from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters.component_namespace import original_component_physical_binding
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -40,6 +40,13 @@ from literate_ai.adapters.project_layout_continuation_result import (
 from literate_ai.adapters.project_layout_filesystem import (
     flush_migration_directory,
     write_migration_file,
+)
+from literate_ai.adapters.project_layout_held_controls import (
+    descriptor_native,
+    held_view,
+    hold_directory,
+    registered,
+    seal_dependencies,
 )
 from literate_ai.adapters.project_layout_lease import (
     current_layout_lease,
@@ -80,6 +87,16 @@ _LIVE = {}
 
 def _fail(message):
     raise ProjectLayoutPlanError("source_namespace_closure", message)
+
+
+_held_current = seal_dependencies(
+    _fail,
+    *(
+        (sys.modules[__name__], name)
+        for name in ("descriptor_native", "held_view", "hold_directory", "registered")
+    ),
+    binding=(sys.modules[__name__], "_held_current"),
+)
 
 
 def _coordinate(value):
@@ -132,7 +149,9 @@ def _file_record(descriptor):
         after.st_ctime_ns,
     ):
         _fail("source coordination changed during capture")
-    native_kind, native_node = held_controls.descriptor_native(descriptor)
+    _held_current()
+    native_kind, native_node = descriptor_native(descriptor)
+    _held_current()
     return {
         "node": [after.st_dev, after.st_ino, after.st_mode],
         "native_kind": native_kind,
@@ -375,7 +394,9 @@ def _held_coordination(path, record):
     """Windows: verify controls this process holds through their own handles."""
     verified = set()
     for name, expected in record["coordination"].items():
-        view = held_controls.held_view(path / name)
+        _held_current()
+        view = held_view(path / name)
+        _held_current()
         if view is None:
             continue
         if any(
@@ -490,6 +511,7 @@ def _state(owner):
 
 def require_source_closing_current(owner):
     state = _state(owner)
+    _held_current()
     record, source, archive = state["record"], state["source"], state["archive"]
     require_layout_lease(state["lease"], state["root"])
     current, absent = (
@@ -652,7 +674,8 @@ def source_namespace_closing(
             _fail("source retirement is not at its exact pre-archive boundary")
         for parent in (source.parent, archive.parent):
             stack.enter_context(hold_qualification_workspace_namespace(parent))
-        directory = held_controls.HeldDirectory(source, stack)
+        _held_current()
+        directory = hold_directory(source, stack)
         if list(directory_node(source)) != record["source_node"]:
             _fail("source replaced before directory hold")
         descriptors = {}
@@ -664,7 +687,9 @@ def source_namespace_closing(
             _acquire(descriptor, source / name, timeout_seconds=0)
             stack.callback(_release, descriptor)
             descriptors[name] = descriptor
-        stack.enter_context(held_controls.registered(descriptors.values()))
+        _held_current()
+        stack.enter_context(registered(descriptors.values()))
+        _held_current()
         owner = _Owner(_KEY)
         state = {
             "active": True,

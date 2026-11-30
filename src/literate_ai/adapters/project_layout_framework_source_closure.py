@@ -18,7 +18,6 @@ from pathlib import Path
 from literate_ai._cache_lock import _acquire, _identity_matches, _release
 from literate_ai.adapters import component_namespace_closing as physical
 from literate_ai.adapters import project_layout_continuation as native
-from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -187,7 +186,8 @@ def _held(root, journal, intent, record, lease, namespace):
     source, archive, _ = _paths(root, journal, record)
     actual = archive if os.path.lexists(archive) else source
     with ExitStack() as stack:
-        directory = held_controls.HeldDirectory(actual, stack)
+        physical._held_current()
+        directory = physical.hold_directory(actual, stack)
         held = {}
         for name, expected in record["coordination"].items():
             fd = directory.open_control(name, actual)
@@ -197,7 +197,9 @@ def _held(root, journal, intent, record, lease, namespace):
             _acquire(fd, actual / name, timeout_seconds=0)
             stack.callback(_release, fd)
             held[name] = fd
-        stack.enter_context(held_controls.registered(held.values()))
+        physical._held_current()
+        stack.enter_context(physical.registered(held.values()))
+        physical._held_current()
 
         def current():
             framework._current(root, journal, intent, lease, namespace)

@@ -58,10 +58,12 @@ def _windows_model(kernel):
         open_osfhandle=lambda handle, _flags: handle,
         get_osfhandle=lambda descriptor: descriptor,
     )
+    # Select the Windows branches WITHOUT substituting any sealed delegate of
+    # project_layout_held_controls: only its ``os`` module view, the native
+    # kernel class it instantiates, and the msvcrt module are modeled.
     with (
-        patch.object(held, "_windows", return_value=True),
-        patch.object(held, "_kernel", return_value=kernel),
-        patch.object(held, "_osfhandle", side_effect=lambda fd: fd),
+        patch.object(held, "os", _WindowsOS()),
+        patch("literate_ai._cache_lock._Kernel32Windows", lambda: kernel),
         patch.dict(sys.modules, {"msvcrt": fake_msvcrt}),
     ):
         yield
@@ -78,7 +80,7 @@ class HeldControlPosixDefaultTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX default branch only")
     def test_posix_registry_is_inert_and_directory_uses_descriptors(self):
         with ExitStack() as stack:
-            directory = held.HeldDirectory(self.root, stack)
+            directory = held.hold_directory(self.root, stack)
             fd = directory.open_control(self.lock.name, Path("/unused"))
             stack.callback(os.close, fd)
             node = self.root.lstat()
@@ -149,7 +151,7 @@ class HeldControlWindowsModelTests(unittest.TestCase):
         fd = os.open(self.lock, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         calls = []
-        original = held.held_read
+        original = planning.held_read
 
         def spy(path):
             result = original(path)
@@ -160,7 +162,7 @@ class HeldControlWindowsModelTests(unittest.TestCase):
             _windows_model(self.kernel),
             held.registered([fd]),
             patch.object(planning, "os", _WindowsOS()),
-            patch.object(held, "held_read", spy),
+            patch.object(planning, "held_read", spy),
         ):
             observed, contents = planning._capture(self.root)
         self.assertEqual(observed, expected)
@@ -182,7 +184,7 @@ class HeldControlWindowsModelTests(unittest.TestCase):
         control = source / self.lock.name
         control.write_bytes(b"\0")
         with _windows_model(self.kernel), ExitStack() as stack:
-            directory = held.HeldDirectory(source, stack)
+            directory = held.hold_directory(source, stack)
             fd = directory.open_control(control.name, source)
             stack.callback(os.close, fd)
             self.assertIn(("component", True, True), self.kernel.opens)
@@ -206,9 +208,122 @@ class HeldControlWindowsModelTests(unittest.TestCase):
         source.mkdir()
         (source / "link.lock").symlink_to(self.lock)
         with _windows_model(self.kernel), ExitStack() as stack:
-            directory = held.HeldDirectory(source, stack)
+            directory = held.hold_directory(source, stack)
             with self.assertRaises(ProjectLayoutPlanError):
                 directory.open_control("link.lock", source)
+
+
+class HeldControlDelegateSealTests(unittest.TestCase):
+    """A borrowed callback that substitutes a held-control delegate is refused.
+
+    Each owner that depends on ``project_layout_held_controls`` keeps its
+    existing original-delegate check; these counters substitute one attribute
+    from inside a callback (as a hostile in-process hook would) and require the
+    owner's next use to refuse before the substitute is called.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.lock = self.root / ".component.operation.write.lock"
+        self.lock.write_bytes(b"\0")
+        self.called = []
+
+    def borrowed(self, module, name):
+        """Return a callback that substitutes ``module.name`` when invoked."""
+        original = vars(module)[name]
+        self.addCleanup(setattr, module, name, original)
+
+        def substitute(*args, **kwargs):
+            self.called.append(name)
+            return original(*args, **kwargs)
+
+        def callback():
+            setattr(module, name, substitute)
+
+        return callback
+
+    def refused(self, code, operation):
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            operation()
+        self.assertEqual(raised.exception.code, code)
+        self.assertIn("held-control delegate", raised.exception.message)
+        self.assertEqual(self.called, [])
+
+    def test_continuation_refuses_substituted_holder_reader(self):
+        continuation._coordination_view(self.lock)  # original path is admitted
+        self.borrowed(held, "held_read")()
+        self.refused(
+            "project.layout.recovery_conflict",
+            lambda: continuation._coordination_view(self.lock),
+        )
+
+    def test_continuation_refuses_substituted_imported_name(self):
+        self.borrowed(continuation, "registered")()
+        self.refused(
+            "project.layout.recovery_conflict",
+            lambda: continuation._coordination_view(self.lock),
+        )
+
+    def test_closing_refuses_substituted_native_key_dependency(self):
+        fd = os.open(self.lock, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        physical._file_record(fd)
+        self.borrowed(held, "_windows")()
+        self.refused(
+            "project.layout.source_namespace_closure",
+            lambda: physical._file_record(fd),
+        )
+
+    def test_closing_refuses_substituted_directory_holder(self):
+        self.borrowed(physical, "hold_directory")()
+        self.refused("project.layout.source_namespace_closure", physical._held_current)
+
+    def test_closing_refuses_a_replaced_check(self):
+        physical_check = physical._held_current
+        self.addCleanup(setattr, physical, "_held_current", physical_check)
+        physical._held_current = lambda: None
+        self.refused("project.layout.source_namespace_closure", physical_check)
+
+    def test_finalization_refuses_substituted_held_delegates(self):
+        from literate_ai.adapters import project_layout_catalog_finalization as final
+
+        final._bindings()
+        for module, name in (
+            (held, "hold_directory"),
+            (held, "_kernel"),
+            (held, "_open_osfhandle"),
+            (final, "registered"),
+        ):
+            with self.subTest(name=name):
+                original = vars(module)[name]
+                self.borrowed(module, name)()
+                try:
+                    with self.assertRaises(ProjectLayoutPlanError) as raised:
+                        final._bindings()
+                    self.assertEqual(
+                        raised.exception.code,
+                        "project.layout.catalog_finalization_conflict",
+                    )
+                finally:
+                    setattr(module, name, original)
+                final._bindings()
+
+    def test_metadata_refuses_substituted_planner_holder_reader(self):
+        migration._held_current()
+        self.borrowed(planning, "held_read")()
+        self.refused("project.layout.recovery_conflict", migration._held_current)
+        self.refused(
+            "project.layout.recovery_conflict",
+            lambda: migration._inspect(self.root, self.root, {}),
+        )
+
+    def test_metadata_refuses_code_swap_without_rebinding(self):
+        code = held.held_read.__code__
+        self.addCleanup(setattr, held.held_read, "__code__", code)
+        held.held_read.__code__ = (lambda path: None).__code__
+        self.refused("project.layout.recovery_conflict", migration._held_current)
 
 
 class ClosingRecordNativeKindTests(unittest.TestCase):
@@ -314,7 +429,7 @@ class HeldControlNativeWindowsTests(unittest.TestCase):
 
     def test_second_handle_cannot_read_a_held_byte_but_holder_view_can(self):
         with ExitStack() as stack:
-            directory = held.HeldDirectory(self.source, stack)
+            directory = held.hold_directory(self.source, stack)
             fd = directory.open_control(self.lock.name, self.source)
             stack.callback(os.close, fd)
             _acquire(fd, self.lock, timeout_seconds=0)
@@ -339,7 +454,7 @@ class HeldControlNativeWindowsTests(unittest.TestCase):
         archive_parent.mkdir()
         archive = archive_parent / "slot"
         with ExitStack() as stack:
-            directory = held.HeldDirectory(self.source, stack)
+            directory = held.hold_directory(self.source, stack)
             fd = directory.open_control(self.lock.name, self.source)
             stack.callback(os.close, fd)
             _acquire(fd, self.lock, timeout_seconds=0)

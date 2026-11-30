@@ -31,6 +31,10 @@ from literate_ai.adapters.exclusive_directory import (
 from literate_ai.adapters.locked_generation_authority import (
     FilesystemLockedGenerationAuthorityReader,
 )
+from literate_ai.adapters.project_layout_held_controls import (
+    hold_directory,
+    registered,
+)
 from literate_ai.adapters.project_layout_lease import (
     current_layout_lease,
     require_layout_lease,
@@ -175,7 +179,8 @@ def _held(root, journal, intent, lease, namespace, successor, record):
     actual = archive if os.path.lexists(archive) else source
     identity = canonical_identity(source_closure_wire(record)).uri
     with ExitStack() as stack:
-        directory = held_controls.HeldDirectory(actual, stack)
+        _bindings()
+        directory = hold_directory(actual, stack)
         descriptors = {}
         for name, expected in record["coordination"].items():
             fd = directory.open_control(name, actual)
@@ -185,7 +190,9 @@ def _held(root, journal, intent, lease, namespace, successor, record):
             _acquire(fd, actual / name, timeout_seconds=0)
             stack.callback(_release, fd)
             descriptors[name] = fd
-        stack.enter_context(held_controls.registered(descriptors.values()))
+        _bindings()
+        stack.enter_context(registered(descriptors.values()))
+        _bindings()
 
         def current():
             _bindings()
@@ -351,6 +358,8 @@ def _bind():
             "successor_owner",
             "native",
             "held_controls",
+            "hold_directory",
+            "registered",
             "filesystem",
             "os",
             "uuid",
@@ -418,6 +427,7 @@ def _bind():
                 ),
             ),
             (filesystem, ("_file", "_identity", "_flush")),
+            (held_controls, held_controls.BOUND_DEPENDENCIES),
             (ProjectConfigurationStore, ("read",)),
             (FilesystemLockedGenerationAuthorityReader, ("load_catalog",)),
         )

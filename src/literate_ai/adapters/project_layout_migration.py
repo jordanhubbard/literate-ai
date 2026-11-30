@@ -8,6 +8,7 @@ import os
 import posixpath
 import re
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
@@ -29,6 +30,7 @@ from literate_ai.adapters.project_layout_filesystem import (
     read_migration_file,
     write_migration_file,
 )
+from literate_ai.adapters.project_layout_held_controls import seal_dependencies
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_boundaries as _bind_native_identity_boundaries,
 )
@@ -81,6 +83,14 @@ from literate_ai.test_receipts import (
 )
 
 globals().update(_bind_native_identity_calls(globals(), ("stat_identity_value",)))
+# The planner's held Windows lock reader is reached through ``_capture``.
+_held_current = seal_dependencies(
+    lambda message: _fail("recovery_conflict", message),
+    (sys.modules[__name__], "_capture"),
+    (sys.modules[_capture.__module__], "_capture"),
+    (sys.modules[_capture.__module__], "held_read"),
+    binding=(sys.modules[__name__], "_held_current"),
+)
 del _bind_native_identity_calls
 
 SCHEMA = "literate-ai/project-layout-migration@1"
@@ -725,7 +735,9 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
 
 def _inspect(root: Path, path: Path, files: dict) -> None:
     _require_framework_git_boundary(root, path)
+    _held_current()
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
+    _held_current()
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
     expected = {name: (item["mode"], item["to"]) for name, item in files.items()}
@@ -755,11 +767,13 @@ def _inspect(root: Path, path: Path, files: dict) -> None:
 
 
 def _guard_application(root: Path, plan: dict, *, placed: bool) -> None:
+    _held_current()
     observed, _ = _capture(
         root,
         unread=_held_lock_names(root, root, root)
         | (_held_lock_names(root, root / "litai", root) if placed else frozenset()),
     )
+    _held_current()
     ignored_locks = {
         path.relative_to(root).as_posix() for path in _known_locks(root, root)
     }
