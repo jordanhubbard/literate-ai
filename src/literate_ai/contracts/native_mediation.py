@@ -424,6 +424,17 @@ AUXV_PROCESS_SPECIFIC: tuple[tuple[int, str], ...] = (
     (33, "AT_SYSINFO_EHDR"),
 )
 MAX_AUXV_STRING_BYTES = 64
+# The bound auxv values that describe the EXECUTED program, which in the child
+# is the sealed loader (exec'd directly). A zero-child projection computes them
+# from the loader image's ELF header (e_phentsize, e_phnum; flags 0), never
+# from the projecting process's own auxv (S4d-3).
+AUXV_FROM_LOADER_IMAGE: tuple[tuple[int, str], ...] = (
+    (4, "AT_PHENT"),
+    (5, "AT_PHNUM"),
+    (8, "AT_FLAGS"),
+)
+# The identity domain of the zero-child input projection (S4d-3).
+MEDIATED_PROJECTION_SCHEMA = "literate-ai/mediated-input-projection@1"
 
 # Kernel inputs that are NOT bound. Repeated equal outcomes are controls, not
 # proof that these are irrelevant; each keeps kernel-provided-inputs open.
@@ -570,7 +581,9 @@ def native_mediation_policy_document() -> dict[str, object]:
             "bound_strings": [list(item) for item in AUXV_BOUND_STRINGS],
             "process_specific": [list(item) for item in AUXV_PROCESS_SPECIFIC],
             "string_bytes": MAX_AUXV_STRING_BYTES,
+            "from_loader_image": [list(item) for item in AUXV_FROM_LOADER_IMAGE],
         },
+        "projection_schema": MEDIATED_PROJECTION_SCHEMA,
         "unbound_kernel_inputs": list(UNBOUND_KERNEL_INPUTS),
         "stdin": {
             "modes": list(STDIN_MODES),
