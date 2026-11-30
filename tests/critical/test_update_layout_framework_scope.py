@@ -42,6 +42,7 @@ from literate_ai.adapters.project_layout_framework_ingress import (
     close_observed_framework_selection,
     observe_existing_framework_authority,
     read_existing_framework_authority,
+    require_current_observed_framework_selection,
 )
 from literate_ai.adapters.project_layout_planning import (
     ProjectLayoutPlanError,
@@ -131,6 +132,32 @@ class _FrameworkScopeFixture(unittest.TestCase):
             return original_named(cursor, name)
 
         return patch.object(observation, "_named", named)
+
+    def standalone_current(self, selection):
+        """Revalidate AFTER the initial observation context ended: the
+        currentness entry must be ONE shared read operation (every scope,
+        closing and reference-target read in it charges the same budget)."""
+        self.assertIsNone(observation._OPERATION.get())
+        budgets = []
+        original_budget = observation._budget
+
+        def budget():
+            state = original_budget()
+            budgets.append(id(state))
+            return state
+
+        with (
+            modeled_origin(),
+            self.audit[0],
+            self.audit[1],
+            self.read_audit(),
+            patch.object(observation, "_budget", budget),
+        ):
+            require_current_observed_framework_selection(selection)
+        self.assertTrue(budgets)
+        self.assertEqual(len(set(budgets)), 1, "independent read budgets")
+        self.assertLessEqual(len(self.captures[-1]), observation._MAX_ENTRIES)
+        self.assertEqual(self.touched, [])
 
     def consumers(self, public):
         return [
@@ -224,6 +251,13 @@ class LargeApplicationFrameworkScopeTests(_FrameworkScopeFixture):
         self.assertIn("application-assets/", raised.exception.message)
         self.assert_bounded()
 
+    def test_standalone_currentness_reproduces_the_typed_stop(self):
+        """A revalidation AFTER the initial context: one shared budget, the
+        same typed stop, and no more than the bound."""
+        _plan, public, selection = self.planned()
+        self.assertFalse(public["applicable"])
+        self.standalone_current(selection)
+
     def test_unresolved_evidence_names_the_bound_and_where_it_stopped(self):
         from literate_ai.adapters import project_layout_framework_observation as obs
 
@@ -289,6 +323,12 @@ class BoundedApplicationConsumerTests(_FrameworkScopeFixture):
         self.assertNotIn("application-assets/", dict(selection.coordinate_map))
         live, _selection = self.native(plan)
         self.assertTrue(live["applicable"], live["required_owners"])
+
+    def test_standalone_currentness_is_one_bounded_read_operation(self):
+        plan, _public, selection = self.planned()
+        self.standalone_current(selection)
+        _live, live_selection = self.native(plan)
+        self.standalone_current(live_selection)
 
     def test_unknown_member_of_a_framework_item_still_blocks(self):
         self.write(_ITEM_UNKNOWN, b"unknown\n")

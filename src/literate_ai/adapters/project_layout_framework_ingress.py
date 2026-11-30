@@ -744,7 +744,11 @@ def _bind_original_ingress(imported_originals):
         _check()
         _owner, values = _require(selection)
         try:
-            _invoke(values[-1])
+            # A real currentness entry is its OWN read operation (design §9):
+            # scope, closing and reference-target re-reads share one budget,
+            # reused when nested inside the initial observation.
+            with framework_read_budget():
+                _invoke(values[-1])
         except BaseException as primary:
             try:
                 _require(selection)
