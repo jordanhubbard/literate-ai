@@ -18,6 +18,7 @@ from pathlib import Path
 
 from literate_ai._cache_lock import exclusive_cache_lock
 from literate_ai._filesystem import require_safe_directory
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters.exclusive_directory import directory_node
 from literate_ai.adapters.project_layout_component_transition import (
     require_original_inherited_component_transition as _admit_inherited_component,
@@ -788,6 +789,11 @@ def _coordination_view(path):
         or before.st_size > 1024 * 1024
     ):
         _fail("recovery_conflict", "unsafe coordination endpoint")
+    # Windows byte-range locks are mandatory: a coordination byte this process
+    # holds is read only through its holder's descriptor (POSIX: always None).
+    held = held_controls.held_view(path)
+    if held is not None:
+        return held
     flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)
@@ -1638,9 +1644,10 @@ def _component_fences(
     )
 
     with ExitStack() as held:
-        stores, guards = [], []
+        stores, guards, descriptors = [], [], []
 
         def capture(path, descriptor):
+            descriptors.append(descriptor)
             original = os.fstat(descriptor)
             native = _native_descriptor(descriptor)
 
@@ -1726,9 +1733,10 @@ def _component_fences(
 
         token = _FENCES.set((*_FENCES.get(), require_current))
         try:
-            require_current()
-            yield require_current
-            require_current()
+            with held_controls.registered(descriptors):
+                require_current()
+                yield require_current
+                require_current()
         finally:
             active = False
             _FENCES.reset(token)

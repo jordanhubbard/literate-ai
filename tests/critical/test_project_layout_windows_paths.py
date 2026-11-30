@@ -52,9 +52,7 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
         ):
             with self.subTest(coordinate=coordinate):
                 rows = self.blockers([coordinate], windows=False)
-                self.assertEqual(
-                    _codes(rows), [(coordinate, paths.WINDOWS_PATH_CODE)]
-                )
+                self.assertEqual(_codes(rows), [(coordinate, paths.WINDOWS_PATH_CODE)])
 
     def test_case_and_normalization_aliases_are_typed(self):
         rows = self.blockers(["litai/Docs/a.md", "litai/docs/A.md"], windows=False)
@@ -109,9 +107,7 @@ class WindowsLayoutPathModelTests(unittest.TestCase):
                 self.assertEqual(_codes(rows), [(oversized, paths.WINDOWS_PATH_CODE)])
                 self.assertIn("volume limit 255", rows[0]["reason"])
         # The limit is the queried value, never an assumed constant.
-        self.assertEqual(
-            self.blockers(["litai/" + "x" * 100], component_limit=128), []
-        )
+        self.assertEqual(self.blockers(["litai/" + "x" * 100], component_limit=128), [])
         self.assertEqual(
             len(self.blockers(["litai/" + "x" * 129], component_limit=128)), 1
         )
@@ -166,9 +162,7 @@ class WindowsLayoutPathNativeTests(unittest.TestCase):
             root = Path(temporary).resolve()
             room = paths.MAX_PATH - 2 - len(str(root)) - len("litai\\")
             refused = "litai/" + "x" * (room + 1)
-            rows = paths.windows_layout_path_blockers(
-                root, [refused], long_paths=False
-            )
+            rows = paths.windows_layout_path_blockers(root, [refused], long_paths=False)
             self.assertEqual(_codes(rows), [(refused, paths.WINDOWS_PATH_CODE)])
             self.assertEqual(
                 paths.windows_layout_path_blockers(
