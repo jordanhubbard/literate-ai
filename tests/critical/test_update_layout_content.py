@@ -253,7 +253,8 @@ class ContentStepTests(_Content):
         selection): the NATIVE adapter's FIRST write entry refuses a marked
         repository-lineage selection after the predecessor published, before
         any read or write. The real-planner acceptance is
-        ``test_real_parent_plan_is_prospective_and_refused`` (PENDING)."""
+        ``ParentContentStepTests.test_real_parent_plan_is_prospective_and_refused``
+        (planner-produced selections on a real legacy-root parent fixture)."""
         from literate_ai.adapters.repository_updates import (
             FilesystemRepositoryUpdateAdapter,
             PlannedRepositoryLineageUpdate,
@@ -276,15 +277,6 @@ class ContentStepTests(_Content):
         self.assertEqual(raised.exception.code, "project.layout.prospective_apply")
         self.assertEqual(census(self.root), before)
 
-    @unittest.skip(
-        "PENDING acceptance: needs a REAL legacy-root parent fixture (recorded "
-        "lineage + imports) planned by the predecessor-bound "
-        "FilesystemRepositoryUpdateAdapter(_observation=) and refused at the "
-        "first write entry; no such fixture exists on this branch yet"
-    )
-    def test_real_parent_plan_is_prospective_and_refused(self):
-        raise AssertionError("not implemented: real parent fixture")
-
     def test_bound_plan_applies_natively_through_the_journal(self):
         step = self.step(validator=lambda root: None)
         planned, _ = self.planned(step)
@@ -298,6 +290,19 @@ class ContentStepTests(_Content):
             self.assertTrue(result["applied"] or result["adopted"])
             self.assertTrue(step.applied(self.root, planned.plan_identity))
             self.assertTrue(step.archive(self.root, planned.plan_identity)["retained"])
+
+    def test_content_validator_is_check_only_on_this_fixture(self):
+        """PROVED on the legacy-root fixture: the content step's validator
+        writes nothing (no source-intelligence synchronization)."""
+        from literate_ai.adapters.project_layout_content_step import _validator
+
+        self.apply_metadata()
+        before = census(self.root)
+        try:
+            report = _validator(self.root)
+        except Exception as error:  # noqa: BLE001 - outcome is not the subject
+            report = error
+        self.assertEqual(census(self.root), before, report)
 
     def test_changed_live_input_refuses_before_any_write(self):
         step = self.step(validator=lambda root: None)
@@ -803,12 +808,11 @@ class LegacyRootComposerJourneyTests(_Journey):
     Composer seam, not the public front door."""
 
     def steps(self, **content):
+        from literate_ai.adapters import project_layout_update as composer
         from literate_ai.adapters.project_layout_catalog_step import catalog_step
         from literate_ai.adapters.project_layout_framework_step import (
             framework_step,
         )
-
-        from literate_ai.adapters import project_layout_update as composer
 
         return (
             composer.MetadataStep(),
@@ -924,16 +928,434 @@ class LegacyRootUpdateJourneyTests(_Journey):
         self.assert_compensated_exactly(before, value)
 
 
-@unittest.skip(
-    "PENDING (explicit acceptance, not removed): inherited-catalog (parent) "
-    "content is not owner-planned against a layout predecessor yet (typed "
-    "project.layout.content_owner_pending). Required: a REAL parent "
-    "merge-plus-rollback journey through the public update with the current "
-    "authority and the real validator"
-)
-class LegacyCompositeUpdateJourneyTests(unittest.TestCase):
+
+_PARENT_FLAVOR = "flavors/lang-python/flavor.md"
+
+
+def _parent_template(target: Path):
+    """A CURRENT-source LEGACY_ROOT_FIXTURE project WITH repository parents,
+    initialized by the REAL initialization owner (recorded parent selection,
+    resolved lineage, inherited flavor catalog and its imports.json). The
+    parent snapshot source is modeled (no network); every project file is the
+    owner's own output."""
+    from literate_ai.adapters.project_initialization import (
+        FilesystemProjectInitializationAdapter,
+    )
+    from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+    from literate_ai.adapters.repository_catalogs import InheritedCatalogPlan
+    from tests.support.fixtures_test_repository_updates import (
+        fixture,
+        flavor_item,
+        origin,
+    )
+
+    selection, _root_node, child, lineage = fixture()
+    item = flavor_item(child, "lang-python", "lang-python")
+    catalogs = InheritedCatalogPlan(lineage, (item,))
+    FilesystemProjectInitializationAdapter(
+        standard_binding_provider=lambda: None,
+        initialization_origin_provider=origin,
+        repository_lineage_resolver=lambda _: lineage,
+        repository_catalog_planner=lambda _: catalogs,
+    ).initialize(
+        target,
+        empty=True,
+        source_intelligence_provider="none",
+        parent_selection=selection,
+        flavor_selectors=("+python", "+macos"),
+        _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE,
+    )
+    return lineage, catalogs, child
+
+
+class _Parent(unittest.TestCase):
+    """A legacy root WITH parents: a local catalog edit beside an upstream
+    parent change (a clean three-way catalog merge)."""
+
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "template"
+        cls.lineage, catalogs, cls.child = _parent_template(cls.template)
+        from dataclasses import replace
+
+        (item,) = catalogs.items
+        cls.upstream = replace(
+            catalogs,
+            items=(
+                replace(
+                    item,
+                    files=tuple(
+                        replace(
+                            file,
+                            content=file.content.replace(b"\n", b"\n# Parent\n", 1),
+                        )
+                        if file.destination == _PARENT_FLAVOR
+                        else file
+                        for file in item.files
+                    ),
+                ),
+            ),
+        )
+
+    def setUp(self):
+        from tests.support.fixtures_test_repository_updates import origin
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "project"
+        shutil.copytree(self.template, self.root)
+        self.origin = origin()
+        target = self.root / _PARENT_FLAVOR
+        target.write_bytes(target.read_bytes() + b"\nLocal policy\n")
+        self.lineages = {self.lineage.selection: self.lineage}
+        self.provider = SimpleNamespace(
+            update_blobs=lambda *_args: {},
+            deadline_evidence={},
+            list_remote_heads=lambda _url: (),
+        )
+        self.sources = ExitStack()
+        self.addCleanup(self.sources.close)
+        from unittest.mock import patch
+
+        # The modeled parent snapshot source (no network): the owners'
+        # resolver and catalog planner answer from these fixtures only.
+        self.sources.enter_context(
+            patch(
+                "literate_ai.application.repository_lineage."
+                "resolve_repository_lineage",
+                lambda selection, _provider: self.lineages[selection],
+            )
+        )
+        self.sources.enter_context(
+            patch(
+                "literate_ai.adapters.repository_catalogs.plan_inherited_catalogs",
+                lambda lineage, _provider: replace_lineage(self.upstream, lineage),
+            )
+        )
+
+    def follow(self, revision):
+        """Model a parent that also advertises ``revision`` (same project)."""
+        from dataclasses import replace
+
+        from literate_ai.contracts import (
+            RepositoryLineage,
+            RepositoryParentReference,
+            RepositoryParentSelection,
+        )
+
+        child = replace(self.child, requested_revision=revision)
+        selection = RepositoryParentSelection.inherit(
+            (RepositoryParentReference(child.repository_url, revision),)
+        )
+        root_node = self.lineage.nodes[0]
+        followed = RepositoryLineage(
+            selection, (root_node, child), (child.identity,)
+        )
+        self.lineages[selection] = followed
+        return followed
+
+    def step(self, **options):
+        return content_step(origin_provider=lambda: self.origin, **options)
+
+    def issue(self):
+        return predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+
+    def planned(self, step, choices=None):
+        value, _plan = self.issue()
+        chain = (SimpleNamespace(owner="metadata", predecessor=value),)
+        with content_inputs(choices or content_decisions(), None, provider=self.provider):
+            return step.plan_after(self.root, {}, chain)
+
+    def apply_metadata(self):
+        return LegacyFixture.apply_metadata(self)
+
+    held = _Content.held
+
+
+def replace_lineage(plan, lineage):
+    from dataclasses import replace
+
+    return replace(
+        plan,
+        lineage=lineage,
+        items=tuple(
+            replace(item, node=lineage.nodes[-1]) for item in plan.items
+        ),
+    )
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ParentContentStepTests(_Parent):
+    """The composite content (repository parents) planned by the REAL owners
+    against the issued metadata predecessor and applied natively through ONE
+    content journal. CURRENT-source parent fixture; not 1.3.1; not native."""
+
+    def test_real_parent_plan_is_prospective_and_refused(self):
+        """PLANNER-PRODUCED (not a manual mark): the predecessor-bound
+        repository, framework and reparent selections are refused by every
+        native mutating entry after the predecessor published, before any
+        read or write."""
+        from literate_ai.adapters.project_reparenting import (
+            FilesystemRepositoryReparentAdapter,
+        )
+        from literate_ai.adapters.repository_updates import (
+            FilesystemRepositoryUpdateAdapter,
+        )
+
+        self.follow("release-2")
+        planned = self.planned(
+            self.step(), content_decisions(follow_ref="release-2")
+        )
+        self.assertTrue(planned.applicable, planned.blockers)
+        composite = planned.private
+        self.assertIsNotNone(composite.follow)
+        self.apply_metadata()
+        before = census(self.root)
+        for call in (
+            lambda: FilesystemRepositoryUpdateAdapter().apply(
+                self.root, composite.lineage
+            ),
+            lambda: apply_project_update(composite.framework, self.root),
+            lambda: FilesystemRepositoryReparentAdapter().apply(
+                self.root, composite.follow
+            ),
+            lambda: FilesystemRepositoryReparentAdapter.rollback_staged_update(
+                self.root, composite.follow
+            ),
+        ):
+            with self.subTest(call=call):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    call()
+                self.assertEqual(
+                    raised.exception.code, "project.layout.prospective_apply"
+                )
+        self.assertEqual(census(self.root), before)
+
+    def test_composite_effects_bind_catalog_provenance_framework_checkpoint(self):
+        planned = self.planned(self.step())
+        self.assertTrue(planned.applicable, planned.blockers)
+        proofs = [row["proof"] for row in planned.effects]
+        self.assertIn("catalog", proofs)
+        self.assertIn("provenance", proofs)
+        self.assertEqual(planned.effects[-1]["path"], "litai/.literate/update-bases.json")
+        # ONE checkpoint write: every path once.
+        paths = [row["path"] for row in planned.effects]
+        self.assertEqual(len(paths), len(set(paths)))
+        catalog = next(row for row in planned.effects if row["proof"] == "catalog")
+        self.assertEqual(catalog["path"], _PARENT_FLAVOR)
+        # A clean merge keeps the pre-image mode: no explicit mode is bound.
+        self.assertNotIn("mode", catalog)
+
+    def test_prospective_composite_equals_native_after_metadata(self):
+        from literate_ai.adapters.project_layout_composite_content import (
+            plan_composite_content,
+        )
+        from literate_ai.adapters.project_update_journal import effect_rows
+
+        planned = self.planned(self.step())
+        self.apply_metadata()
+        native = plan_composite_content(
+            self.root,
+            content_decisions(),
+            None,
+            provider=self.provider,
+            origin_provider=lambda: self.origin,
+        )
+        self.assertEqual(effect_rows(list(native.writes)), list(planned.effects))
+        self.assertEqual(native.record(), planned.private.record())
+
+    def test_follow_ref_is_bound_into_the_identity_and_journaled(self):
+        followed = self.follow("release-2")
+        plain = self.planned(self.step())
+        planned = self.planned(
+            self.step(validator=lambda root: None),
+            content_decisions(follow_ref="release-2"),
+        )
+        self.assertTrue(planned.applicable, planned.blockers)
+        self.assertNotEqual(plain.plan_identity, planned.plan_identity)
+        lineage_rows = [row for row in planned.effects if row["proof"] == "lineage"]
+        self.assertEqual(len(lineage_rows), 2)
+        self.apply_metadata()
+        with self.held(), content_inputs(
+            content_decisions(follow_ref="release-2"), None, provider=self.provider
+        ):
+            self.step(validator=lambda root: None).apply_bound(
+                self.root,
+                planned.to_dict(),
+                {},
+                {"content_decisions": content_decisions(follow_ref="release-2")},
+            )
+        from literate_ai.adapters.repository_lineage import (
+            FilesystemRepositoryLineageStore,
+        )
+
+        self.assertEqual(
+            FilesystemRepositoryLineageStore(self.root).load(),
+            (followed.selection, followed),
+        )
+        assert_effects_published(self, self.root, planned.effects)
+
+    def test_unpin_of_a_moving_selector_is_refused_typed(self):
+        planned = self.planned(self.step(), content_decisions(unpin=True))
+        self.assertFalse(planned.applicable)
+        self.assertEqual(
+            planned.blockers[0]["code"], "repository_update.parent_not_pinned"
+        )
+
+    def test_take_upstream_must_name_a_planned_conflict(self):
+        planned = self.planned(
+            self.step(), content_decisions(take_upstream=(_PARENT_FLAVOR,))
+        )
+        self.assertFalse(planned.applicable)
+        self.assertEqual(
+            planned.blockers[0]["code"],
+            "repository_update.take_upstream_not_conflict",
+        )
+
+    def test_record_work_items_is_refused_typed(self):
+        planned = self.planned(
+            self.step(), content_decisions(record_work_items=True, queue="q.md")
+        )
+        self.assertFalse(planned.applicable)
+        self.assertEqual(
+            planned.blockers[0]["code"], "project.layout.update_option_unsupported"
+        )
+
+    def test_composite_merges_through_one_journal_with_the_real_validator(self):
+        step = self.step()  # the composite's real validator (no sync writes)
+        planned = self.planned(step)
+        self.apply_metadata()
+        with self.held(), content_inputs(
+            content_decisions(), None, provider=self.provider
+        ):
+            result = step.apply_bound(
+                self.root, planned.to_dict(), {}, {"content_decisions": content_decisions()}
+            )
+        self.assertIn(_PARENT_FLAVOR, result["applied"])
+        merged = (self.root / _PARENT_FLAVOR).read_bytes()
+        self.assertIn(b"# Parent", merged)
+        self.assertTrue(merged.endswith(b"Local policy\n"))
+        assert_effects_published(self, self.root, planned.effects)
+        self.assertTrue(step.applied(self.root, planned.plan_identity))
+
+    def test_composite_validator_is_check_only_on_this_fixture(self):
+        """PROVED on this fixture, not assumed: the composite validator (no
+        source-intelligence synchronization) leaves every node, mode and byte
+        unchanged, before and after containment. Scope: the fixture's
+        configured provider; see the log for CodeGraph-contained policies."""
+        from literate_ai.adapters.project_layout_composite_content import (
+            composite_validator,
+        )
+
+        self.apply_metadata()
+        for _round in range(2):
+            before = census(self.root)
+            try:
+                report = composite_validator(self.root)
+            except Exception as error:  # noqa: BLE001 - outcome is not the subject
+                report = error
+            self.assertEqual(census(self.root), before, report)
+
+    def test_validation_failure_restores_the_exact_composite_pre_images(self):
+        def fail(root):
+            raise ProjectUpdateError("project.validation_failed", "injected")
+
+        step = self.step(validator=fail)
+        planned = self.planned(step)
+        self.apply_metadata()
+        before = census(self.root)
+        with self.held(), content_inputs(
+            content_decisions(), None, provider=self.provider
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                step.apply_bound(
+                    self.root,
+                    planned.to_dict(),
+                    {},
+                    {"content_decisions": content_decisions()},
+                )
+        self.assertEqual(raised.exception.code, "project.layout.content_refused")
+        journal = journal_path(self.root, planned.plan_identity)
+
+        def outside(rows):
+            prefix = journal.relative_to(self.root).as_posix()
+            return {
+                key: row
+                for key, row in rows.items()
+                if key != prefix and not key.startswith(prefix + "/")
+                and not key.endswith("repository-lineage.lock")
+            }
+
+        self.assertEqual(outside(census(self.root)), outside(before))
+        self.assertTrue(os.path.lexists(journal / "rolled-back"))
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+@unittest.skipIf(_public_pending() is not None, str(_public_pending()))
+class LegacyCompositeUpdateJourneyTests(_Parent):
+    """PUBLIC ``litai update`` on a CURRENT-source legacy root WITH parents:
+    the default composition contains the project and merges framework AND
+    catalog content in one envelope; a validation failure compensates exactly.
+    Skipped ONLY while core's ``PENDING_OWNERS`` blocks every legacy plan
+    (static composer fact, see ``_public_pending``)."""
+
+    def invoke(self, *arguments, validator=None):
+        from unittest.mock import patch
+
+        from tests.critical.test_update_layout_cli import invoke
+
+        with ExitStack() as stack:
+            stack.enter_context(modeled_origin())
+            stack.enter_context(
+                patch(
+                    "literate_ai.cli.project._repository_fetch_provider",
+                    return_value=self.provider,
+                )
+            )
+            if validator is not None:
+                stack.enter_context(
+                    patch(
+                        "literate_ai.adapters.project_layout_composite_content."
+                        "composite_validator",
+                        validator,
+                    )
+                )
+            return invoke("update", str(self.root), *arguments)
+
+    def plan(self):
+        code, value = self.invoke("--rewrite-reference", _REFERENCE)
+        self.assertEqual(code, 0, value)
+        plan = value["layout"]
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertEqual(plan["steps"][-1]["owner"], "content")
+        return value["update_plan_identity"]
+
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):
-        raise AssertionError("not implemented: composite content predecessor mode")
+        identity = self.plan()
+        before = census(self.root)
+
+        def fail(root):
+            raise ProjectUpdateError("project.validation_failed", "injected")
+
+        code, value = self.invoke(
+            "--rewrite-reference", _REFERENCE,
+            "--apply", "--acknowledge", "--expect-plan", identity,
+            validator=fail,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(value["status"], "compensated", value)
+        self.assertEqual(census(self.root), before)
+        code, value = self.invoke(
+            "--rewrite-reference", _REFERENCE,
+            "--apply", "--acknowledge", "--expect-plan", identity,
+        )
+        self.assertEqual(code, 0, value)
+        self.assertEqual(value["status"], "applied")
+        merged = (self.root / "litai" / _PARENT_FLAVOR).read_bytes()
+        self.assertIn(b"# Parent", merged)
+        self.assertTrue(merged.endswith(b"Local policy\n"))
 
 
 if __name__ == "__main__":
