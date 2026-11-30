@@ -98,6 +98,10 @@ from literate_ai.contracts import (
     StandardSourceAdmissionMembership,
     canonical_identity,
 )
+from literate_ai.contracts.authoring_markdown import (
+    parse_authoring_markdown,
+    render_authoring_markdown,
+)
 from tests.e2e import test_cli_model_free_rebuild as fixture
 
 SAMPLE = "litai/samples/hello-component"
@@ -915,6 +919,159 @@ class AdmittedRebuildTests(_PublicAdmissionContinuation):
             self.assertEqual(
                 refused.exception.code, "admission_dispatch.catalog_mapping_invalid"
             )
+
+
+class SharedDependencyContinuationTests(_PublicAdmissionContinuation):
+    """Public multi-Component continuation with a shared dependency (diamond).
+
+    The starter root and a second Component both require one shared core, so
+    the locked graph has three participants and core is a dependency of two
+    consumers. The public command admits every producer return once, schedules
+    one Component pin per participant plus one full-participant composition,
+    and continues with one accepted-source rebuild of every node.
+    """
+
+    admit_and_rebuild = AdmittedRebuildTests.admit_and_rebuild
+    continued = AdmittedRebuildTests.continued
+
+    def setUp(self) -> None:
+        super().setUp()
+        root = self.project / SAMPLE
+        components = self.project / "litai/components"
+
+        def requirement(requirement_id, capability):
+            return {
+                "requirement_id": requirement_id,
+                "capability": capability,
+                "version_range": ">=1,<2",
+                "dependency_kind": "generation",
+                "optional": False,
+                "constraints": [],
+            }
+
+        def author(path, name, capability, requires):
+            document, body = parse_authoring_markdown(
+                (root / "component.md").read_bytes(), source="component.md"
+            )
+            document["display_name"] = name
+            document["sample"] = False
+            if capability is not None:
+                interface = path / "interfaces" / f"{name}.md"
+                interface.parent.mkdir(parents=True)
+                interface.write_text(
+                    f"# {name}\n\nThe {capability} capability greets a JSON name.\n"
+                )
+                document["provides"] = [
+                    *document["provides"],
+                    {
+                        "name": capability,
+                        "version": "1.0.0",
+                        "interface": {"uri": f"interfaces/{name}.md", "pin": None},
+                    },
+                ]
+            document["requires"] = requires
+            (path / "component.md").write_bytes(
+                render_authoring_markdown(document, body)
+            )
+
+        author(
+            components / "greeting-core", "greeting-core", "example.greeting-core", []
+        )
+        author(
+            components / "greeting-mid",
+            "greeting-mid",
+            "example.greeting-mid",
+            [requirement("core", "example.greeting-core")],
+        )
+        document, body = parse_authoring_markdown(
+            (root / "component.md").read_bytes(), source="component.md"
+        )
+        document["requires"] = [
+            requirement("core", "example.greeting-core"),
+            requirement("mid", "example.greeting-mid"),
+        ]
+        (root / "component.md").write_bytes(render_authoring_markdown(document, body))
+        (root / "component.lock.json").unlink()
+        status, envelope = self.invoke("lock", str(root))
+        self.assertEqual(status, 0, envelope)
+        nodes = json.loads((root / "component.lock.json").read_text())["nodes"]
+        self.names = {node["revision"]["coordinate"]["name"] for node in nodes}
+        self.assertEqual(
+            self.names, {"hello-component", "greeting-mid", "greeting-core"}
+        )
+        # The reviewed root oracle is unchanged; its specification set grew.
+        [root_node] = [
+            node
+            for node in nodes
+            if node["revision"]["coordinate"]["name"] == "hello-component"
+        ]
+        identity = root_node["revision"]["specification_set_identity"]
+        oracle_path = (
+            self.project / "litai/verification/acceptance/hello-component.json"
+        )
+        oracle = json.loads(oracle_path.read_text())
+        oracle["specification_set_identity"] = (
+            f"{identity['algorithm']}:{identity['digest']}"
+        )
+        oracle_path.write_text(json.dumps(oracle, indent=2) + "\n")
+        status, envelope = self.invoke(
+            "project", "documentation-review", str(self.project), "--record"
+        )
+        self.assertEqual(status, 0, envelope)
+
+    def test_shared_dependency_is_one_event_and_one_full_composition(self):
+        result, seen = self.continued("shared")
+        admissions = result["source_admissions"]
+        dispatch = result["admission_dispatch"]
+        rebuilt = result["admitted_rebuild"]
+        self.assertTrue(rebuilt["passed"], rebuilt)
+        # One generation and one admission per participant, by the producer,
+        # under one lifecycle lock; the shared core is admitted once.
+        self.assertEqual(len(seen.generated_nodes), 1)
+        self.assertEqual(len(admissions), 3)
+        self.assertEqual(seen.admission_calls, ["admit", "prepare"] * 3)
+        self.assertEqual(
+            sorted(seen.publications),
+            sorted(item["membership_identity"] for item in admissions),
+        )
+        self.assertEqual(seen.locks, ["rebuild"])
+        # One event per producer-returned member, joined to its own pin.
+        self.assertEqual(
+            sorted(event["admission_identity"] for event in dispatch["events"]),
+            sorted(item["membership_identity"] for item in admissions),
+        )
+        components = [
+            item for item in dispatch["scheduled"] if item["kind"] == "component"
+        ]
+        [composition] = [
+            item for item in dispatch["scheduled"] if item["kind"] == "composition"
+        ]
+        self.assertEqual(
+            {item["coordinate"] for item in components},
+            {f"component://example/{name}" for name in self.names},
+        )
+        self.assertEqual(
+            {item["pin_identity"] for item in components},
+            {event["pin_identity"] for event in dispatch["events"]},
+        )
+        self.assertEqual(len(dispatch["scheduled"]), 4)
+        for item in dispatch["scheduled"]:
+            self.assertEqual(item["action"], "run")
+            self.assertEqual(item["pipeline"], ["generated-tests", "acceptance"])
+        self.assertTrue(composition["coordinate"].startswith("standard-rebuild:"))
+        # The continuation restores, checks and rebuilds every node exactly once
+        # from accepted source; nothing is regenerated.
+        self.assertEqual(len(seen.restored), 3)
+        self.assertEqual(len(seen.worker_checks), 3)
+        self.assertEqual(seen.check_depths, [1, 1, 1])
+        nodes = [
+            item for layer in rebuilt["dag"]["layers"] for item in layer["components"]
+        ]
+        self.assertEqual(
+            sorted(item["revision"] for item in nodes),
+            sorted(item["component_revision"] for item in admissions),
+        )
+        self.assertEqual({item["source"] for item in nodes}, {"reused"})
 
 
 if __name__ == "__main__":
