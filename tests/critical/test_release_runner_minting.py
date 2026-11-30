@@ -66,7 +66,14 @@ class MintingTests(unittest.TestCase):
         self.directory = Path(directory.name)
         os.chmod(self.directory, 0o700)
         self.record = self.directory / "minted.json"
-        for key in ("jit_status", "jit_runner_name", "delete_status", "jit_config"):
+        for key in (
+            "jit_status",
+            "jit_runner_name",
+            "delete_status",
+            "jit_config",
+            "jit_omit",
+            "jit_drop_connection",
+        ):
             self.api.state.pop(key, None)
         self.api.state.update(
             public=True,
@@ -375,6 +382,44 @@ class MintingTests(unittest.TestCase):
         self.assertIn("runner 4243 may still be registered", str(error))
         self.api.state["delete_status"] = None
         self.api.state["runners"] = {}
+
+    def test_a_known_id_is_retired_whatever_else_is_invalid(self):
+        # Codex residual (36fe33328): a 201 with a valid id but no name.
+        self.api.state["jit_omit"] = ("name",)
+
+        def body():
+            with self.mint():
+                self.fail("the body must not run")
+
+        self.refused("runner.mint_invalid", body)
+        self.assertEqual(self.delivered, [])
+        self.assert_retired()
+
+    def test_an_unknown_registration_is_reported_by_name_not_retired(self):
+        # No id in the answer, or no answer at all after the POST: retirement
+        # cannot be claimed; the unique name is reported for reconciliation.
+        for name, state in (
+            ("no id", {"jit_omit": ("id",)}),
+            ("dropped", {"jit_drop_connection": True}),
+        ):
+            with self.subTest(name):
+                self.api.state.update(state)
+                with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+                    with self.mint():
+                        self.fail("the body must not run")
+                self.errors = [*getattr(self, "errors", []), caught.exception]
+                (registered,) = self.api.state["runners"].values()
+                text = " ".join(
+                    [str(caught.exception), *getattr(caught.exception, "__notes__", [])]
+                )
+                self.assertIn("registration unknown", text)
+                self.assertIn(registered["name"], text)
+                self.assertNotIn("retired", text)
+                self.assertFalse(self.record.exists())
+                self.assertEqual(self.delivered, [])
+                for key in state:
+                    self.api.state.pop(key)
+                self.api.state["runners"] = {}
 
     def test_the_token_is_sent_only_as_an_authorization_header(self):
         with self.mint():

@@ -162,19 +162,27 @@ class GitHubRunnerApi(GitHubRunProvenance):
         if status != 201:
             # Never echo the body: it may carry a config or token material.
             _error("runner.mint_refused", f"JIT endpoint answered {status}")
-        # The runner identity is parsed first and returned even when the config
-        # is unusable, so the caller can always retire a registered runner.
+        # Never raises on metadata: the id, the name and the config are each
+        # parsed on their own, so a valid known id always reaches the caller
+        # (and teardown) even when everything else in the answer is invalid.
         try:
             value = json.loads(content)
-            runner = value["runner"]
-            runner_id, runner_name = str(runner["id"]), runner["name"]
-        except (ValueError, KeyError, TypeError) as exc:
-            raise ReceiptEvidencePipelineError(
-                "runner.mint_invalid", "JIT endpoint answer is malformed"
-            ) from exc
-        if not runner_id.isdecimal():
-            _error("runner.mint_invalid", "JIT endpoint answer is malformed")
-        return runner_id, runner_name, value.get("encoded_jit_config")
+        except ValueError:
+            value = None
+        runner = value.get("runner") if isinstance(value, dict) else None
+        runner = runner if isinstance(runner, dict) else {}
+        identity = runner.get("id")
+        runner_id = (
+            str(identity)
+            if isinstance(identity, int)
+            and not isinstance(identity, bool)
+            or isinstance(identity, str)
+            and identity.isdecimal()
+            else None
+        )
+        runner_name = runner.get("name")
+        encoded = value.get("encoded_jit_config") if isinstance(value, dict) else None
+        return runner_id, runner_name, encoded
 
     def runner_registered(self, runner_id: str) -> bool:
         status, _ = self._send("GET", f"/actions/runners/{runner_id}")
@@ -289,9 +297,23 @@ def minted_runner(
     record_written = False
     record_path = Path(record_path)
     try:
-        runner_id, minted_name, encoded = api.generate_jitconfig(
-            name=name, labels=["self-hosted", request.label], group=runner_group_id
-        )
+        try:
+            runner_id, minted_name, encoded = api.generate_jitconfig(
+                name=name,
+                labels=["self-hosted", request.label],
+                group=runner_group_id,
+            )
+        except ReceiptEvidencePipelineError as exc:
+            if exc.code == "runner.transport":
+                # The POST may have registered a runner whose id we never saw:
+                # no retirement can be claimed, only bounded reconciliation.
+                exc.add_note(_unknown_registration(name))
+            raise
+        if runner_id is None:
+            _error(
+                "runner.mint_invalid",
+                "JIT endpoint answer has no runner id; " + _unknown_registration(name),
+            )
         config = JitConfig(encoded)
         del encoded
         if minted_name != name:
@@ -324,6 +346,13 @@ def minted_runner(
         failure = _retire(api, runner_id, record_path)
         if failure is not None:
             _error("runner.retire_failed", failure)
+
+
+def _unknown_registration(name: str) -> str:
+    return (
+        f"release runner registration unknown: a runner named {name} may be "
+        "registered; reconcile by listing the repository runners by that name"
+    )
 
 
 def _retire(

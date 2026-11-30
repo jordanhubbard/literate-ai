@@ -120,11 +120,22 @@ class FakeGitHub:
                     }
                     runners[identity] = runner
                     state.setdefault("jit_requests", []).append(value)
+                    if state.get("jit_drop_connection"):
+                        # Registered, then the connection drops: no answer.
+                        self.close_connection = True
+                        self.wfile.flush()
+                        self.connection.shutdown(2)
+                        return None
+                    answered = {
+                        k: v
+                        for k, v in runner.items()
+                        if k not in state.get("jit_omit", ())
+                    }
                     return self._send(
                         201,
                         json.dumps(
                             {
-                                "runner": runner,
+                                "runner": answered,
                                 "encoded_jit_config": state.get(
                                     "jit_config", "JIT-SECRET-CONFIG"
                                 ),
