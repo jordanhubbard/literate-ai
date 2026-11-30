@@ -1350,3 +1350,78 @@ class CycleMeasurementHarnessTests(DevelopmentEvidenceTestCase):
             with self.subTest(document=document):
                 with self.assertRaises(ValueError):
                     ci_job_intervals(document)
+
+
+class FinalCurrentnessTests(DevelopmentEvidenceTestCase):
+    """P1 v2: the owner's final currentness of a produced outcome.
+
+    COMPONENT ISOLATION, S4a DOUBLES. An expected refusal is a diagnostic
+    code, an interrupt or unexpected error releases every held resource and
+    propagates with the decided outcome kept, and the successful publication
+    tail calls nothing.
+    """
+
+    def refusing(self, hook=None):
+        def gate(documents):
+            if hook is not None:
+                hook()
+            return frozenset({"open"})
+
+        return gate
+
+    def test_published_outcome_is_current_with_no_tail_callback(self):
+        from tests.support.development_evidence_fixtures import FakeBoundObservation
+
+        calls = []
+        real = FakeBoundObservation.require_current
+
+        def counted(observation):
+            calls.append(1)
+            return real(observation)
+
+        with mock.patch.object(FakeBoundObservation, "require_current", counted):
+            production = self.produce()
+        self.assertPublished(production)
+        self.assertEqual(production.currentness, "current")
+        # The pre-close check and the two owned local check rounds of the
+        # publication path; none after the final rename.
+        self.assertEqual(len(calls), 3)
+
+    def test_refused_outcome_reports_current_or_its_stale_code(self):
+        production = self.produce(residual_gate=self.refusing())
+        self.assertNotPublished(production, "development_evidence.residual_open")
+        self.assertEqual(production.currentness, "current")
+        data = self.project.data
+        stale = self.produce(
+            residual_gate=self.refusing(lambda: data.write_bytes(b"changed\n"))
+        )
+        self.assertNotPublished(stale, "development_evidence.residual_open")
+        self.assertNotEqual(stale.currentness, "current")
+        self.assertIsNotNone(stale.currentness)
+
+    def test_interrupt_or_unexpected_error_releases_and_propagates(self):
+        from literate_ai.projects import _PROJECT_OBSERVATION_PASS
+        from tests.support.development_evidence_fixtures import FakeBoundObservation
+
+        for raised in (KeyboardInterrupt, RuntimeError):
+            with self.subTest(raised=raised.__name__):
+
+                def failing(_observation, raised=raised):
+                    raise raised("in the owned check")
+
+                with (
+                    mock.patch.object(FakeBoundObservation, "require_current", failing),
+                    self.assertRaises(raised) as caught,
+                ):
+                    self.produce(residual_gate=self.refusing())
+                outcome = caught.exception.development_evidence_outcome
+                self.assertFalse(outcome.published)
+                self.assertEqual(outcome.reason, "development_evidence.residual_open")
+                self.assertIsNone(_PROJECT_OBSERVATION_PASS.get())
+                self.assertFalse(owner._ACTIVE.get())
+                self.assertTrue(
+                    any(
+                        "currentness=unchecked" in note
+                        for note in caught.exception.__notes__
+                    )
+                )

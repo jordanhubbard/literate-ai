@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -228,8 +229,13 @@ class EvidenceRun:
         parent: str | None = None,
         host: Mapping[str, object] | None = None,
         pins: Mapping[str, object] | None = None,
+        runner_id: str | None = None,
     ) -> AbstractContextManager[EvidenceNode]:
-        """Return a context manager for a node; failed allocation becomes a no-op."""
+        """Return a context manager for a node; failed allocation becomes a no-op.
+
+        ``runner_id`` names the executing runner when the caller knows it;
+        otherwise ``node_runner_identity`` derives it from known facts only.
+        """
 
         node_id = self._allocate_node_id()
         if node_id is None:
@@ -250,6 +256,7 @@ class EvidenceRun:
             ),
             host=host,
             pins=pins,
+            runner_id=runner_id,
         )
 
     def child_environment(
@@ -396,6 +403,42 @@ class EvidenceRun:
             return None
 
 
+def node_runner_identity(
+    host: Mapping[str, object] | None,
+    *,
+    explicit: str | None = None,
+    environment: Mapping[str, str] | None = None,
+) -> str | None:
+    """The executing runner's identity, from facts the owners already hold.
+
+    In order:
+    - an explicit identity from the caller;
+    - ``worker:<worker_id>`` when the node's host mapping names a worker;
+    - ``ci:<RUNNER_NAME>`` inside GitHub Actions with a runner name;
+    - ``host:sha256:<16 hex>``, a digest of this host's name (no host name is
+      written into evidence).
+    None when none of these is known: the runner is absent, never invented,
+    so ``evidence_timing`` keeps runner seconds unknown.
+    """
+
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    worker_id = (host or {}).get("worker_id")
+    if isinstance(worker_id, str) and worker_id:
+        return f"worker:{worker_id}"
+    configured = os.environ if environment is None else environment
+    runner_name = configured.get("RUNNER_NAME", "")
+    if configured.get("GITHUB_ACTIONS") == "true" and runner_name:
+        return f"ci:{runner_name}"
+    try:
+        name = socket.gethostname()
+    except OSError:
+        return None
+    if not name:
+        return None
+    return "host:sha256:" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+
+
 class EvidenceNode(AbstractContextManager["EvidenceNode"]):
     """A node whose lifecycle records are append-only snapshots."""
 
@@ -409,6 +452,7 @@ class EvidenceNode(AbstractContextManager["EvidenceNode"]):
         parent: str | None,
         host: Mapping[str, object] | None,
         pins: Mapping[str, object] | None,
+        runner_id: str | None = None,
     ) -> None:
         self.run = run
         self.node_id = node_id
@@ -431,6 +475,10 @@ class EvidenceNode(AbstractContextManager["EvidenceNode"]):
             "ended_at": None,
             "error": None,
         }
+        # Present only when the executing runner is known; never invented.
+        identity = node_runner_identity(host, explicit=runner_id)
+        if identity is not None:
+            self._record_state["runner_id"] = identity
         self._finalized = False
 
     def _append(self) -> None:
@@ -1495,6 +1543,7 @@ __all__ = [
     "explain_run",
     "latest_run",
     "load_run",
+    "node_runner_identity",
     "open_run",
     "prune_runs",
     "record_subprocess",

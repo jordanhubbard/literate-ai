@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections import Counter
@@ -19,7 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from packaging.version import InvalidVersion, Version
 
@@ -83,6 +84,7 @@ from literate_ai.projects import (
 from literate_ai.release_qualification import (
     QUALIFICATION_RECORD_SCHEMA,
     CITestedFile,
+    QualificationPlan,
     QualificationRunner,
     ReleaseQualificationError,
     ReleaseQualificationPolicy,
@@ -3500,6 +3502,140 @@ def _qualification_workers(
     )
 
 
+class QualificationObserver(Protocol):
+    """Optional, record-only observer of ``qualify_release`` (row 9, route 1).
+
+    ``on_plan(plan)``: the real ``QualificationPlan`` from ``plan_qualification``
+    at the exact HEAD, before any gate starts.
+
+    ``on_gate(*, tier, action, platform, node_id, started_at, finished_at,
+    outcome, interval_kind)``: every gate run, as it finishes.
+    - ``tier``: ``local``, ``worker`` or ``ci``.
+    - ``action``: the qualification action name (``ci`` for the CI tier).
+    - ``platform``: the worker or CI platform; None for the local host, which
+      covers ``plan.local``.
+    - ``node_id``: the gate's evidence-ledger node. Local gates are recorded
+      in a real ledger (the ambient run, else one this call owns) whenever an
+      observer is given. Worker gates carry the worker result's node. CI has
+      none (None).
+    - ``started_at`` / ``finished_at``: aware UTC ISO times taken around the
+      gate call.
+    - ``outcome``: ``passed``, ``failed``, ``unavailable`` (a worker could not
+      run) or ``error`` (the call raised).
+    - ``interval_kind``: ``gate-call`` for local and worker gates; ``ci-wait``
+      for CI, where the interval is this coordinator's WAIT on the observed CI
+      run, NOT a provider job lease. Job leases come only from GitHub job
+      metadata (``started_at`` / ``completed_at`` per job), kept separate.
+
+    ``on_complete(*, outcome, observer_errors)`` (optional): called last, with
+    ``outcome`` ``passed`` or ``failed`` and ``observer_errors``, a tuple of
+    ``{"method", "tier"?, "action"?, "platform"?, "error"}``. The same tuple is
+    also set as the observer's ``qualification_observer_errors`` attribute,
+    even when ``on_complete`` is missing or fails.
+
+    The observer never influences dispatch, deadlines, retries or results. A
+    missing ``on_plan``/``on_gate`` or any exception it raises is RECORDED as
+    an observer error, never raised. A consumer must treat a gate or run with
+    an observer error as UNKNOWN. A failing qualification's exception also
+    carries the errors as a note. Calls are serialized with a lock; worker
+    gates report from their worker threads.
+    """
+
+    def on_plan(self, plan: QualificationPlan) -> None: ...
+
+    def on_gate(
+        self,
+        *,
+        tier: str,
+        action: str,
+        platform: str | None,
+        node_id: str | None,
+        started_at: str,
+        finished_at: str,
+        outcome: str,
+        interval_kind: str,
+    ) -> None: ...
+
+    def on_complete(
+        self, *, outcome: str, observer_errors: tuple[dict[str, object], ...]
+    ) -> None: ...
+
+
+class _ObserverCalls:
+    """Record-only calls into an optional observer; failures are kept, never raised."""
+
+    def __init__(self, observer: object | None) -> None:
+        self.observer = observer
+        self.errors: list[str] = []
+        self._lock = threading.Lock()
+
+    def call(self, method: str, *args: object, **kwargs: object) -> None:
+        if self.observer is None:
+            return
+        target = getattr(self.observer, method, None)
+        if not callable(target):
+            if method in {"on_plan", "on_gate"}:
+                self._error(method, kwargs, "AttributeError", "method missing")
+            return
+        with self._lock:
+            try:
+                target(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - observers never change results
+                self._error(method, kwargs, type(exc).__name__, str(exc))
+
+    def _error(
+        self, method: str, fields: dict[str, object], kind: str, message: str
+    ) -> None:
+        self.errors.append(
+            {
+                "method": method,
+                **{
+                    name: fields.get(name)
+                    for name in ("tier", "action", "platform")
+                    if name in fields
+                },
+                "error": f"{kind}: {message}",
+            }
+        )
+
+    def gate(self, **fields: object) -> None:
+        fields.setdefault("interval_kind", "gate-call")
+        self.call("on_gate", **fields)
+
+    def complete(self, outcome: str) -> None:
+        """Deliver the recorded errors: ``on_complete`` AND the observer attribute.
+
+        ``qualification_observer_errors`` is set on the observer even when it
+        has no ``on_complete`` or that call fails, so no error is lost.
+        """
+        if self.observer is None:
+            return
+        self.call("on_complete", outcome=outcome, observer_errors=tuple(self.errors))
+        try:
+            self.observer.qualification_observer_errors = tuple(self.errors)
+        except Exception:  # noqa: BLE001 - an immutable observer keeps on_complete
+            pass
+
+    def described_errors(self) -> str:
+        return "; ".join(
+            item["method"]
+            + "".join(
+                f" {name}={item[name]}"
+                for name in ("tier", "action", "platform")
+                if name in item
+            )
+            + f": {item['error']}"
+            for item in self.errors
+        )
+
+
+def _observer_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+_NO_OBSERVER = _ObserverCalls(None)
+
+
 def _run_tiered_qualification(
     root: Path,
     policy: ReleasePolicy,
@@ -3507,10 +3643,12 @@ def _run_tiered_qualification(
     *,
     evidence_run: EvidenceRun | None = None,
     evidence_parent: str | None = None,
+    observer: _ObserverCalls = _NO_OBSERVER,
 ) -> tuple[dict[str, object], dict[str, object]]:
     """Cover every required platform x action, preferring local, then workers.
 
     CI runs only when a platform has no left tier or the policy mandates it.
+    ``observer`` only records (``QualificationObserver``).
     """
 
     qualification = policy.qualification
@@ -3532,6 +3670,7 @@ def _run_tiered_qualification(
         plan = plan_qualification(qualification, host=host, workers=runners)
     except ReleaseQualificationError as exc:
         raise ProjectReleaseError(exc.code, str(exc)) from exc
+    observer.call("on_plan", plan)
     if plan.workers:
         # Fail before any long host gate when no worker gate could start.
         _remote_live_gate_overlay(root)
@@ -3547,13 +3686,35 @@ def _run_tiered_qualification(
         for action in qualification.actions:
             argv = action.argv_for(host[0])
             assert argv is not None
-            completed, node_id = _run_release_gate(
-                root,
-                policy,
-                run=evidence_run,
-                parent=evidence_parent,
-                argv=argv,
-                path=f"release/qualification/local/{action.name}",
+            started_at = _observer_now()
+            try:
+                completed, node_id = _run_release_gate(
+                    root,
+                    policy,
+                    run=evidence_run,
+                    parent=evidence_parent,
+                    argv=argv,
+                    path=f"release/qualification/local/{action.name}",
+                )
+            except BaseException:
+                observer.gate(
+                    tier="local",
+                    action=action.name,
+                    platform=None,
+                    node_id=None,
+                    started_at=started_at,
+                    finished_at=_observer_now(),
+                    outcome="error",
+                )
+                raise
+            observer.gate(
+                tier="local",
+                action=action.name,
+                platform=None,
+                node_id=node_id,
+                started_at=started_at,
+                finished_at=_observer_now(),
+                outcome="failed" if completed.returncode else "passed",
             )
             if completed.returncode:
                 raise ProjectReleaseError(
@@ -3581,8 +3742,9 @@ def _run_tiered_qualification(
             results = []
             try:
                 for action in qualification.actions:
-                    results.append(
-                        _run_release_gate_on_one_worker(
+                    started_at = _observer_now()
+                    try:
+                        result = _run_release_gate_on_one_worker(
                             root,
                             policy,
                             snapshot,
@@ -3595,7 +3757,32 @@ def _run_tiered_qualification(
                                 f"{action.name}"
                             ),
                         )
+                    except BaseException as exc:
+                        observer.gate(
+                            tier="worker",
+                            action=action.name,
+                            platform=platform,
+                            node_id=None,
+                            started_at=started_at,
+                            finished_at=_observer_now(),
+                            outcome=(
+                                "unavailable"
+                                if isinstance(exc, ProjectReleaseError)
+                                and exc.code in _RUNNER_UNAVAILABLE
+                                else "error"
+                            ),
+                        )
+                        raise
+                    observer.gate(
+                        tier="worker",
+                        action=action.name,
+                        platform=platform,
+                        node_id=result.get("evidence_node_id"),
+                        started_at=started_at,
+                        finished_at=_observer_now(),
+                        outcome="passed",
                     )
+                    results.append(result)
             except ProjectReleaseError as exc:
                 if exc.code in _RUNNER_UNAVAILABLE:
                     continue
@@ -3659,16 +3846,44 @@ def _run_tiered_qualification(
                 "no available local host, worker or declared CI platform can "
                 "provide " + ", ".join(missing),
             )
-        _, ci = _run_release_gate_via_github(
-            root,
-            policy,
-            snapshot,
-            **(
-                {"ci_platforms": tuple(remaining)}
-                if _strict_ci_coverage(policy)
-                else {}
-            ),
-        )
+        started_at = _observer_now()
+        try:
+            _, ci = _run_release_gate_via_github(
+                root,
+                policy,
+                snapshot,
+                **(
+                    {"ci_platforms": tuple(remaining)}
+                    if _strict_ci_coverage(policy)
+                    else {}
+                ),
+            )
+        except BaseException:
+            finished_at = _observer_now()
+            for platform in remaining:
+                observer.gate(
+                    tier="ci",
+                    action="ci",
+                    platform=platform,
+                    node_id=None,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    outcome="error",
+                    interval_kind="ci-wait",
+                )
+            raise
+        finished_at = _observer_now()
+        for platform in remaining:
+            observer.gate(
+                tier="ci",
+                action="ci",
+                platform=platform,
+                node_id=None,
+                started_at=started_at,
+                finished_at=finished_at,
+                outcome="passed",
+                interval_kind="ci-wait",
+            )
         if _strict_ci_coverage(policy):
             ci["coverage"] = ci.pop("ci")["coverage"]
         for platform in remaining:
@@ -4590,12 +4805,71 @@ def check_release(
 
 
 @_strict_ci_observation
-def qualify_release(project: Path, *, output: Path) -> dict[str, object]:
+def qualify_release(
+    project: Path,
+    *,
+    output: Path,
+    observer: QualificationObserver | None = None,
+) -> dict[str, object]:
     """Cover the policy's platform x action matrix at the exact clean HEAD.
 
     The record lets RC tagging and release-line merges accept left-tier
     (host and worker) results in place of CI when CI is not required.
+    ``observer`` (row 9) only records the real plan and each gate run; with
+    none, behaviour and output are unchanged (``QualificationObserver``).
     """
+
+    calls = _ObserverCalls(observer)
+    if observer is None:
+        return _qualify_release(project, output=output, observer=calls)
+    # Observed (row 9): every gate is recorded in a real evidence ledger, the
+    # ambient run when one is attached, else a run this call owns, under one
+    # ``release`` node, so each observed local ``node_id`` is a real ledger node.
+    run = attach_run(project)
+    owned = run is None
+    if owned:
+        run = open_run(project, operation="release.qualify")
+    state = "failed"
+    context = (
+        run.node("release", operation="release.qualify")
+        if run is not None
+        else nullcontext()
+    )
+    try:
+        with context as node:
+            record = _qualify_release(
+                project,
+                output=output,
+                observer=calls,
+                evidence_run=run,
+                evidence_parent=(
+                    node.node_id if isinstance(node, EvidenceNode) else None
+                ),
+            )
+        state = "passed"
+    except BaseException as exc:
+        if calls.errors:
+            exc.add_note(
+                "qualification observer errors (recorded, not raised): "
+                + calls.described_errors()
+            )
+        calls.complete("failed")
+        raise
+    finally:
+        if owned and run is not None:
+            run.close(state)
+    calls.complete("passed")
+    return record
+
+
+def _qualify_release(
+    project: Path,
+    *,
+    output: Path,
+    observer: _ObserverCalls,
+    evidence_run: EvidenceRun | None = None,
+    evidence_parent: str | None = None,
+) -> dict[str, object]:
 
     root, policy = load_release_policy(project)
     if policy.qualification is None:
@@ -4610,7 +4884,14 @@ def qualify_release(project: Path, *, output: Path) -> dict[str, object]:
         raise ProjectReleaseError(
             "release.check_dirty", "release qualification requires a clean commit"
         )
-    gate, target = _run_tiered_qualification(root, policy, snapshot)
+    gate, target = _run_tiered_qualification(
+        root,
+        policy,
+        snapshot,
+        evidence_run=evidence_run,
+        evidence_parent=evidence_parent,
+        observer=observer,
+    )
     if (
         _git_snapshot(
             root, **({"read_only": True} if _strict_ci_coverage(policy) else {})
@@ -7221,6 +7502,7 @@ __all__ = [
     "RELEASE_POLICY_SCHEMA",
     "RELEASE_TARGETS",
     "WORKERS_CATALOG_FILE",
+    "QualificationObserver",
     "ProjectReleaseError",
     "ReleasePolicy",
     "VersionBinding",

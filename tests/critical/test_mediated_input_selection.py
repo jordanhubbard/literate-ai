@@ -88,7 +88,11 @@ def _skip_reason() -> str | None:
         if not LINUX or python_builder._startup_archive_sealing() is None:
             reason = "Unsupported: sealed memfds unavailable"
         else:
-            toolchain = discover_python_toolchain({}, pinned_command=(sys.executable,))
+            # P2: the reviewed record is the DIRECT-runtime toolchain, so the
+            # fixture pins the runtime itself, never a virtual-env launcher.
+            toolchain = discover_python_toolchain(
+                {}, pinned_command=(str(Path(sys.executable).resolve(strict=True)),)
+            )
             _STATE["toolchain"] = toolchain
             if select_supported_runtime(toolchain) is None:
                 reason = "Unsupported: the runtime is not a reviewed supported runtime"
@@ -1118,6 +1122,49 @@ class ProductionGateTests(_SignedFixture):
         )
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
         self.assertEqual(decision.scheduled.receipt, production.documents.receipt)
+
+    def test_warm_production_skip_starts_no_process(self) -> None:
+        # P2: the reviewed DIRECT-runtime record; the warm consumer under the
+        # production gates reaches SKIP and starts no process of any kind.
+        production = self.produce_production(mediation=True)
+        self.assertTrue(production.published, production.reason)
+        spawn = AssertionError("spawned")
+        with (
+            mock.patch.object(subprocess, "Popen", side_effect=spawn),
+            mock.patch.object(os, "fork", side_effect=spawn),
+            mock.patch.object(os, "posix_spawn", side_effect=spawn),
+            mock.patch.object(os, "posix_spawnp", side_effect=spawn),
+            mock.patch.object(os, "execv", side_effect=spawn),
+            mock.patch.object(os, "execve", side_effect=spawn),
+        ):
+            decision = decide_development_evidence(
+                observe=self.observer(), **self.production()
+            )
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+    def test_an_old_launcher_producer_is_unknown(self) -> None:
+        # A producer discovered through a virtual-env launcher records another
+        # toolchain identity than the reviewed direct runtime: the consumer
+        # refuses its subject section and RUNs.
+        launcher = Path(sys.executable)
+        if launcher == launcher.resolve(strict=True):
+            self.skipTest("Unsupported: this interpreter is not behind a launcher")
+        old = discover_python_toolchain({}, pinned_command=(str(launcher),))
+        self.assertNotEqual(old.identity, self.toolchain.identity)
+        production = produce_development_evidence(
+            run_unit=BoundUnitBridge(self.root, toolchain=old, mediation=True).run_unit,
+            revision=lambda root, deadline: "b" * 40,
+            **self.production(),
+        )
+        self.assertTrue(production.published, production.reason)
+        decision = decide_development_evidence(
+            observe=self.observer(), **self.production()
+        )
+        self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertEqual(
+            decision.reason,
+            "development_evidence.mediated_selection:subject_sections:toolchain",
+        )
 
     def test_each_missing_closure_keeps_its_residual_and_runs(self) -> None:
         from dataclasses import replace
