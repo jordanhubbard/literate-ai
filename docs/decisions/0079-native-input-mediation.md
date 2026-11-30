@@ -366,30 +366,40 @@ identity. Each is checked in every run.
   - **No EAGAIN.** Duplicating stdin is refused, and `fcntl` on it continues
     only for queries. `F_SETFL` and `FIONBIO` are refused, and the stdio
     descriptions must be blocking.
-  - **Signals.** The child cannot signal itself or arm timers. An ignored
-    signal has no effect. libc on aarch64 never sets `SA_RESTORER`, so a
-    handled signal returns through the vDSO trampoline address. The former
-    `[vdso]` range is reserved `PROT_NONE` at the exec stop, so that return
-    always faults and the run is Unknown. A terminating signal is Unknown.
-- **Kernel-enforced failures.** Overcommit mode, `max_map_count`, `MemTotal`
-  and `SwapTotal` join the kernel-inputs identity (schema `@3`). Overcommit
-  mode 2 is Unknown. Under modes 0 and 1, an anonymous mapping fails only on
-  bound facts. Small in-kernel allocations reclaim or OOM-kill rather than
-  fail, and a kill is Unknown.
+  - **Signals.** The owner stays the child's ptrace tracer after the exec
+    stop. It uses `PTRACE_CONT` with no syscall stops, so every signal
+    delivery except `SIGKILL` first stops the child for the owner, even an
+    ignored signal. `PTRACE_GETSIGINFO` names where the signal came from.
+    Only two kinds are delivered: a fault of the child's own instruction, and
+    a signal the child sent itself. The child cannot actually send itself one:
+    `kill`, `tgkill` and timers are refused. Any other signal is suppressed
+    and the run is Unknown, whatever a handler would have done (return,
+    `_exit(0)` or `siglongjmp`).
+    - A sealed native extension handler that writes the protocol result and
+      then `_exit(0)`s, or `siglongjmp`s, is the control. Without the
+      classification it passes as a clean run with exit status 0.
+    - The former `[vdso]` range is still reserved `PROT_NONE`, so a returning
+      handler would fault.
+    - Wait statuses are read with `__WALL`, and a stop read before the
+      supervisor exists is kept for it, never dropped.
+- **Kernel-enforced failures, partly bound.** Overcommit mode,
+  `max_map_count`, `MemTotal` and `SwapTotal` join the kernel-inputs identity
+  (schema `@3`), and overcommit mode 2 is Unknown. This binds only the
+  admission test for an anonymous mapping or `brk` (`__vm_enough_memory`).
+  Later fallible kernel allocations inside allowed syscalls stay **unbound
+  and open**: pages, VMAs, page tables, and pipe buffers for stdout and
+  stderr writes. They can fail under host memory pressure or memory-cgroup
+  limits.
 
-`UNBOUND_KERNEL_INPUTS` is now empty. `KERNEL_SEMANTICS` names the exact
-kernel behaviour each binding relies on, with its control.
-`kernel-provided-inputs` remains in `OPEN_RESIDUALS`: closing it is the
-reviewer's decision.
+`UNBOUND_KERNEL_INPUTS` lists that allocation input. `KERNEL_SEMANTICS` names
+the exact kernel behaviour each binding relies on, with its control.
+`kernel-provided-inputs` remains in `OPEN_RESIDUALS`.
 
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound, normalized
-and enforced facts above leave no unbound kernel input. Each binding relies on
-the named kernel semantics, and the residual itself stays open for review. Equal outcomes of repeated runs are controls, not proof that these are
-irrelevant. A child that prints the time now prints the reviewed clock. A
-different reviewed clock changes both the policy identity and the output, and
-the run stays Unknown.
+and enforced facts above leave one unbound kernel input: kernel allocation
+failure inside allowed syscalls. The residual stays open.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

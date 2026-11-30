@@ -586,12 +586,14 @@ CLOCK_BASES: tuple[tuple[int, str, int], ...] = (
 CLOCK_STEP_NS = 1_000
 CLOCK_RESOLUTION_NS = 1
 
-# Kernel inputs that are NOT bound. Empty since S4d-3 (timing): the formerly
-# unbound inputs are now bound or end the run, each by the named mechanism and
-# the exact kernel semantics in KERNEL_SEMANTICS below. Whether that closes
-# kernel-provided-inputs is the reviewer's residual decision: OPEN_RESIDUALS is
-# unchanged here.
-UNBOUND_KERNEL_INPUTS: tuple[str, ...] = ()
+# Kernel inputs that are NOT bound; each keeps kernel-provided-inputs open.
+UNBOUND_KERNEL_INPUTS: tuple[str, ...] = (
+    "kernel allocation failure inside allowed syscalls: after the overcommit "
+    "admission test, fallible GFP allocations (anonymous and brk pages and "
+    "VMAs, page tables, pipe buffers for stdout and stderr writes) can fail "
+    "under host memory pressure or memory-cgroup limits; no mechanism here "
+    "binds or observes them",
+)
 
 # The exact kernel behaviour each binding relies on (named, not a blanket
 # trust of the kernel), with the control that exercises it.
@@ -610,13 +612,14 @@ KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "signals",
-        "an ignored or default-ignored signal is discarded at generation; a "
-        "stop and continue restarts an interrupted syscall without a handler; "
-        "a handled signal returns through the vDSO trampoline unless "
-        "SA_RESTORER (libc on aarch64 never sets it), which the sigreturn guard "
-        "makes fault; a terminating signal ends the run",
-        "test_an_asynchronous_signal_to_a_handler_ends_the_run_unknown; the "
-        "child cannot signal itself (kill, tgkill, timers are refused)",
+        "the owner stays the child's ptrace tracer (no syscall stops), so every "
+        "signal delivery except SIGKILL first stops the child for the tracer, "
+        "even an ignored one; PTRACE_GETSIGINFO names its origin. Only a fault "
+        "of the child's own instruction or a signal it sent itself is "
+        "delivered; every other one is suppressed and the run is Unknown, "
+        "whatever a handler would have done (return, _exit(0), siglongjmp)",
+        "test_an_asynchronous_signal_is_unknown_even_with_a_native_exit_0; "
+        "SIGKILL and terminating signals end the run",
     ),
     (
         "notification-wait",
@@ -625,11 +628,10 @@ KERNEL_SEMANTICS: tuple[tuple[str, str, str], ...] = (
         "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV in the filter flags",
     ),
     (
-        "allocation",
-        "under overcommit 0 or 1 an anonymous mapping or brk fails only on the "
-        "bound limits, layout, max_map_count or (mode 0) MemTotal + SwapTotal; "
-        "kernel allocations of order 3 or less inside allowed syscalls do not "
-        "fail but reclaim or OOM-kill, and a kill ends the run",
+        "overcommit-admission",
+        "only the admission test of an anonymous mapping or brk: mode 1 always "
+        "passes; mode 0 fails only above MemTotal + SwapTotal "
+        "(__vm_enough_memory); later allocations are NOT covered",
         "MEMORY_FACTS in the kernel-inputs identity; overcommit-mode refusal",
     ),
 )
@@ -703,10 +705,10 @@ NOT_CLAIMED = (
     "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
     "the libc clock syscalls (vDSO unadvertised and unmapped at the exec stop, "
     "no counter-reading instruction in any executable image) are enforced "
-    "policy facts; stdin reaches the child only as read-shaped deliveries, "
-    "asynchronous signals to a handler end the run, and allocation failure "
-    "depends only on bound memory facts (KERNEL_SEMANTICS); the residual "
-    "itself is not closed here",
+    "policy facts; stdin reaches the child only as read-shaped deliveries and "
+    "every signal from outside the child makes the run Unknown "
+    "(KERNEL_SEMANTICS); but UNBOUND_KERNEL_INPUTS (kernel allocation failure "
+    "inside allowed syscalls) is passed through",
     "a live mediation witness proves only that this process issued it for one "
     "exact child, transcript and subject projection; it closes no residual",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "

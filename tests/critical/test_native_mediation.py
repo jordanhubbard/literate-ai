@@ -16,9 +16,11 @@ import importlib.util
 import json
 import os
 import shutil
+import signal as signal_module
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -2038,7 +2040,9 @@ class S4d2MediatedTests(_Mediated):
                 patch.object(m.os, "write", zero),
                 self.assertRaises(m.MediationUnknown),
             ):
+                # Delivered only to the child's read, which the pump serves.
                 child.write_frame("payload", b"abc\n")
+                child.read_line(64)
             cases["zero"] = child.finish(projection="p")
             # Release never sent: the mandatory exchange is incomplete.
             child = self.launch(authority.namespace, authority=authority)
@@ -2064,15 +2068,15 @@ class S4d2MediatedTests(_Mediated):
             cases["early"] = child.finish(projection="p")
             child = self.launch(authority.namespace, early, authority=authority)
             child.read_line(64)
-            with self.assertRaises(m.MediationUnknown):
-                child.write_frame("payload", b"x" * (1 << 20))
+            # Accepted, but no read ever takes it: never counted as delivered.
+            child.write_frame("payload", b"x" * (1 << 20))
             cases["broken"] = child.finish(projection="p")
         expected = {
             "zero": "stdin-stalled",
             "no-release": "exchange-incomplete",
             "extra": "unexpected-output",
             "early": "stdout-closed-early",
-            "broken": "stdin-broken",
+            "broken": "stdin-undelivered",
         }
         for name, (run, witness) in cases.items():
             with self.subTest(case=name):
@@ -2278,7 +2282,11 @@ class S4d2MediatedTests(_Mediated):
             self.assertEqual(supervisor.exec_stop["guarded"], 1)
             self.assertIn(child.loader_key, supervisor.counter_scanned)
             self.assertIn(self.runtime, supervisor.counter_scanned)
-            self.assertEqual(m._status_fields(child.pid)["TracerPid"], "0")
+            # The owner thread stays the tracer (signal classification).
+            self.assertEqual(
+                m._status_fields(child.pid)["TracerPid"],
+                str(threading.get_native_id()),
+            )
             child.require_running_loader()
             child.write_frame("payload", b"abc\n")
             self.assertEqual(child.read_line(64), b"result:4")
@@ -2338,35 +2346,159 @@ class S4d2MediatedTests(_Mediated):
         self.assertIn("stdin-descriptor", run.refusals)
         self.assertTrue(run.unknown)
 
-    def test_an_asynchronous_signal_to_a_handler_ends_the_run_unknown(self) -> None:
+    _NATIVE_HANDLER = r"""
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static sigjmp_buf env;
+static volatile int mode;
+static volatile int lines;
+/* Consume stdin until the payload and the release (two lines) were read. */
+static void drain(void) {
+    char line[64];
+    while (lines < 2) {
+        ssize_t count = read(0, line, sizeof line);
+        if (count <= 0) {
+            return;
+        }
+        for (ssize_t i = 0; i < count; i++) {
+            lines += line[i] == '\n';
+        }
+    }
+}
+static void handler(int number) {
+    static const char text[] = "result:4\n";
+    (void)number;
+    write(1, text, sizeof text - 1);
+    if (mode == 0) {
+        drain();
+        _exit(0);
+    }
+    siglongjmp(env, 1);
+}
+int run(int selected) {
+    char line[64], out[32];
+    struct sigaction action;
+    mode = selected;
+    lines = 0;
+    if (sigsetjmp(env, 1)) {
+        drain();
+        return 1;
+    }
+    memset(&action, 0, sizeof action);
+    action.sa_handler = handler;
+    sigaction(SIGUSR1, &action, 0);
+    write(1, "ready\n", 6);
+    ssize_t count = read(0, line, sizeof line);
+    for (ssize_t i = 0; i < count; i++) {
+        lines += line[i] == '\n';
+    }
+    int length = snprintf(out, sizeof out, "result:%d\n", (int)count);
+    write(1, out, length);
+    drain();
+    return 0;
+}
+static PyObject *py_run(PyObject *self, PyObject *arg) {
+    (void)self;
+    return PyLong_FromLong(run((int)PyLong_AsLong(arg)));
+}
+static PyMethodDef methods[] = {{"run", py_run, METH_O, ""}, {0}};
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT, "litai_native_handler", 0, -1, methods};
+PyMODINIT_FUNC PyInit_litai_native_handler(void) {
+    return PyModule_Create(&module);
+}
+"""
+
+    def _native_handler_library(self) -> str:
+        """A sealed native extension module (ctypes needs executable anonymous
+        memory, which the mapping rules refuse); returns its directory."""
+
+        import subprocess
+        import sysconfig
+
+        compiler = shutil.which("cc")
+        include = sysconfig.get_path("include")
+        if compiler is None or not os.path.exists(os.path.join(include, "Python.h")):
+            self.skipTest("no C compiler or headers for the native-handler fixture")
+        directory = tempfile.mkdtemp(prefix="litai-native-handler-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        source = os.path.join(directory, "handler.c")
+        suffix = sysconfig.get_config_var("EXT_SUFFIX")
+        library = os.path.join(directory, "litai_native_handler" + suffix)
+        with open(source, "w", encoding="ascii") as stream:
+            stream.write(self._NATIVE_HANDLER)
+        subprocess.run(
+            [compiler, "-shared", "-fPIC", "-O1", "-I", include, "-o", library, source],
+            check=True,
+            timeout=120,
+        )
+        return directory
+
+    def _native_exchange(self, code: str, sent: int, on_stop=None):
+        with m.MediationAuthority(self.namespace(code)) as authority:
+            child = self.launch(authority.namespace, code, authority=authority)
+            if on_stop is not None:
+                child._process.on_stop = on_stop(child._supervisor)
+            self.assertEqual(child.read_line(64), b"ready")
+            os.kill(child.pid, sent)  # the external signal, at the ready hook
+            try:
+                child.write_frame("payload", b"abc\n")
+                result = child.read_line(64)
+                child.write_frame("release", b"\n")
+                child.close_stdin()
+            except m.MediationUnknown:
+                result = None
+            run, _witness = child.finish(projection="p")
+        return result, run
+
+    def test_an_asynchronous_signal_is_unknown_even_with_a_native_exit_0(self) -> None:
+        """A sealed native handler that writes the protocol result and then
+        _exit(0)s, or siglongjmps back, never returns through the trampoline.
+        The tracer's classification, not the handler, makes it Unknown."""
+
         import signal
 
-        for sent, ends in ((signal.SIGINT, True), (signal.SIGWINCH, False)):
-            with self.subTest(signal=sent.name):
-                with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
-                    child = self.launch(authority.namespace, authority=authority)
-                    self.assertEqual(child.read_line(64), b"ready")
-                    # Python's SIGINT handler cannot return (no trampoline):
-                    # the run ends Unknown; an ignored SIGWINCH changes nothing.
-                    os.kill(child.pid, sent)
-                    if ends:
-                        with self.assertRaises(m.MediationUnknown):
-                            child.write_frame("payload", b"abc\n")
-                            child.read_line(64)
-                    else:
-                        child.write_frame("payload", b"abc\n")
-                        self.assertEqual(child.read_line(64), b"result:4")
-                        child.write_frame("release", b"\n")
-                        child.close_stdin()
-                    run, _witness = child.finish(projection="p")
-                if ends:
-                    self.assertTrue(
-                        any(item.startswith("exit:-") for item in run.refusals),
-                        run.refusals,
-                    )
-                    self.assertTrue(run.unknown)
-                else:
-                    self.assertEqual(run.refusals, (), run.refusals)
+        library = self._native_handler_library()
+
+        def passthrough(supervisor):
+            # Counterfactual: deliver every signal unclassified.
+            def on_stop(status):
+                m._ptrace(
+                    m._PTRACE_CONT, supervisor.process.pid, 0, os.WSTOPSIG(status)
+                )
+
+            return on_stop
+
+        for mode in (0, 1):
+            code = (
+                f"import sys\nsys.path.insert(0, {library!r})\n"
+                f"import litai_native_handler\nlitai_native_handler.run({mode})\n"
+            )
+            with self.subTest(mode=("exit-0", "siglongjmp")[mode]):
+                result, run = self._native_exchange(code, signal.SIGUSR1)
+                self.assertIn(f"external-signal:{int(signal.SIGUSR1)}:0", run.refusals)
+                self.assertTrue(run.unknown)
+                # Without the classification the same handler passes as a
+                # clean, protocol-correct run with exit status 0: the control
+                # is live.
+                result, run = self._native_exchange(
+                    code, signal.SIGUSR1, on_stop=passthrough
+                )
+                self.assertEqual(result, b"result:4")
+                self.assertEqual(run.refusals, (), run.refusals)
+                self.assertEqual(run.returncode, 0)
+
+    def test_even_an_ignored_external_signal_is_unknown(self) -> None:
+        import signal
+
+        result, run = self._native_exchange(_EXCHANGE_CODE, signal.SIGWINCH)
+        self.assertIn(f"external-signal:{int(signal.SIGWINCH)}:0", run.refusals)
+        self.assertTrue(run.unknown)
 
     def test_removing_the_exec_stop_or_a_binding_refuses(self) -> None:
         code = "print(1)\n"
@@ -2633,6 +2765,35 @@ class ExecStopUnitTests(unittest.TestCase):
                 m._counter_read_sites(descriptor)
             self.assertEqual(refused.exception.reason, reason)
 
+    def test_a_stop_polled_before_classification_is_kept_for_the_exec_wait(
+        self,
+    ) -> None:
+        """Generic pre-service stop preservation (helper level; for example an
+        external stop read by a poll before the supervisor exists). Not a
+        demonstrated exec-event race: the bootstrap exec is USER_NOTIF and
+        cannot reach its event before the supervisor continues it."""
+
+        event = (signal_module.SIGTRAP | 4 << 8) << 8 | 0x7F
+        process = m._TracedPopen.__new__(m._TracedPopen)
+        process.pid, process.returncode = 4242, None
+        statuses = [(4242, event)]
+
+        def waitpid(pid, flags):
+            return statuses.pop(0) if statuses else (0, 0)
+
+        with patch.object(m.os, "waitpid", waitpid):
+            self.assertIsNone(process.poll())  # no on_stop yet: kept
+            self.assertEqual(process.pending_stop, event)
+            self.assertIsNone(process.poll())  # still kept, not re-read
+            self.assertEqual(m._wait_traced(process, time.monotonic() + 5), event)
+            self.assertIsNone(process.pending_stop)
+        # With a supervisor, a kept stop is classified, never dropped.
+        seen = []
+        process.pending_stop, process.on_stop = event, seen.append
+        with patch.object(m.os, "waitpid", lambda pid, flags: (0, 0)):
+            self.assertIsNone(process.poll())
+        self.assertEqual(seen, [event])
+
     def test_canary_without_traceme_is_unsupported(self) -> None:
         with patch.object(m, "_CANARY", "import os\nos._exit(12)\n"):
             reason = m._run_canary(sys.executable, time.monotonic() + 30)
@@ -2705,7 +2866,7 @@ class InheritedStateTests(unittest.TestCase):
                 "SigBlk": "0000000000000000",
                 "SigIgn": "0000000000000000",
                 "Umask": "0022",
-                "TracerPid": "0",
+                "TracerPid": str(threading.get_native_id()),
             },
             "personality": b"00040000\n",
             "fds": ["0", "1", "2"],
@@ -2834,7 +2995,7 @@ class InheritedStateTests(unittest.TestCase):
             ("Seccomp", "0"),
             ("Seccomp_filters", "2"),
             ("Threads", "2"),
-            ("TracerPid", str(os.getpid())),
+            ("TracerPid", "0"),
         ):
             with self.subTest(field=name):
                 status = {**self.good["status"], name: bad}

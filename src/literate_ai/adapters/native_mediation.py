@@ -766,6 +766,56 @@ def _read_line(process, deadline: float) -> bytes:
     return data.split(b"\n", 1)[0]
 
 
+class _TracedPopen(subprocess.Popen):
+    """The owned child, traced by the owner thread: poll and wait see stops.
+
+    Every wait status is read with ``__WALL``; a ptrace stop goes to
+    ``on_stop`` (the supervisor's classification) and never becomes a return
+    code. Only the tracer thread may call these.
+    """
+
+    on_stop = None
+    # A stop read before the supervisor can classify it (no ``on_stop`` yet):
+    # kept, never discarded, for ``_wait_traced`` or the supervisor.
+    pending_stop: int | None = None
+
+    def _traced_poll(self) -> int | None:
+        if self.returncode is not None:
+            return self.returncode
+        while True:
+            if self.pending_stop is not None:
+                if self.on_stop is None:
+                    return None
+                status, self.pending_stop = self.pending_stop, None
+                self.on_stop(status)
+                continue
+            try:
+                waited, status = os.waitpid(self.pid, os.WNOHANG | _WALL)
+            except ChildProcessError:
+                return self.returncode
+            if waited != self.pid:
+                return None
+            if os.WIFSTOPPED(status):
+                if self.on_stop is None:
+                    self.pending_stop = status
+                    return None
+                self.on_stop(status)
+                continue
+            self.returncode = os.waitstatus_to_exitcode(status)
+            return self.returncode
+
+    def poll(self):  # type: ignore[override]
+        return self._traced_poll()
+
+    def wait(self, timeout=None):  # type: ignore[override]
+        end = None if timeout is None else time.monotonic() + timeout
+        while self._traced_poll() is None:
+            if end is not None and time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            time.sleep(0.001)
+        return self.returncode
+
+
 def _reap(process) -> None:
     for _attempt in range(2):
         try:
@@ -2241,15 +2291,26 @@ class _Supervisor:
                 )[0]
                 if queued != 0:
                     raise MediationUnknown("stdin-not-drained")
-                written = os.write(writer.fileno(), chunk)
+                # The child stays in its notified read until the WHOLE chunk is
+                # queued: transport short writes are filled here, never seen.
+                view = memoryview(chunk)
+                while view:
+                    # The one deadline bounds every iteration, short or not.
+                    if _remaining(self.deadline) <= 0:
+                        raise MediationUnknown("deadline:stdin")
+                    try:
+                        written = os.write(writer.fileno(), view)
+                    except BlockingIOError:
+                        written = -1
+                    if written == 0:
+                        raise MediationUnknown("stdin-stalled")
+                    if written > 0:
+                        view = view[written:]
             except OSError as exc:
                 self.refuse("stdin-broken", str(exc.errno), fatal=True)
                 return
             except MediationUnknown as exc:
                 self.refuse(exc.reason, fatal=True)
-                return
-            if written != len(chunk):
-                self.refuse("stdin-short-delivery", fatal=True)
                 return
             if len(chunk) == len(frame):
                 self.stdin_frames.pop(0)
@@ -2619,7 +2680,9 @@ class _Supervisor:
             _set_registers(pid, saved)
             if _get_registers(pid) != saved:
                 raise MediationUnknown("exec-stop-registers")
-            _ptrace(_PTRACE_DETACH, pid, 0, 0)
+            # Stay the tracer without syscall stops: every later signal
+            # delivery to the child is a stop this owner classifies.
+            _ptrace(_PTRACE_CONT, pid, 0, 0)
         except OSError as exc:
             raise MediationUnknown("exec-stop-write") from exc
         self.exec_stop = {
@@ -2636,6 +2699,41 @@ class _Supervisor:
             f"cleared={len(cleared)} random=1 unmapped={len(removed)}",
         )
 
+    def on_stop(self, status: int) -> None:
+        """A ptrace stop seen while reaping: classify the signal, then resume.
+
+        A fault signal the kernel raised for the child's own instruction, or a
+        signal the child sent itself, is delivered unchanged. Any other signal
+        (sent by another process, or raised by the kernel for a timing reason
+        such as SIGXCPU) is suppressed and makes the run Unknown, whatever the
+        child's handler would have done. Before the exec stop completed every
+        stop is unexpected.
+        """
+
+        pid = self.process.pid
+        signo = os.WSTOPSIG(status)
+        if self.exec_stop is None:
+            self.refuse("exec-stop-unexpected-stop", str(signo), fatal=True)
+            return
+        try:
+            info = ctypes.create_string_buffer(128)
+            _ptrace(_PTRACE_GETSIGINFO, pid, 0, ctypes.addressof(info))
+            number, _errno, code, _pad, sender = struct.unpack_from(
+                "<iiiii", info.raw, 0
+            )
+        except OSError:
+            return  # the child is already gone (a kill in flight)
+        own = code <= 0 and sender == pid
+        fault = code > 0 and number in _FAULT_SIGNALS
+        if number != signo or not (own or fault):
+            self.refuse(f"external-signal:{signo}:{code}", fatal=True)
+            delivered = 0
+        else:
+            self.record("signal", "delivered", f"{signo}:{code}")
+            delivered = signo
+        with contextlib.suppress(OSError):
+            _ptrace(_PTRACE_CONT, pid, 0, delivered)
+
     def check_inherited_state(self, pid: int) -> None:
         """At the first post-exec notification: what the child inherited."""
 
@@ -2647,7 +2745,7 @@ class _Supervisor:
             ("Seccomp", "2"),
             ("Seccomp_filters", "1"),
             ("Threads", "1"),
-            ("TracerPid", "0"),
+            ("TracerPid", str(threading.get_native_id())),
         ):
             if status.get(name) != expected:
                 raise MediationUnknown(f"inherited-{name}")
@@ -2739,6 +2837,10 @@ def _random_stream(offset: int, count: int) -> bytes:
 
 
 _FIONREAD = 0x541B
+_STOP_POLL_MS = 20
+_PTRACE_GETSIGINFO = 0x4202
+# Synchronous faults of the child's own instruction (si_code > 0).
+_FAULT_SIGNALS = frozenset({4, 5, 7, 8, 11, 31})  # ILL TRAP BUS FPE SEGV SYS
 _F_GETPIPE_SZ = 1032
 _MAP_GUARD = 0x02 | 0x20 | 0x100000  # MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE
 _PTRACE_CONT = 7
@@ -2828,6 +2930,11 @@ def _wait_traced(process, deadline, listener: int = -1) -> int:
     if listener >= 0:
         poller = select.poll()
         poller.register(listener, select.POLLIN)
+    pending = getattr(process, "pending_stop", None)
+    if pending is not None:
+        # Read earlier by a non-classifying poll: this IS the next status.
+        process.pending_stop = None
+        return pending
     while True:
         try:
             waited, status = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED | _WALL)
@@ -3630,7 +3737,7 @@ class MediatedChild:
             deadline.require("launch")
             child._ownership = create_process_tree_ownership()
             deadline.require("launch")
-            child._process = subprocess.Popen(
+            child._process = _TracedPopen(
                 [stage_python, "-I", "-S", "-c", _STAGE, spec],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -3678,6 +3785,7 @@ class MediatedChild:
             },
             loader_key=self._loader.path,
         )
+        process.on_stop = self._supervisor.on_stop
         self._poller = select.poll()
         self._streams = {
             process.stdout.fileno(): (
@@ -3824,13 +3932,17 @@ class MediatedChild:
                 raise MediationUnknown("deadline:serve")
             if not (self._listening or self._streams):
                 raise self._fail(f"{want}-unreachable")
-            for descriptor, event in self._poller.poll(max(int(remaining * 1000), 1)):
+            # A signal-delivery stop produces no descriptor event: look at the
+            # child's wait status at least every _STOP_POLL_MS.
+            timeout = min(max(int(remaining * 1000), 1), _STOP_POLL_MS)
+            for descriptor, event in self._poller.poll(timeout):
                 if supervisor.fatal:
                     break
                 if descriptor == self._listener:
                     self._on_listener(event)
                 elif descriptor in self._streams:
                     self._on_readable(descriptor)
+            self._process.poll()
         self._deadline.require("serve")
 
     def _on_listener(self, event: int) -> None:
@@ -4076,6 +4188,8 @@ class MediatedChild:
         if self._mode == _STDIN_EXCHANGE:
             if not self._frames or self._frames[-1][0] != "release" or not self._eof:
                 refusals.append("exchange-incomplete")
+            if supervisor.stdin_frames:
+                refusals.append("stdin-undelivered")
             if len(self._stdout) != self._consumed:
                 refusals.append("unexpected-output")
             if self._stderr:
