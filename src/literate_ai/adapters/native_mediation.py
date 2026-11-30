@@ -3961,8 +3961,9 @@ class MediationWitness:
 
     It records the identities of one exact clean child (policy, namespace,
     launch, kernel inputs, stdin transcript) and the caller's canonical subject
-    projection. It is evidence only for ``authority.verify`` in the issuing
-    process and thread while the authority is open. It closes no residual.
+    projection. It is evidence only for ``authority.verify`` and
+    ``authority.closed_residuals`` in the issuing process and thread while the
+    authority is open; it closes nothing by itself.
     """
 
     __slots__ = (
@@ -4010,6 +4011,38 @@ class MediationWitness:
     def __repr__(self) -> str:
         state = "live" if self.is_live() else "retired"
         return f"MediationWitness({state})"
+
+
+def _enforced_profile(supervisor, stdin_drained: bool) -> str | None:
+    """The enforced-profile record of one clean child, or None.
+
+    Present only when every binding the kernel-inputs closure relies on was
+    actually made for this child (``policy.KERNEL_INPUTS_CLOSURE``).
+    """
+
+    stop = supervisor.exec_stop
+    facts = supervisor.kernel_facts
+    if (
+        stop is None
+        or not {"random", "unmapped", "pac", "sve_vl"} <= set(stop)
+        or facts is None
+        or not any(str(item).startswith("affinity:") for item in facts["cpu"])
+        or not supervisor.state_checked
+        or not supervisor.at_random_bound
+        or supervisor.traced is not None
+        or supervisor.pending_map is not None
+        or not stdin_drained
+        or supervisor.refusals
+    ):
+        return None
+    return canonical_identity(
+        {
+            "schema": policy.KERNEL_INPUTS_CLOSURE_SCHEMA,
+            "exec_stop": {key: stop[key] for key in sorted(stop) if key != "random"},
+            "kernel_inputs": kernel_inputs_identity(facts),
+            "results_checked": supervisor.traced_results,
+        }
+    ).uri
 
 
 class MediationAuthority:
@@ -4072,6 +4105,27 @@ class MediationAuthority:
             and type(projection) is str
             and witness._projection == projection
         )
+
+    def closed_residuals(self, witness: object, projection: str) -> tuple[str, ...]:
+        """The residuals the reviewed mediated-only closure removes, or ().
+
+        Only from a live witness THIS authority issued for ``projection`` whose
+        identities meet ``policy.KERNEL_INPUTS_CLOSURE``. A ``MediatedRun``,
+        a subject, a copied or retired witness, or any other object closes
+        nothing.
+        """
+
+        if not self.verify(witness, projection):
+            return ()
+        identities = witness._identities
+        if (
+            identities.get("policy") != mediation_policy_identity()
+            or not identities.get("kernel_inputs")
+            or not identities.get("enforced_profile")
+            or policy.UNBOUND_KERNEL_INPUTS
+        ):
+            return ()
+        return (policy.KERNEL_INPUTS_RESIDUAL,)
 
     def _owner_call(self) -> bool:
         return _is_owner(self._owner)
@@ -4786,6 +4840,7 @@ class MediatedChild:
                     "launch": run.launch_identity,
                     "kernel_inputs": run.kernel_inputs_identity,
                     "transcript": run.transcript_identity,
+                    "enforced_profile": _enforced_profile(supervisor, stdin_drained),
                 },
             )
         return run, witness

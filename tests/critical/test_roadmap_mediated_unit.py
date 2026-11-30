@@ -2,9 +2,11 @@
 
 The S1 same-child observation, the S1b sealed archive, the S4a bound unit and
 the S4b runtime inventory run under native-input mediation (ADR 0079). Every
-result stays Unknown: the residual gate is open, the mediation residual
-``kernel-provided-inputs`` is added, and a live witness is only checked, never
-used to close anything. The unmediated bound runner is the parity oracle.
+result stays Unknown: publication is disabled and the S4c gate keeps its own
+pending residuals. The mediation residual ``kernel-provided-inputs`` is added
+and removed only by the reviewed mediated-only closure, through the final
+child's live, complete witness. The unmediated bound runner is the parity
+oracle.
 
 Executing classes need Linux aarch64, every mediation kernel feature, sealed
 memfds and the reviewed Homebrew 3.15.2 runtime; elsewhere they skip, which is
@@ -18,6 +20,7 @@ import dataclasses
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import threading
@@ -49,6 +52,7 @@ from literate_ai.contracts.roadmap_unit import (
     CONSTRUCTED_ENVIRONMENT,
     INTERPRETER_FLAGS,
     MEDIATED_RUNTIME_NAMESPACES,
+    REQUIRED_OPEN_RESIDUALS,
     STARTUP_ARCHIVE_MODULES,
     SUPPORTED_RUNTIMES,
     mediated_runtime_namespace,
@@ -395,6 +399,97 @@ class MediatedObservationTests(_MediatedHost):
         authority.close()
         self.assertFalse(authority.verify(witness, subject.observation_identity))
 
+    def test_kernel_inputs_closure_needs_the_complete_live_witness(self) -> None:
+        """The reviewed mediated-only closure: only the live, complete witness
+        of a clean child on an enforced-profile host closes the residual."""
+
+        bound = self.bound()
+        _archive, authority, _deadline = bound
+        observed = self.observe(bound=bound)
+        subject = observed.subject
+        witness = observed.mediation_witness
+        identity = subject.observation_identity
+        self.assertEqual(
+            authority.closed_residuals(witness, identity),
+            (policy.KERNEL_INPUTS_RESIDUAL,),
+        )
+        self.assertTrue(witness.identities["enforced_profile"].startswith("sha256:"))
+        # Missing witness, another projection, a bare MediatedRun, the subject.
+        bare = mediation.MediatedRun(
+            refusals=(),
+            returncode=0,
+            stdout=b"",
+            stderr=b"",
+            notifications=0,
+            counts=(),
+            journal=(),
+            namespace_identity=None,
+            policy_identity=mediation.mediation_policy_identity(),
+            launch_identity=None,
+            kernel_inputs=(),
+            open_residuals=(),
+        )
+        for candidate, projection in (
+            (None, identity),
+            (witness, "sha256:" + "0" * 64),
+            (bare, identity),
+            (subject, identity),
+        ):
+            with self.subTest(candidate=type(candidate).__name__):
+                self.assertEqual(authority.closed_residuals(candidate, projection), ())
+        # An incomplete record (no enforced-profile evidence) closes nothing.
+        incomplete = authority._issue(
+            None,
+            identity,
+            {**witness.identities, "enforced_profile": None},
+        )
+        self.assertEqual(authority.closed_residuals(incomplete, identity), ())
+        # A retired witness, then a closed authority, close nothing.
+        self.assertTrue(authority.retire(incomplete))
+        self.assertEqual(authority.closed_residuals(incomplete, identity), ())
+        authority.close()
+        self.assertEqual(authority.closed_residuals(witness, identity), ())
+
+    def test_out_of_profile_host_and_failed_bindings_issue_no_witness(self) -> None:
+        """An unsupported host feature or a failed hardware binding refuses the
+        child, so there is no witness and nothing closes."""
+
+        auxv = Path("/proc/self/auxv").read_bytes()
+        pairs = dict(
+            struct.unpack_from("<QQ", auxv, offset)
+            for offset in range(0, len(auxv) - 15, 16)
+        )
+        present = pairs.get(26, 0) & -pairs.get(26, 0)  # lowest HWCAP2 bit here
+        cases = [
+            (
+                "unsupported-hardware:",
+                patch.object(
+                    policy,
+                    "UNSUPPORTED_HWCAP2",
+                    (*policy.UNSUPPORTED_HWCAP2, (present, "HWCAP2_PRESENT")),
+                ),
+            ),
+            (
+                # The child's CPU set is not the one the check requires.
+                "inherited-cpu-affinity",
+                patch.object(mediation, "_cpu_list", return_value=None),
+            ),
+        ]
+        if pairs.get(16, 0) & policy.HWCAP_PACA:
+            cases.append(
+                (
+                    "exec-stop-pac-unbound",
+                    patch.object(mediation, "_set_regset", lambda *_a: None),
+                )
+            )
+        if not present:
+            cases = cases[1:]
+        for reason, change in cases:
+            with self.subTest(reason=reason), change:
+                with self.assertRaises(python_builder.BuildError) as refused:
+                    self.observe()
+                self.assertIn(reason, str(refused.exception))
+
     def test_fresh_namespaces_give_equal_semantic_subjects(self) -> None:
         first = self.observe()
         spare = [os.open(os.devnull, os.O_RDONLY) for _ in range(5)]
@@ -593,15 +688,18 @@ class MediatedBoundUnitTests(_MediatedHost):
                 observation.reason, "residuals_open", observation.to_dict()
             )
             self.assertEqual(observation.publication, "disabled")
-            self.assertIn("kernel-provided-inputs", observation.open_residuals)
+            # The reviewed mediated-only closures, through the live witness:
+            # the S1 residuals and kernel-provided-inputs. Still Unknown: the
+            # gate also holds publication and the S4c pending residuals.
             closed = {name for name, _m in policy.MEDIATED_SUBJECT_CLOSURES}
+            closed.add(policy.KERNEL_INPUTS_RESIDUAL)
             self.assertEqual(set(observation.open_residuals) & closed, set())
-            # The unmediated oracle keeps every S1 residual it observes.
-            self.assertIn("unmapped-native-file-reads", self.oracle.open_residuals)
+            self.assertEqual(observation.open_residuals, ())
+            # The unmediated oracle keeps every required residual.
             self.assertLessEqual(
-                set(self.oracle.open_residuals) - closed,
-                set(observation.open_residuals),
+                set(REQUIRED_OPEN_RESIDUALS), set(self.oracle.open_residuals)
             )
+            self.assertNotIn(policy.KERNEL_INPUTS_RESIDUAL, self.oracle.open_residuals)
 
     def test_parity_with_the_unmediated_oracle_and_canonical(self) -> None:
         canonical = canonical_roadmap_outcome(

@@ -490,12 +490,43 @@ adds its own pending native residuals.
   sealed archive holds only `.py` members; writes are refused, and the unit's
   stdlib is compiled from the pinned payload.
 
+### Reviewed mediated-only closure of kernel-provided-inputs
+
+`KERNEL_INPUTS_CLOSURE` (policy data under
+`literate-ai/mediated-kernel-inputs-closure@1`, in the policy identity) is
+the only way `kernel-provided-inputs` closes. Every mediated run starts with
+it open. `MediationAuthority.closed_residuals(witness, projection)` removes it
+only when:
+
+- the witness is live: issued by this authority in its owning process and
+  thread, not retired, for exactly this subject's observation identity;
+- the witness was issued for a clean, complete exchange: exit 0, no refusal,
+  bootstrap exec and inherited state checked, every held object re-verified.
+  Every `HARDWARE_INPUTS`, `KERNEL_RESULT_CHECKED` and
+  `CONTINUED_RESULT_CHECKS` failure, and every unsupported host feature, is a
+  refusal, so such a run has no witness;
+- its policy identity is this reviewed policy and it carries the kernel-inputs
+  identity and an enforced-profile record, written at `finish` only when the
+  exec stop bound `AT_RANDOM`, the vDSO removal, the PAC keys and the SVE
+  vector length, the inherited state bound the CPU class and the speculation
+  state, no kernel or continued result was left unchecked and stdin was
+  drained;
+- `UNBOUND_KERNEL_INPUTS` is empty.
+
+The mediated bound unit applies it to the final child's witness when building
+its documents. A `MediatedRun`, a subject, a copied, retired or incomplete
+witness, another projection or a closed authority close nothing. The
+unmediated subject and its required residuals are unchanged. A mediated
+observation stays Unknown: publication is disabled, and the S4c production
+gate keeps its own pending residuals.
+
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual pending review. With the
+Kernel-provided inputs stay an open, named residual for every run without
+the complete witnessed evidence of `KERNEL_INPUTS_CLOSURE`. With the
 kernel-result checks every enumerated kernel input is bound, enforced, or
-ends the run Unknown (`UNBOUND_KERNEL_INPUTS` is empty); until the residual
-decision is reviewed every mediated result stays Unknown.
+ends the run Unknown (`UNBOUND_KERNEL_INPUTS` is empty). Every mediated result
+stays Unknown because publication is disabled.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

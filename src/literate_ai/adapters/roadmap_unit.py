@@ -1182,7 +1182,8 @@ def run_bound_roadmap_unit(
     and every child shares the call's one deadline and clock. Only the final
     child's live witness is checked. The mediated subject closes only the S1
     residuals of ``MEDIATED_SUBJECT_CLOSURES``; ``kernel-provided-inputs`` is
-    added, so the result stays Unknown.
+    added and removed only by ``KERNEL_INPUTS_CLOSURE`` through that witness.
+    The result stays Unknown: publication is disabled.
     The unmediated runner stays the parity oracle.
     """
 
@@ -2496,8 +2497,16 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
         from literate_ai.contracts import native_mediation as mediation_policy
 
         # Mediation adds its own open residual; the mediated subject's own
-        # residual list already omits MEDIATED_SUBJECT_CLOSURES.
+        # residual list already omits MEDIATED_SUBJECT_CLOSURES. The reviewed
+        # mediated-only kernel-inputs closure removes it only through the final
+        # child's live witness (KERNEL_INPUTS_CLOSURE), never from a type.
         residuals |= set(mediation_policy.OPEN_RESIDUALS)
+        residuals -= set(
+            state.authority.closed_residuals(
+                getattr(state.final, "mediation_witness", None),
+                subject.observation_identity,
+            )
+        )
         mediation_section = {
             "policy": subject.mediation.policy,
             "namespace": subject.mediation.namespace,

@@ -318,7 +318,8 @@ class ProducerAgreementTests(unittest.TestCase):
         self.assertTrue(section["projection"].startswith("sha256:"))
         self.assertEqual(section, second["mediation"])
         self.assertEqual(self.first.pin_identity, self.second.pin_identity)
-        self.assertIn("kernel-provided-inputs", self.first.open_residuals)
+        # Closed only through the final child's live, complete witness.
+        self.assertNotIn("kernel-provided-inputs", self.first.open_residuals)
         self.assertTrue(self.first.unknown)
 
     def test_an_independent_zero_child_process_derives_the_same_projection(
