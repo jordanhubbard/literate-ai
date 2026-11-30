@@ -243,8 +243,31 @@ def closure_current():
             function.__code__ is not code
             or function.__defaults__ is not defaults
             or function.__kwdefaults__ is not keywords
-            for function, code, defaults, keywords in _FUNCTIONS
+            or not _same_cells(_cells(function), cells)
+            for function, code, defaults, keywords, cells in _FUNCTIONS
         )
+    )
+
+
+_EMPTY_CELL = object()
+
+
+def _cells(function):
+    """Closure cell contents (``_EMPTY_CELL`` marks an empty cell)."""
+    contents = []
+    for cell in function.__closure__ or ():
+        try:
+            contents.append(cell.cell_contents)
+        except ValueError:
+            contents.append(_EMPTY_CELL)
+    return tuple(contents)
+
+
+def _same_cells(current, original):
+    """Cell contents compared by IDENTITY (holding the originals keeps their
+    identities from being reused)."""
+    return len(current) == len(original) and all(
+        now is then for now, then in zip(current, original, strict=True)
     )
 
 
@@ -254,46 +277,159 @@ def require_policy(fail):
         fail("renewal security policy or its invoked closure changed")
 
 
+# Semantic code fingerprint (audited for CPython 3.11-3.14; Codex
+# exception-table counter). Every code-object field that affects execution is
+# digested:
+#
+# - ``co_code``: the UNSPECIALIZED bytecode. The adaptive interpreter rewrites
+#   ``_co_code_adaptive`` in place as a function warms up (measured on 3.11.16,
+#   3.12.3, 3.13.15 and 3.14.7: after 5000 calls ``_co_code_adaptive`` was the
+#   ONLY field that changed); ``co_code`` is the de-specialized,
+#   de-instrumented form and does not vary. ``_co_code_adaptive`` is excluded
+#   for that reason, not because it is irrelevant: ``co_code`` is its source.
+# - ``co_exceptiontable``: the zero-cost exception handler ranges. The same
+#   ``co_code`` with an empty table runs differently (handled -> unhandled).
+# - ``co_consts`` recursively (nested code objects by this fingerprint; values
+#   by exact type and ``repr``, so ``0``/``False``/``0.0``/``-0.0`` differ).
+# - ``co_names``, ``co_varnames``, ``co_freevars``, ``co_cellvars``: the name
+#   tables the bytecode indexes (globals/attributes, locals, closure layout).
+# - ``co_argcount``, ``co_posonlyargcount``, ``co_kwonlyargcount``,
+#   ``co_nlocals``, ``co_stacksize``, ``co_flags``: call binding, frame layout
+#   and kind (generator/coroutine/varargs/varkeywords/optimized...).
+# - ``co_name``, ``co_qualname``: kept although partly diagnostic, because a
+#   nested code constant's names become the ``__name__``/``__qualname__`` of
+#   the function ``MAKE_FUNCTION`` builds from it, which code can observe.
+#
+# Excluded, each genuinely non-semantic for execution:
+# - ``co_filename``: tracebacks, warnings locations and ``inspect`` only; it
+#   is also checkout-path dependent, so including it would make identity
+#   differ per worktree without any behaviour difference.
+# - ``co_firstlineno``, ``co_linetable``, ``co_lnotab`` (deprecated alias of
+#   the line table), and the derived ``co_lines()``/``co_positions()``: source
+#   positions for tracebacks, tracing line events and debuggers.
+# - ``co_branches()`` (3.14): a method DERIVED from ``co_code``.
+# - ``_co_code_adaptive``: see ``co_code`` above.
+# ``marshal.dumps`` is not used: its reference flags follow live refcounts,
+# so the same code can marshal differently once it has run.
+_CODE_FIELDS = (
+    "co_name",
+    "co_qualname",
+    "co_argcount",
+    "co_posonlyargcount",
+    "co_kwonlyargcount",
+    "co_nlocals",
+    "co_stacksize",
+    "co_flags",
+    "co_code",
+    "co_exceptiontable",
+    "co_names",
+    "co_varnames",
+    "co_freevars",
+    "co_cellvars",
+)
+
+
 def code_fingerprint(code):
-    """A deterministic digest of a code object. ``marshal.dumps`` is NOT
-    stable: its reference flags follow live refcounts, so the same code
-    marshals differently once it has run (interned strings). This digests
-    the semantic fields instead, recursing into nested code constants."""
+    """A deterministic digest of every execution-relevant code-object field
+    (``_CODE_FIELDS`` plus ``co_consts`` recursively)."""
     import hashlib
-    import types
 
-    def constant(value):
-        if isinstance(value, types.CodeType):
-            return ("code", code_fingerprint(value))
-        if isinstance(value, (tuple, frozenset)):
-            items = [constant(item) for item in value]
-            return (
-                type(value).__name__,
-                sorted(items, key=repr) if isinstance(value, frozenset) else items,
-            )
-        return (type(value).__name__, repr(value))
-
-    fields = (
-        code.co_name,
-        code.co_qualname,
-        code.co_argcount,
-        code.co_posonlyargcount,
-        code.co_kwonlyargcount,
-        code.co_flags,
-        code.co_code,
-        [constant(value) for value in code.co_consts],
-        code.co_names,
-        code.co_varnames,
-        code.co_freevars,
-        code.co_cellvars,
+    fields = tuple((name, getattr(code, name)) for name in _CODE_FIELDS) + (
+        ("co_consts", [value_fingerprint(value) for value in code.co_consts]),
     )
     return "sha256:" + hashlib.sha256(repr(fields).encode()).hexdigest()
 
 
+def function_fingerprint(function, _active=()):
+    """A deterministic digest of what CALLING ``function`` executes: its code,
+    ``__defaults__``, ``__kwdefaults__`` and closure cell contents (an empty
+    cell is recorded as empty). Recursion through closures is cycle-safe."""
+    import hashlib
+
+    if any(function is active for active in _active):
+        return "cycle:" + function.__qualname__
+    active = (*_active, function)
+    cells = []
+    for cell in function.__closure__ or ():
+        try:
+            contents = cell.cell_contents
+        except ValueError:
+            cells.append(("empty",))
+        else:
+            cells.append(value_fingerprint(contents, active))
+    fields = (
+        function.__qualname__,
+        code_fingerprint(function.__code__),
+        value_fingerprint(function.__defaults__, active),
+        value_fingerprint(function.__kwdefaults__, active),
+        cells,
+    )
+    return "sha256:" + hashlib.sha256(repr(fields).encode()).hexdigest()
+
+
+def value_fingerprint(value, _active=()):
+    """A deterministic, process-independent description of a constant,
+    default or closure-cell value. Scalars by exact type and ``repr``;
+    containers recursively; functions by ``function_fingerprint``; code by
+    ``code_fingerprint``; modules by name; classes by module and qualname; a
+    module's globals dictionary by its module name (its members are pinned by
+    the owners' binding tables). Any other object is described by its type
+    only, because its default ``repr`` carries a per-process address; such
+    objects are pinned in-process by identity in the binding tables."""
+    import types
+
+    kind = type(value)
+    if (
+        value is None
+        or value is Ellipsis
+        or kind
+        in (
+            bool,
+            int,
+            float,
+            complex,
+            str,
+            bytes,
+            slice,
+        )
+    ):
+        return (kind.__name__, repr(value))
+    if kind is types.CodeType:
+        return ("code", code_fingerprint(value))
+    if kind in (tuple, list):
+        return (kind.__name__, [value_fingerprint(item, _active) for item in value])
+    if kind in (frozenset, set):
+        return (
+            kind.__name__,
+            sorted((value_fingerprint(item, _active) for item in value), key=repr),
+        )
+    if kind is dict:
+        for module in tuple(sys.modules.values()):
+            if getattr(module, "__dict__", None) is value:
+                return ("namespace", module.__name__)
+        return (
+            "dict",
+            sorted(
+                (
+                    (value_fingerprint(key, _active), value_fingerprint(item, _active))
+                    for key, item in value.items()
+                ),
+                key=repr,
+            ),
+        )
+    if kind is types.FunctionType:
+        return ("function", function_fingerprint(value, _active))
+    if kind is types.ModuleType:
+        return ("module", value.__name__)
+    if isinstance(value, type):
+        return ("type", value.__module__, value.__qualname__)
+    return ("object", kind.__module__, kind.__qualname__)
+
+
 def closure_identity_parts():
     """Deterministic bytes of the CURRENT invoked closure for the producer
-    identity: functions by qualified name, code fingerprint, defaults and
-    keyword defaults; values by type and repr; modules by name."""
+    identity: functions by ``function_fingerprint`` (code, defaults, keyword
+    defaults, closure cells); values by type and repr; modules by name."""
     import types
 
     for module, name, _original in ORIGINAL_CLOSURE:
@@ -301,8 +437,7 @@ def closure_identity_parts():
         head = f"{module.__name__}:{name}:".encode()
         if isinstance(current, types.FunctionType):
             yield head + current.__qualname__.encode() + b"\0"
-            yield code_fingerprint(current.__code__).encode()
-            yield repr((current.__defaults__, current.__kwdefaults__)).encode()
+            yield function_fingerprint(current).encode()
         elif isinstance(current, types.ModuleType):
             yield head + b"module:" + current.__name__.encode()
         elif isinstance(current, type):
@@ -335,7 +470,13 @@ _CLOSURE_NAMES = (
             "require_rewrite_policy",
             "require_policy",
             "closure_current",
+            "_cells",
+            "_same_cells",
+            "_EMPTY_CELL",
+            "_CODE_FIELDS",
             "code_fingerprint",
+            "function_fingerprint",
+            "value_fingerprint",
             "closure_identity_parts",
             "_node",
             "_private_security",
@@ -412,7 +553,7 @@ _EXPECTED_POLICY = {
 
 
 _FUNCTIONS = tuple(
-    (value, value.__code__, value.__defaults__, value.__kwdefaults__)
+    (value, value.__code__, value.__defaults__, value.__kwdefaults__, _cells(value))
     for _module, _name, value in ORIGINAL_CLOSURE
     if type(value) is type(rewrite_policy)
 )

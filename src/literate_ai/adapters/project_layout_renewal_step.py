@@ -110,10 +110,12 @@ def producer_identity() -> str:
     )
     digest = hashlib.sha256()
     for function in functions:
-        code = getattr(function, "__wrapped__", function).__code__
+        invoked = getattr(function, "__wrapped__", function)
         digest.update(function.__qualname__.encode("utf-8") + b"\0")
-        # Deterministic: ``marshal`` output varies with live refcounts.
-        digest.update(renewal_security.code_fingerprint(code).encode())
+        # Deterministic (``marshal`` output varies with live refcounts) and
+        # complete: code (incl. exception table, consts recursively),
+        # defaults, keyword defaults and closure cell contents.
+        digest.update(renewal_security.function_fingerprint(invoked).encode())
     # Constraint 4: the rewrite-security path both owners invoke, as its
     # CURRENT whole closure: functions (code and defaults), private helpers,
     # policy VALUES and module references (a changed global changes this).
