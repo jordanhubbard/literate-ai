@@ -390,6 +390,12 @@ remain open and unchecked in the
 
 [WORKER-CPU-001](docs/roadmap/active-work.md#worker-cpu-001) qualifies bounded native Windows CPU observations for the existing worker-health goal; unavailable or incomplete processor-group evidence remains a hold under required-metric policy.
 
+[WORKFLOW-BATCH-001](docs/roadmap/active-work.md#workflow-batch-001-batch-implementation-ahead-of-one-coordinated-repair-wave)
+serves Goals 1 and 4 as a 1.4.0 release goal. At the user's direction, literate-ai
+and every initialized and adopted project batch implementation ahead of one
+coordinated repair wave and one broad qualification of the frozen repaired
+candidate. Published state stays individually gated and unbatched.
+
 RELEASE-INTEGRATION-005 executes the user-requested complete outstanding PR/issue
 resolution and 1.4.0 release. The [integration plan](docs/roadmap/1.4-integration.md)
 tracks every initial item, the existing release goals, native qualification and

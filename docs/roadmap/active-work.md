@@ -33219,3 +33219,21 @@ development worktrees and one legacy clone removed in total. The source host has
 one active standalone framework checkout. Frozen embedded Aviation and Kit inputs
 remain dependencies of their consuming projects; destination-host peer work stays
 preserved. No feature, authority review or release receipt is repinned by cleanup.
+
+### [ ] WORKFLOW-BATCH-001 — Batch implementation ahead of one coordinated repair wave
+
+- **Release target:** 1.4.0
+- **Next action (in progress):** Independent review of the exact policy diff and its rendered initialized, native-adopted and updated output; this item joins the current implementation batch and opens no separate broad qualification.
+- **Priority:** P0
+- **Owner:** Framework agent development posture skills (develop-in-production-workflow, staging, dev), matching generation workflow notes, `litai project guidance --operation develop`, initialized and native-adopted template projection; PR #497
+- **Direction:** The user directed that implementation items be batched ahead of repairs so repairs happen in coordinated passes instead of paying broad-test cost per small change, and that this is the underlying strategy of literate-ai and every derived and adopted project.
+- **Conclusion:** Staging already runs the full remote matrix once per batch, but dev required local verification of each piece and no skill defined an implementation-complete boundary, a consolidated defect list or a repair wave, while the production description read as forbidding all batching. The batch record is now explicit in dev and staging: bounded scope and dependency order, one owner per file, an implementation-complete exit, one consolidated defect list, one coordinated repair wave, and source and artifact identities frozen before qualification with qualification recorded against them only after its checks pass. Affected fast checks run during implementation; broad native, platform and installed checks run once on the repaired combined candidate. The coordinator aggregates every independent planned check and cell on that candidate, retaining each failure and not-run prerequisite, before forming the next repair list; each command keeps its own fail-fast, deadline and dependency rules, and no unchanged retries are added. Only implementation blockers are repaired immediately. The policy is projected into initialized and native-adopted output and develop guidance, and `litai update` three-way merges it into existing projects while preserving local edits (conflicting local edits remain a reviewed conflict). Production and published-state gates stay strict and unbatched; no quality, authorization, deadline or coverage weakening, and no promise of literally one pass.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Add the batch-then-repair-wave record and result aggregation to the dev and staging agent skills, and clarify that production forbids batching only published state, in the catalog and byte-identical init template copies.
+  - [x] Project the policy into the native-adoption profile (litai/SKILL.md and litai/docs/adoption.md) and `litai project guidance --operation develop`, preserving native source, build, test and CI authority.
+  - [x] Route the root and template entry points, matching generation workflow notes, PROJECT.md, architecture and user skill docs, and the changelog to the policy.
+- **Evidence:**
+  - [x] Focused propagation tests render actual initialized (derived) and native-adopted projects, run develop guidance, and update existing initialized and native-adopted projects from a pre-policy template while preserving custom content; they assert the batch record and the unbatched published-state gate. Catalog/template parity passes. Result: `tests/e2e/test_batch_policy_propagation.py` (4 tests) and 15 affected focused modules pass on Linux Python 3.15 in the source tree; the live-CLI sample generation test stays an opt-in skip.
+  - [ ] skills-check, lint, format-check, repository-layout-check, public-export-check, schema-check, documentation-check and both recorders pass; independent review of the exact final diff.

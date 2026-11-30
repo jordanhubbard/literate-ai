@@ -57,6 +57,9 @@ The host owns connections and task operations; local work needs no A2A setup.
    record skill requires; issue creation does not authorize later external writes.
    At the start and end of a `dev` cycle, follow
    `skills/agent/develop-in-production-workflow/staging/dev/survey-peer-work/SKILL.md`.
+   Batch implementation ahead of one coordinated repair wave and one broad
+   qualification as that `dev` skill and its `staging` parent record; published
+   state stays individually gated and unbatched.
    When a user works directly through Literate AI or a supported coding agent, use
    `skills/agent/prompt-master/SKILL.md` or `litai prompt translate`. Do not apply
    that translation to a task envelope an external task system already translated

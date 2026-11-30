@@ -32,6 +32,10 @@ The stricter, pre-release named workflow. It extends `dev`, inserts a non-tree
 `review` model stage between plan and generate, and tightens generate tokens.
 Pair it with `routing/production/staging/routing.json`.
 
+The matching agent posture,
+`skills/agent/develop-in-production-workflow/staging/SKILL.md`, repairs a
+complete batch in one coordinated wave, then qualifies the frozen candidate once.
+
 ## Stage: review
 
 Review the exact implementation plan for completeness against the specification and

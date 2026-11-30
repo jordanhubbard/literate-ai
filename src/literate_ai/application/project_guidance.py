@@ -243,6 +243,31 @@ def project_guidance(path: Path, *, operation: str) -> dict[str, object]:
                 f"{definition.agent_development_workflow} verification posture.",
             )
         )
+        requirements.append(
+            _requirement(
+                "implementation-batch",
+                "Batch implementation ahead of repairs: record a bounded scope in "
+                "dependency order, one owner per file and an implementation-complete "
+                "exit; run affected fast checks while implementing and repair at "
+                "once only a defect that blocks implementation. Collect other "
+                "findings in one consolidated defect list for one coordinated "
+                "repair wave. Freeze the repaired candidate's source and artifact "
+                "identities before qualification, run broad native, platform and "
+                "installed checks once, record qualification against those "
+                "identities only after they pass, and aggregate every independent "
+                "check's result, failure and "
+                "not-run prerequisite before the next wave; each command keeps its "
+                "own fail-fast, deadline and dependency rules. Batching never "
+                "weakens quality, authorization, deadlines or coverage.",
+            )
+        )
+        requirements.append(
+            _requirement(
+                "published-state-unbatched",
+                "Gate each change to published state, such as tags, releases and "
+                "published heads, individually; never batch published state.",
+            )
+        )
     elif operation == "land":
         configuration["merge_method"] = policy.merge_method.value
         requirements.extend(

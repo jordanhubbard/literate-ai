@@ -110,6 +110,11 @@ stages:
 The default named workflow selected when a Component does not point at a different
 one. This workflow defines the ordered model and guarded lifecycle stages.
 
+The matching agent posture,
+`skills/agent/develop-in-production-workflow/staging/dev/SKILL.md`, batches
+implementation ahead of one coordinated repair wave. A generated candidate joins
+that batch; these stages do not qualify it.
+
 ## Stage: plan
 
 Plan a complete implementation from only the accepted specification, selected Flavors, and exact skills.
