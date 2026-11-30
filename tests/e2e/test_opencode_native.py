@@ -7,7 +7,6 @@ import os
 import tempfile
 import threading
 import unittest
-from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -110,35 +109,30 @@ class OpenCodeNativeTests(unittest.TestCase):
                 endpoint = f"http://127.0.0.1:{server.server_port}/v1"
                 model = {"name": "Test", "limit": {"context": 32000, "output": 2048}}
                 provider = {"name": "Local qualification"}
-                if interface == "v1":
-                    constant = "_OPENCODE_CONFIG_CONTENT"
-                    config = json.loads(cli._OPENCODE_CONFIG_CONTENT)
-                    config["provider"] = {
-                        "litai-local": {
-                            **provider,
-                            "npm": "@ai-sdk/openai-compatible",
-                            "options": {"baseURL": endpoint, "apiKey": "local-test"},
-                            "models": {"test-model": {**model, "tool_call": True}},
+                # Both interfaces select a real owned operator API profile: the
+                # adapter projects only this provider/model (v1 inline, v2 via
+                # its private provider document and key file).
+                operator_config = root / ".config/opencode"
+                operator_config.mkdir(parents=True)
+                (operator_config / "opencode.json").write_text(
+                    json.dumps(
+                        {
+                            "provider": {
+                                "litai-local": {
+                                    **provider,
+                                    "npm": "@ai-sdk/openai-compatible",
+                                    "options": {
+                                        "baseURL": endpoint,
+                                        "apiKey": "local-test",
+                                    },
+                                    "models": {
+                                        "test-model": {**model, "tool_call": True}
+                                    },
+                                }
+                            }
                         }
-                    }
-                    operator_config = root / ".config/opencode"
-                    operator_config.mkdir(parents=True)
-                    (operator_config / "opencode.json").write_text(
-                        json.dumps({"provider": config["provider"]})
                     )
-                else:
-                    constant = "_OPENCODE_V2_CONFIG_CONTENT"
-                    config = json.loads(cli._OPENCODE_V2_CONFIG_CONTENT)
-                    config["providers"] = {
-                        "litai-local": {
-                            **provider,
-                            "package": "aisdk:@ai-sdk/openai-compatible",
-                            "settings": {"baseURL": endpoint, "apiKey": "local-test"},
-                            "models": {
-                                "test-model": {**model, "capabilities": {"tools": True}}
-                            },
-                        }
-                    }
+                )
                 environment = {
                     "CODING_CLI": "opencode",
                     "PATH": os.environ["PATH"],
@@ -164,32 +158,27 @@ class OpenCodeNativeTests(unittest.TestCase):
                         interface,
                     )
                     if interface == "v2":
-                        # First qualify the unmodified production isolation document.
-                        cli._configure_opencode_interface(
-                            probe, interface, selection, root
+                        # Qualify the production v2 isolation with the selected
+                        # profile: the native debug config must confirm exactly
+                        # the owned provider document before any prompt.
+                        profile = cli._configure_opencode_interface(
+                            probe,
+                            interface,
+                            selection,
+                            root,
+                            model="litai-local/test-model",
+                            operator_environment=environment,
                         )
-                        # Then normalize this test-only provider declaration so the
-                        # exact-source check remains active during the real task.
-                        probe["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
-                        normalized = cli._run_bounded(
-                            [executable, "debug", "config", "--standalone"],
-                            cwd=root,
-                            environment=probe,
-                            timeout_seconds=30,
-                            maximum_stdout_bytes=262144,
-                            maximum_stderr_bytes=262144,
+                        self.assertEqual(profile.model, "litai-local/test-model")
+                        owned = Path(probe["OPENCODE_CONFIG_DIR"])
+                        key = owned / "keys" / "selected.key"
+                        self.assertEqual(key.read_text(), "local-test")
+                        if os.name != "nt":  # NT relies on the private root's ACL
+                            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                        self.assertNotIn(
+                            "local-test", (owned / "opencode.json").read_text()
                         )
-                        self.assertEqual(normalized.returncode, 0)
-                        entries = json.loads(normalized.stdout)
-                        self.assertEqual(len(entries), 2)
-                        config = entries[1]["info"]
-                        config["mcp"] = {"servers": {}}
-                with (
-                    mock.patch.object(cli.shutil, "which", return_value=executable),
-                    mock.patch.object(cli, constant, json.dumps(config))
-                    if interface == "v2"
-                    else nullcontext(),
-                ):
+                with mock.patch.object(cli.shutil, "which", return_value=executable):
                     actual = cli.CodingCliTaskRunner(
                         environment=environment, timeout_seconds=60
                     ).run_json_task(
@@ -203,12 +192,7 @@ class OpenCodeNativeTests(unittest.TestCase):
                 outside.write_text("EXTERNAL-SENTINEL-MUST-NOT-REACH-MODEL")
                 server.blocked_path = str(outside)
                 server.tool_results.clear()
-                with (
-                    mock.patch.object(cli.shutil, "which", return_value=executable),
-                    mock.patch.object(cli, constant, json.dumps(config))
-                    if interface == "v2"
-                    else nullcontext(),
-                ):
+                with mock.patch.object(cli.shutil, "which", return_value=executable):
                     with self.assertRaises(cli.CodingCliError) as refused:
                         cli.CodingCliTaskRunner(
                             environment=environment, timeout_seconds=60
