@@ -52,7 +52,10 @@ from datetime import datetime
 from .evidence_timing import summarize_module_timing, summarize_timing
 
 SCHEMA = "literate-ai/row9-fullscope-measurement@1"
-RUN_KINDS = frozenset({"cold", "warm", "fresh-release"})
+# ``baseline`` is the existing uncached canonical run (for example today's
+# documentation-check roadmap subgate); qualified cold and warm runs are compared
+# against it, never only against each other.
+RUN_KINDS = frozenset({"baseline", "cold", "warm", "fresh-release"})
 ESTIMATE = "ESTIMATE"
 # The operation step_harness.run_step records for one child process (a slot).
 PROCESS_SLOT_OPERATIONS = frozenset({"release.step"})
@@ -462,27 +465,35 @@ def comparability(
     return reasons
 
 
-def compare_runs(cold: Mapping[str, object], warm: Mapping[str, object], fresh=None):
-    """PR-cycle reduction, only between comparable, fully measured runs.
+def _reduction(base, run, roles) -> dict[str, object]:
+    reasons = comparability(base, run, roles=roles)
+    if not reasons and not base["runner_occupancy_seconds"]:
+        reasons = ["first.zero_occupancy"]
+    if reasons:
+        return {"status": "unknown", "value": None, "reasons": reasons}
+    return {
+        "status": "measured",
+        "value": 1
+        - (run["runner_occupancy_seconds"] / base["runner_occupancy_seconds"]),
+        "reasons": [],
+    }
 
-    Any missing or mismatched owner identity, ambiguous timing or unresolved figure
-    makes the result ``unknown`` with reason codes, never a number.
+
+def compare_runs(
+    baseline: Mapping[str, object] | None,
+    cold: Mapping[str, object] | None,
+    warm: Mapping[str, object] | None,
+    fresh: Mapping[str, object] | None = None,
+):
+    """PR-cycle reduction against the uncached canonical baseline.
+
+    Cold and warm qualified runs are each compared with the ``baseline`` run (the
+    existing uncached canonical path), so mediation or provenance cost added to the
+    qualified fresh path cannot manufacture a benefit. Any missing or mismatched
+    owner identity, ambiguous timing or unresolved figure makes a result
+    ``unknown`` with reason codes, never a number.
     """
 
-    reasons = comparability(cold, warm, roles=("cold", "warm"))
-    if reasons or not cold["runner_occupancy_seconds"]:
-        warm_vs_cold = {
-            "status": "unknown",
-            "value": None,
-            "reasons": reasons or ["first.zero_occupancy"],
-        }
-    else:
-        warm_vs_cold = {
-            "status": "measured",
-            "value": 1
-            - (warm["runner_occupancy_seconds"] / cold["runner_occupancy_seconds"]),
-            "reasons": [],
-        }
     fresh_reasons = (
         ["fresh.missing_run"]
         if fresh is None
@@ -494,7 +505,14 @@ def compare_runs(cold: Mapping[str, object], warm: Mapping[str, object], fresh=N
     )
     return {
         "schema": SCHEMA,
-        "reductions": {"warm_vs_cold_runner_occupancy": warm_vs_cold},
+        "reductions": {
+            "cold_vs_baseline_runner_occupancy": _reduction(
+                baseline, cold, ("baseline", "cold")
+            ),
+            "warm_vs_baseline_runner_occupancy": _reduction(
+                baseline, warm, ("baseline", "warm")
+            ),
+        },
         "fresh_release": {
             "status": "unknown" if fresh_reasons else "measured",
             "reasons": fresh_reasons,
