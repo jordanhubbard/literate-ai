@@ -120,7 +120,10 @@ class _Evidence:
                     # Recorded BEFORE the node is finalized.
                     for fact in _PYTEST_FACTS:
                         node.add_pins(
-                            **{f"junit_state:{fact['name']}": fact["junit_state"]}
+                            **{
+                                f"junit_state:{fact['name']}": fact["junit_state"],
+                                f"test_outcome:{fact['name']}": fact["test_outcome"],
+                            }
                         )
                         log = Path(str(fact["failure_log"]))
                         if log.is_file():
@@ -266,40 +269,47 @@ def junit_state(path: Path) -> str:
     return "complete"
 
 
-def _failure_records(path: Path) -> list[dict] | None:
-    """The flushed failure records, or ``None`` when the log proves nothing.
+def _known_failures(path: Path) -> tuple[int, str | None]:
+    """Failures the flushed log PROVES (count, first node id), best-effort.
 
-    The log is trusted only when it holds profile_pytest's own start record.
+    Shape-safe: unreadable logs, invalid UTF-8, non-JSON or non-object lines
+    prove nothing. A ``bound_exhausted`` record with omitted failures counts.
+    An empty or start-only log does NOT prove that no test failed: the log
+    owner disables itself after a write failure.
     """
 
-    # Best-effort and shape-safe: a diagnostic problem (unreadable, invalid
-    # UTF-8, non-JSON or non-object lines) proves nothing and never masks the
-    # known exit status.
     try:
-        records = [
-            json.loads(line)
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError):
-        return None
-    if not any(isinstance(r, dict) and r.get("kind") == "start" for r in records):
-        return None
-    return [r for r in records if isinstance(r, dict) and r.get("kind") == "failure"]
+        return 0, None
+    count, first = 0, None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("kind") == "failure":
+            count += 1
+            if first is None:
+                first = str(record.get("nodeid"))[:300]
+        elif record.get("kind") == "bound_exhausted":
+            omitted = record.get("omitted_failures")
+            if isinstance(omitted, int) and omitted > 0:
+                count += omitted
+    return count, first
 
 
 def _pytest_outcome(argv: list[str], returncode: int, step: str, elapsed) -> None:
-    """W3: the outcome comes from pytest's exit and the flushed failure log.
+    """W3: pytest's exit status is the outcome; JUnit completeness is a second fact.
 
-    * A failure the log names stays FAILED with pytest's own exit status,
-      whatever happened to the JUnit file.
-    * A nonzero exit with a trusted log naming NO failure and an incomplete JUnit
-      report came from the report write (Windows Errno 22), not from a test: the
-      outcome is UNKNOWN, never a pass.
+    * Any nonzero exit is FAILED with that original exit status, always: a
+      known failure is never downgraded, whatever the failure log or JUnit say.
+      The failure log only adds what it proves (``test_outcome: failed``); when
+      it proves no failed test the test outcome is recorded as ``unknown`` (for
+      example a JUnit Errno 22 after passing tests), still a FAILED step.
     * Exit 0 without a complete JUnit report is UNKNOWN, never a pass.
-    * Anything else nonzero is FAILED with its original exit status.
-
-    JUnit completeness is recorded as a separate fact either way.
     """
 
     paths = _pytest_paths(argv)
@@ -311,25 +321,25 @@ def _pytest_outcome(argv: list[str], returncode: int, step: str, elapsed) -> Non
         return
     junit, failure_log = paths
     state = junit_state(junit)
-    failures = _failure_records(failure_log)
+    failed, first = _known_failures(failure_log)
+    outcome = "passed" if returncode == 0 else "failed" if failed else "unknown"
     _PYTEST_FACTS.append(
-        {"name": junit.stem, "junit_state": state, "failure_log": str(failure_log)}
+        {
+            "name": junit.stem,
+            "junit_state": state,
+            "test_outcome": outcome,
+            "failure_log": str(failure_log),
+        }
     )
     if returncode:
-        if failures:
-            raise GateFailure(
-                f"{step} failed with exit status {returncode} after {elapsed}s "
-                f"(failure log names {len(failures)} failed report(s), first "
-                f"{str(failures[0].get('nodeid'))[:300]}; junit_state={state})"
-            )
-        if failures is not None and state != "complete":
-            raise GateUnknown(
-                f"{step} is UNKNOWN: pytest exited {returncode} with no failed "
-                f"test in its failure log and a {state} JUnit report"
-            )
+        detail = (
+            f"failure log proves {failed} failed report(s), first {first}"
+            if failed
+            else "failure log proves no failed test; test outcome unknown"
+        )
         raise GateFailure(
             f"{step} failed with exit status {returncode} after {elapsed}s "
-            f"(junit_state={state})"
+            f"({detail}; junit_state={state})"
         )
     if state != "complete":
         raise GateUnknown(

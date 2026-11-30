@@ -105,14 +105,36 @@ class JunitParityTests(unittest.TestCase):
         ]
         self.assertTrue(any("test_case" in str(r.get("nodeid")) for r in records))
 
-    def test_a_pass_with_errno_22_is_unknown_never_pass(self):
-        # pytest itself exits nonzero when the JUnit write raises; the flushed
-        # failure log names no failed test, so the outcome is UNKNOWN.
+    def test_a_pass_with_errno_22_keeps_its_exit_and_is_never_a_pass(self):
+        # pytest exits nonzero when the JUnit write raises after passing tests:
+        # the step stays FAILED with that exit status; the test outcome itself
+        # is recorded as unknown (the log proves no failed test), JUnit missing.
         argv = self.fixture_step("pass", errno22=True)
-        with self.assertRaises(self.gate.GateUnknown) as caught:
+        with self.assertRaises(self.gate.GateFailure) as caught:
             self.run_step(argv)
-        self.assertIn("UNKNOWN", str(caught.exception))
-        self.assertIn("missing", str(caught.exception))
+        self.assertNotIsInstance(caught.exception, self.gate.GateUnknown)
+        self.assertRegex(str(caught.exception), r"exit status [1-9]")
+        (fact,) = self.gate._PYTEST_FACTS
+        self.assertEqual(
+            (fact["junit_state"], fact["test_outcome"]), ("missing", "unknown")
+        )
+
+    def test_rc_1_with_a_start_only_or_disabled_log_is_failed(self):
+        # Codex counter: the log owner may write its start record and then
+        # disable itself; that proves nothing, so rc 1 stays FAILED with 1.
+        start = '{"schema": "literate-ai/pytest-failure-record@1", "kind": "start"}\n'
+        exhausted = start + '{"kind": "bound_exhausted", "omitted_failures": 4}\n'
+        for log in (start, "", None, exhausted):
+            with self.subTest(log=log):
+                self.gate._PYTEST_FACTS.clear()
+                with self.assertRaises(self.gate.GateFailure) as caught:
+                    self.outcome(1, junit=None, log=log)
+                self.assertNotIsInstance(caught.exception, self.gate.GateUnknown)
+                self.assertIn("exit status 1 ", str(caught.exception))
+                (fact,) = self.gate._PYTEST_FACTS
+                self.assertEqual(
+                    fact["test_outcome"], "failed" if log == exhausted else "unknown"
+                )
 
     def outcome(self, returncode, *, junit=None, log=None):
         reports = self.base / "synthetic"
