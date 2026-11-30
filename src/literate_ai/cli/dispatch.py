@@ -399,7 +399,12 @@ def _handle(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "update":
         from .project import update_project_from_args
 
-        return update_project_from_args(args), 0
+        value = update_project_from_args(args)
+        # The layout envelope result and plan carry their own exit status:
+        # any refusal, compensation or retained recovery is non-zero.
+        return value, int(value.get("exit_status", 0)) if isinstance(
+            value, dict
+        ) and str(value.get("schema", "")).endswith("@2") else 0
     if args.command == "reparent":
         from .project import reparent_project_from_args
 
@@ -1992,6 +1997,41 @@ def _parser() -> JsonArgumentParser:
             "retarget the parent to the next newer release/X.Y.x line advertised "
             "by the parent repository; never a silent default"
         ),
+    )
+    update.add_argument(
+        "--acknowledge",
+        action="store_true",
+        help=(
+            "with --apply or --recover on a project that still needs containment, "
+            "acknowledge the exact reviewed layout plan"
+        ),
+    )
+    update.add_argument(
+        "--expect-plan",
+        metavar="ID",
+        help="the update_plan_identity of the reviewed plan to apply or recover",
+    )
+    update.add_argument(
+        "--recover",
+        action="store_true",
+        help=(
+            "resume a retained update envelope: finish archival after commit, "
+            "otherwise compensate in reverse through the owners"
+        ),
+    )
+    update.add_argument(
+        "--rewrite-reference",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="authorize the reviewed reference edit the plan lists for PATH",
+    )
+    update.add_argument(
+        "--declare-application",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="declare a listed unknown member as application-owned",
     )
     update.add_argument(
         "--review-conflicts",

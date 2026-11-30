@@ -76,6 +76,10 @@ _PRODUCER_RECORDS = (
 )
 
 
+_CACHE_MARKER = ".litai-cache-root.json"
+_AMBIGUOUS_OUTPUTS = frozenset({"_build", "generated", "logs", ".codegraph"})
+
+
 @dataclass(frozen=True, slots=True)
 class LayoutState:
     state: str
@@ -121,8 +125,13 @@ def containment_audit(root: Path, *, held: Sequence[str] = ()) -> tuple[str, ...
         *LEGACY_LOCK_ROOTS,
         ROOT_COORDINATION,
     ):
-        if name not in held and _exists(root / name):
-            findings.append(name)
+        if name in held or not _exists(root / name):
+            continue
+        if name in _AMBIGUOUS_OUTPUTS and not _exists(root / name / _CACHE_MARKER):
+            # Common application names (Sphinx _build, app logs): framework
+            # clutter only when the framework cache owner's marker proves it.
+            continue
+        findings.append(name)
     for directory in LEGACY_FRAMEWORK_DIRECTORIES:
         base = root / directory
         if directory == ".literate":
@@ -449,6 +458,7 @@ def plan_update_layout(
                     "owners": list(PENDING_OWNERS),
                 }
             )
+        blockers.extend(_platform_path_blockers(root, plan["steps"]))
         plan["blockers"] = blockers
         plan["pending_qualification"] = [
             {
@@ -483,6 +493,47 @@ def plan_update_layout(
         }
     ).uri
     return plan
+
+
+def _platform_path_blockers(root: Path, steps: list[dict]) -> list[dict]:
+    """Windows path preflight ONCE over the whole effect closure (§5.5).
+
+    Covers every effect source and target plus the project-scoped journal,
+    envelope and history coordinates. The owner is the Windows path module
+    (slice S4); until that branch is merged this seam reports nothing.
+    """
+    try:
+        from literate_ai.adapters.project_layout_windows_paths import (
+            windows_layout_path_blockers,
+        )
+    except ImportError:
+        return []
+    from literate_ai.adapters.project_layout_migration import (
+        HISTORY,
+        ROOT_COORDINATION,
+    )
+
+    coordinates = {
+        value
+        for row in steps
+        for effect in row["effects"]
+        for value in (effect.get("path"), effect.get("to"))
+        if isinstance(value, str)
+    }
+    digest = "0" * 64
+    coordinates.update(
+        {
+            f"{ROOT_COORDINATION}/journal/intent.json",
+            f"{ROOT_COORDINATION}/update/envelope.json",
+            f"{HISTORY}/metadata-placement-{digest}/intent.json",
+            f"{HISTORY}/root-coordination-{digest}/rolled-back-{'9' * 20}/intent.json",
+            f"{HISTORY}/update-{digest}/envelope.json",
+        }
+    )
+    return [
+        {"code": row["code"], "path": row["path"], "reason": row["reason"]}
+        for row in windows_layout_path_blockers(root, sorted(coordinates))
+    ]
 
 
 def _project_id(root: Path) -> str | None:

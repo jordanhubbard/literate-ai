@@ -612,6 +612,8 @@ def _attach_update_conflict_evidence(
 def _update_contained_root_project(args, project) -> dict[str, Any]:
     """Update contained root templates through the ordinary three-way owner."""
     from literate_ai.adapters.lifecycle_lock import (
+        borrow_project_lifecycle_lock,
+        current_lifecycle_owner,
         project_lifecycle_lock,
         project_lifecycle_lock_path,
     )
@@ -687,14 +689,22 @@ def _update_contained_root_project(args, project) -> dict[str, Any]:
 
         with ProjectConfigurationStore.layout_lock(project.root):
             _require_native_update_git_boundary(project.root, paths)
-            with project_lifecycle_lock(
-                project.root,
-                operation="native-update"
-                if baseline.profile == "native"
-                else "framework-update",
-                require_path=require_lock_path,
-                layout_locked=True,
-            ):
+            operation = (
+                "native-update" if baseline.profile == "native" else "framework-update"
+            )
+            # S7: inside an UPDATE envelope the composer already holds L2;
+            # nested owners borrow it instead of a second OS acquisition.
+            lifecycle = (
+                borrow_project_lifecycle_lock(project.root, operation=operation)
+                if current_lifecycle_owner(project.root) is not None
+                else project_lifecycle_lock(
+                    project.root,
+                    operation=operation,
+                    require_path=require_lock_path,
+                    layout_locked=True,
+                )
+            )
+            with lifecycle:
                 current = adapter.plan(project.root)
                 if canonical_identity(current.to_dict()).uri != identity:
                     raise ProjectUpdateError(
@@ -725,6 +735,109 @@ def _update_contained_root_project(args, project) -> dict[str, Any]:
         raise CliFailure(exc.code, exc.message) from exc
 
 
+_LAYOUT_FLAGS = (
+    "acknowledge",
+    "expect_plan",
+    "recover",
+    "declare_application",
+    "rewrite_reference",
+)
+
+
+def _update_layout_stage(args) -> dict[str, Any] | None:
+    """Run the layout stage first (PROJECT-LAYOUT-001 §5.1, §6).
+
+    Not-derived, native and contained projects return None and keep today's
+    update behaviour. Legacy and partial projects get the combined
+    owner-planned layout plan, applied only as one acknowledged envelope;
+    recovery-required projects resume through ``--recover``.
+    """
+    from literate_ai.adapters import project_layout_update as composer
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    decisions = {
+        key: tuple(getattr(args, key, None) or ())
+        for key in ("rewrite_reference", "declare_application")
+    }
+    decisions = {key: value for key, value in decisions.items() if value}
+    expected = getattr(args, "expect_plan", None)
+    try:
+        state = composer.detect_layout_state(Path(args.path))
+    except ProjectLayoutPlanError as exc:
+        if exc.code == "project.layout.project_missing":
+            return None
+        raise CliFailure(exc.code, exc.message) from exc
+    except ProjectError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    try:
+        if getattr(args, "recover", False):
+            if not getattr(args, "acknowledge", False) or not expected:
+                raise CliFailure(
+                    "project.layout.acknowledgement_required",
+                    "--recover requires --acknowledge and --expect-plan",
+                )
+            return composer.recover_update_layout(state.root, expected)
+        if state.state in {composer.NOT_DERIVED, composer.NATIVE, composer.CONTAINED}:
+            if any(getattr(args, name, None) for name in _LAYOUT_FLAGS):
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "layout decisions and acknowledgement apply only to a project "
+                    "that still needs containment",
+                )
+            return None
+        if state.state == composer.BLOCKED:
+            raise CliFailure(
+                state.reasons[0] if state.reasons else "project.layout.blocked",
+                "the project layout is blocked; resolve the reported state first",
+            )
+        if state.state == composer.RECOVERY_REQUIRED:
+            return {
+                "schema": composer.UPDATE_SCHEMA,
+                "mode": "recovery-required",
+                "layout": state.to_dict(),
+                "recover": "litai update --recover --acknowledge --expect-plan ID",
+                "writes": False,
+                "exit_status": 1,
+            }
+        plan = composer.plan_update_layout(state.root, decisions, state=state)
+        for key, paths in decisions.items():
+            # A decision flag must name a listed blocker (cli precedent).
+            listed = {row.get("path") for row in plan["blockers"]}
+            if key == "rewrite_reference":
+                listed |= {
+                    effect["path"]
+                    for row in plan["steps"]
+                    for effect in row["effects"]
+                    if effect["kind"] == "edit"
+                }
+            if set(paths) - listed:
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "a decision names a path that is not a listed blocker",
+                )
+        value = {
+            "schema": composer.UPDATE_SCHEMA,
+            "mode": "read-only-plan",
+            "layout": plan,
+            "update_plan_identity": plan["update_plan_identity"],
+            "applicable": plan["applicable"],
+            "writes": False,
+            "exit_status": 0 if plan["applicable"] else 1,
+        }
+        if not getattr(args, "apply", False):
+            return value
+        if not getattr(args, "acknowledge", False) or not expected:
+            raise CliFailure(
+                "project.layout.acknowledgement_required",
+                "containing the project requires --acknowledge and --expect-plan",
+            )
+        return composer.apply_update_layout(state.root, expected, decisions)
+    except ProjectLayoutPlanError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    except ProjectError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+
+
 def update_project_from_args(args) -> dict[str, Any]:
     """Plan a three-way initialized-project update; optionally record advisory items.
 
@@ -744,6 +857,13 @@ def update_project_from_args(args) -> dict[str, Any]:
             "transaction decisions "
             "and require --apply",
         )
+    layout = _update_layout_stage(args)
+    if layout is not None:
+        return layout
+    return _update_project(args, take_upstream, keep_local)
+
+
+def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
     try:
         project = discover_project(Path(args.path))
         if project is None:
@@ -1098,6 +1218,22 @@ def reparent_project_from_args(args) -> dict[str, Any]:
             )
         except GitRepositoryLineageError as exc:
             raise CliFailure(exc.code, exc.message) from exc
+    from literate_ai.adapters import project_layout_update as composer
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    try:
+        layout = composer.detect_layout_state(Path(args.project))
+    except ProjectLayoutPlanError:
+        layout = None
+    if layout is not None and layout.state in {
+        composer.LEGACY,
+        composer.PARTIAL,
+        composer.RECOVERY_REQUIRED,
+    }:
+        raise CliFailure(
+            "project.layout.update_required",
+            "contain this project with litai update before reparenting it",
+        )
     provider = _repository_fetch_provider(args)
     adapter = FilesystemRepositoryReparentAdapter(
         resolver=lambda selection: resolve_repository_lineage(selection, provider)
