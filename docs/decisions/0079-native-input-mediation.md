@@ -288,9 +288,43 @@ authority, before the archive and the owned directory are released.
   graph verification.
 - **Rechecks.** `recheck_subject` is a fresh zero-child rebind that must give
   the same P, plus a re-pin; `require_current` re-observes owned inputs only.
+- **Consumer-subject binding (S4d item 3).** A mediated S also carries
+  `subject_sections`: exactly the payload the execution-subject identity
+  hashes. Before rebuilding the pin, the consumer requires each S field to
+  equal its own derivation:
+  - the exact key set, `complete` false, a PASS outcome and its own
+    mediation section;
+  - the startup archive and the runtime report;
+  - the served unit modules, exactly the replayed served-stdlib closure, the
+    archive modules and `__main__`;
+  - built-in and frozen modules within the reviewed inventory of the pinned
+    runtime (`contracts/mediated_consumer_inventory.py`, bound to the approved
+    libpython digest); a reviewed alias is accepted only with its frozen
+    target and its installing stdlib module;
+  - residuals: the mediated policy's closed names absent, and
+    `open_residuals` exactly derived.
+  It also recomputes `subject_observation` from the sections and binds each
+  section:
+  - exact: flags, environment, bytecode mode, the empty native, startup and
+    data sections, the interpreter-configuration absences in its own
+    namespace, and the startup archive;
+  - equal to the reviewed record of the runtime, which must agree with the
+    supported-runtime contract: the runtime facts and the toolchain identity;
+  - equal to its own P: the policy, namespace, launch, kernel inputs and
+    projection;
+  - within its own namespace at the same sealed digest and size: the loader,
+    images and history;
+  - within the reviewed inventory: the import-system modules.
+  Which bounded images and modules the child used, and that it computed R,
+  is the child's behaviour, which only the signed S carries. A kernel
+  residual removal is accepted only through the validated
+  `kernel_inputs_closure` attestation. `consumer-subject-not-observed` closes
+  only through the reviewed profile-scoped consumer-input closure (ADR 0078,
+  D71), which is folded into the mediated C.
 - **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
   documents carry `consumer-subject-not-observed`, so the production gate
-  always misses. The publication-side hint writer is not enabled.
+  always misses. The producer writes the hint (ADR 0078) only after an empty
+  residual gate, so in production none is written.
 - **Proof.** A kernel filter that kills clone, clone3, execve and execveat,
   installed before any selection import, lets the complete signed consumer
   path finish. The same filter kills raw and library spawn controls that
@@ -490,12 +524,43 @@ adds its own pending native residuals.
   sealed archive holds only `.py` members; writes are refused, and the unit's
   stdlib is compiled from the pinned payload.
 
+### Reviewed mediated-only closure of kernel-provided-inputs
+
+`KERNEL_INPUTS_CLOSURE` (policy data under
+`literate-ai/mediated-kernel-inputs-closure@1`, in the policy identity) is
+the only way `kernel-provided-inputs` closes. Every mediated run starts with
+it open. `MediationAuthority.closed_residuals(witness, projection)` removes it
+only when:
+
+- the witness is live: issued by this authority in its owning process and
+  thread, not retired, for exactly this subject's observation identity;
+- the witness was issued for a clean, complete exchange: exit 0, no refusal,
+  bootstrap exec and inherited state checked, every held object re-verified.
+  Every `HARDWARE_INPUTS`, `KERNEL_RESULT_CHECKED` and
+  `CONTINUED_RESULT_CHECKS` failure, and every unsupported host feature, is a
+  refusal, so such a run has no witness;
+- its policy identity is this reviewed policy and it carries the kernel-inputs
+  identity and an enforced-profile record, written at `finish` only when the
+  exec stop bound `AT_RANDOM`, the vDSO removal, the PAC keys and the SVE
+  vector length, the inherited state bound the CPU class and the speculation
+  state, no kernel or continued result was left unchecked and stdin was
+  drained;
+- `UNBOUND_KERNEL_INPUTS` is empty.
+
+The mediated bound unit applies it to the final child's witness when building
+its documents. A `MediatedRun`, a subject, a copied, retired or incomplete
+witness, another projection or a closed authority close nothing. The
+unmediated subject and its required residuals are unchanged. A mediated
+observation stays Unknown: publication is disabled, and the S4c production
+gate keeps its own pending residuals.
+
 ## Consequences
 
-Kernel-provided inputs stay an open, named residual pending review. With the
+Kernel-provided inputs stay an open, named residual for every run without
+the complete witnessed evidence of `KERNEL_INPUTS_CLOSURE`. With the
 kernel-result checks every enumerated kernel input is bound, enforced, or
-ends the run Unknown (`UNBOUND_KERNEL_INPUTS` is empty); until the residual
-decision is reviewed every mediated result stays Unknown.
+ends the run Unknown (`UNBOUND_KERNEL_INPUTS` is empty). Every mediated result
+stays Unknown because publication is disabled.
 
 Launching through the dynamic loader changes `/proc/<pid>/exe` to the sealed
 loader. Reconciling that with the S1 and S4a same-child checks, the roadmap

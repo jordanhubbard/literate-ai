@@ -21,12 +21,21 @@ from literate_ai.adapters.development_evidence_key import (
     development_evidence_key_document,
     parse_development_evidence_key,
 )
-from literate_ai.contracts.identity import canonical_json_bytes
+from literate_ai.contracts.blobs import BlobRef
+from literate_ai.contracts.identity import canonical_identity, canonical_json_bytes
 from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
 from literate_ai.security.evidence import Ed25519EvidenceSigner
 from literate_ai.security.evidence.dsse import DsseError
 
 _SEED = bytes(range(32))
+_WORKFLOW = canonical_identity({"fixture": "workflow"})
+_TARGET = canonical_identity({"fixture": "target"})
+_SCOPE = {
+    "repository": "literate-ai-local-dev:fixture",
+    "workflow": _WORKFLOW,
+    "target": _TARGET,
+    "store_id": "literate-ai-local-dev",
+}
 _TELEMETRY_SCHEMA = "literate-ai/private-worker-telemetry-configuration@1"
 
 
@@ -47,7 +56,7 @@ class DevelopmentEvidenceKeyDocumentTests(unittest.TestCase):
         raw = development_evidence_key_document(_SEED)
         key = parse_development_evidence_key(raw)
         self.assertEqual(key.public_key, Ed25519EvidenceSigner(_SEED).public_key)
-        self.assertEqual(key.signer().public_key, key.public_key)
+        self.assertEqual(key.signer(**_SCOPE).public_key, key.public_key)
         self.assertLessEqual(len(raw), MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES)
         self.assertNotIn(_SEED.hex(), repr(key))
 
@@ -537,3 +546,183 @@ class CreateDevelopmentEvidenceKeyTests(unittest.TestCase):
                 if name == "create_development_evidence_key":
                     callers.append(path.relative_to(root).as_posix())
         self.assertLessEqual(set(callers), {"cli/development_evidence.py"})
+
+
+def _blob(tag: str, media_type: str = "application/json") -> BlobRef:
+    import hashlib
+
+    content = tag.encode()
+    return BlobRef(
+        hashlib.sha256(content).hexdigest(), len(content), media_type=media_type
+    )
+
+
+def _context(**changes):
+    from literate_ai.security.evidence.records import EvidenceRunContext
+
+    values = dict(
+        invocation_id="a" * 32,
+        repository=_SCOPE["repository"],
+        revision="b" * 40,
+        workflow=_WORKFLOW,
+        target=_TARGET,
+        started_at=100,
+        finished_at=200,
+    )
+    values.update(changes)
+    return EvidenceRunContext(**values)
+
+
+def _run(*, status="passed", **context):
+    from literate_ai.security.evidence.records import DerivationRun, EvidenceArtifact
+
+    return DerivationRun(
+        _context(**context),
+        _blob("receipt"),
+        (EvidenceArtifact("binding", _blob("binding")),),
+        _blob("journal"),
+        status,
+    )
+
+
+class PurposeBoundSignerTests(unittest.TestCase):
+    """S4d item 4: the development key signs ONLY its declared purpose.
+
+    Every refusal happens before a signature is computed (the raw signer's
+    ``sign`` is patched to fail), and a release-shaped statement is refused.
+    """
+
+    def setUp(self):
+        self.key = parse_development_evidence_key(
+            development_evidence_key_document(_SEED)
+        )
+        self.signer = self.key.signer(**_SCOPE)
+
+    def statement(self, predicate) -> bytes:
+        from literate_ai.security.evidence.statements import EvidenceStatement
+
+        return EvidenceStatement(predicate).to_bytes()
+
+    def test_in_scope_statements_sign_and_verify(self):
+        from literate_ai.security.evidence.ed25519 import verify_ed25519_envelope
+        from literate_ai.security.evidence.records import EvidenceLocator
+        from literate_ai.security.evidence.statements import STATEMENT_MEDIA_TYPE
+
+        for predicate in (
+            _run(),
+            EvidenceLocator("literate-ai-local-dev", _blob("receipt"), 900),
+        ):
+            payload = self.statement(predicate)
+            envelope = self.signer.sign(STATEMENT_MEDIA_TYPE, payload)
+            verified = verify_ed25519_envelope(
+                envelope,
+                trusted_public_keys=(self.key.public_key,),
+                expected_payload_type=STATEMENT_MEDIA_TYPE,
+            )
+            self.assertEqual(verified.payload, payload)
+
+    def test_every_other_purpose_is_refused_before_signing(self):
+        from literate_ai.security.evidence.records import (
+            DSSE_MEDIA_TYPE,
+            EvidenceArtifact,
+            EvidenceLocator,
+            EvidenceMatrix,
+            PlatformRun,
+        )
+        from literate_ai.security.evidence.statements import STATEMENT_MEDIA_TYPE
+
+        other = canonical_identity({"fixture": "other"})
+        canonical = self.statement(_run())
+        cases = {
+            "release repository": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(_run(repository="github.com/example/release")),
+            ),
+            "another development project": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(_run(repository="literate-ai-local-dev:other")),
+            ),
+            "other workflow": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(_run(workflow=other)),
+            ),
+            "other target": (STATEMENT_MEDIA_TYPE, self.statement(_run(target=other))),
+            "failed status": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(_run(status="failed")),
+            ),
+            "platform run": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(
+                    PlatformRun(
+                        _context(),
+                        _blob("receipt"),
+                        _blob("derivation", DSSE_MEDIA_TYPE),
+                        _blob("environment"),
+                        (EvidenceArtifact("check", _blob("check")),),
+                        "passed",
+                    )
+                ),
+            ),
+            "release matrix": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(
+                    EvidenceMatrix(
+                        _context(),
+                        _blob("receipt"),
+                        ("linux",),
+                        (EvidenceArtifact("linux", _blob("cell", DSSE_MEDIA_TYPE)),),
+                    )
+                ),
+            ),
+            "release store locator": (
+                STATEMENT_MEDIA_TYPE,
+                self.statement(EvidenceLocator("release-store", _blob("receipt"), 900)),
+            ),
+            "other payload type": ("application/octet-stream", canonical),
+            "not canonical": (STATEMENT_MEDIA_TYPE, canonical + b" "),
+            "not a statement": (STATEMENT_MEDIA_TYPE, b"{}"),
+            "not bytes": (STATEMENT_MEDIA_TYPE, canonical.decode()),
+        }
+        with unittest.mock.patch.object(
+            Ed25519EvidenceSigner, "sign", side_effect=AssertionError("signed")
+        ):
+            for name, (payload_type, payload) in cases.items():
+                with self.subTest(case=name):
+                    with self.assertRaises(DevelopmentEvidenceKeyError) as raised:
+                        self.signer.sign(payload_type, payload)
+                    self.assertEqual(
+                        raised.exception.code,
+                        "development_evidence.key_purpose_refused",
+                    )
+
+    def test_signer_is_issued_only_for_a_development_scope(self):
+        from literate_ai.adapters.development_evidence_key import (
+            PurposeBoundDevelopmentSigner,
+        )
+
+        for name, change in {
+            "release repository": {"repository": "github.com/example/release"},
+            "bare prefix": {"repository": "literate-ai-local-dev:"},
+            "release store": {"store_id": "release-store"},
+            "untyped workflow": {"workflow": _WORKFLOW.uri},
+        }.items():
+            with self.subTest(case=name):
+                with self.assertRaises(DevelopmentEvidenceKeyError) as raised:
+                    self.key.signer(**{**_SCOPE, **change})
+                self.assertEqual(
+                    raised.exception.code, "development_evidence.key_scope_invalid"
+                )
+        with self.assertRaises(TypeError):
+            PurposeBoundDevelopmentSigner(
+                object(), Ed25519EvidenceSigner(_SEED), **_SCOPE
+            )
+        import copy
+        import pickle
+
+        for action in (copy.copy, copy.deepcopy, pickle.dumps):
+            with self.subTest(action=action.__name__):
+                with self.assertRaises(DevelopmentEvidenceKeyError):
+                    action(self.signer)
+        self.assertNotIn(_SEED.hex(), repr(self.signer))
+        self.assertFalse(hasattr(self.signer, "_private_key"))

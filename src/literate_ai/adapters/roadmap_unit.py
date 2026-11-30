@@ -1182,7 +1182,8 @@ def run_bound_roadmap_unit(
     and every child shares the call's one deadline and clock. Only the final
     child's live witness is checked. The mediated subject closes only the S1
     residuals of ``MEDIATED_SUBJECT_CLOSURES``; ``kernel-provided-inputs`` is
-    added, so the result stays Unknown.
+    added and removed only by ``KERNEL_INPUTS_CLOSURE`` through that witness.
+    The result stays Unknown: publication is disabled.
     The unmediated runner stays the parity oracle.
     """
 
@@ -2423,7 +2424,14 @@ def roadmap_bound_unit_consumer_identity(
         "supported_runtime": None,
     }
     if mediation is not None:
+        from literate_ai.contracts.mediated_consumer_closure import (
+            mediated_consumer_policy_identity,
+        )
+
         document["mediation"] = mediation
+        # D71: the reviewed consumer-input closures and runtime records; a
+        # change to either invalidates every mediated pin (not unmediated).
+        document["consumer_policy"] = mediated_consumer_policy_identity()
     return _identity(document)
 
 
@@ -2491,13 +2499,36 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     subject = state.final.subject
     residuals = set(subject.residuals)
     mediation_section = None
+    kernel_closure = None
     if state.mediation:
         from literate_ai.adapters.roadmap_runtime import mediated_namespace_identity
         from literate_ai.contracts import native_mediation as mediation_policy
 
         # Mediation adds its own open residual; the mediated subject's own
-        # residual list already omits MEDIATED_SUBJECT_CLOSURES.
+        # residual list already omits MEDIATED_SUBJECT_CLOSURES. The reviewed
+        # mediated-only kernel-inputs closure removes it only through the final
+        # child's live witness (KERNEL_INPUTS_CLOSURE), never from a type.
         residuals |= set(mediation_policy.OPEN_RESIDUALS)
+        witness = getattr(state.final, "mediation_witness", None)
+        closed = state.authority.closed_residuals(witness, subject.observation_identity)
+        residuals -= set(closed)
+        if closed:
+            # The producer attestation a zero-child consumer checks
+            # (KERNEL_INPUTS_CLOSURE): present only when the live witness
+            # closed the residual; every identity in it is one the consumer
+            # recomputes, except the enforced-profile record it trusts
+            # through the pinned S.
+            identities = witness.identities
+            kernel_closure = {
+                "schema": mediation_policy.KERNEL_INPUTS_CLOSURE_SCHEMA,
+                "closed": sorted(closed),
+                "policy": identities["policy"],
+                "kernel_inputs": identities["kernel_inputs"],
+                "projection": state.projection.identity,
+                "enforced_profile": identities["enforced_profile"],
+            }
+        else:
+            kernel_closure = None
         mediation_section = {
             "policy": subject.mediation.policy,
             "namespace": subject.mediation.namespace,
@@ -2547,6 +2578,21 @@ def _bound_document_set(state: _BoundState) -> _BoundDocumentSet:
     }
     if mediation_section is not None:
         observation_document["mediation"] = mediation_section
+        if kernel_closure is not None:
+            observation_document["kernel_inputs_closure"] = kernel_closure
+        # S4d item 3: the final witnessed child's exact hashed sections, so a
+        # zero-child consumer can recompute and check subject_observation.
+        # Mediated only: the unmediated S stays byte-identical. Fail closed
+        # unless the published sections hash to the subject's own identity.
+        from literate_ai.adapters.builders.python import (
+            subject_observation_identity,
+            subject_observation_payload,
+        )
+
+        sections = subject_observation_payload(subject._sections())
+        if subject_observation_identity(sections) != subject.observation_identity:
+            raise _BoundUnknown("mediation:subject_sections", child_runs=state.runs)
+        observation_document["subject_sections"] = sections
     manifests = _bound_manifests_document(
         data=state.data,
         units=state.units,

@@ -1915,7 +1915,15 @@ class PythonExecutionSubject:
                 )
 
 
-def _subject_identity(sections: tuple[tuple[str, object], ...]) -> str:
+def subject_observation_payload(
+    sections: tuple[tuple[str, object], ...],
+) -> dict[str, object]:
+    """EXACTLY the object ``_subject_identity`` hashes (S4d item 3).
+
+    Published in a mediated S as ``subject_sections`` so a zero-child consumer
+    can recompute ``subject_observation`` and check each section.
+    """
+
     def encode(value: object) -> object:
         if isinstance(value, bytes):
             return {"sha256": hashlib.sha256(value).hexdigest()}
@@ -1928,15 +1936,21 @@ def _subject_identity(sections: tuple[tuple[str, object], ...]) -> str:
             }
         return value
 
-    payload = json.dumps(
-        {
-            "schema": "literate-ai/python-execution-subject-observation@1",
-            "sections": [[name, encode(value)] for name, value in sections],
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+    return {
+        "schema": "literate-ai/python-execution-subject-observation@1",
+        "sections": [[name, encode(value)] for name, value in sections],
+    }
+
+
+def subject_observation_identity(payload: dict[str, object]) -> str:
+    """The identity of a ``subject_observation_payload`` (sorted, compact JSON)."""
+
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _subject_identity(sections: tuple[tuple[str, object], ...]) -> str:
+    return subject_observation_identity(subject_observation_payload(sections))
 
 
 def _process_maps_supported() -> bool:

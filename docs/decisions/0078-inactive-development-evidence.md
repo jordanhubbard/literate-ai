@@ -76,6 +76,98 @@ unit, both inactive:
   back from the last checked one is refused (start 100, verification 150,
   final 140 fails).
 
+### S4d items 4–6 (inactive)
+
+- **Key-purpose isolation.** A key document yields only a
+  `PurposeBoundDevelopmentSigner`, bound at load time to the configuration's
+  `literate-ai-local-dev:` repository, consumer contract, runtime target and
+  development store id. It signs only canonical statements whose predicate is
+  a passed `DerivationRun` in exactly that scope, or an `EvidenceLocator` for
+  that store. Any other payload type, predicate (`PlatformRun`,
+  `EvidenceMatrix`), repository (a release repository included), workflow,
+  target, store or status is refused before a signature is computed. The
+  production key-purpose gate now also requires the producer's signer to be
+  that signer for its own scope, and the consumer to hold none. A same-user
+  process that reads the key file itself stays outside the same-operator
+  model.
+- **Native residual coupling.** The production residual gate names
+  `native-residual-policy-mismatch` unless the S4c native constant equals the
+  reviewed contract's required-open set minus its closed set, and those are
+  disjoint.
+- **Per-subject native closure (D61).** The two native residuals leave the
+  gate only for one mediated subject, through a `MediatedSubjectClosure` on
+  its documents. Only two owners issue one:
+  - the zero-child consumer, after rebuilding P, M, R and B and binding S;
+  - a mediated producer, after its authority verifies the child's live
+    witness for exactly S's `subject_observation`. The bridge
+    (`roadmap_unit_bridge`) issues this for every mediated observation, and
+    attaches none when the witness is not live.
+  The gate re-derives the closure from the documents:
+  - the S bytes' identity;
+  - a mediation section carrying the closure's projection and the current
+    mediation policy identity (which folds the reviewed
+    `MEDIATED_SUBJECT_CLOSURES`);
+  - the consumer contract rebuilt from that section;
+  - S omitting every closed name;
+  - exactly the reviewed names.
+  A mismatch adds `mediated-subject-closure-invalid`. Unmediated subjects are
+  unchanged. `kernel-provided-inputs`, `consumer-subject-not-observed` and the
+  key-purpose gate still refuse, so production still runs fresh.
+- **Kernel-inputs closure acceptance (D70).** The consumer drops
+  `kernel-provided-inputs` ONLY for a valid `kernel_inputs_closure`
+  attestation in the signed S. The attestation needs:
+  - exact keys;
+  - the reviewed schema and residual;
+  - a policy equal to the consumer's own P and to the current policy
+    identity;
+  - P's kernel-inputs and projection identities;
+  - a sha256 enforced profile;
+  - no unbound kernel input.
+  A missing or invalid attestation keeps the residual. Absent S1 names refuse.
+- **Profile-scoped consumer-input closure (D71, for review).**
+  `contracts/mediated_consumer_closure.py` names, per reviewed profile:
+  - the bound inputs;
+  - the producer-attested facts;
+  - the trusted assumptions, each with its rationale;
+  - the actual unbound execution inputs (none for this profile);
+  - what is not claimed.
+  Every closure and runtime record is folded into the mediated C (and so
+  into the pin and the trust scope); the unmediated C is unchanged. The
+  production gate holds a reuse barrier (`consumer-subject-not-observed`)
+  for every document. It drops the barrier only for a listed profile whose
+  per-subject native closure re-derives and whose kernel residual was closed
+  through the attestation. Any unbound execution input names
+  `consumer-input-unbound:<name>` and keeps RUN. The consumer never executes
+  the producer's child: which bounded images and modules executed, and R,
+  are the producer's signed attestation, authenticated by the S4c graph.
+- **Production selection-hint writer.** When the held configuration names a
+  mediated profile, the producer derives the zero-child selection key K from
+  its own signed documents (the reviewed profile, T, C rebuilt from S's
+  mediation section, the project observation, the unit and startup closures,
+  the archive digest and P) through the same construction the consumer uses.
+  Any disagreement is Unknown before signing. The hint is staged, read back and
+  checked like the index entry, and renamed just before it, so the entry rename
+  stays the last effect; a hint without its entry is a consumer miss. The
+  writer runs only after an empty residual gate, so production writes nothing.
+- **Safe SKIP.** A SKIP additionally requires the residual set held by the final
+  currentness tail, evaluated before its last clock sample, to be empty. No
+  gate or other callback runs after that tail.
+- **Row-9 unit helper (not the row-9 harness).**
+  `tests/support/development_evidence_measurement.py` lives outside production
+  source, which must never call the owner. It measures the bound unit's cold,
+  warm, fresh-unit and production-consumer paths. For each it records:
+  - wall time;
+  - sub-call intervals of the observer and unit calls (not runner or job
+    intervals);
+  - unknown time;
+  - CPU time;
+  - unit executions and duplicates;
+  - recorded manual events, with coverage unknown.
+  It can read real job intervals from CI job metadata. Still open: a
+  full-scope owner that drives the actual fresh-release and PR flow, and
+  intervention points wired into the event log. Row-9 acceptance is the
+  single combined measurement on the frozen qualification candidate.
+
 ## Consequences
 
 - Nothing here activates signing, reuse or SKIP, closes a native residual,

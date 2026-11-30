@@ -1026,10 +1026,12 @@ REQUIRED_KERNEL_FEATURES = (
 
 # What a mediated run does not establish. Each item keeps results Unknown.
 NOT_CLAIMED = (
-    "only the S1 residuals of MEDIATED_SUBJECT_CLOSURES close, only for a "
-    "mediated subject; the unmediated subject, S4b runtime residuals and the "
-    "production gates are unchanged",
-    "kernel-provided-inputs stay open: uname, the reviewed auxv values and "
+    "only the S1 residuals of MEDIATED_SUBJECT_CLOSURES and, under "
+    "KERNEL_INPUTS_CLOSURE, kernel-provided-inputs close, only for a mediated "
+    "subject with a live, complete witness; the unmediated subject, S4b "
+    "runtime residuals, publication and the production gates are unchanged",
+    "kernel-provided-inputs are open for every run without that witness: "
+    "uname, the reviewed auxv values and "
     "strings, the limits table and the CPU identification registers are bound "
     "into the kernel-inputs identity; sysinfo, resource limits, stdio pipe "
     "facts, process identifiers, getrandom, AT_RANDOM, the address layout and "
@@ -1040,9 +1042,11 @@ NOT_CLAIMED = (
     "(KERNEL_SEMANTICS); MADV_FREE is a no-op, a failed supervisor access "
     "to child memory is Unknown, and every kernel-answered call that can fail "
     "on host memory state has its result checked (KERNEL_RESULT_CHECKED, "
-    "CONTINUED_RESULT_CHECKS); the residual itself stays open for review",
+    "CONTINUED_RESULT_CHECKS); the residual closes only per "
+    "KERNEL_INPUTS_CLOSURE",
     "a live mediation witness proves only that this process issued it for one "
-    "exact child, transcript and subject projection; it closes no residual",
+    "exact child, transcript and subject projection; only "
+    "MediationAuthority.closed_residuals reads it, under KERNEL_INPUTS_CLOSURE",
     "the kernel, root, LSMs, binfmt handlers and same-uid ancestors that may "
     "ptrace the child are trusted",
     "the namespace is a model: '..' only across bound directories, host "
@@ -1052,6 +1056,31 @@ NOT_CLAIMED = (
     "skip or reuse authority, and is not proof of subject completeness",
 )
 OPEN_RESIDUALS = ("kernel-provided-inputs",)
+KERNEL_INPUTS_RESIDUAL = "kernel-provided-inputs"
+
+# The reviewed MEDIATED-ONLY closure of kernel-provided-inputs (S4d). Every
+# mediated run starts with OPEN_RESIDUALS; the residual is removed only for a
+# subject whose evidence meets EVERY condition here, checked by
+# MediationAuthority.closed_residuals from the run's live witness, never from
+# a MediatedRun record, a subject's own fields or a type. Unsupported hardware
+# or any failed binding refuses the run, so no witness is issued and the
+# residual stays. The unmediated subject's residuals are unchanged.
+KERNEL_INPUTS_CLOSURE_SCHEMA = "literate-ai/mediated-kernel-inputs-closure@1"
+KERNEL_INPUTS_CLOSURE: tuple[str, ...] = (
+    "the witness is live: issued by this authority, in its owning process and "
+    "thread, not retired, and verifies for the subject's observation identity",
+    "the witness was issued only for a clean, complete exchange: exit 0, no "
+    "refusal (every HARDWARE_INPUTS, KERNEL_RESULT_CHECKED and "
+    "CONTINUED_RESULT_CHECKS failure is a refusal), bootstrap exec and "
+    "inherited state checked, every held object re-verified",
+    "the witness's policy identity is this reviewed policy and it carries the "
+    "kernel-inputs identity",
+    "the witness carries the enforced-profile record: the exec stop bound "
+    "AT_RANDOM, the vDSO removal, the PAC keys and the SVE vector length; the "
+    "inherited state bound the CPU class and the speculation state; no kernel "
+    "result or continued result was left unchecked; stdin was drained",
+    "UNBOUND_KERNEL_INPUTS is empty",
+)
 
 # S1 PythonExecutionSubject residuals a MEDIATED subject closes (S4d item 2),
 # each with the mechanism that closes it. They close only for a subject whose
@@ -1269,6 +1298,11 @@ def native_mediation_policy_document() -> dict[str, object]:
         "required_kernel_features": list(REQUIRED_KERNEL_FEATURES),
         "not_claimed": list(NOT_CLAIMED),
         "open_residuals": list(OPEN_RESIDUALS),
+        "kernel_inputs_closure": [
+            KERNEL_INPUTS_CLOSURE_SCHEMA,
+            KERNEL_INPUTS_RESIDUAL,
+            list(KERNEL_INPUTS_CLOSURE),
+        ],
         "mediated_subject_closures": [list(item) for item in MEDIATED_SUBJECT_CLOSURES],
     }
 

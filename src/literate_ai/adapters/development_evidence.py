@@ -18,9 +18,11 @@ the bound unit and build its documents once; refuse while residuals are open;
 read the revision and the held configuration; sign the run and every locator;
 verify the complete retained graph over a staging store; leave the pass; final
 local checks A with a pure recheck; commit the CAS objects; stage and fsync the
-index entry; read back; repeat the owned local checks; then sample the clock,
-recheck trust and retention over held bytes, check the deadline and perform the
-single owned index rename. Nothing effectful follows that rename.
+index entry (and, for a configured mediated profile, the zero-child selection
+hint); read back; repeat the owned local checks; then sample the clock,
+recheck trust and retention over held bytes, check the deadline, rename the
+hint and perform the single owned index rename. Nothing effectful follows that
+rename.
 
 Consumer order: the session collects the bound runtime observation and derives
 the pin from it before dispatch; ``lookup`` performs every effectful read,
@@ -41,7 +43,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -111,6 +113,7 @@ from .development_evidence_configuration import (
     HeldDevelopmentEvidenceConfiguration,
     load_development_evidence_configuration,
 )
+from .development_evidence_key import PurposeBoundDevelopmentSigner
 from .development_evidence_store import (
     DOCUMENT_MEDIA_TYPE,
     DevelopmentEvidenceIndexEntry,
@@ -219,6 +222,148 @@ class BoundUnitDocuments:
     consumer_contract: ContentIdentity
     target: ContentIdentity
     open_residuals: frozenset[str]
+    # The reviewed per-subject native closure, present only when an owner
+    # issued it for THIS mediated S after its own checks (D61). None keeps
+    # every native residual open (the unmediated subject is unchanged).
+    mediated_subject: MediatedSubjectClosure | None = None
+
+
+_CLOSURE_ISSUE = object()
+MEDIATED_CLOSURE_INVALID_RESIDUAL = "mediated-subject-closure-invalid"
+MEDIATED_CLOSURE_ISSUERS = ("consumer-rebuild", "producer-witness")
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedSubjectClosure:
+    """The S1 native residuals closed for ONE mediated subject (S4d item 4, D61).
+
+    Issued only by ``issue_consumer_subject_closure`` (the zero-child consumer,
+    after it rebuilt P, M, R, B and bound S) or
+    ``issue_witnessed_subject_closure`` (a mediated producer, after its
+    authority verified the child's live witness for exactly this subject).
+    It names the S bytes' identity, the projection and the current mediation
+    policy identity, and closes exactly the reviewed
+    ``MEDIATED_SUBJECT_CLOSURES`` names. The gate re-derives every fact from
+    the documents; a closure that does not match is a residual of its own.
+    """
+
+    issuer: str
+    subject: str
+    projection: str
+    policy: str
+    closed: frozenset[str]
+    issue: object = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.issue is not _CLOSURE_ISSUE:
+            raise TypeError("a mediated subject closure is issued by its owner")
+
+
+def _reviewed_mediated_closures() -> frozenset[str]:
+    from literate_ai.contracts.native_mediation import MEDIATED_SUBJECT_CLOSURES
+
+    return frozenset(name for name, _mechanism in MEDIATED_SUBJECT_CLOSURES)
+
+
+def _mediated_section(subject_bytes: bytes) -> dict | None:
+    """S's mediation section, from the canonical S bytes, or None."""
+    import json
+
+    try:
+        subject = json.loads(subject_bytes)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (
+        type(subject) is not dict
+        or canonical_json_bytes(subject) != subject_bytes
+        or type(subject.get("mediation")) is not dict
+        or type(subject["mediation"].get("projection")) is not str
+        or type(subject["mediation"].get("policy")) is not str
+        or type(subject.get("residuals")) is not list
+    ):
+        return None
+    return subject
+
+
+def _closure_reason(
+    issuer: str,
+    subject_bytes: bytes,
+    consumer_contract: ContentIdentity,
+) -> tuple[str | None, dict | None]:
+    """Why a closure cannot be issued for (or does not match) this S."""
+    from .native_mediation import mediation_policy_identity
+    from .roadmap_unit import roadmap_bound_unit_consumer_identity
+
+    if issuer not in MEDIATED_CLOSURE_ISSUERS:
+        return "issuer", None
+    subject = _mediated_section(subject_bytes)
+    if subject is None:
+        return "not_mediated", None
+    section = subject["mediation"]
+    if section["policy"] != mediation_policy_identity():
+        return "policy", None
+    if consumer_contract != roadmap_bound_unit_consumer_identity(mediation=section):
+        return "consumer", None
+    if set(subject["residuals"]) & _reviewed_mediated_closures():
+        return "residuals", None
+    return None, subject
+
+
+def _issue_closure(
+    issuer: str, documents: BoundUnitDocuments
+) -> MediatedSubjectClosure:
+    reason, subject = _closure_reason(
+        issuer, documents.subject_bytes, documents.consumer_contract
+    )
+    if reason is not None:
+        raise DevelopmentEvidenceUnknown(f"mediated_closure:{reason}")
+    return MediatedSubjectClosure(
+        issuer,
+        "sha256:" + hashlib.sha256(documents.subject_bytes).hexdigest(),
+        subject["mediation"]["projection"],
+        subject["mediation"]["policy"],
+        _reviewed_mediated_closures(),
+        _CLOSURE_ISSUE,
+    )
+
+
+def issue_consumer_subject_closure(
+    documents: BoundUnitDocuments, *, projection: str
+) -> BoundUnitDocuments:
+    """The zero-child consumer's closure, after its full rebuild and binding.
+
+    ``projection`` is the consumer's OWN P identity; S must carry exactly it.
+    The consumer never observes the producer's witness: it relies on the
+    signed S, which a mediated producer publishes only after its witness
+    closure (``issue_witnessed_subject_closure``) let its own gate pass.
+    """
+    closure = _issue_closure("consumer-rebuild", documents)
+    if closure.projection != projection:
+        raise DevelopmentEvidenceUnknown("mediated_closure:projection")
+    return replace(documents, mediated_subject=closure)
+
+
+def issue_witnessed_subject_closure(
+    documents: BoundUnitDocuments, *, authority: Any, witness: Any
+) -> BoundUnitDocuments:
+    """A mediated producer's closure: the authority verifies the LIVE witness.
+
+    For the owner of the mediated bound run (the bridge), after its final
+    checks: ``authority.verify(witness, subject_observation)`` must be true
+    for exactly the ``subject_observation`` in S, else Unknown.
+    """
+    subject = _mediated_section(documents.subject_bytes)
+    observation = None if subject is None else subject.get("subject_observation")
+    verify = getattr(authority, "verify", None)
+    if (
+        type(observation) is not str
+        or verify is None
+        or verify(witness, observation) is not True
+    ):
+        raise DevelopmentEvidenceUnknown("mediated_closure:witness")
+    return replace(
+        documents, mediated_subject=_issue_closure("producer-witness", documents)
+    )
 
 
 class BoundUnitObservation(Protocol):
@@ -247,9 +392,152 @@ BoundUnitObserver = Callable[
 ResidualGate = Callable[[BoundUnitDocuments], frozenset[str]]
 
 
+NATIVE_POLICY_MISMATCH_RESIDUAL = "native-residual-policy-mismatch"
+
+
+def _native_policy_residuals() -> frozenset[str]:
+    """The S4c native constant, held to the ONE reviewed contract (S4d item 4).
+
+    The pin folds ``native_residual_policy_identity`` (the contract's
+    ``REQUIRED_OPEN_RESIDUALS`` and ``CLOSED_BY_CONTRACT``). A native residual
+    leaves this gate only through that reviewed contract: when the S4c
+    constant differs from the contract's required-open set minus its closed
+    set, or a residual is both required open and closed, the gate names
+    ``native-residual-policy-mismatch`` as well, so no local edit of either
+    constant alone can empty the gate. The bridge applies the same check to
+    observations it issues; this applies it to every consumer, including the
+    zero-child mediated selection.
+    """
+    from literate_ai.contracts.roadmap_unit import (
+        CLOSED_BY_CONTRACT,
+        REQUIRED_OPEN_RESIDUALS,
+    )
+
+    required = frozenset(REQUIRED_OPEN_RESIDUALS)
+    closed = frozenset(CLOSED_BY_CONTRACT)
+    if required & closed or NATIVE_RESIDUALS_PENDING_REVIEW != required - closed:
+        return NATIVE_RESIDUALS_PENDING_REVIEW | {NATIVE_POLICY_MISMATCH_RESIDUAL}
+    return NATIVE_RESIDUALS_PENDING_REVIEW
+
+
+def _closure_valid(documents: BoundUnitDocuments) -> bool | None:
+    """None without a closure; else whether it re-derives from the documents.
+
+    The issuer, the S bytes' identity, a mediation section with the closure's
+    projection and the CURRENT policy identity, the consumer contract rebuilt
+    from that section, S omitting every closed name, and exactly the reviewed
+    ``MEDIATED_SUBJECT_CLOSURES`` names.
+    """
+    closure = getattr(documents, "mediated_subject", None)
+    if closure is None:
+        return None
+    if type(closure) is not MediatedSubjectClosure:
+        return False
+    try:
+        reason, subject = _closure_reason(
+            closure.issuer, documents.subject_bytes, documents.consumer_contract
+        )
+        identity = "sha256:" + hashlib.sha256(documents.subject_bytes).hexdigest()
+    except Exception:  # noqa: BLE001 - any failure keeps every residual
+        return False
+    return bool(
+        reason is None
+        and closure.subject == identity
+        and closure.projection == subject["mediation"]["projection"]
+        and closure.policy == subject["mediation"]["policy"]
+        and closure.closed == _reviewed_mediated_closures()
+    )
+
+
+def _mediated_native_residuals(documents: BoundUnitDocuments) -> frozenset[str]:
+    """The native residuals for THIS subject (D61).
+
+    Without a closure every native residual stays (unmediated subjects are
+    unchanged). With one that re-derives (``_closure_valid``), only the
+    reviewed names leave; any mismatch adds ``mediated-subject-closure-invalid``.
+    """
+    base = _native_policy_residuals()
+    valid = _closure_valid(documents)
+    if valid is None:
+        return base
+    if not valid:
+        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
+    return base - documents.mediated_subject.closed
+
+
+def _consumer_input_closure(documents: BoundUnitDocuments):
+    """The reviewed profile-scoped consumer-input closure that applies, or None (D71).
+
+    Only for documents of a profile listed in ``CONSUMER_INPUT_CLOSURES``
+    (their runtime target is that profile's), whose per-subject native
+    closure re-derives (D61), and whose open residuals no longer name
+    ``kernel-provided-inputs`` (closed only through the validated attestation,
+    D70). Anything else keeps the reuse barrier.
+    """
+    from literate_ai.contracts.mediated_consumer_closure import (
+        CONSUMER_INPUT_CLOSURES,
+    )
+    from literate_ai.contracts.native_mediation import KERNEL_INPUTS_RESIDUAL
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+    )
+
+    from .roadmap_unit import roadmap_mediated_profile_target_identity
+
+    if _closure_valid(documents) is not True:
+        return None
+    if KERNEL_INPUTS_RESIDUAL in documents.open_residuals:
+        return None
+    for closure in CONSUMER_INPUT_CLOSURES:
+        profile = mediated_consumer_profile(closure.profile)
+        if profile is None:
+            continue
+        runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+        if len(runtimes) == 1 and documents.target == (
+            roadmap_mediated_profile_target_identity(runtimes[0])
+        ):
+            return closure
+    return None
+
+
+# Reuse residuals pending review, held in the production gate for every
+# document (producer and consumer) unless the profile-scoped consumer-input
+# closure (contracts/mediated_consumer_closure, D71, FOR REVIEW) applies.
+REUSE_RESIDUALS_PENDING_REVIEW = frozenset({"consumer-subject-not-observed"})
+
+
 def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
-    """The only production gate: observed residuals plus the unreviewed natives."""
-    return frozenset(documents.open_residuals) | NATIVE_RESIDUALS_PENDING_REVIEW
+    """The only production gate: observed residuals plus the open natives.
+
+    The native residuals leave only through the reviewed per-subject mediated
+    closure (D61); every other residual (``kernel-provided-inputs``,
+    ``consumer-subject-not-observed``, the key-purpose gate) is unchanged.
+    """
+    closure = _consumer_input_closure(documents)
+    if closure is not None and closure.unbound_execution_inputs:
+        # An actual unbound execution input keeps RUN; a profile match never
+        # overrides it.
+        return (
+            frozenset(documents.open_residuals)
+            | _mediated_native_residuals(documents)
+            | REUSE_RESIDUALS_PENDING_REVIEW
+            | {
+                f"consumer-input-unbound:{name}"
+                for name, _why in closure.unbound_execution_inputs
+            }
+        )
+    if closure is not None:
+        # D71: the reviewed consumer-input closure of this profile closes the
+        # consumer-subject residual and the reuse barrier, nothing else.
+        return (
+            frozenset(documents.open_residuals) - REUSE_RESIDUALS_PENDING_REVIEW
+        ) | _mediated_native_residuals(documents)
+    return (
+        frozenset(documents.open_residuals)
+        | _mediated_native_residuals(documents)
+        | REUSE_RESIDUALS_PENDING_REVIEW
+    )
 
 
 # Purpose-key isolation is its own activation gate, independent of the native
@@ -277,9 +565,33 @@ def production_key_purpose_gate(
     if (
         type(configuration) is HeldDevelopmentEvidenceConfiguration
         and configuration.key_purpose_validated is True
+        and _signer_purpose_bound(configuration)
     ):
         return frozenset()
     return KEY_PURPOSE_RESIDUALS_PENDING_REVIEW
+
+
+def _signer_purpose_bound(configuration: HeldDevelopmentEvidenceConfiguration) -> bool:
+    """The consumer holds no signer; the producer's is bound to exactly its scope.
+
+    The purpose-bound signer refuses every statement outside this scope,
+    release statements included (S4d item 4), so the key is usable only for
+    its declared purpose through any owner of this configuration.
+    """
+    if configuration.role == "consumer":
+        return configuration.signer is None
+    signer = configuration.signer
+    return (
+        configuration.role == "producer"
+        and type(signer) is PurposeBoundDevelopmentSigner
+        and signer.scope()
+        == (
+            configuration.repository,
+            configuration.workflow,
+            configuration.target,
+            configuration.store_id,
+        )
+    )
 
 
 def _key_purpose(
@@ -365,6 +677,10 @@ def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocumen
             )
         )
         or type(documents.open_residuals) is not frozenset
+        or (
+            documents.mediated_subject is not None
+            and type(documents.mediated_subject) is not MediatedSubjectClosure
+        )
     ):
         raise DevelopmentEvidenceUnknown("documents_invalid")
     try:
@@ -629,15 +945,20 @@ def _owned_local_checks(
     residual_gate: ResidualGate,
     key_purpose_gate: KeyPurposeGate,
 ) -> None:
-    """Owned local re-observation only: no resolver, provider, probe or signer."""
+    """Owned local re-observation only: no resolver, provider, probe or signer.
+
+    Returns the (empty) residual set it held, for the caller's pure record.
+    """
     observation.require_current()
     configuration.require_unchanged()
     _require_quiescent()
     if _ACTIVE.get() is not True:
         raise DevelopmentEvidenceUnknown("context_not_quiescent")
-    if _residuals(residual_gate, documents):
+    residuals = _residuals(residual_gate, documents)
+    if residuals:
         raise DevelopmentEvidenceUnknown("residual_open")
     _key_purpose(key_purpose_gate, configuration)
+    return residuals
 
 
 def _release(*stacks: ExitStack) -> BaseException | None:
@@ -698,6 +1019,33 @@ class DevelopmentEvidenceProduction:
     documents: BoundUnitDocuments | None
     entry: DevelopmentEvidenceIndexEntry | None = None
     cleanup: str | None = None
+    # The selection key K of the published zero-child selection hint, or None
+    # when the configuration names no mediated profile (S4d item 5).
+    selection: ContentIdentity | None = None
+
+
+def _selection_hint(
+    documents: BoundUnitDocuments,
+    configuration: HeldDevelopmentEvidenceConfiguration,
+) -> tuple[ContentIdentity, bytes] | None:
+    """The production selection-hint writer's key and canonical bytes (S4d item 5).
+
+    Only when the operator's held configuration names a mediated profile; the
+    key is derived from the producer's own documents and must be the reviewed
+    profile's, else Unknown and nothing is published. The hint is an untrusted
+    routing hint: it grants nothing, and the consumer still authenticates the
+    complete signed graph and every residual before any SKIP.
+    """
+    if configuration.mediated_profile is None:
+        return None
+    from .mediated_input_selection import (
+        producer_selection_key,
+        selection_hint_bytes,
+    )
+
+    key = producer_selection_key(documents, configuration.mediated_profile)
+    pin = documents.pin
+    return key, selection_hint_bytes(key, pin.identity, pin_plan_identity(pin))
 
 
 def produce_development_evidence(
@@ -751,6 +1099,9 @@ def produce_development_evidence(
             if configuration is None:
                 raise DevelopmentEvidenceUnknown("unconfigured")
             _key_purpose(key_purpose_gate, configuration)
+            # Derived before any signature: a hint no consumer could use is
+            # Unknown, never a publication without its hint.
+            hint = _selection_hint(documents, configuration)
             policy = configuration.policy
             deadline.tighten(policy.maximum_run_duration_seconds)
             deadline.remaining()
@@ -796,15 +1147,27 @@ def produce_development_evidence(
             deadline.remaining()
             store = commit_evidence_objects(configuration.store_root, prepared.objects)
             plan = pin_plan_identity(documents.pin)
-            with StagedIndexEntry(
-                configuration.index_root,
-                documents.pin.identity,
-                plan,
-                prepared.entry.to_bytes(),
-            ) as staged:
+            with ExitStack() as staging:
+                staged = staging.enter_context(
+                    StagedIndexEntry(
+                        configuration.index_root,
+                        documents.pin.identity,
+                        plan,
+                        prepared.entry.to_bytes(),
+                    )
+                )
+                selection = None
+                if hint is not None:
+                    selection = staging.enter_context(
+                        StagedIndexEntry.selection_hint(
+                            configuration.index_root, hint[0], hint[1]
+                        )
+                    )
                 # Every disk read, hash and closure check precedes the decision.
                 read_back_evidence_objects(store, prepared.objects)
                 staged.read_back()
+                if selection is not None:
+                    selection.read_back()
                 _owned_local_checks(
                     observation,
                     configuration,
@@ -812,11 +1175,16 @@ def produce_development_evidence(
                     residual_gate,
                     key_purpose_gate,
                 )
-                # After every callback and hash: the held entry directory must
-                # still be the one readers resolve through the same ancestors.
+                # After every callback and hash: the held entry directories must
+                # still be the ones readers resolve through the same ancestors.
                 staged.require_discoverable()
+                if selection is not None:
+                    selection.require_discoverable()
                 # Final decision: one clock sample, pure held trust and retention,
-                # the deadline, then the single owned rename and nothing else.
+                # the deadline, then the owned renames and nothing else. The
+                # hint (an untrusted pointer) is renamed first, so the index
+                # entry stays the last effect; a hint without its entry is a
+                # consumer miss (RUN), never a SKIP.
                 recheck_retained_evidence_graph(
                     checked,
                     requirements=prepared.requirements,
@@ -824,9 +1192,16 @@ def produce_development_evidence(
                     state=_state(clock, configuration),
                 )
                 deadline.remaining()
+                if selection is not None:
+                    selection.publish()
                 staged.publish()
             production = DevelopmentEvidenceProduction(
-                True, None, observation.result, documents, prepared.entry
+                True,
+                None,
+                observation.result,
+                documents,
+                prepared.entry,
+                selection=None if hint is None else hint[0],
             )
         except BaseException as exc:
             if not isinstance(exc, Exception) or not _expected(exc):
@@ -898,6 +1273,7 @@ class _ConsumptionSession:
         self._deadline = deadline
         self._checked = None
         self.trusted = False
+        self.residuals_at_tail: frozenset[str] | None = None
         self.observation: BoundUnitObservation | None = None
         self.documents: BoundUnitDocuments | None = None
 
@@ -1015,7 +1391,7 @@ class _ConsumptionSession:
         documents = self.documents
         try:
             self._stack.close()
-            _owned_local_checks(
+            residuals = _owned_local_checks(
                 self.observation,
                 configuration,
                 documents,
@@ -1046,6 +1422,8 @@ class _ConsumptionSession:
                 else "pin_dispatch.evidence_untrusted",
                 "tested-pin evidence is not current",
             ) from exc
+        # Held before the final clock sample above; read, never re-evaluated.
+        self.residuals_at_tail = residuals
         self.trusted = True
 
 
@@ -1176,6 +1554,12 @@ def _decide_once(
     if scheduled.action is DispatchAction.SKIP:
         if not session.trusted or scheduled.receipt is not (session.documents.receipt):
             raise RuntimeError("development evidence skipped without trust")
+        # Safe SKIP (S4d item 5): trusted means the complete signed graph and
+        # the final currentness tail passed, and that tail held an EMPTY
+        # residual gate result before its last clock sample. This reads that
+        # held fact; no gate or other callback runs after the tail.
+        if session.residuals_at_tail != frozenset():
+            raise RuntimeError("development evidence skipped with an open residual")
         return DevelopmentEvidenceDecision(DispatchAction.SKIP, scheduled, None)
     if scheduled.action is not DispatchAction.RUN or scheduled.completed_steps:
         # Never return an empty or partial remainder for this consumer.
@@ -1250,7 +1634,12 @@ def run_or_reuse_roadmap_unit(
 
 __all__ = [
     "KEY_PURPOSE_RESIDUALS_PENDING_REVIEW",
+    "MEDIATED_CLOSURE_INVALID_RESIDUAL",
+    "MEDIATED_CLOSURE_ISSUERS",
+    "MediatedSubjectClosure",
+    "NATIVE_POLICY_MISMATCH_RESIDUAL",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
+    "REUSE_RESIDUALS_PENDING_REVIEW",
     "UNIT_COORDINATE",
     "UNIT_PIPELINE",
     "BoundUnitDocuments",
@@ -1265,6 +1654,8 @@ __all__ = [
     "ResidualGate",
     "decide_development_evidence",
     "git_revision",
+    "issue_consumer_subject_closure",
+    "issue_witnessed_subject_closure",
     "produce_development_evidence",
     "production_key_purpose_gate",
     "production_residual_gate",

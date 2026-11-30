@@ -43,6 +43,11 @@ from literate_ai.adapters.development_evidence import (
     BoundUnitDocuments,
     DevelopmentEvidenceDeadline,
     DevelopmentEvidenceUnknown,
+    issue_consumer_subject_closure,
+)
+from literate_ai.adapters.development_evidence_store import (
+    MAXIMUM_SELECTION_HINT_BYTES,
+    SELECTION_HINT_DIRECTORY,
 )
 from literate_ai.contracts.identity import (
     ContentIdentity,
@@ -53,8 +58,8 @@ from literate_ai.contracts.identity import (
 SELECTION_HINT_SCHEMA = "literate-ai/mediated-selection-hint@1"
 SELECTION_KEY_SCHEMA = "literate-ai/mediated-selection-key@1"
 CONSUMER_SUBJECT_RESIDUAL = "consumer-subject-not-observed"
-SELECTION_DIRECTORY = "selection"
-MAXIMUM_HINT_BYTES = 4096
+SELECTION_DIRECTORY = SELECTION_HINT_DIRECTORY
+MAXIMUM_HINT_BYTES = MAXIMUM_SELECTION_HINT_BYTES
 MAXIMUM_SUBJECT_BYTES = 1024 * 1024
 MAXIMUM_MANIFEST_BYTES = 4 * 1024 * 1024
 MAXIMUM_DOCUMENT_BYTES = 1024 * 1024
@@ -366,6 +371,584 @@ def _replay(closure, planned_inputs, planned_absences, boundary) -> None:
 # ---------------------------------------------------------------------------
 # The untrusted selection hint
 # ---------------------------------------------------------------------------
+
+
+# What the zero-child consumer establishes about the producer's S, and what it
+# cannot (S4d item 3). Each established field is checked against the
+# consumer's own derivation BEFORE the pin is rebuilt; S's identity is the
+# pin's ``semantic-subject`` role, so a reconstructed pin binds exactly an S
+# whose established fields are the consumer's own facts.
+SUBJECT_ESTABLISHED = (
+    "schema",
+    "complete",
+    "outcome",
+    "mediation",
+    "startup_archive",
+    "runtime",
+    "modules:served",
+    "modules:served-stdlib",
+    "modules:startup-archive",
+    "modules:main",
+    "residuals",
+    "open_residuals",
+)
+# Never established by a zero-child consumer: the producer child's observed
+# execution subject (native images, image history, data mappings, import
+# system, interpreter configuration, runtime facts, toolchain identity) is
+# carried in S only as the digest ``subject_observation``; and the names of
+# the built-in and frozen modules the child loaded. These are behaviour of the
+# producer's child, so ``consumer-subject-not-observed`` stays open.
+# Built-in and frozen names are bounded by the reviewed runtime inventory
+# (contracts/mediated_consumer_inventory); which of them were imported is the
+# child's behaviour.
+SUBJECT_BOUNDED = ("modules:built-in", "modules:frozen")
+# ``subject_observation`` is recomputed from the published ``subject_sections``
+# and every section is bound: exact where the consumer derives it (flags,
+# environment, bytecode mode, empty native/startup/data sections, interpreter
+# configuration absences, startup archive, mediation policy/namespace/launch/
+# kernel inputs/projection), equal to the reviewed record of the pinned
+# runtime (runtime facts, toolchain identity), or bounded by its own namespace
+# and the reviewed inventory (images, history, loader, import-system modules).
+# What stays unestablished is behaviour only: WHICH bounded images and modules
+# the child used, and that the child computed R; the signed S carries them.
+SUBJECT_UNESTABLISHED = (
+    "behaviour:mediation.images",
+    "behaviour:mediation.history",
+    "behaviour:import-system-modules",
+    "behaviour:modules:built-in",
+    "behaviour:modules:frozen",
+)
+_SUBJECT_KEYS = frozenset(
+    {
+        "schema",
+        "subject_observation",
+        "complete",
+        "residuals",
+        "open_residuals",
+        "startup_archive",
+        "runtime",
+        "modules",
+        "outcome",
+        "mediation",
+        "subject_sections",
+    }
+)
+_SECTION_NAMES = (
+    "native-images",
+    "startup-modules",
+    "interpreter-configuration",
+    "runtime-facts",
+    "import-system-modules",
+    "data-mappings",
+    "bytecode-cache",
+    "flags",
+    "environment",
+    "toolchain",
+    "startup-archive",
+    "mediation",
+)
+_IMPORT_SYSTEM = {"BuiltinImporter": "built-in", "FrozenImporter": "frozen"}
+
+
+def _module_name(member: str) -> str:
+    parts = _stdlib_member(member)[: -len(".py")].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def bind_consumer_subject(
+    subject: dict,
+    *,
+    runtime,
+    unit_modules: tuple[str, ...],
+    stdlib_members: tuple[str, ...],
+    archive,
+    section: dict,
+    namespace,
+) -> tuple[str, tuple[str, ...]]:
+    """Bind every S field a zero-child consumer can establish; refuse any other.
+
+    Established from the consumer's own facts:
+    - the exact S key set, schema, ``complete`` false and a PASS outcome;
+    - the mediation section, equal to the consumer's own P section;
+    - the startup archive: the consumer's sealed digest and exactly the
+      reviewed ``STARTUP_ARCHIVE_MODULES``;
+    - the runtime report: exactly the profile runtime's version, cache tag and
+      the reviewed ``EXPECTED_RUNTIME_FLAGS``;
+    - the module inventory, sorted and unique: ``served`` is exactly the
+      approved unit modules the consumer pinned, ``served-stdlib`` is exactly
+      the replayed stdlib closure (name and member), ``startup-archive`` is
+      exactly the archive's modules, ``__main__`` is the one ``none``; every
+      other entry is ``built-in`` or ``frozen`` with no origin;
+    - ``residuals`` within the reviewed subject residuals and including every
+      always-open one, and ``open_residuals`` exactly the derivation from
+      them, the mediation residuals and ``CLOSED_BY_CONTRACT``, so no residual
+      can be dropped from a signed S.
+
+    Returns the unestablished ``subject_observation`` digest and the residuals.
+    """
+
+    from literate_ai.adapters.roadmap_unit import RoadmapOutcome
+    from literate_ai.contracts import native_mediation as mediation_policy
+    from literate_ai.contracts.roadmap_unit import (
+        CLOSED_BY_CONTRACT,
+        EXPECTED_RUNTIME_FLAGS,
+        REQUIRED_OPEN_RESIDUALS,
+        RUNTIME_SUBJECT_RESIDUALS,
+        STARTUP_ARCHIVE_MODULES,
+    )
+
+    if type(subject) is not dict or set(subject) not in (
+        _SUBJECT_KEYS,
+        _SUBJECT_KEYS | {"kernel_inputs_closure"},
+    ):
+        raise _unknown("subject_shape")
+    if (
+        subject["schema"] != "literate-ai/roadmap-bound-unit-subject@1"
+        or subject["complete"] is not False
+    ):
+        raise _unknown("subject_shape")
+    if subject["outcome"] != RoadmapOutcome("pass").to_dict():
+        raise _unknown("subject_outcome")
+    if subject["mediation"] != section:
+        raise _unknown("projection_drift")
+    observed = subject["subject_observation"]
+    if type(observed) is not str or not _SHA256.fullmatch(observed):
+        raise _unknown("subject_shape")
+    reviewed_archive = [list(item) for item in STARTUP_ARCHIVE_MODULES]
+    if subject["startup_archive"] != {
+        "digest": archive.digest,
+        "modules": reviewed_archive,
+    }:
+        raise _unknown("subject_startup_archive")
+    if subject["runtime"] != {
+        "version": runtime.version,
+        "cache_tag": runtime.cache_tag,
+        "flags": dict(EXPECTED_RUNTIME_FLAGS),
+    }:
+        raise _unknown("subject_runtime")
+    modules = subject["modules"]
+    if type(modules) is not list or any(
+        type(item) is not list
+        or len(item) != 3
+        or type(item[0]) is not str
+        or type(item[1]) is not str
+        or not (item[2] is None or type(item[2]) is str)
+        for item in modules
+    ):
+        raise _unknown("subject_modules")
+    names = [name for name, _kind, _origin in modules]
+    if names != sorted(set(names)):
+        raise _unknown("subject_modules")
+    by_kind: dict[str, list[tuple[str, str | None]]] = {}
+    for name, kind, origin in modules:
+        by_kind.setdefault(kind, []).append((name, origin))
+    stdlib = sorted((_module_name(member), member) for member in stdlib_members)
+    expected = {
+        "served": sorted((name, None) for name in unit_modules),
+        "served-stdlib": stdlib,
+        "startup-archive": sorted(
+            (name, member) for name, member in STARTUP_ARCHIVE_MODULES
+        ),
+        "none": [("__main__", None)],
+    }
+    for kind, entries in expected.items():
+        if sorted(by_kind.get(kind, [])) != entries:
+            raise _unknown(f"subject_modules:{kind}")
+    # Built-in and frozen modules: bounded by the reviewed inventory of the
+    # pinned runtime, whose libpython (where both tables are compiled) the
+    # consumer holds at the SAME approved digest.
+    from literate_ai.contracts.mediated_consumer_inventory import (
+        runtime_module_inventory,
+    )
+
+    inventory = runtime_module_inventory(runtime.name)
+    approved = dict(runtime.shared_runtime_libraries)
+    if (
+        inventory is None
+        or approved.get(inventory.libpython) != inventory.libpython_digest
+    ):
+        raise _unknown("subject_modules:inventory_unlisted")
+    reviewed = {
+        "built-in": frozenset(inventory.builtin_modules),
+        "frozen": frozenset(inventory.frozen_modules),
+    }
+    # A reviewed alias of a frozen module is accepted only together with its
+    # frozen target AND its installing module, itself loaded as a reviewed
+    # frozen module or from the replayed (digest-pinned) stdlib closure.
+    loaded_frozen = {name for name, _origin in by_kind.get("frozen", [])}
+    installers = {name for name, _member in stdlib} | (
+        loaded_frozen & reviewed["frozen"]
+    )
+    reviewed["frozen"] |= {
+        alias
+        for alias, target, installer in inventory.frozen_aliases
+        if target in loaded_frozen
+        and target in reviewed["frozen"]
+        and installer in installers
+    }
+    for kind, entries in by_kind.items():
+        if kind in expected:
+            continue
+        if (
+            kind not in reviewed
+            or any(origin is not None for _name, origin in entries)
+            or not {name for name, _origin in entries} <= reviewed[kind]
+        ):
+            raise _unknown(f"subject_modules:{kind}")
+    _bind_subject_sections(
+        subject["subject_sections"],
+        observed,
+        runtime=runtime,
+        archive=archive,
+        section=section,
+        namespace=namespace,
+        inventory=inventory,
+    )
+    residuals, open_residuals = subject["residuals"], subject["open_residuals"]
+    for value in (residuals, open_residuals):
+        if (
+            type(value) is not list
+            or any(type(item) is not str for item in value)
+            or value != sorted(set(value))
+        ):
+            raise _unknown("subject_residuals")
+    # This consumer binds only a MEDIATED S (its mediation section equals the
+    # consumer's own P, whose policy identity folds the reviewed
+    # ``MEDIATED_SUBJECT_CLOSURES``). Under that policy the mediated S1
+    # subject omits exactly those residuals, so they must be ABSENT here; every
+    # other required-open residual must still appear. The unmediated subject
+    # (bridge path, never bound here) keeps the full required set.
+    closed = frozenset(
+        name for name, _mechanism in mediation_policy.MEDIATED_SUBJECT_CLOSURES
+    )
+    if (
+        set(residuals) & closed
+        or not set(REQUIRED_OPEN_RESIDUALS) - closed <= set(residuals)
+        or not set(residuals) <= set(RUNTIME_SUBJECT_RESIDUALS) - closed
+    ):
+        raise _unknown("subject_residuals")
+    derived = sorted(
+        (set(residuals) | set(mediation_policy.OPEN_RESIDUALS))
+        - set(CLOSED_BY_CONTRACT)
+    )
+    # D70: the producer removes kernel-provided-inputs only through its live
+    # witness and then attests it in S (``kernel_inputs_closure``). The
+    # consumer drops it ONLY for a validated attestation bound to its own P.
+    if "kernel_inputs_closure" in subject:
+        kernel = _validated_kernel_closure(subject["kernel_inputs_closure"], section)
+        derived = sorted(set(derived) - {kernel})
+    if open_residuals != derived:
+        raise _unknown("subject_residuals")
+    return observed, tuple(open_residuals)
+
+
+_KERNEL_CLOSURE_KEYS = frozenset(
+    {"schema", "closed", "policy", "kernel_inputs", "projection", "enforced_profile"}
+)
+
+
+def _validated_kernel_closure(attestation, section: dict) -> str:
+    """The residual a VALID S1 kernel-inputs attestation closes; else refuse.
+
+    The attestation (contracts/native_mediation D70 interface) is the signed
+    producer's statement that its final live witness closed the residual.
+    The consumer binds it to its OWN zero-child P: exact keys, the reviewed
+    schema and residual, the policy equal to P's and to the current policy
+    identity, P's kernel-inputs and projection identities, a sha256
+    ``enforced_profile`` (trusted only through the signed S), and no unbound
+    kernel input today. Without the S1 policy names nothing closes.
+    """
+
+    try:
+        from literate_ai.contracts.native_mediation import (
+            KERNEL_INPUTS_CLOSURE_SCHEMA,
+            KERNEL_INPUTS_RESIDUAL,
+            UNBOUND_KERNEL_INPUTS,
+        )
+    except ImportError as exc:
+        raise _unknown("subject_kernel_closure:policy_unavailable") from exc
+    if type(attestation) is not dict or set(attestation) != _KERNEL_CLOSURE_KEYS:
+        raise _unknown("subject_kernel_closure:shape")
+    if attestation["schema"] != KERNEL_INPUTS_CLOSURE_SCHEMA:
+        raise _unknown("subject_kernel_closure:schema")
+    if attestation["closed"] != [KERNEL_INPUTS_RESIDUAL]:
+        raise _unknown("subject_kernel_closure:closed")
+    if (
+        attestation["policy"] != section["policy"]
+        or attestation["policy"] != mediation.mediation_policy_identity()
+    ):
+        raise _unknown("subject_kernel_closure:policy")
+    if attestation["kernel_inputs"] != section["kernel_inputs"]:
+        raise _unknown("subject_kernel_closure:kernel_inputs")
+    if attestation["projection"] != section["projection"]:
+        raise _unknown("subject_kernel_closure:projection")
+    profile = attestation["enforced_profile"]
+    if type(profile) is not str or not _SHA256.fullmatch(profile):
+        raise _unknown("subject_kernel_closure:enforced_profile")
+    if UNBOUND_KERNEL_INPUTS:
+        raise _unknown("subject_kernel_closure:unbound_kernel_inputs")
+    return KERNEL_INPUTS_RESIDUAL
+
+
+def _bind_subject_sections(
+    payload, observed: str, *, runtime, archive, section, namespace, inventory
+) -> None:
+    """Recompute ``subject_observation`` and bind every published section."""
+
+    from literate_ai.adapters.builders.python import (
+        _subject_identity,
+        subject_observation_identity,
+    )
+    from literate_ai.contracts.roadmap_unit import (
+        BOUND_ENVIRONMENT,
+        INTERPRETER_FLAGS,
+        STARTUP_ARCHIVE_MODULES,
+    )
+
+    if (
+        type(payload) is not dict
+        or set(payload) != {"schema", "sections"}
+        or payload["schema"] != "literate-ai/python-execution-subject-observation@1"
+        or type(payload["sections"]) is not list
+        or any(
+            type(item) is not list or len(item) != 2 or type(item[0]) is not str
+            for item in payload["sections"]
+        )
+        or [name for name, _value in payload["sections"]] != list(_SECTION_NAMES)
+    ):
+        raise _unknown("subject_sections:shape")
+    if subject_observation_identity(payload) != observed:
+        raise _unknown("subject_sections:observation")
+    sections = dict(payload["sections"])
+    executable = Path(runtime.runtime_executable)
+    configuration = []
+    for candidate in (executable.parent, executable.parent.parent):
+        path = str(candidate / "pyvenv.cfg")
+        entry = namespace.entries.get(path)
+        if entry is None or entry.kind != "absent":
+            raise _unknown("subject_sections:interpreter-configuration")
+        configuration.append({"path": path, "content": None})
+    exact = {
+        "native-images": [],
+        "startup-modules": [],
+        "data-mappings": [],
+        "bytecode-cache": "namespace-excluded",
+        "flags": list(INTERPRETER_FLAGS),
+        "environment": _subject_identity(
+            (("environment", tuple(sorted(BOUND_ENVIRONMENT))),)
+        ),
+        "interpreter-configuration": configuration,
+        "runtime-facts": [list(item) for item in inventory.runtime_facts],
+        "toolchain": inventory.toolchain_identity,
+        "startup-archive": {
+            "digest": archive.digest,
+            "size": archive.size,
+            "members": [list(item) for item in archive.members],
+            "modules": [list(item) for item in STARTUP_ARCHIVE_MODULES],
+        },
+    }
+    # The reviewed record must agree with every fact the supported-runtime
+    # contract itself determines.
+    prefix = repr(str(executable.parent.parent))
+    facts = dict(inventory.runtime_facts)
+    if (
+        facts.get("executable") != repr(runtime.runtime_executable)
+        or any(
+            facts.get(name) != prefix
+            for name in ("prefix", "base_prefix", "exec_prefix", "base_exec_prefix")
+        )
+        or facts.get("stdlib_dir") != repr(runtime.stdlib_dir)
+        or facts.get("version") != repr(runtime.version)
+        or facts.get("implementation") != repr(("cpython", runtime.cache_tag))
+    ):
+        raise _unknown("subject_sections:inventory_contract")
+    for name, value in exact.items():
+        if sections[name] != value:
+            raise _unknown(f"subject_sections:{name}")
+    # Import-system modules: unique, sorted, each from a reviewed importer and
+    # inside the reviewed inventory of the pinned runtime.
+    reviewed = {
+        "built-in": frozenset(inventory.builtin_modules) | {"__main__"},
+        "frozen": frozenset(inventory.frozen_modules),
+    }
+    imported = sections["import-system-modules"]
+    if (
+        type(imported) is not list
+        or any(
+            type(item) is not list
+            or len(item) != 2
+            or item[1] not in _IMPORT_SYSTEM
+            or item[0] not in reviewed[_IMPORT_SYSTEM[item[1]]]
+            for item in imported
+        )
+        or [item[0] for item in imported] != sorted({item[0] for item in imported})
+    ):
+        raise _unknown("subject_sections:import-system-modules")
+    # Mediation: P's components exactly; every image, history and loader key a
+    # sealed file of the consumer's OWN bound namespace, at the same digest and
+    # size; no data mapping.
+    mediated = sections["mediation"]
+    if type(mediated) is not dict or set(mediated) != {
+        "policy",
+        "namespace",
+        "launch",
+        "kernel_inputs",
+        "loader",
+        "images",
+        "history",
+        "data",
+        "projection",
+    }:
+        raise _unknown("subject_sections:mediation")
+    for name in ("policy", "namespace", "launch", "kernel_inputs", "projection"):
+        if mediated[name] != section[name]:
+            raise _unknown(f"subject_sections:mediation.{name}")
+    if mediated["data"] != []:
+        raise _unknown("subject_sections:mediation.data")
+
+    def sealed(key) -> bool:
+        entry = namespace.entries.get(key) if type(key) is str else None
+        return bool(entry is not None and entry.is_file and entry.digest)
+
+    images, history = mediated["images"], mediated["history"]
+    if (
+        type(images) is not list
+        or type(history) is not list
+        or any(
+            type(item) is not list
+            or len(item) != 3
+            or not sealed(item[0])
+            or namespace.entries[item[0]].digest != item[1]
+            or namespace.entries[item[0]].size != item[2]
+            for item in images
+        )
+        or history != sorted(set(history))
+        or not all(sealed(key) for key in history)
+        or not {item[0] for item in images} <= set(history)
+        or mediated["loader"] not in {item[0] for item in images}
+    ):
+        raise _unknown("subject_sections:mediation.images")
+
+
+def selection_key(
+    *,
+    profile: str,
+    consumer: ContentIdentity,
+    target: ContentIdentity,
+    project_observation: ContentIdentity,
+    units: str,
+    startup: str,
+    startup_archive: str,
+    projection: str,
+) -> ContentIdentity:
+    """K: the ONE construction the zero-child consumer and the producer use."""
+
+    if (
+        type(consumer) is not ContentIdentity
+        or type(target) is not ContentIdentity
+        or type(project_observation) is not ContentIdentity
+        or any(
+            type(value) is not str or not _SHA256.fullmatch(value)
+            for value in (profile, units, startup, startup_archive, projection)
+        )
+    ):
+        raise _unknown("selection_key_invalid")
+    return canonical_identity(
+        {
+            "schema": SELECTION_KEY_SCHEMA,
+            "profile": profile,
+            "consumer": consumer.uri,
+            "target": target.uri,
+            "project_observation": project_observation.uri,
+            "units": units,
+            "startup": startup,
+            "startup_archive": startup_archive,
+            "projection": projection,
+        }
+    )
+
+
+def producer_selection_key(
+    documents: BoundUnitDocuments, profile_name: str
+) -> ContentIdentity:
+    """K from a mediated producer's OWN documents, for its selection hint.
+
+    The production hint writer (S4d item 5). The profile is the operator's
+    configured name and must be the reviewed one; the documents must be the
+    mediated profile's: their target is the profile-derived T, their consumer
+    contract is C rebuilt from S's mediation section, and M names the same
+    runtime namespace. Every other input to K (project observation, unit and
+    startup closures, archive digest, projection P) is read from the signed
+    documents, so the consumer, which derives each from its own facts, finds
+    the hint only when they agree. Any disagreement is Unknown: the producer
+    publishes nothing rather than a hint no consumer could use.
+    """
+
+    import platform
+    import sys
+
+    from literate_ai.adapters.roadmap_unit import (
+        roadmap_bound_unit_consumer_identity,
+        roadmap_mediated_profile_target_identity,
+    )
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+        mediated_consumer_profile_document,
+    )
+
+    if type(documents) is not BoundUnitDocuments:
+        raise _unknown("hint_documents_invalid")
+    profile = mediated_consumer_profile(profile_name)
+    if profile is None:
+        raise _unknown("profile_unlisted")
+    runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+    if len(runtimes) != 1:
+        raise _unknown("profile_runtime_unlisted")
+    (runtime,) = runtimes
+    if (runtime.platform, runtime.machine) != (sys.platform, platform.machine()):
+        raise _unknown("profile_platform")
+    if documents.target != roadmap_mediated_profile_target_identity(runtime):
+        raise _unknown("hint_target_profile_mismatch")
+    subject = bounded_json(documents.subject_bytes, maximum_bytes=MAXIMUM_SUBJECT_BYTES)
+    manifest = bounded_json(
+        documents.manifests_bytes, maximum_bytes=MAXIMUM_MANIFEST_BYTES
+    )
+    if type(subject) is not dict or type(manifest) is not dict:
+        raise _unknown("hint_documents_invalid")
+    section = subject.get("mediation")
+    if type(section) is not dict or type(section.get("projection")) is not str:
+        raise _unknown("hint_not_mediated")
+    if documents.consumer_contract != roadmap_bound_unit_consumer_identity(
+        mediation=section
+    ):
+        raise _unknown("hint_consumer_mismatch")
+    if set(manifest) != _MANIFEST_KEYS or (
+        manifest["mediated_namespace"] != section.get("runtime_namespace")
+    ):
+        raise _unknown("hint_documents_invalid")
+    try:
+        units = manifest["units"]["identity"]
+        startup = manifest["startup"]["identity"]
+        archive = manifest["startup_archive"]["digest"]
+    except (KeyError, TypeError) as exc:
+        raise _unknown("hint_documents_invalid") from exc
+    if subject.get("startup_archive", {}).get("digest") != archive:
+        raise _unknown("hint_documents_invalid")
+    return selection_key(
+        profile=canonical_identity(
+            mediated_consumer_profile_document(profile, runtime)
+        ).uri,
+        consumer=documents.consumer_contract,
+        target=documents.target,
+        project_observation=documents.binding.project_revision_identity,
+        units=units,
+        startup=startup,
+        startup_archive=archive,
+        projection=section["projection"],
+    )
 
 
 def selection_hint_path(index_root: Path, key: ContentIdentity) -> Path:
@@ -791,7 +1374,6 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
     from literate_ai.adapters.roadmap_unit import (
         _MAXIMUM_DATA_FILE_BYTES,
         _MAXIMUM_DATA_TOTAL_BYTES,
-        RoadmapOutcome,
         _bound_manifests_document,
         _bound_pin_documents,
         _bound_project_observation,
@@ -936,20 +1518,17 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
     ):
         raise _unknown("configuration_changed")
     # 6. K, computed once from zero-child facts only.
-    key = canonical_identity(
-        {
-            "schema": SELECTION_KEY_SCHEMA,
-            "profile": canonical_identity(
-                mediated_consumer_profile_document(profile, runtime)
-            ).uri,
-            "consumer": consumer.uri,
-            "target": target.uri,
-            "project_observation": project_observation.uri,
-            "units": units.identity,
-            "startup": startup.identity,
-            "startup_archive": archive.digest,
-            "projection": projection.identity,
-        }
+    key = selection_key(
+        profile=canonical_identity(
+            mediated_consumer_profile_document(profile, runtime)
+        ).uri,
+        consumer=consumer,
+        target=target,
+        project_observation=project_observation,
+        units=units.identity,
+        startup=startup.identity,
+        startup_archive=archive.digest,
+        projection=projection.identity,
     )
     observer.last_key = key
     held["key"] = key
@@ -1028,7 +1607,8 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
     )
     if canonical_json_bytes(own_manifests) != blobs["manifests"]:
         raise _unknown("manifest_drift")
-    # 9. S stays UNTRUSTED: shape, mediation section and canonical bytes only.
+    # 9. S stays UNTRUSTED. Every field the consumer can establish from its
+    #    own facts must equal that derivation (consumer-subject binding).
     subject = bounded_json(blobs["observation"], maximum_bytes=MAXIMUM_SUBJECT_BYTES)
     if (
         type(subject) is not dict
@@ -1043,19 +1623,19 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         ):
             raise _unknown("projection_missing")
         raise _unknown("projection_drift")
-    if subject.get("outcome") != RoadmapOutcome("pass").to_dict():
-        raise _unknown("subject_outcome")
-    observed = subject.get("subject_observation")
-    residuals = subject.get("open_residuals")
-    if (
-        type(observed) is not str
-        or not _SHA256.fullmatch(observed)
-        or type(residuals) is not list
-        or any(type(item) is not str for item in residuals)
-        or type(subject.get("startup_archive")) is not dict
-        or subject["startup_archive"].get("digest") != archive.digest
-    ):
-        raise _unknown("subject_shape")
+    observed, residuals = bind_consumer_subject(
+        subject,
+        runtime=runtime,
+        unit_modules=tuple(name for name, _member, _content in _modules),
+        stdlib_members=tuple(
+            label.removeprefix("stdlib:")
+            for labels, _identity, _path in stdlib_inputs
+            for label in labels
+        ),
+        archive=archive,
+        section=section,
+        namespace=namespace,
+    )
     # 10. Every pin role from the producer's own construction; exact equality.
     environment_identity = _identity(
         {"environment": [list(item) for item in BOUND_ENVIRONMENT]}
@@ -1099,9 +1679,14 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         journal_bytes=None,
         consumer_contract=consumer,
         target=target,
-        open_residuals=frozenset(residuals)
-        | frozenset(mediation_policy.OPEN_RESIDUALS)
-        | {CONSUMER_SUBJECT_RESIDUAL},
+        # S's bound open residuals (D70: kernel-provided-inputs only absent
+        # through the reviewed closure checked above), plus the consumer's own.
+        open_residuals=frozenset(residuals) | {CONSUMER_SUBJECT_RESIDUAL},
+    )
+    # D61: the reviewed per-subject native closure, issued only after the
+    # full rebuild and binding above, for this consumer's own P.
+    documents = issue_consumer_subject_closure(
+        documents, projection=projection.identity
     )
     held["documents"] = documents
     deadline.remaining()
@@ -1114,8 +1699,14 @@ __all__ = [
     "SELECTION_KEY_SCHEMA",
     "MediatedInputObserver",
     "MediatedInputSelection",
+    "SUBJECT_BOUNDED",
+    "SUBJECT_ESTABLISHED",
+    "SUBJECT_UNESTABLISHED",
+    "bind_consumer_subject",
     "bounded_json",
     "data_label_path",
+    "producer_selection_key",
+    "selection_key",
     "read_selection_hint",
     "selection_hint_bytes",
     "selection_hint_path",

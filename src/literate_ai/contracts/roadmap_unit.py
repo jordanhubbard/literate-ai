@@ -223,7 +223,8 @@ BOUND_NOT_CLAIMED = (
     "in an unmediated run, transient loader activity between the ready and "
     "result snapshots and native reads of files that are never mapped are not "
     "observed; a mediated run closes those S1 residuals only through "
-    "MEDIATED_SUBJECT_CLOSURES and keeps kernel-provided-inputs open",
+    "MEDIATED_SUBJECT_CLOSURES and kernel-provided-inputs only through "
+    "KERNEL_INPUTS_CLOSURE (the final child's live, complete witness)",
     "the supported-runtime entry and the loader inputs of section 2.3 are not "
     "bound (S4b); the runtime's executable images are observed per run",
     "stdlib modules are served from the runtime's stdlib directory only; "
