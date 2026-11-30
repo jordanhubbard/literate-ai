@@ -2185,5 +2185,262 @@ class S4d2MediatedTests(_Mediated):
             self.assertTrue(run.unknown)
             self.assertIn("kernel-provided-inputs", run.open_residuals)
 
+
+# ---------------------------------------------------------------------------
+# Inherited-state negative controls: every check refuses (Unknown) on its own
+# ---------------------------------------------------------------------------
+
+
+def _limits_text(overrides: dict[str, tuple[str, str]] | None = None) -> bytes:
+    rows = {
+        label: (str(soft), str(hard))
+        for _n, _r, label, soft, hard in policy.RESOURCE_LIMITS
+    }
+    rows.update(overrides or {})
+    lines = [
+        "Limit                     Soft Limit           Hard Limit           Units     "
+    ]
+    lines.append(f"{'Max cpu time':<26}{'unlimited':<21}{'unlimited':<21}seconds   ")
+    for label, (soft, hard) in rows.items():
+        lines.append(f"{label:<26}{soft:<21}{hard:<21}bytes     ")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+@unittest.skipUnless(LINUX, "inherited-state checks read Linux /proc facts")
+class InheritedStateTests(unittest.TestCase):
+    PID = 999_999_001
+
+    def setUp(self) -> None:
+        self.owned = _private_directory()
+        self.addCleanup(shutil.rmtree, self.owned, True)
+        self.namespace = m.bind_namespace(
+            [],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=self.owned,
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(self.namespace.close)
+        self.loader = os.memfd_create("litai-loader-control")
+        self.addCleanup(os.close, self.loader)
+        facts = os.fstat(self.loader)
+        self.maps = (
+            "aaaa-bbbb r-xp 00000000 "
+            f"{os.major(facts.st_dev):02x}:{os.minor(facts.st_dev):02x} "
+            f"{facts.st_ino} /memfd:litai-loader-control (deleted)\n"
+            "cccc-dddd r-xp 00000000 00:00 0 [vdso]\n"
+            "eeee-ffff rw-p 00000000 00:00 0 [heap]\n"
+        )
+
+        class _Process:
+            pid = self.PID
+
+        self.supervisor = m._Supervisor(
+            namespace=self.namespace,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=self.loader,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={0: 100, 1: 101, 2: 102},
+        )
+        self.good = {
+            "status": {
+                "NoNewPrivs": "1",
+                "Seccomp": "2",
+                "Seccomp_filters": "1",
+                "Threads": "1",
+                "SigBlk": "0000000000000000",
+                "SigIgn": "0000000000000000",
+                "Umask": "0022",
+            },
+            "personality": b"00000000\n",
+            "fds": ["0", "1", "2"],
+            "pipes": {"0": 100, "1": 101, "2": 102},
+            "cwd": os.fstat(self.namespace.entries[policy.OWNED_CWD_KEY].dirfd),
+            "maps": self.maps.encode(),
+            "limits": _limits_text(),
+            "auxv": _auxv((6, 4096), (16, 0xFF), (23, 0), (25, 0x1234)),
+        }
+
+    def check(self, **changes) -> dict:
+        facts = {**self.good, **changes}
+        prefix = f"/proc/{self.PID}/"
+        real_stat, real_listdir = os.stat, os.listdir
+
+        class _Stat:
+            def __init__(self, ino, dev=0):
+                self.st_ino, self.st_dev = ino, dev
+
+        def fake_read(path, limit=policy.MAX_PROC_READ_BYTES):
+            name = path.removeprefix(prefix)
+            return {
+                "personality": facts["personality"],
+                "maps": facts["maps"],
+                "limits": facts["limits"],
+                "auxv": facts["auxv"],
+            }[name]
+
+        def fake_stat(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith(prefix):
+                name = path.removeprefix(prefix)
+                if name == "cwd":
+                    return facts["cwd"]
+                return _Stat(facts["pipes"][name.removeprefix("fd/")])
+            return real_stat(path, *args, **kwargs)
+
+        def fake_listdir(path):
+            if path == prefix + "fd":
+                return list(facts["fds"])
+            return real_listdir(path)
+
+        with (
+            patch.object(m, "_status_fields", return_value=dict(facts["status"])),
+            patch.object(m, "_proc_read", side_effect=fake_read),
+            patch.object(m.os, "stat", fake_stat),
+            patch.object(m.os, "listdir", fake_listdir),
+        ):
+            self.supervisor.check_inherited_state(self.PID)
+        return self.supervisor.kernel_facts
+
+    def refused(self, reason: str, **changes) -> None:
+        with self.assertRaises(m.MediationUnknown) as refusal:
+            self.check(**changes)
+        self.assertEqual(refusal.exception.reason, reason)
+
+    def test_positive_path_binds_kernel_facts(self) -> None:
+        facts = self.check()
+        self.assertEqual(set(facts), {"uname", "auxv", "limits"})
+        self.assertIn(["AT_HWCAP", 0xFF], facts["auxv"])
+        self.assertNotIn("AT_RANDOM", {name for name, _value in facts["auxv"]})
+
+    def test_every_status_check_refuses(self) -> None:
+        for name, bad in (
+            ("NoNewPrivs", "0"),
+            ("Seccomp", "0"),
+            ("Seccomp_filters", "2"),
+            ("Threads", "2"),
+        ):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: bad}
+                self.refused(f"inherited-{name}", status=status)
+        for name in ("SigBlk", "SigIgn"):
+            with self.subTest(field=name):
+                status = {**self.good["status"], name: "0000000000000400"}
+                self.refused(f"inherited-{name}", status=status)
+        with self.subTest(field="Umask"):
+            self.refused(
+                "inherited-umask", status={**self.good["status"], "Umask": "0077"}
+            )
+        with self.subTest(field="missing"):
+            status = dict(self.good["status"])
+            del status["Threads"]
+            self.refused("inherited-Threads", status=status)
+
+    def test_personality_descriptors_stdio_and_cwd_refuse(self) -> None:
+        self.refused("inherited-personality", personality=b"00040000\n")
+        self.refused("inherited-descriptors", fds=["0", "1", "2", "7"])
+        self.refused("inherited-descriptors", fds=["0", "1"])
+        many = [str(n) for n in range(policy.MAX_TARGET_DESCRIPTORS + 1)]
+        self.refused("inherited-descriptor-bound", fds=many)
+        for number in ("0", "1", "2"):
+            with self.subTest(stdio=number):
+                pipes = {**self.good["pipes"], number: 999}
+                self.refused("inherited-stdio", pipes=pipes)
+        self.refused("inherited-cwd", cwd=os.stat("/"))
+
+    def test_executable_mappings_refuse(self) -> None:
+        foreign = self.maps + "1111-2222 r-xp 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.refused("inherited-executable-mapping", maps=foreign.encode())
+        anonymous = self.maps + "1111-2222 rwxp 00000000 00:00 0 \n"
+        self.refused("inherited-executable-mapping", maps=anonymous.encode())
+        # A non-executable foreign mapping is not an executable-provenance fact.
+        data = self.maps + "1111-2222 r--p 00000000 08:01 424242 /usr/lib/x.so\n"
+        self.check(maps=data.encode())
+
+    def test_every_resource_limit_refuses(self) -> None:
+        for _number, resource, label, soft, hard in policy.RESOURCE_LIMITS:
+            for changed in ((str(soft + 1), str(hard)), (str(soft), "unlimited")):
+                with self.subTest(resource=resource, changed=changed):
+                    self.refused(
+                        f"inherited-limit:{resource}",
+                        limits=_limits_text({label: changed}),
+                    )
+        self.refused("inherited-limits-unreadable", limits=b"garbage\n")
+
+    def test_auxv_refuses(self) -> None:
+        self.refused("inherited-auxv-secure", auxv=_auxv((23, 1)))
+        self.refused("inherited-auxv-unreviewed:77", auxv=_auxv((77, 1)))
+        self.refused("inherited-auxv-malformed", auxv=struct.pack("<QQ", 6, 4096))
+
+    def test_a_failed_check_is_a_fatal_sticky_refusal(self) -> None:
+        responses = []
+        self.supervisor.exec_done = True
+        self.supervisor.respond = lambda identifier, value, **kw: responses.append(
+            value
+        )
+        with patch.object(
+            self.supervisor,
+            "check_inherited_state",
+            side_effect=m.MediationUnknown("inherited-umask"),
+        ):
+            self.supervisor.handle(
+                (1, self.PID, 0, 63, policy.AUDIT_ARCH_AARCH64, 0, 0, 0, 0, 0, 0, 0)
+            )
+        self.assertTrue(self.supervisor.fatal)
+        self.assertEqual(self.supervisor.refusals, ["inherited-umask"])
+        self.assertEqual(responses, [-errno.EPERM])
+        self.assertTrue(self.supervisor.state_checked)
+
+
+class InheritedStateNativeTests(_Mediated):
+    """The real stage, altered one inherited fact at a time: always Unknown."""
+
+    def test_altered_stage_state_is_refused_by_the_real_supervisor(self) -> None:
+        items = self.draft("pass")
+        stage = m._STAGE
+        variants = {
+            "inherited-umask": ("os.umask(0o022)", "os.umask(0o077)"),
+            "inherited-SigBlk": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, (signal.SIGUSR1,))",
+            ),
+            "inherited-SigIgn": (
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())",
+                "signal.pthread_sigmask(signal.SIG_SETMASK, ())\n"
+                "signal.signal(signal.SIGUSR2, signal.SIG_IGN)",
+            ),
+            "inherited-descriptors": (
+                "if libc.prctl(L(38)",
+                "os.dup2(0, 9)\nif libc.prctl(L(38)",
+            ),
+            "inherited-cwd": (
+                'os.fchdir(s["cwd"])',
+                'os.fchdir(s["cwd"]); os.chdir("/")',
+            ),
+            "inherited-personality": (
+                "if libc.prctl(L(38)",
+                "libc.personality(L(0x0040000))\nif libc.prctl(L(38)",
+            ),
+            "inherited-limit:RLIMIT_NOFILE": (
+                'for resource, soft, hard in s["limits"]:',
+                's["limits"] = [x for x in s["limits"] if x[0] != 7]\n'
+                'for resource, soft, hard in s["limits"]:',
+            ),
+        }
+        for reason, (old, new) in variants.items():
+            self.assertEqual(stage.count(old), 1, old)
+            with (
+                self.subTest(reason=reason),
+                patch.object(m, "_STAGE", stage.replace(old, new)),
+            ):
+                run = self.run_code(items, "pass")
+                self.assertIn(reason, run.refusals)
+                self.assertTrue(run.unknown)
+        # The unaltered stage passes the same checks.
+        run = self.run_code(items, "pass")
+        self.assertEqual(run.refusals, ())
+
+
 if __name__ == "__main__":
     unittest.main()
