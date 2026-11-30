@@ -28,8 +28,9 @@ def identity(s):
 def main():
     source, destination = sys.argv[1:3]
     maximum = int(sys.argv[3])
-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
-    with os.fdopen(os.open(source, flags), 'rb', buffering=0) as reader:
+    read_flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+    read_flags |= getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(source, read_flags), 'rb', buffering=0) as reader:
         before = os.fstat(reader.fileno())
         if not stat.S_ISREG(before.st_mode):
             return 3
@@ -49,7 +50,10 @@ def main():
                 digest.update(chunk)
                 writer.write(chunk)
         after = os.fstat(reader.fileno())
-        current = os.stat(source)
+        # Observe the path's current file through a fresh descriptor so both
+        # sides of the comparison come from the same open-file metadata source.
+        with os.fdopen(os.open(source, read_flags), 'rb', buffering=0) as path:
+            current = os.fstat(path.fileno())
         if identity(before) != identity(after) or identity(after) != identity(current):
             return 5
         if total != before.st_size:
