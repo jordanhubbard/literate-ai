@@ -47,13 +47,81 @@ WORKER_ACTION_DURATION_SECONDS = 1800 if host_os_family() == "freebsd" else 600
 
 
 def install_fake_claude(directory: Path) -> Path:
-    """Copy the fake as a regular executable named `claude`; never a symlink."""
+    """Copy the fake as a regular file that PATH resolves as `claude`; never a symlink.
+
+    POSIX runs an executable named `claude` through its shebang. Windows resolves a
+    bare command name only through PATHEXT, so there the fake is copied beside a
+    `claude.cmd` launcher under a name that PATH lookup never selects as `claude`.
+    """
+    if os.name == "nt":
+        script = directory / "fake-claude.py"
+        script.write_text(FAKE_CLAUDE.read_text("utf-8"), encoding="utf-8")
+        path = directory / "claude.cmd"
+        path.write_text(
+            f'@"{sys.executable}" "%~dp0{script.name}" %*\n', encoding="utf-8"
+        )
+        return path
     path = directory / "claude"
     path.write_text(
         f"#!{sys.executable}\n" + FAKE_CLAUDE.read_text("utf-8"), encoding="utf-8"
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
+
+
+# Windows PATHEXT default order; PATH lookup tries each suffix in this order.
+_WINDOWS_PATHEXT = (
+    ".COM",
+    ".EXE",
+    ".BAT",
+    ".CMD",
+    ".VBS",
+    ".VBE",
+    ".JS",
+    ".JSE",
+    ".WSF",
+    ".WSH",
+    ".MSC",
+    ".PY",
+    ".PYW",
+)
+
+
+def _windows_path_lookup(directory: Path, name: str) -> Path | None:
+    """The file a Windows PATH lookup of bare ``name`` selects in one directory."""
+    present = {entry.name.casefold(): entry for entry in directory.iterdir()}
+    for suffix in _WINDOWS_PATHEXT:
+        selected = present.get((name + suffix).casefold())
+        if selected is not None:
+            return selected
+    return None
+
+
+class FakeClaudeInstallTests(unittest.TestCase):
+    """The fake is reachable as `claude` through each host's real PATH lookup."""
+
+    def test_host_path_lookup_selects_the_installed_fake(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tools = Path(raw).resolve()
+            installed = install_fake_claude(tools)
+            found = shutil.which("claude", path=str(tools))
+            self.assertIsNotNone(found)
+            self.assertEqual(Path(found).resolve(), installed.resolve())
+
+    def test_windows_install_is_selected_by_pathext_and_launches_the_fake(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tools = Path(raw).resolve()
+            with patch.object(os, "name", "nt"):
+                installed = install_fake_claude(tools)
+            self.assertEqual(_windows_path_lookup(tools, "claude"), installed)
+            self.assertEqual(installed.name, "claude.cmd")
+            self.assertFalse((tools / "claude").exists())
+            script = tools / "fake-claude.py"
+            self.assertEqual(script.read_bytes(), FAKE_CLAUDE.read_bytes())
+            self.assertEqual(
+                installed.read_text("utf-8"),
+                f'@"{sys.executable}" "%~dp0fake-claude.py" %*\n',
+            )
 
 
 @unittest.skipUnless(
