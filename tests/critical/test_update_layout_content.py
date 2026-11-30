@@ -249,9 +249,11 @@ class ContentStepTests(_Content):
         self.assertEqual(raised.exception.code, "project.layout.prospective_apply")
 
     def test_prospective_lineage_selection_never_applies(self):
-        """Codex counter: a predecessor-bound repository-lineage selection is
-        marked prospective and refused at the FIRST write entry of a NATIVE
-        adapter, even after the predecessor published, before any write."""
+        """MODEL-GUARD unit test only (a manually marked value, NOT a planner
+        selection): the NATIVE adapter's FIRST write entry refuses a marked
+        repository-lineage selection after the predecessor published, before
+        any read or write. The real-planner acceptance is
+        ``test_real_parent_plan_is_prospective_and_refused`` (PENDING)."""
         from literate_ai.adapters.repository_updates import (
             FilesystemRepositoryUpdateAdapter,
             PlannedRepositoryLineageUpdate,
@@ -273,6 +275,15 @@ class ContentStepTests(_Content):
             adapter.apply(self.root, planned)
         self.assertEqual(raised.exception.code, "project.layout.prospective_apply")
         self.assertEqual(census(self.root), before)
+
+    @unittest.skip(
+        "PENDING acceptance: needs a REAL legacy-root parent fixture (recorded "
+        "lineage + imports) planned by the predecessor-bound "
+        "FilesystemRepositoryUpdateAdapter(_observation=) and refused at the "
+        "first write entry; no such fixture exists on this branch yet"
+    )
+    def test_real_parent_plan_is_prospective_and_refused(self):
+        raise AssertionError("not implemented: real parent fixture")
 
     def test_bound_plan_applies_natively_through_the_journal(self):
         step = self.step(validator=lambda root: None)
