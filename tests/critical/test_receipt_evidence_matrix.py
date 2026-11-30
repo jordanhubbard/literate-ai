@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +15,8 @@ from literate_ai.application.receipt_evidence_matrix import (
     retain_prepared_receipt_evidence,
     verify_prepared_receipt_evidence,
 )
-from literate_ai.contracts import canonical_json_bytes
+from literate_ai.contracts import canonical_identity, canonical_json_bytes
+from literate_ai.contracts.identity import ContentIdentity
 from literate_ai.security.evidence import (
     DerivationRun,
     DsseEnvelope,
@@ -21,6 +24,7 @@ from literate_ai.security.evidence import (
     EvidenceStatement,
 )
 from literate_ai.security.evidence.plan import EvidenceVerificationPlan
+from literate_ai.test_checkpointing import unittest_selection
 from tests.support.standard_tested_pin_fixtures import (
     CELLS,
     FINISHED,
@@ -31,10 +35,10 @@ from tests.support.standard_tested_pin_fixtures import (
     evidence_manifest,
     private_signer,
     signed_chain,
+    step_report,
     step_reports,
     synthetic_root,
     trust_policy,
-    unittest_report,
     verification_state,
 )
 
@@ -364,9 +368,7 @@ class ClosedManifestTests(unittest.TestCase):
     def test_arbitrary_one_case_report_from_another_suite_refuses(self):
         _, requirement = self.first()
         step = requirement.steps[0].step
-        other = unittest_report(
-            1, suite="another-suite", pin=requirement.steps[0].pin_identity
-        )
+        other = step_report(requirement, step, passed=1, suite="another-suite")
         self.refuse(
             "receipt_evidence.report_foreign",
             jobs=self.rebuilt(reports=step_reports(requirement, **{step: other})),
@@ -386,7 +388,7 @@ class ClosedManifestTests(unittest.TestCase):
         archive = _swap_entry(
             self.jobs[0].archive,
             f"reports/{requirement.steps[0].step}.json",
-            unittest_report(5, pin=requirement.steps[0].pin_identity),
+            step_report(requirement, requirement.steps[0].step, passed=5),
         )
         self.refuse(
             "receipt_evidence.collector_mismatch", jobs=self.rebuilt(archive=archive)
@@ -414,15 +416,14 @@ class ClosedManifestTests(unittest.TestCase):
         step = requirement.steps[0]
         cases = {
             "receipt_evidence.report_not_passing": (
-                unittest_report(0, pin=step.pin_identity),
-                unittest_report(0, skipped=4, pin=step.pin_identity),
-                unittest_report(3, failed=1, pin=step.pin_identity),
-                unittest_report(3, known=1, pin=step.pin_identity),
+                step_report(requirement, step.step, passed=0, skipped=4),
+                step_report(requirement, step.step, passed=3, failed=1),
+                step_report(requirement, step.step, passed=3, known=1),
             ),
             "receipt_evidence.report_invalid": (
                 b'{"passed": true}',
                 b"not json",
-                unittest_report(3, pin=step.pin_identity)[:-2],
+                step_report(requirement, step.step)[:-2],
             ),
         }
         for code, reports in cases.items():
@@ -444,8 +445,8 @@ class ClosedManifestTests(unittest.TestCase):
                 reports=step_reports(
                     requirement,
                     **{
-                        step.step: unittest_report(
-                            3, pin=step.pin_identity, fresh=False
+                        step.step: step_report(
+                            requirement, step.step, passed=3, fresh=False
                         )
                     },
                 )
@@ -455,89 +456,111 @@ class ClosedManifestTests(unittest.TestCase):
             replace(step, invocation="make python-check PYTHON_TEST_PATTERN=x")
         self.assertEqual(caught.exception.code, "receipt_evidence.manifest_invalid")
 
-    def test_real_runner_fresh_report_is_accepted_and_repair_report_refused(self):
-        """The actual checkpointing runner produces both report kinds."""
-        import io
-        import tempfile
+    def test_real_selection_and_runner_reports_are_bound(self):
+        """Real discovery before execution, then the real runner, per step.
 
-        from literate_ai.application.pinned_test_dispatch import suite_fallback_pin
-        from literate_ai.test_checkpointing import run_unittest_suite
-
-        pin = suite_fallback_pin("g-fresh-owner", ())
-
-        class _Cases(unittest.TestCase):
-            def test_one(self):
-                self.assertTrue(True)
-
-            def test_two(self):
-                self.assertEqual(1 + 1, 2)
-
-        def report(fresh):
-            with tempfile.TemporaryDirectory() as temporary:
-                directory = Path(temporary)
-                path = directory / "report.json"
-                status = run_unittest_suite(
-                    unittest.defaultTestLoader.loadTestsFromTestCase(_Cases),
-                    state_path=directory / "state.json",
-                    stream=io.StringIO(),
-                    pin=pin,
-                    project_root=directory,
-                    release_evidence=fresh,
-                    report_path=path,
+        Release-mode reports are accepted; ordinary-purpose reports, a report for
+        another selection, an incomplete selection and a foreign authority refuse.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "gcases").mkdir()
+            (root / "gcases" / "__init__.py").write_text("")
+            (root / "gcases" / "test_g_alpha.py").write_text(_ALPHA)
+            (root / "gcases" / "test_g_beta.py").write_text(_BETA)
+            base = REQUIRED_JOBS[0][1][0]
+            requirements = []
+            selections = {}
+            for step, pattern in zip(
+                base.steps, ("test_g_alpha.py", "test_g_beta.py"), strict=True
+            ):
+                selection = unittest_selection(
+                    root, start_directory="gcases", pattern=pattern
                 )
-                self.assertEqual(status, 0)
-                return path.read_bytes()
-
-        _, base = self.first()
-        requirement = replace(
-            base,
-            steps=tuple(
-                replace(step, pin_identity=pin.identity) for step in base.steps
-            ),
-        )
-        manifest = evidence_manifest(
-            required=(
-                ("linux", (requirement, *REQUIRED_JOBS[0][1][1:])),
-                *REQUIRED_JOBS[1:],
+                selections[step.step] = canonical_json_bytes(selection)
+                requirements.append(
+                    replace(
+                        step,
+                        start_directory="gcases",
+                        pattern=pattern,
+                        invocation="make python-check PYTHON_TEST_RELEASE_EVIDENCE=1 "
+                        f"PYTHON_TEST_PATTERN={pattern}",
+                        authority_identity=ContentIdentity.parse_uri(
+                            selection["authority"]
+                        ),
+                    )
+                )
+            requirement = replace(base, steps=tuple(requirements))
+            manifest = evidence_manifest(
+                required=(
+                    ("linux", (requirement, *REQUIRED_JOBS[0][1][1:])),
+                    *REQUIRED_JOBS[1:],
+                )
             )
-        )
+            others = evidence_jobs(manifest=manifest)[1:]
 
-        # Distinct steps run distinct fresh selections, so their bytes differ.
-        def reports(fresh):
-            return {
-                step.step: report(fresh)
-                if index == 0
-                else _another_fresh(pin, fresh=fresh)
-                for index, step in enumerate(requirement.steps)
+            def reports(fresh):
+                return {
+                    step.step: _run_real(root, step.pattern, fresh=fresh)
+                    for step in requirement.steps
+                }
+
+            def jobs(step_reports_by_name, step_selections=None):
+                return (
+                    evidence_job(
+                        "linux",
+                        requirement,
+                        101,
+                        manifest=manifest,
+                        reports=step_reports_by_name,
+                        selections=step_selections or selections,
+                    ),
+                    *others,
+                )
+
+            fresh = reports(True)
+            self.assertEqual(
+                [
+                    item["test_key"]
+                    for item in json.loads(fresh["python-check"])["outcomes"]
+                ],
+                json.loads(selections["python-check"])["keys"],
+            )
+            _verify(
+                signed_chain(
+                    self.candidate, self.binding, manifest=manifest, jobs=jobs(fresh)
+                )
+            )
+            cases = {
+                "receipt_evidence.report_not_fresh": (reports(False), None),
+                "receipt_evidence.report_foreign": (
+                    {
+                        "python-check": fresh["validate"],
+                        "validate": fresh["python-check"],
+                    },
+                    None,
+                ),
             }
-
-        def jobs(step_reports_by_name):
-            job = evidence_job(
-                "linux",
-                requirement,
-                101,
-                manifest=manifest,
-                reports=step_reports_by_name,
-            )
-            return (job, *evidence_jobs(manifest=manifest)[1:])
-
-        self.assertEqual(len(requirement.steps), 2)
-        _verify(
-            signed_chain(
-                self.candidate,
-                self.binding,
-                manifest=manifest,
-                jobs=jobs(reports(True)),
-            )
-        )
-        with self.assertRaises(ReceiptEvidenceError) as caught:
-            signed_chain(
-                self.candidate,
-                self.binding,
-                manifest=manifest,
-                jobs=jobs(reports(False)),
-            )
-        self.assertEqual(caught.exception.code, "receipt_evidence.report_not_fresh")
+            incomplete = dict(selections)
+            value = json.loads(incomplete["python-check"])
+            value["complete"] = False
+            incomplete["python-check"] = canonical_json_bytes(value)
+            cases["receipt_evidence.selection_incomplete"] = (fresh, incomplete)
+            foreign = dict(selections)
+            value = json.loads(foreign["python-check"])
+            value["authority"] = canonical_identity("foreign-authority").uri
+            foreign["python-check"] = canonical_json_bytes(value)
+            cases["receipt_evidence.selection_foreign"] = (fresh, foreign)
+            for code, (step_reports_by_name, step_selections) in cases.items():
+                with self.subTest(code=code):
+                    with self.assertRaises(ReceiptEvidenceError) as caught:
+                        signed_chain(
+                            self.candidate,
+                            self.binding,
+                            manifest=manifest,
+                            jobs=jobs(step_reports_by_name, step_selections),
+                        )
+                    self.assertEqual(caught.exception.code, code)
 
     def test_skips_are_retained_but_never_counted_as_passes(self):
         _, requirement = self.first()
@@ -548,7 +571,11 @@ class ClosedManifestTests(unittest.TestCase):
             jobs=self.rebuilt(
                 reports=step_reports(
                     requirement,
-                    **{step.step: unittest_report(2, skipped=5, pin=step.pin_identity)},
+                    **{
+                        step.step: step_report(
+                            requirement, step.step, passed=2, skipped=5
+                        )
+                    },
                 )
             ),
         )
@@ -564,28 +591,53 @@ class ClosedManifestTests(unittest.TestCase):
         self.assertIn(b"python-check", environments[0])
 
 
-def _another_fresh(pin, *, fresh=True):
+_ALPHA = """import unittest
+
+
+class Alpha(unittest.TestCase):
+    def test_one(self):
+        self.assertTrue(True)
+
+    def test_two(self):
+        self.assertEqual(1 + 1, 2)
+"""
+_BETA = """import unittest
+
+
+class Beta(unittest.TestCase):
+    def test_three(self):
+        self.assertIn(3, (1, 2, 3))
+
+    @unittest.skip("retained as a skip, never a pass")
+    def test_skipped(self):
+        raise AssertionError
+
+
+@unittest.skip("class-level skip is reported per key")
+class BetaSkipped(unittest.TestCase):
+    def test_four(self):
+        raise AssertionError
+"""
+
+
+def _run_real(root, pattern, *, fresh):
     import io
-    import tempfile
 
-    from literate_ai.test_checkpointing import run_unittest_suite
-
-    class _Other(unittest.TestCase):
-        def test_three(self):
-            self.assertIn(3, (1, 2, 3))
+    from literate_ai.test_checkpointing import discover_and_run_unittests
 
     with tempfile.TemporaryDirectory() as temporary:
-        directory = Path(temporary)
-        path = directory / "report.json"
-        run_unittest_suite(
-            unittest.defaultTestLoader.loadTestsFromTestCase(_Other),
-            state_path=directory / "state.json",
+        path = Path(temporary) / "report.json"
+        status = discover_and_run_unittests(
+            state_path=Path(temporary) / "state.json",
+            start_directory=str(root / "gcases"),
+            pattern=pattern,
+            top_level_directory=root,
             stream=io.StringIO(),
-            pin=pin,
-            project_root=directory,
             release_evidence=fresh,
             report_path=path,
         )
+        if status != 0:
+            raise AssertionError("real fixture tests must pass")
         return path.read_bytes()
 
 

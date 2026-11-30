@@ -35,6 +35,7 @@ from literate_ai.contracts.executable_components.packages import (
     PackageKind,
     PackageResult,
 )
+from literate_ai.contracts.identity import ContentIdentity
 from literate_ai.contracts.standard_lifecycle_policy import (
     load_current_standard_lifecycle_policy,
 )
@@ -309,11 +310,14 @@ REQUIRED_JOB_STEPS = (
 )
 
 
-def step_pin(job, step):
-    return canonical_identity(("g-report-pin", job, step))
+HEAD_AUTHORITY = canonical_identity("g-head-unittest-authority")
 
 
-def required_jobs(shape=REQUIRED_JOB_STEPS):
+def step_pattern(job, step):
+    return "test_" + f"{job}_{step}".replace("-", "_").replace(".", "_") + ".py"
+
+
+def required_jobs(shape=REQUIRED_JOB_STEPS, authority=None):
     """Reviewed per-job step requirements, as G5 derives them from the CI profile."""
 
     from literate_ai.application.receipt_evidence_matrix import (
@@ -331,9 +335,11 @@ def required_jobs(shape=REQUIRED_JOB_STEPS):
                         ReceiptEvidenceStepRequirement(
                             step,
                             "make python-check PYTHON_TEST_RELEASE_EVIDENCE=1 "
-                            f"PYTHON_TEST_PATTERN={job}/{step}",
+                            f"PYTHON_TEST_PATTERN={step_pattern(job, step)}",
                             "python-unittest",
-                            step_pin(job, step),
+                            "tests",
+                            step_pattern(job, step),
+                            authority or HEAD_AUTHORITY,
                         )
                         for step in steps
                     ),
@@ -417,25 +423,106 @@ def evidence_manifest(*, head=HEAD, attempt=RUN_ATTEMPT, required=REQUIRED_JOBS)
     )
 
 
+def report_keys(passed=3, skipped=0, failed=0, known=0):
+    return [
+        f"tests.g.case_{status}_{index}"
+        for status, count in (
+            ("passed", passed),
+            ("skipped", skipped),
+            ("failed", failed),
+            ("known-failure", known),
+        )
+        for index in range(count)
+    ]
+
+
+def step_selection(step, keys, *, job="job", authority=None, complete=True):
+    """A pre-execution selection document in the runner's exact shape."""
+
+    from literate_ai.test_checkpointing import (
+        UNITTEST_SELECTION_SCHEMA,
+        unittest_selection_pin,
+    )
+
+    authority = authority or step.authority_identity
+    members = [
+        {
+            "test_key": key,
+            "source": f"tests/g/{step.pattern}",
+            "sha256": hashlib.sha256(f"{job}/{step.step}/{key}".encode()).hexdigest(),
+        }
+        for key in keys
+    ]
+    return canonical_json_bytes(
+        {
+            "schema": UNITTEST_SELECTION_SCHEMA,
+            "start_directory": step.start_directory,
+            "pattern": step.pattern,
+            "keys": list(keys),
+            "authority": authority.uri,
+            "members": members,
+            "complete": complete,
+            "pin": unittest_selection_pin(authority, members, complete).uri,
+        }
+    )
+
+
+def selection_pin(selection):
+    import json
+
+    return ContentIdentity.parse_uri(json.loads(selection)["pin"])
+
+
+def step_report(
+    requirement, step_name, *, fresh=True, suite="python-unittest", **counts
+):
+    """A report whose pin is its step's selection pin, with ``counts`` cases."""
+
+    step = next(item for item in requirement.steps if item.step == step_name)
+    selection = step_selection(step, report_keys(**counts), job=requirement.name)
+    return unittest_report(
+        **counts, pin=selection_pin(selection), fresh=fresh, suite=suite
+    )
+
+
 def step_reports(requirement, **overrides):
     """Passing real-shape reports for one job requirement, keyed by step."""
 
     reports = {
-        step.step: unittest_report(pin=step.pin_identity) for step in requirement.steps
+        step.step: step_report(requirement, step.step) for step in requirement.steps
     }
     reports.update(overrides)
     return reports
 
 
-def evidence_job(cell, requirement, number, *, manifest=None, reports=None, **edits):
+def _keys_of(report):
+    import json
+
+    try:
+        return [item["test_key"] for item in json.loads(report)["outcomes"]]
+    except (ValueError, KeyError, TypeError):
+        return report_keys()
+
+
+def evidence_job(
+    cell, requirement, number, *, manifest=None, reports=None, selections=None, **edits
+):
     from literate_ai.application.receipt_evidence_matrix import (
         ReceiptEvidenceJob,
         receipt_evidence_job_archive,
     )
 
     manifest = manifest or evidence_manifest()
+    reports = reports or step_reports(requirement)
+    derived = {
+        step.step: step_selection(
+            step, _keys_of(reports[step.step]), job=requirement.name
+        )
+        for step in requirement.steps
+    }
+    derived.update(selections or {})
     archive = edits.pop("archive", None) or receipt_evidence_job_archive(
-        manifest, requirement, reports or step_reports(requirement)
+        manifest, requirement, reports, derived
     )
     job = ReceiptEvidenceJob(
         cell,
