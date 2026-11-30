@@ -19,15 +19,19 @@ import tempfile
 import types
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+from literate_ai.adapters.github_run_provenance import (
+    GitHubRunProvenance,
+    expected_names,
+)
 from literate_ai.application.receipt_evidence_matrix import (
     ReceiptEvidenceError,
     verify_prepared_receipt_evidence,
 )
 from literate_ai.application.receipt_evidence_pipeline import (
-    RUN_LISTING_SCHEMA,
     ReceiptEvidencePipelineError,
     collect_job,
     discover_job,
@@ -39,6 +43,7 @@ from literate_ai.evidence_ledger import open_run
 from literate_ai.step_harness import run_step
 from literate_ai.test_checkpointing import run_gates
 from tests.critical.test_receipt_evidence_junit import _CASES
+from tests.support.fake_github_api import FakeGitHub
 from tests.support.standard_tested_pin_fixtures import (
     RECEIPT_POLICY,
     REPOSITORY,
@@ -51,7 +56,8 @@ from tests.support.standard_tested_pin_fixtures import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-WHEEL = "sha256:" + "7" * 64
+WHEEL_BYTES = b"qualified wheel bytes"
+WHEEL = "sha256:" + hashlib.sha256(WHEEL_BYTES).hexdigest()
 RUN = {"run_id": "777", "run_attempt": "1", "head_sha": "a" * 40}
 PYTEST = "python -m pytest -q -o addopts= -p no:randomly -p no:cacheprovider"
 MAKEFILE = """STEP := python scripts/litai_step.py --name
@@ -114,12 +120,26 @@ def workflow(extra=()):
                         "run": "make wheel-check PYTHON=python",
                     },
                     {
+                        "name": "Upload the smoke-tested wheel",
+                        "uses": "actions/upload-artifact@" + "0" * 40,
+                        "with": {
+                            "name": "qualified-wheel-${{ matrix.os }}",
+                            "path": "_build/ci-wheels",
+                        },
+                    },
+                    {
                         "name": "Check layout",
                         "run": "make repository-layout-check PYTHON=python",
                     },
                     *extra,
-                ]
-            }
+                ],
+                "name": "${{ matrix.name }}",
+            },
+            "receipt-evidence-discovery": {
+                "name": "receipt-evidence discovery / ${{ matrix.name }}",
+                "steps": [],
+            },
+            "release-gate-linux": {"name": "release-gate / linux", "steps": []},
         }
     }
 
@@ -169,7 +189,7 @@ class PipelineEndToEndTests(unittest.TestCase):
         cls.environment.start()
         cls.addClassCleanup(cls.environment.stop)
         cls.coordinates = types.SimpleNamespace(
-            repository=REPOSITORY, workflow_sha="b" * 40, **RUN
+            repository=REPOSITORY, workflow_sha=RUN["head_sha"], **RUN
         )
         cls.planned = plan_run(
             workflow(),
@@ -236,6 +256,8 @@ class PipelineEndToEndTests(unittest.TestCase):
             )
             run.close("passed")
         cls.candidate, cls.binding = bound_root()
+        cls.api = FakeGitHub()
+        cls.addClassCleanup(cls.api.close)
 
     def collected(self, discovery=None):
         return collect_job(
@@ -246,81 +268,121 @@ class PipelineEndToEndTests(unittest.TestCase):
             discovery=discovery or self.discovery,
         )
 
-    def listing(self, artifacts: Path, *, discovery_bytes=None, **discovery_edits):
-        checks = self.collected()
-        release = collect_job(
-            release_action_job("release-gate", "linux"),
-            manifest=self.coordinates,
-            workspace=self.root,
-            obj_dir=self.gate_obj,
-            discovery=self.gate_obj,
+    def api_state(self, *, discovery_bytes=None, job_edits=(), discovery_edits=()):
+        """What the authoritative API reports for this run attempt."""
+
+        def outer(name, content):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as bundle:
+                bundle.writestr(name, content)
+            return stream.getvalue()
+
+        checks = outer("job.zip", self.collected())
+        release = outer(
+            "job.zip",
+            collect_job(
+                release_action_job("release-gate", "linux"),
+                manifest=self.coordinates,
+                workspace=self.root,
+                obj_dir=self.gate_obj,
+                discovery=self.gate_obj,
+            ),
         )
         discovery = (
             _zip_directory(self.discovery)
             if discovery_bytes is None
             else discovery_bytes
         )
-        artifacts.mkdir(exist_ok=True)
-        for name, content in (
-            ("checks.zip", checks),
-            ("release.zip", release),
-            ("discovery.zip", discovery),
-        ):
-            (artifacts / name).write_bytes(content)
-        entry = {
-            "workspace": str(self.root),
-            "conclusion": "success",
-            "wheel_identity": WHEEL,
+        wheel = outer("w-1.4.0-py3-none-any.whl", WHEEL_BYTES)
+        blobs = {
+            "601": checks,
+            "602": release,
+            "701": discovery,
+            "801": wheel,
         }
+        names = {
+            "601": "receipt-evidence-checks-0",
+            "602": "receipt-evidence-release-gate-linux",
+            "701": "receipt-evidence-discovery-checks-0",
+            "801": "qualified-wheel-ubuntu-latest",
+        }
+        run = {"id": int(RUN["run_id"]), "head_sha": RUN["head_sha"]}
+        job = {
+            "run_attempt": 1,
+            "head_sha": RUN["head_sha"],
+            "conclusion": "success",
+            "labels": ["ubuntu-latest"],
+        }
+        jobs = [
+            {
+                **job,
+                "id": 501,
+                "name": ROW["name"],
+                "started_at": "2026-11-29T10:10:00Z",
+                **dict(job_edits),
+            },
+            {
+                **job,
+                "id": 502,
+                "name": "release-gate / linux",
+                "started_at": "2026-11-29T10:10:00Z",
+            },
+            {
+                **job,
+                "id": 401,
+                "name": f"receipt-evidence discovery / {ROW['name']}",
+                "completed_at": "2026-11-29T10:05:00Z",
+                **dict(discovery_edits),
+            },
+        ]
         return {
-            "schema": RUN_LISTING_SCHEMA,
-            "repository": REPOSITORY,
-            "ref": "refs/tags/v9.9.9",
-            "workflow_ref": "example/.github/workflows/ci.yml@refs/tags/v9.9.9",
-            "workflow_sha": "b" * 40,
-            "started_at": 1000,
-            "finished_at": 2000,
-            **RUN,
-            "jobs": [
+            "run": {
+                **run,
+                "run_attempt": 1,
+                "path": ".github/workflows/ci.yml",
+                "status": "completed",
+                "head_branch": "v9.9.9",
+                "run_started_at": "1970-01-01T00:16:40Z",
+                "updated_at": "1970-01-01T00:33:20Z",
+            },
+            "jobs": jobs,
+            "artifacts": [
                 {
-                    **entry,
-                    "job": self.checks.name,
-                    "job_id": "501",
-                    "artifact_id": "601",
-                    "artifact_name": "receipt-evidence-checks-0",
-                    "artifact_digest": _sha(checks),
-                    "file": "checks.zip",
-                },
-                {
-                    **entry,
-                    "job": self.release.name,
-                    "job_id": "502",
-                    "artifact_id": "602",
-                    "artifact_name": "receipt-evidence-release-linux",
-                    "artifact_digest": _sha(release),
-                    "file": "release.zip",
-                },
-            ],
-            "discovery": [
-                {
-                    "job": self.checks.name,
-                    "discovery_job_id": "401",
-                    "discovery_job_name": "receipt-evidence discovery / conformance",
-                    "target": self.checks.target,
-                    "artifact_id": "701",
-                    "artifact_name": "receipt-evidence-discovery-checks-0",
-                    "artifact_digest": _sha(discovery),
-                    "file": "discovery.zip",
-                    **discovery_edits,
+                    "id": int(key),
+                    "name": names[key],
+                    "digest": _sha(content),
+                    "expired": False,
+                    "workflow_run": run,
                 }
+                for key, content in blobs.items()
             ],
+            "blobs": blobs,
+            "objects": {},
+            "requests": [],
         }
 
-    def sign(self, listing, artifacts):
+    def verified(self, **changes):
+        self.api.state = self.api_state(**changes)
+        owner = GitHubRunProvenance(
+            "example/standard-project",
+            token="test-token",
+            api=self.api.origin,
+            tls_context=self.api.client_context,
+            download_host_suffixes=("127.0.0.1",),
+            workspace=lambda platform: str(self.root),
+        )
+        return owner.verified_listing(
+            run_id=RUN["run_id"],
+            run_attempt=RUN["run_attempt"],
+            head_sha=RUN["head_sha"],
+            workflow_path=".github/workflows/ci.yml",
+            expected=expected_names(workflow(), [ROW], self.planned),
+        )
+
+    def sign(self, listing):
         return sign_run(
             root=self.root,
             listing=listing,
-            artifacts=artifacts,
             planned=self.planned,
             candidate=self.candidate,
             binding=self.binding,
@@ -344,9 +406,7 @@ class PipelineEndToEndTests(unittest.TestCase):
         self.assertEqual(self.release.steps[0].evidence, "release-gate")
 
     def test_discover_collect_sign_and_verify_with_a_private_test_key(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            artifacts = Path(temporary)
-            prepared = self.sign(self.listing(artifacts), artifacts)
+        prepared = self.sign(self.verified())
         verify_prepared_receipt_evidence(
             prepared,
             policy=trust_policy(private_signer()),
@@ -359,6 +419,13 @@ class PipelineEndToEndTests(unittest.TestCase):
                 current_state=verification_state,
             )
 
+    def test_a_caller_authored_listing_is_not_provenance(self):
+        listing = self.verified()
+        with self.assertRaises(TypeError):
+            replace(listing, token=None)
+        with self.assertRaises(TypeError):
+            self.sign(dict(jobs=listing.jobs, discovery=listing.discovery))
+
     def test_collect_takes_selections_only_from_discovery(self):
         with tempfile.TemporaryDirectory() as temporary:
             empty = Path(temporary)
@@ -366,20 +433,46 @@ class PipelineEndToEndTests(unittest.TestCase):
                 self.collected(discovery=empty)
         self.assertEqual(caught.exception.code, "pipeline.discovery_missing")
 
-    def test_foreign_dependent_or_altered_discovery_refuses_at_signing(self):
+    def test_api_membership_order_and_target_are_enforced(self):
         cases = {
-            "pipeline.artifact_mismatch": {"artifact_digest": _sha(b"other")},
-            "receipt_evidence.selection_not_independent": {"discovery_job_id": "501"},
-            "receipt_evidence.selection_target_mismatch": {"target": "checks/macos"},
+            "provenance.discovery_order": {
+                "discovery_edits": {"completed_at": "2026-11-29T10:20:00Z"}
+            },
+            "provenance.discovery_target": {
+                "discovery_edits": {"labels": ["windows-latest"]}
+            },
+            "provenance.discovery_failed": {
+                "discovery_edits": {"conclusion": "failure"}
+            },
+            "provenance.membership": {"job_edits": {"head_sha": "c" * 40}},
         }
-        for code, edits in cases.items():
-            with self.subTest(code=code), tempfile.TemporaryDirectory() as temporary:
-                artifacts = Path(temporary)
-                listing = self.listing(artifacts, **edits)
-                with self.assertRaises((ReceiptEvidenceError, ValueError)) as caught:
-                    self.sign(listing, artifacts)
+        for code, changes in cases.items():
+            with self.subTest(code=code):
+                with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+                    self.verified(**changes)
                 self.assertEqual(caught.exception.code, code)
-        # A discovery artifact whose selection differs from what the job ran.
+        # A served artifact whose bytes are not the API digest.
+        self.api.state = self.api_state()
+        self.api.state["blobs"]["701"] += b"x"
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            GitHubRunProvenance(
+                "example/standard-project",
+                token="test-token",
+                api=self.api.origin,
+                tls_context=self.api.client_context,
+                download_host_suffixes=("127.0.0.1",),
+            )._download(next(a for a in self.api.state["artifacts"] if a["id"] == 701))
+        self.assertEqual(caught.exception.code, "provenance.digest_mismatch")
+        # A failed executing job is not a platform pass.
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            self.sign(self.verified(job_edits={"conclusion": "failure"}))
+        self.assertEqual(caught.exception.code, "receipt_evidence.job_not_successful")
+
+    def test_wheel_identity_comes_from_the_verified_wheel_artifact(self):
+        listing = self.verified()
+        self.assertEqual(listing.jobs[self.checks.name]["wheel_identity"], WHEEL)
+
+    def test_altered_discovery_selection_refuses_at_signing(self):
         altered = self.discovery.parent / "altered"
         if not altered.exists():
             discover_job(
@@ -390,11 +483,9 @@ class PipelineEndToEndTests(unittest.TestCase):
             value["keys"] = value["keys"][:1]
             value["members"] = value["members"][:1]
             path.write_text(json.dumps(value))
-        with tempfile.TemporaryDirectory() as temporary:
-            artifacts = Path(temporary)
-            listing = self.listing(artifacts, discovery_bytes=_zip_directory(altered))
-            with self.assertRaises(ReceiptEvidenceError) as caught:
-                self.sign(listing, artifacts)
+        listing = self.verified(discovery_bytes=_zip_directory(altered))
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            self.sign(listing)
         self.assertEqual(caught.exception.code, "receipt_evidence.selection_mismatch")
 
     def test_unbindable_steps_refuse_planning(self):

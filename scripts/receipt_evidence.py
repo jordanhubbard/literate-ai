@@ -15,8 +15,9 @@ from the head's own workflow, CI profile and release policy:
 ``collect-release-action``
     Package one release action's gate run on one platform.
 ``sign``
-    Admit every planned job from a run listing and its downloaded artifacts and sign
-    the matrix with the key in ``--key-file``.
+    Read the run's job and artifact membership from the GitHub API (provenance
+    owner), download and digest-check every artifact, admit every planned job and
+    sign the matrix with the key in ``--key-file``.
 
 Every subcommand except ``required`` refuses unless ``LITAI_RECEIPT_EVIDENCE`` is
 ``enabled``. The workflow sets it only from ``vars.LITAI_RECEIPT_EVIDENCE``, which is
@@ -212,6 +213,13 @@ def sign(args, environ) -> int:
     _require_enabled(environ)
     if not args.key_file:
         raise ReceiptEvidenceScriptError("signing requires an explicit --key-file")
+    token = environ.get("GITHUB_TOKEN")
+    if not token:
+        raise ReceiptEvidenceScriptError("signing reads provenance with GITHUB_TOKEN")
+    from literate_ai.adapters.github_run_provenance import (
+        GitHubRunProvenance,
+        expected_names,
+    )
     from literate_ai.adapters.project_validation import (
         validated_project_authority_identity,
     )
@@ -227,21 +235,28 @@ def sign(args, environ) -> int:
     from literate_ai.security.evidence import Ed25519EvidenceSigner
 
     key = Path(args.key_file).read_bytes()
-    listing = json.loads(Path(args.listing).read_text(encoding="utf-8"))
     release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    workflow = _workflow(WORKFLOW)
+    rows = _selector().select_matrix("push", args.ref)["include"]
     planned = plan_run(
-        _workflow(WORKFLOW),
-        _selector().select_matrix("push", str(listing["ref"]))["include"],
+        workflow,
+        rows,
         release_platforms=release["qualification"]["ci"]["platforms"],
         release_actions=release["qualification"]["actions"],
         full_qualification=True,
         root=ROOT,
     )
+    listing = GitHubRunProvenance(args.repository, token=token).verified_listing(
+        run_id=args.run_id,
+        run_attempt=args.run_attempt,
+        head_sha=args.head_sha,
+        workflow_path=".github/workflows/ci.yml",
+        expected=expected_names(workflow, rows, planned),
+    )
     project = load_project(ROOT)
     prepared = sign_run(
         root=ROOT,
         listing=listing,
-        artifacts=Path(args.artifacts),
         planned=planned,
         candidate=ProjectTestReceiptFinalizedCandidate.from_dict(
             json.loads(Path(args.candidate).read_text(encoding="utf-8"))
@@ -305,8 +320,11 @@ def parser() -> argparse.ArgumentParser:
     item.add_argument("--out", required=True)
     item.set_defaults(handler=collect_release_action)
     item = commands.add_parser("sign")
-    item.add_argument("--listing", required=True)
-    item.add_argument("--artifacts", required=True)
+    item.add_argument("--repository", required=True)
+    item.add_argument("--run-id", required=True)
+    item.add_argument("--run-attempt", required=True)
+    item.add_argument("--head-sha", required=True)
+    item.add_argument("--ref", required=True)
     item.add_argument("--candidate", required=True)
     item.add_argument("--binding")
     item.add_argument("--key-file")

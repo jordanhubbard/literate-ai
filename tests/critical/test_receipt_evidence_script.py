@@ -13,6 +13,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = "vars.LITAI_RECEIPT_EVIDENCE == 'enabled'"
+SIGN = (
+    *("--repository", "o/r", "--run-id", "1", "--run-attempt", "1"),
+    *("--head-sha", "a" * 40, "--ref", "refs/tags/v1", "--candidate", "c"),
+)
 
 
 def _script():
@@ -56,7 +60,7 @@ class InactiveTests(unittest.TestCase):
                 ],
                 [
                     "sign",
-                    *("--listing", "l", "--artifacts", "a", "--candidate", "c"),
+                    *SIGN,
                     *("--key-file", "k", "--retained-until", "1", "--out", str(out)),
                 ],
             ):
@@ -69,11 +73,7 @@ class InactiveTests(unittest.TestCase):
 
     def test_sign_requires_an_explicit_key_file_even_when_enabled(self):
         status, _, err = _run(
-            [
-                "sign",
-                *("--listing", "l", "--artifacts", "a", "--candidate", "c"),
-                *("--retained-until", "1", "--out", "o"),
-            ],
+            ["sign", *SIGN, *("--retained-until", "1", "--out", "o")],
             {"LITAI_RECEIPT_EVIDENCE": "enabled"},
         )
         self.assertEqual(status, 2)

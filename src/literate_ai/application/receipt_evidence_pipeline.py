@@ -691,11 +691,46 @@ def _archive_member(archive: bytes, name: str) -> bytes | None:
             return None
 
 
+_LISTING_TOKEN = object()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedRunListing:
+    """A run's job and artifact membership read from the authoritative API.
+
+    Every archive was downloaded and matched its API-reported digest before it was
+    stored here. Only a provenance owner constructs one (through
+    :func:`_issue_verified_listing`); a caller-authored listing is not provenance.
+    """
+
+    repository: str
+    run_id: str
+    run_attempt: str
+    head_sha: str
+    workflow_ref: str
+    workflow_sha: str
+    started_at: int
+    finished_at: int
+    jobs: Mapping[str, Mapping[str, object]] = field(repr=False)
+    discovery: Mapping[str, Mapping[str, object]] = field(repr=False)
+    workspace: Mapping[str, str] = field(repr=False)
+    token: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.token is not _LISTING_TOKEN:
+            raise TypeError("a VerifiedRunListing comes only from a provenance owner")
+
+
+def _issue_verified_listing(**fields) -> VerifiedRunListing:
+    """For provenance owners only (``adapters.github_run_provenance``)."""
+
+    return VerifiedRunListing(**fields, token=_LISTING_TOKEN)
+
+
 def sign_run(
     *,
     root,
-    listing: Mapping[str, object],
-    artifacts,
+    listing: VerifiedRunListing,
     planned: Sequence[PlannedJob],
     candidate,
     project_authority,
@@ -705,12 +740,12 @@ def sign_run(
     retained_until: int,
     binding=None,
 ):
-    """Admit every planned job from the downloaded artifacts and sign the matrix.
+    """Admit every planned job from the verified run listing and sign the matrix.
 
-    ``listing`` is the run's job and artifact listing (job ids, conclusions,
-    artifact ids, names and digests); ``artifacts`` is the directory the listed
-    artifact files were downloaded to. Nothing from an archive chooses which jobs
-    or steps are required: that is ``planned``.
+    ``listing`` comes only from the provenance owner, which read job and artifact
+    membership from the API and verified every downloaded archive's digest.
+    Nothing from an archive chooses which jobs or steps are required: that is
+    ``planned``.
     """
 
     import hashlib
@@ -724,119 +759,109 @@ def sign_run(
         prepare_receipt_evidence_matrix,
     )
 
-    if listing.get("schema") != RUN_LISTING_SCHEMA:
-        _error("pipeline.listing_invalid", "not a run listing")
-    artifacts = Path(artifacts)
+    if type(listing) is not VerifiedRunListing or listing.token is not _LISTING_TOKEN:
+        raise TypeError("sign_run requires the provenance owner's verified listing")
 
-    def downloaded(entry) -> bytes:
-        content = (artifacts / str(entry["file"])).read_bytes()
-        if "sha256:" + hashlib.sha256(content).hexdigest() != entry["artifact_digest"]:
-            _error("pipeline.artifact_mismatch", "downloaded bytes are not listed")
-        return content
+    def digest(content: bytes) -> str:
+        return "sha256:" + hashlib.sha256(content).hexdigest()
 
-    jobs_by_name = {str(item["job"]): item for item in listing["jobs"]}
-    discovery_by_job = {str(item["job"]): item for item in listing.get("discovery", [])}
     requirements, jobs, selections, collections = {}, [], [], []
     for item in planned:
-        entry = jobs_by_name.get(item.name)
+        entry = listing.jobs.get(item.name)
         if entry is None:
             _error("pipeline.job_missing", f"the run has no job {item.name}")
-        discovery = discovery_by_job.get(item.name)
+        discovery = listing.discovery.get(item.name)
         discovered: dict[str, bytes] = {}
-        discovery_archive = b""
-        if any(step.evidence in (E1_UNITTEST, E2_JUNIT) for step in item.steps):
-            if discovery is None:
-                _error("pipeline.discovery_missing", f"no discovery for {item.name}")
-            discovery_archive = downloaded(discovery)
+        needs = any(step.evidence in (E1_UNITTEST, E2_JUNIT) for step in item.steps)
+        if needs and discovery is None:
+            _error("pipeline.discovery_missing", f"no discovery for {item.name}")
+        if discovery is not None:
+            archive = bytes(discovery["archive"])
+            prefix = str(discovery.get("prefix") or "")
+            common = dict(
+                job=item.name,
+                discovery_job_id=str(discovery["discovery_job_id"]),
+                discovery_job_name=str(discovery["discovery_job_name"]),
+                run_id=listing.run_id,
+                run_attempt=listing.run_attempt,
+                head_sha=listing.head_sha,
+                target=str(discovery["target"]),
+                artifact_id=str(discovery["artifact_id"]),
+                artifact_name=str(discovery["artifact_name"]),
+                artifact_digest=digest(archive),
+            )
+            if prefix:
+                archive = _rebase_archive(archive, prefix)
+                common["artifact_digest"] = digest(archive)
         for step in item.steps:
             if step.evidence == E1_UNITTEST:
                 member = _archive_member(
-                    discovery_archive, f"{DISCOVERY_SELECTIONS}{step.name}.json"
+                    archive, f"{DISCOVERY_SELECTIONS}{step.name}.json"
                 )
                 if member is None:
                     _error("pipeline.discovery_missing", f"no selection {step.name}")
                 discovered[step.name] = member
                 selections.append(
                     ReceiptEvidenceSelection(
-                        job=item.name,
                         step=step.name,
-                        discovery_job_id=str(discovery["discovery_job_id"]),
-                        discovery_job_name=str(discovery["discovery_job_name"]),
-                        run_id=str(listing["run_id"]),
-                        run_attempt=str(listing["run_attempt"]),
-                        head_sha=str(listing["head_sha"]),
-                        target=str(discovery["target"]),
-                        artifact_id=str(discovery["artifact_id"]),
-                        artifact_name=str(discovery["artifact_name"]),
-                        artifact_digest=str(discovery["artifact_digest"]),
-                        member_digest="sha256:" + hashlib.sha256(member).hexdigest(),
-                        archive=discovery_archive,
+                        member_digest=digest(member),
+                        archive=archive,
+                        **common,
                     )
                 )
             elif step.evidence == E2_JUNIT:
                 member = _archive_member(
-                    discovery_archive, pytest_collection_member(step.junit_file)
+                    archive, pytest_collection_member(step.junit_file)
                 )
                 if member is None:
                     _error("pipeline.discovery_missing", f"no collection {step.name}")
                 collections.append(
                     PytestDiscoverySelection(
-                        job=item.name,
                         step=step.name,
                         junit_file=step.junit_file,
-                        discovery_job_id=str(discovery["discovery_job_id"]),
-                        discovery_job_name=str(discovery["discovery_job_name"]),
-                        run_id=str(listing["run_id"]),
-                        run_attempt=str(listing["run_attempt"]),
-                        head_sha=str(listing["head_sha"]),
-                        target=str(discovery["target"]),
-                        artifact_id=str(discovery["artifact_id"]),
-                        artifact_name=str(discovery["artifact_name"]),
-                        artifact_digest=str(discovery["artifact_digest"]),
-                        member_digest="sha256:" + hashlib.sha256(member).hexdigest(),
-                        archive=discovery_archive,
+                        member_digest=digest(member),
+                        archive=archive,
+                        **common,
                     )
                 )
         requirements.setdefault(item.cell, []).append(
             job_requirement(
                 item,
                 root=root,
-                workspace=str(
-                    entry.get("workspace")
-                    or hosted_workspace(item.cell, str(listing["repository"]))
-                ),
+                workspace=str(listing.workspace[item.name]),
                 selections=discovered,
                 wheel_identity=str(entry.get("wheel_identity") or ""),
             )
         )
+        job_archive = bytes(entry["archive"])
         jobs.append(
             ReceiptEvidenceJob(
                 item.cell,
                 item.name,
                 str(entry["job_id"]),
-                str(listing["run_id"]),
-                str(listing["run_attempt"]),
-                str(listing["head_sha"]),
+                listing.run_id,
+                listing.run_attempt,
+                listing.head_sha,
                 str(entry["conclusion"]),
                 str(entry["artifact_id"]),
                 str(entry["artifact_name"]),
-                str(entry["artifact_digest"]),
-                downloaded(entry),
+                digest(job_archive),
+                job_archive,
             )
         )
     manifest = ReceiptEvidenceManifest(
-        str(listing["repository"]),
-        str(listing["run_id"]),
-        str(listing["run_attempt"]),
-        str(listing["head_sha"]),
-        str(listing["workflow_ref"]),
-        str(listing["workflow_sha"]),
+        listing.repository,
+        listing.run_id,
+        listing.run_attempt,
+        listing.head_sha,
+        listing.workflow_ref,
+        listing.workflow_sha,
         tuple(
             (cell, tuple(sorted(items, key=lambda item: item.name)))
             for cell, items in sorted(requirements.items())
         ),
-        int(listing["started_at"]),
-        int(listing["finished_at"]),
+        listing.started_at,
+        listing.finished_at,
     )
     return prepare_receipt_evidence_matrix(
         candidate,
@@ -854,8 +879,29 @@ def sign_run(
     )
 
 
+def _rebase_archive(archive: bytes, prefix: str) -> bytes:
+    """One macOS row's members of a per-Python discovery archive, unprefixed."""
+
+    import io
+    import zipfile
+
+    stream = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(archive)) as source,
+        zipfile.ZipFile(stream, "w") as target,
+    ):
+        for name in sorted(source.namelist()):
+            if name.startswith(prefix) and not name.endswith("/"):
+                target.writestr(
+                    zipfile.ZipInfo(name.removeprefix(prefix), (1980, 1, 1, 0, 0, 0)),
+                    source.read(name),
+                )
+    return stream.getvalue()
+
+
 __all__ = [
     "RUN_LISTING_SCHEMA",
+    "VerifiedRunListing",
     "collect_job",
     "discover_job",
     "hosted_workspace",
