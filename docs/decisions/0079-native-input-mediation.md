@@ -225,6 +225,38 @@ local checks verify the final witness, the documents are built (a later slice's
 signing would happen here), and only then does its outermost `finally` close the
 authority, before the archive and the owned directory are released.
 
+### S4d-3a: the shared input projection and producer agreement (spec)
+
+- **Projection.** `mediated_input_projection` is a pure, zero-child function of
+  bound facts only. Its canonical document, under domain
+  `literate-ai/mediated-input-projection@1`, holds:
+  - the policy identity;
+  - the bound namespace identity;
+  - the exchange-mode launch identity, from the same helpers
+    `MediatedChild.launch` uses;
+  - the kernel-inputs identity;
+  - the reviewed mediated runtime-namespace identity.
+- **Kernel facts, from the projecting process.** The kernel-inputs part reads the
+  projecting process's own uname, reviewed auxv values and strings, and limits
+  table, with two adjustments:
+  - the auxv values that describe the executed program (`AUXV_FROM_LOADER_IMAGE`:
+    `AT_PHENT`, `AT_PHNUM`, `AT_FLAGS`) are taken from the sealed loader image's
+    ELF header, because the child executes the loader directly;
+  - the stage's `RESOURCE_LIMITS` replace their limits rows.
+- **Producer agreement.** The mediated bound unit computes this projection once,
+  after binding and before its first child, under the same authority and
+  deadline. Every child must then agree with it at ready, at result and at its
+  clean exit, in launch, kernel-input, namespace and policy identity. Any
+  difference is Unknown. The projection is recorded in the subject's mediation
+  section, the S document and the consumer identity, and is folded into the pin
+  as a new role, `mediated-input-projection`, present only when mediated.
+- **Profile.** `MEDIATED_CONSUMER_PROFILES` names the one reviewed profile
+  (runtime, unit and bound contracts, flags, environment, startup members,
+  projection schema). The producer requires its toolchain target to equal the
+  profile's contract-derived target.
+- **Scope.** This closes nothing. The zero-child consumer (S4d-3b) and every
+  residual decision are separate reviews.
+
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound and normalized
