@@ -1,7 +1,9 @@
 """Purpose-specific original source retirement; normal stores never retarget.
 
-POSIX whole-directory closing only. Mixed application directories and Windows
-rename-compatible byte-lock ownership remain separate, explicit refusals.
+Whole-directory closing only; mixed application directories remain an explicit
+refusal. Windows holds the directory and its byte-locked controls through
+rename-compatible native handles (``project_layout_held_controls``) and reads a
+held control only through its holder's descriptor.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from literate_ai._cache_lock import _acquire, _identity_matches, _release
 from literate_ai._filesystem import stat_is_link_or_reparse
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters.component_namespace import original_component_physical_binding
 from literate_ai.adapters.exclusive_directory import (
     directory_node,
@@ -79,11 +82,6 @@ def _fail(message):
     raise ProjectLayoutPlanError("source_namespace_closure", message)
 
 
-def _posix():
-    if os.name != "posix":
-        _fail("source retirement requires qualified rename-compatible native handles")
-
-
 def _coordinate(value):
     canonical_relative_posix_path(value, label="source namespace closure coordinate")
     if ".git" in Path(value).parts:
@@ -102,7 +100,15 @@ def _file_record(descriptor):
     digest, remaining = hashlib.sha256(), before.st_size
     os.lseek(descriptor, 0, os.SEEK_SET)
     while remaining:
-        block = os.read(descriptor, min(remaining, 65536))
+        try:
+            block = os.read(descriptor, min(remaining, 65536))
+        except PermissionError as error:
+            if os.name != "nt":
+                raise
+            # A mandatory Windows byte-range lock held by another owner.
+            raise ProjectLayoutPlanError(
+                "source_namespace_closure", "source coordination is held elsewhere"
+            ) from error
         if not block:
             _fail("source coordination changed")
         digest.update(block)
@@ -126,14 +132,35 @@ def _file_record(descriptor):
         after.st_ctime_ns,
     ):
         _fail("source coordination changed during capture")
+    native_kind, native_node = held_controls.descriptor_native(descriptor)
     return {
         "node": [after.st_dev, after.st_ino, after.st_mode],
-        "native_kind": "posix",
-        "native_node": [after.st_dev, after.st_ino],
+        "native_kind": native_kind,
+        "native_node": native_node,
         "identity": "sha256:" + digest.hexdigest(),
         "size": after.st_size,
         "mode": stat.S_IMODE(after.st_mode),
     }
+
+
+def _native_key(row):
+    """POSIX keeps (dev, ino); Windows binds volume serial + 64-bit file index."""
+    if os.name != "nt":
+        return row["native_kind"] == "posix" and row["native_node"] == row["node"][:2]
+    value = row["native_node"]
+    return (
+        row["native_kind"] == "nt"
+        and type(value) is list
+        and len(value) == 3
+        and all(type(part) is int and part >= 0 for part in value)
+    )
+
+
+def _entry_lstat(entry):
+    # Windows DirEntry.stat() reports st_ino, st_dev and st_nlink as zero.
+    return (
+        os.lstat(entry.path) if os.name == "nt" else entry.stat(follow_symlinks=False)
+    )
 
 
 def _validate_record(record, root, plan=None):
@@ -199,8 +226,7 @@ def _validate_record(record, root, plan=None):
             or type(row) is not dict
             or set(row)
             != {"node", "native_kind", "native_node", "identity", "size", "mode"}
-            or row["native_kind"] != "posix"
-            or row["native_node"] != row["node"][:2]
+            or not _native_key(row)
             or type(row["size"]) is not int
             or not 0 <= row["size"] <= 1024 * 1024
         ):
@@ -327,7 +353,7 @@ def _census_residual(path, record, *, restored):
                     seen.add(name)
                     walk(Path(entry.path), name + "/")
                 else:
-                    observed = entry.stat(follow_symlinks=False)
+                    observed = _entry_lstat(entry)
                     if (
                         stat_is_link_or_reparse(observed)
                         or not stat.S_ISREG(observed.st_mode)
@@ -345,16 +371,42 @@ def _census_residual(path, record, *, restored):
         _fail("original source coordination or directory is missing")
 
 
+def _held_coordination(path, record):
+    """Windows: verify controls this process holds through their own handles."""
+    verified = set()
+    for name, expected in record["coordination"].items():
+        view = held_controls.held_view(path / name)
+        if view is None:
+            continue
+        if any(
+            view[key] != expected[key]
+            for key in ("node", "native_kind", "native_node", "identity", "mode")
+        ):
+            _fail("source residual file changed")
+        verified.add(name)
+    return verified
+
+
 def _residual(path, record, *, restored=False):
     # Reject unknown names BEFORE opening any payload, including private files.
     # A late new name is excluded from the bounded leaf read, then rejected by
     # the closing census. Directory ancestry comes from these exact file scopes.
     _census_residual(path, record, restored=restored)
+    held = _held_coordination(path, record)
     nodes, _ = _capture(
-        path, selected_scopes=tuple({**record["coordination"], **record["payloads"]})
+        path,
+        selected_scopes=tuple(
+            name
+            for name in {**record["coordination"], **record["payloads"]}
+            if name not in held
+        ),
     )
     _census_residual(path, record, restored=restored)
-    expected_files = record["coordination"]
+    if held != _held_coordination(path, record):
+        _fail("held source coordination changed during capture")
+    expected_files = {
+        name: row for name, row in record["coordination"].items() if name not in held
+    }
     expected_dirs = record["empty_directories"]
     if restored:
         expected_files = {**expected_files, **record["payloads"]}
@@ -448,8 +500,7 @@ def require_source_closing_current(owner):
         or list(directory_node(current)) != record["source_node"]
     ):
         _fail("retired/live source names have changed or ambiguous custody")
-    node = os.fstat(state["directory"])
-    if [node.st_dev, node.st_ino, node.st_mode] != record["source_node"]:
+    if state["directory"].node(current) != record["source_node"]:
         _fail("original held source directory changed")
     if (
         list(directory_node(source.parent)) != record["source_parent_node"]
@@ -505,7 +556,6 @@ def source_namespace_closing(
     factory. Payload preimages are data used solely by exact rollback, never a
     new catalog/producer grant. All source coordination leaves must preexist.
     """
-    _posix()
     _admit(transition)  # factory proof BEFORE any original member dereference
     if (
         type(snapshot) is not ProjectConfigurationSnapshot
@@ -602,21 +652,19 @@ def source_namespace_closing(
             _fail("source retirement is not at its exact pre-archive boundary")
         for parent in (source.parent, archive.parent):
             stack.enter_context(hold_qualification_workspace_namespace(parent))
-        directory = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        stack.callback(os.close, directory)
+        directory = held_controls.HeldDirectory(source, stack)
         if list(directory_node(source)) != record["source_node"]:
             _fail("source replaced before directory hold")
         descriptors = {}
         for name, expected in coordination.items():
-            descriptor = os.open(
-                name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
+            descriptor = directory.open_control(name, source)
             stack.callback(os.close, descriptor)
             if _file_record(descriptor) != expected:
                 _fail("original source coordination preimage changed")
             _acquire(descriptor, source / name, timeout_seconds=0)
             stack.callback(_release, descriptor)
             descriptors[name] = descriptor
+        stack.enter_context(held_controls.registered(descriptors.values()))
         owner = _Owner(_KEY)
         state = {
             "active": True,
@@ -664,7 +712,6 @@ def source_namespace_closing(
 @contextmanager
 def restored_source_namespace(root, record):
     """Restore original directory BEFORE caller opens any normal source fence."""
-    _posix()
     root = Path(root)
     # Original public recovery verifies the durable record identity and exact
     # acknowledged plan before this private data-restoration owner is entered.
@@ -766,7 +813,7 @@ def source_closure_records(root, journal, intent):
             if re.fullmatch(r"\.[0-9a-f]{64}\.pending-[0-9a-f]{32}", entry.name):
                 if entry.name[1:65] not in expected:
                     _fail("unselected source closure staging coordinate")
-                node = entry.stat(follow_symlinks=False)
+                node = _entry_lstat(entry)
                 if (
                     stat_is_link_or_reparse(node)
                     or not stat.S_ISREG(node.st_mode)
