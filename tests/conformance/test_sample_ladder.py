@@ -65,6 +65,7 @@ from tests.conformance.support.standard_service_stack import (
 from tests.conformance.support.standard_service_stack import (
     _generated_suite_cases,
     _generated_test_source,
+    assert_execute_capability_bindings,
     assert_sources_reindexed_in_final_custody,
     execute_standard_service_stack,
 )
@@ -445,6 +446,47 @@ class NeutralSampleLadderTests(unittest.TestCase):
             sorted(result["generation_calls"]),
             ["invoice-service", "money-calculation", "service-stack"],
         )
+        self.assertEqual(set(result["provider_artifact_edges"].values()), {()})
+        assert_execute_capability_bindings(result)
+
+        # Controls: a withheld, a foreign, or a pre-EXECUTE binding must fail.
+        def mutated(change):
+            bindings = [
+                (name, phase, dict(values))
+                for name, phase, values in result["capability_bindings"]
+            ]
+            change(bindings)
+            return {**result, "capability_bindings": tuple(bindings)}
+
+        def withhold(bindings):
+            for name, phase, values in bindings:
+                if name == "service-stack" and phase == "execute":
+                    del values["LITAI_CAPABILITY_MONEY_CALCULATION"]
+
+        def foreign(bindings):
+            for name, phase, values in bindings:
+                if name == "invoice-service" and phase == "execute":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = result[
+                        "provider_entrypoints"
+                    ]["invoice-service"]
+
+        def inject_at_test(bindings):
+            for name, phase, values in bindings:
+                if name == "invoice-service" and phase == "test":
+                    values["LITAI_CAPABILITY_MONEY_CALCULATION"] = result[
+                        "provider_entrypoints"
+                    ]["money-calculation"]
+
+        for change, message in (
+            (withhold, "withheld runtime capability binding"),
+            (foreign, "foreign runtime capability binding"),
+            (inject_at_test, "injected outside EXECUTE"),
+        ):
+            with (
+                self.subTest(control=change.__name__),
+                self.assertRaisesRegex(AssertionError, message),
+            ):
+                assert_execute_capability_bindings(mutated(change))
 
     def test_service_stack_cache_hits_are_reindexed_in_final_custody(self):
         sample = SAMPLES / "service-stack"
@@ -687,27 +729,29 @@ class NeutralSampleLadderTests(unittest.TestCase):
             result["source_index_identities"], cached["source_index_identities"]
         )
         assert_sources_reindexed_in_final_custody(result, cached)
-        self.assertEqual(
-            result["dependency_artifact_counts"],
-            {
-                "money-calculation": 0,
-                "invoice-service": 1,
-                "service-stack": 1,
-            },
-        )
+        # Runtime capabilities are execute-only: runtime-only providers are not
+        # build dependencies, and are bound only to EXECUTE commands.
+        for report in (result, cached):
+            self.assertEqual(
+                report["dependency_artifact_counts"],
+                {
+                    "money-calculation": 0,
+                    "invoice-service": 0,
+                    "service-stack": 0,
+                },
+            )
+            self.assertEqual(
+                report["provider_artifact_edges"],
+                {
+                    "money-calculation": (),
+                    "invoice-service": (),
+                    "service-stack": (),
+                },
+            )
+            assert_execute_capability_bindings(report)
         self.assertEqual(
             result["tested_components"],
             ("invoice-service", "money-calculation", "service-stack"),
-        )
-        self.assertEqual(
-            result["provider_artifact_edges"],
-            {
-                "money-calculation": (),
-                "invoice-service": (
-                    result["artifact_identities"]["money-calculation"],
-                ),
-                "service-stack": (result["artifact_identities"]["invoice-service"],),
-            },
         )
         self.assertEqual(
             result["root_result"],

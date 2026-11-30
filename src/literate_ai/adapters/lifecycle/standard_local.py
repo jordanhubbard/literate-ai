@@ -636,8 +636,11 @@ class LocalSourceTreeRegistry:
             )
         existing = self._paths.get(candidate.tree_identity.uri)
         if existing is not None and existing != path:
+            # Refusal is the custody rule; the message names the usual cause,
+            # e.g. a repair that reproduced an already rejected identical tree.
             raise LocalStandardLifecycleError(
-                "source identity has competing custody paths"
+                "source identity has competing custody paths: an identical "
+                "source tree is already registered at another path"
             )
         custody = None
         if recipe is not None:

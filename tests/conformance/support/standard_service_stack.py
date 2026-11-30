@@ -900,6 +900,71 @@ class _RecordingGenerationIndexer(DisabledGenerationIndexer):
         return identity
 
 
+_EXPECTED_RUNTIME_CAPABILITIES = {
+    "money-calculation": (),
+    "invoice-service": (("LITAI_CAPABILITY_MONEY_CALCULATION", "money-calculation"),),
+    "service-stack": (
+        ("LITAI_CAPABILITY_INVOICE_SERVICE", "invoice-service"),
+        # The transitive provider is bound for the direct provider's process.
+        ("LITAI_CAPABILITY_MONEY_CALCULATION", "money-calculation"),
+    ),
+}
+
+
+def _record_capability_bindings(ports, by_revision: dict[str, str]) -> list:
+    """Observe the final LITAI_CAPABILITY_* projection of every local command."""
+
+    observed: list[tuple[str | None, str | None, dict[str, str]]] = []
+    lock = threading.Lock()
+    project = ports._runtime_capability_environment
+
+    def recording(environment, providers, component_revision, phase):
+        result = project(environment, providers, component_revision, phase)
+        with lock:
+            observed.append(
+                (
+                    None
+                    if component_revision is None
+                    else by_revision.get(component_revision.uri, "<foreign>"),
+                    None if phase is None else phase.value,
+                    {
+                        name: value
+                        for name, value in result.items()
+                        if name.casefold().startswith("litai_capability_")
+                    },
+                )
+            )
+        return result
+
+    ports._runtime_capability_environment = recording
+    return observed
+
+
+def assert_execute_capability_bindings(report: dict[str, object]) -> None:
+    """Require exact EXECUTE-only bindings to the current provider entrypoints."""
+
+    entrypoints = report["provider_entrypoints"]
+    executed: dict[str, int] = {}
+    for name, phase, bindings in report["capability_bindings"]:
+        if phase != "execute":
+            if bindings:
+                raise AssertionError(
+                    f"runtime capability injected outside EXECUTE ({phase}, {name})"
+                )
+            continue
+        expected = {
+            variable: entrypoints[provider]
+            for variable, provider in _EXPECTED_RUNTIME_CAPABILITIES[name]
+        }
+        if set(expected) - set(bindings):
+            raise AssertionError(f"withheld runtime capability binding for {name}")
+        if bindings != expected:
+            raise AssertionError(f"foreign runtime capability binding for {name}")
+        executed[name] = executed.get(name, 0) + 1
+    if set(executed) != set(_EXPECTED_RUNTIME_CAPABILITIES):
+        raise AssertionError("not every Component executed with observed bindings")
+
+
 def assert_sources_reindexed_in_final_custody(
     first: dict[str, object], final: dict[str, object]
 ) -> None:
@@ -1080,6 +1145,9 @@ def execute_standard_service_stack(
         revisions,
         revisions,
     )
+    capability_bindings = _record_capability_bindings(
+        runtime.lifecycle_ports, by_revision
+    )
     executed = runtime.execute(
         snapshot,
         StandardProjectExecutionRequest(
@@ -1195,6 +1263,17 @@ def execute_standard_service_stack(
         "artifact_identities": {
             name: export.identity.uri for name, export in exports.items()
         },
+        "provider_entrypoints": {
+            name: str(
+                (
+                    ports._artifact_paths[export.identity.uri].resolve(strict=True)
+                    / provider_environment[export.export_id][1]
+                ).resolve(strict=True)
+            )
+            for name, export in exports.items()
+            if export.export_id in provider_environment
+        },
+        "capability_bindings": tuple(capability_bindings),
         "post_source_evidence": {
             name: {
                 "build": item.build_evidence.identity.uri,
@@ -1523,6 +1602,7 @@ def execute_live_standard_service_stack(
 
 
 __all__ = [
+    "assert_execute_capability_bindings",
     "assert_sources_reindexed_in_final_custody",
     "execute_live_standard_service_stack",
     "execute_standard_service_stack",
