@@ -113,7 +113,9 @@ sandbox-class owner, Linux aarch64 only.
   empty directory of this user; it is served with a constant mode, mtime 0 and
   an empty listing, and `getcwd` (now emulated) answers its virtual key. The
   archive is accepted only as a `SealedStartupArchive`, checked by its owner, and
-  served as a new open description of a duplicate of its sealed memfd. Physical
+  served as a new open description of a duplicate of its sealed memfd. Every
+  check after either object is taken, the final deadline check included, runs
+  under its retirement guard, so a refused bind holds no descriptor. Physical
   custody stays separate from these semantic facts: the held directory's device,
   inode and path are checked at the inherited-state check and at release, and
   every sealed copy is re-read against its digest before the child's
@@ -143,6 +145,13 @@ sandbox-class owner, Linux aarch64 only.
   and only as the exact registered object; copies are refused and a forged or
   field-copied object, one from another authority, one used after `close` or in
   a forked process is never live. A child's cleanup never closes the namespace.
+  Ownership is the binding PID, the very thread object (never a reusable
+  thread ident) and a process token replaced in every forked child (so a
+  forked descendant holding a recycled PID is not the owner): only that owner
+  may close the namespace, adopt it into an authority, close the authority or
+  retire a witness. The same calls
+  from another thread or a forked process change nothing and return False, and
+  the owner's own close retires everything exactly once.
 
 Lifetime, all in one process and thread:
 

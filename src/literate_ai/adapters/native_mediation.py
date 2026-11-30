@@ -925,6 +925,8 @@ class BoundNamespace:
         self.utsname = tuple(os.uname())
         # Diagnostic only: the physical directory an owned cwd stands for.
         self.owned_source: str | None = None
+        # The binding process and thread: the only owner that may close it.
+        self._owner = _owner_key()
         self._closed = False
         self._renumber()
         self.identity = canonical_identity(
@@ -1006,25 +1008,76 @@ class BoundNamespace:
                 _require_owned_directory(entry)
         _require_deadline(deadline, "release")
 
-    def close(self) -> None:
+    @property
+    def owned_here(self) -> bool:
+        """True only in the process and thread that bound this namespace."""
+
+        return _is_owner(self._owner)
+
+    def close(self) -> bool:
         """Close every held object once and retire its descriptor number.
 
         Handles are dropped before closing, so a later close or use can never
-        touch a descriptor number the process has since reused.
+        touch a descriptor number the process has since reused. Only the
+        binding process and thread may close: a call from another thread or a
+        forked process changes nothing and returns False. Returns True only for
+        the one call that retired the namespace.
         """
 
-        if self._closed:
-            return
+        if self._closed or not self.owned_here:
+            return False
         self._closed = True
         self.by_memfd = {}
         for entry in self.entries.values():
             _retire(entry)
+        return True
 
     def __enter__(self) -> BoundNamespace:
         return self
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+# A token replaced in every forked child. A forked process keeps the parent's
+# Python objects, including the forking thread's Thread object, and a forked
+# descendant can later be given a recycled PID equal to the original owner's;
+# the token tells it apart regardless.
+_PROCESS_TOKEN: list[object] = [object()]
+
+
+def _renew_process_token() -> None:
+    _PROCESS_TOKEN[0] = object()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_renew_process_token)
+
+
+def _owner_key() -> tuple[int, threading.Thread, object]:
+    """(PID, thread OBJECT, process token): never a reusable ident alone."""
+
+    return os.getpid(), threading.current_thread(), _PROCESS_TOKEN[0]
+
+
+def _is_owner(owner: tuple[int, threading.Thread, object]) -> bool:
+    """True only in the recorded process, thread object AND process token.
+
+    Another thread is another object, even when it reuses a finished thread's
+    ident; a forked process has a new token, even when it has (or later gets)
+    a PID equal to the owner's.
+    """
+
+    pid, thread, token = owner
+    return (
+        pid == os.getpid()
+        and thread is threading.current_thread()
+        and token is _PROCESS_TOKEN[0]
+    )
+
+
+def _same_owner(first, second) -> bool:
+    return first[0] == second[0] and first[1] is second[1] and first[2] is second[2]
 
 
 def _require_room(entries: Mapping[str, _Entry], path: str) -> None:
@@ -1249,13 +1302,15 @@ def _bind_owned_directory(source: str, deadline) -> _Entry:
         entry.physical = (facts.st_dev, facts.st_ino)
         entry.source = source
         _require_owned_directory(entry)
+        entry.mode = policy.OWNED_DIRECTORY_MODE
+        entry.mtime_ns = 0
+        entry.names = ()
+        # Every check after the open, the final deadline included, stays under
+        # the retirement guard: a refused entry never escapes holding its fd.
+        _require_deadline(deadline, "bind")
     except BaseException:
         _retire(entry)
         raise
-    entry.mode = policy.OWNED_DIRECTORY_MODE
-    entry.mtime_ns = 0
-    entry.names = ()
-    _require_deadline(deadline, "bind")
     return entry
 
 
@@ -1316,15 +1371,16 @@ def _bind_held_archive(archive: object, deadline) -> _Entry:
             deadline,
             entry.path,
         )
+        entry.memfd_key = (sealed.st_dev, sealed.st_ino)
+        entry.digest = archive.digest
+        entry.size = archive.size
+        entry.mode = policy.HELD_ARCHIVE_MODE
+        entry.mtime_ns = 0
+        entry.members = tuple(archive.members)
+        _require_deadline(deadline, "bind")
     except BaseException:
         _retire(entry)
         raise
-    entry.memfd_key = (sealed.st_dev, sealed.st_ino)
-    entry.digest = archive.digest
-    entry.size = archive.size
-    entry.mode = policy.HELD_ARCHIVE_MODE
-    entry.mtime_ns = 0
-    entry.members = tuple(archive.members)
     return entry
 
 
@@ -2472,8 +2528,7 @@ class MediationWitness:
     __slots__ = (
         "_authority",
         "_nonce",
-        "_pid",
-        "_thread",
+        "_owner",
         "_child",
         "_projection",
         "_identities",
@@ -2485,8 +2540,7 @@ class MediationWitness:
             raise TypeError("a mediation witness is issued only by its child")
         self._authority = authority
         self._nonce = secrets.token_bytes(32)
-        self._pid = os.getpid()
-        self._thread = threading.get_ident()
+        self._owner = _owner_key()
         self._child = child
         self._projection = projection
         self._identities = dict(identities)
@@ -2509,8 +2563,8 @@ class MediationWitness:
             and not self._retired
             and authority._live()
             and authority._issued.get(self._nonce) is self
-            and self._pid == authority._pid == os.getpid()
-            and self._thread == authority._thread == threading.get_ident()
+            and _same_owner(self._owner, authority._owner)
+            and _is_owner(self._owner)
         )
 
     def __repr__(self) -> str:
@@ -2527,15 +2581,16 @@ class MediationAuthority:
     ``close``. A child's own cleanup never closes the namespace.
     """
 
-    __slots__ = ("_namespace", "_pid", "_thread", "_issued", "_closed")
+    __slots__ = ("_namespace", "_owner", "_issued", "_closed")
 
     def __init__(self, namespace: BoundNamespace) -> None:
         if type(namespace) is not BoundNamespace:
             raise TypeError("a mediation authority owns a bound namespace")
         namespace.require_open()
+        if not namespace.owned_here:
+            raise MediationUnknown("authority-foreign-namespace")
         self._namespace = namespace
-        self._pid = os.getpid()
-        self._thread = threading.get_ident()
+        self._owner = _owner_key()
         self._issued: dict[bytes, MediationWitness] = {}
         self._closed = False
 
@@ -2543,10 +2598,7 @@ class MediationAuthority:
 
     def _live(self) -> bool:
         return (
-            not self._closed
-            and not self._namespace.closed
-            and self._pid == os.getpid()
-            and self._thread == threading.get_ident()
+            not self._closed and not self._namespace.closed and _is_owner(self._owner)
         )
 
     def require_owner(self) -> None:
@@ -2581,23 +2633,45 @@ class MediationAuthority:
             and witness._projection == projection
         )
 
-    def retire(self, witness: object) -> None:
-        if type(witness) is MediationWitness and witness._authority is self:
-            witness._retired = True
-            if self._issued.get(witness._nonce) is witness:
-                del self._issued[witness._nonce]
+    def _owner_call(self) -> bool:
+        return _is_owner(self._owner)
 
-    def close(self) -> None:
-        """Retire every witness, then close the namespace. Idempotent."""
+    def retire(self, witness: object) -> bool:
+        """Retire one witness this authority issued; only its owner may.
 
-        if self._closed:
-            return
+        A call from another thread or a forked process changes nothing and
+        returns False, as does a witness that is not this authority's.
+        """
+
+        if (
+            not self._owner_call()
+            or type(witness) is not MediationWitness
+            or witness._authority is not self
+            or witness._retired
+        ):
+            return False
+        witness._retired = True
+        if self._issued.get(witness._nonce) is witness:
+            del self._issued[witness._nonce]
+        return True
+
+    def close(self) -> bool:
+        """Retire every witness, then close the namespace, exactly once.
+
+        Only the owning process and thread may close: a call from another
+        thread or a forked process leaves the authority, its issued witnesses
+        and the namespace intact and returns False. Returns True only for the
+        one call that closed it.
+        """
+
+        if self._closed or not self._owner_call():
+            return False
         self._closed = True
         issued, self._issued = self._issued, {}
         for witness in issued.values():
             witness._retired = True
-        if self._pid == os.getpid():
-            self._namespace.close()
+        self._namespace.close()
+        return True
 
     def __enter__(self) -> MediationAuthority:
         return self
@@ -2752,7 +2826,7 @@ class MediatedChild:
         child._launch_identity = launch_identity
         child._executable = executable
         child._loader = loader
-        child._owner = (os.getpid(), threading.get_ident())
+        child._owner = _owner_key()
         child._terminate = terminate_process_tree
         child._ownership = child._process = child._supervisor = None
         child._pidfd = child._listener = -1
@@ -2866,7 +2940,7 @@ class MediatedChild:
     # -- ownership and state ---------------------------------------------------
 
     def _require_owner(self) -> None:
-        if self._owner != (os.getpid(), threading.get_ident()):
+        if not _is_owner(self._owner):
             raise MediationUnknown("child-foreign-owner")
 
     def _require_active(self, phase: str) -> None:
@@ -3273,7 +3347,7 @@ class MediatedChild:
     def close(self) -> None:
         """Abandon an unfinished child (no witness). Foreign callers touch nothing."""
 
-        if self._owner != (os.getpid(), threading.get_ident()) or self._finished:
+        if not _is_owner(self._owner) or self._finished:
             return
         self._finished = True
         self._retire(preserve=False)

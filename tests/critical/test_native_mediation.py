@@ -1967,6 +1967,30 @@ class S4d2MediatedTests(_Mediated):
             )
             self.assertEqual(run.refusals, ("authority-not-live",))
 
+    def test_only_the_owner_retires_the_original_witness(self) -> None:
+        with m.MediationAuthority(self.namespace(_EXCHANGE_CODE)) as authority:
+            namespace = authority.namespace
+            child = self.launch(namespace, authority=authority)
+            self.exchange(child)
+            _run, witness = child.finish(projection="p")
+            for call in (
+                lambda: authority.retire(witness),
+                authority.close,
+                namespace.close,
+            ):
+                result, error = _in_thread(call)
+                self.assertEqual((result, error), (False, None))
+                self.assertTrue(authority.verify(witness, "p"))
+                self.assertFalse(namespace.closed)
+            self.assertEqual(_in_fork(lambda: authority.retire(witness)), b"0")
+            self.assertTrue(authority.verify(witness, "p"))
+            # The owner retires it exactly once.
+            self.assertTrue(authority.retire(witness))
+            self.assertFalse(authority.retire(witness))
+            self.assertFalse(authority.verify(witness, "p"))
+            self.assertFalse(namespace.closed)
+        self.assertTrue(namespace.closed)
+
     def test_logical_frames_not_transport_chunks(self) -> None:
         transcripts = []
         real_write = os.write
@@ -2440,6 +2464,273 @@ class InheritedStateNativeTests(_Mediated):
         # The unaltered stage passes the same checks.
         run = self.run_code(items, "pass")
         self.assertEqual(run.refusals, ())
+
+
+def _in_thread(call):
+    """Run ``call`` in another thread; return (result, error)."""
+
+    import threading
+
+    box: list = []
+
+    def run() -> None:
+        try:
+            box.append((call(), None))
+        except BaseException as exc:  # noqa: BLE001 - reported to the test
+            box.append((None, exc))
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    return box[0]
+
+
+def _in_fork(call) -> bytes:
+    """Run ``call`` in a forked child; return the one byte it reports."""
+
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - forked child
+        try:
+            os.write(write, b"1" if call() else b"0")
+        except BaseException:
+            os.write(write, b"E")
+        finally:
+            os._exit(0)
+    os.close(write)
+    try:
+        return os.read(read, 1)
+    finally:
+        os.close(read)
+        os.waitpid(pid, 0)
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class AuthorityOwnerTests(unittest.TestCase):
+    """Only the owning process and thread may close or retire (public API)."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-owner-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "a.py").write_bytes(b"print(1)\n")
+
+    def bind(self) -> m.BoundNamespace:
+        namespace = m.bind_namespace(
+            [m.NamespaceSpec(str(self.root / "a.py"), "file")],
+            cwd=policy.OWNED_CWD_KEY,
+            owned_cwd=_private_directory(dir=self.root),
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(namespace.close)
+        return namespace
+
+    def held(self, namespace) -> list[int]:
+        return [
+            descriptor
+            for entry in namespace.entries.values()
+            for descriptor in (entry.memfd, entry.dirfd)
+            if descriptor >= 0
+        ]
+
+    def assert_intact(self, authority, namespace, held) -> None:
+        self.assertFalse(authority.closed)
+        self.assertFalse(namespace.closed)
+        self.assertIs(authority.namespace, namespace)
+        self.assertEqual(self.held(namespace), held)
+        for descriptor in held:
+            os.fstat(descriptor)
+        namespace.require_intact(time.monotonic() + 30)
+
+    def test_foreign_thread_cleanup_changes_nothing(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        for name, call in (
+            ("authority.close", authority.close),
+            ("authority.__exit__", lambda: authority.__exit__(None, None, None)),
+            ("namespace.close", namespace.close),
+            ("namespace.__exit__", lambda: namespace.__exit__(None, None, None)),
+            ("retire", lambda: authority.retire(object())),
+        ):
+            with self.subTest(call=name):
+                result, error = _in_thread(call)
+                self.assertIsNone(error)
+                self.assertIn(result, (False, None))
+                self.assert_intact(authority, namespace, held)
+        # The owner's own close retires exactly once.
+        self.assertTrue(authority.close())
+        self.assertTrue(authority.closed)
+        self.assertTrue(namespace.closed)
+        self.assertEqual(self.held(namespace), [])
+        self.assertFalse(authority.close())
+        self.assertFalse(namespace.close())
+
+    def test_forked_cleanup_changes_nothing_in_the_owner(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        self.assertEqual(_in_fork(authority.close), b"0")
+        self.assertEqual(_in_fork(namespace.close), b"0")
+        self.assert_intact(authority, namespace, held)
+        self.assertTrue(authority.close())
+
+    def test_recycled_pid_or_thread_ident_is_never_the_owner(self) -> None:
+        namespace = self.bind()
+        authority = m.MediationAuthority(namespace)
+        held = self.held(namespace)
+        owner_pid = os.getpid()
+
+        def as_recycled_pid(call):
+            # A forked descendant that was given the owner's (recycled) PID.
+            def run():
+                with patch.object(m.os, "getpid", return_value=owner_pid):
+                    return call()
+
+            return run
+
+        for call in (authority.close, namespace.close):
+            self.assertEqual(_in_fork(as_recycled_pid(call)), b"0")
+            self.assert_intact(authority, namespace, held)
+
+        self.assertTrue(authority.close())
+        self.assertFalse(authority.close())
+
+    def test_a_thread_reusing_the_owner_ident_is_not_the_owner(self) -> None:
+        import threading
+
+        bound: list = []
+
+        def owner() -> None:
+            bound.append((self.bind(), threading.get_ident()))
+
+        first = threading.Thread(target=owner)
+        first.start()
+        first.join()
+        namespace, ident = bound[0]
+        reused = None
+        for _attempt in range(200):
+            seen: list = []
+
+            def probe(seen=seen) -> None:
+                seen.append((threading.get_ident(), namespace.close()))
+
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join()
+            if seen[0][0] == ident:
+                reused = seen[0]
+                break
+            self.assertFalse(seen[0][1])
+        if reused is None:
+            self.skipTest("the runtime did not reuse the finished thread ident")
+        self.assertEqual(reused, (ident, False))
+        self.assertFalse(namespace.closed)
+        for entry in namespace.entries.values():  # the test's own cleanup
+            m._retire(entry)
+
+    def test_an_authority_never_adopts_a_foreign_namespace(self) -> None:
+        namespace, error = _in_thread(self.bind)
+        self.assertIsNone(error)
+        with self.assertRaises(m.MediationUnknown) as refused:
+            m.MediationAuthority(namespace)
+        self.assertEqual(refused.exception.reason, "authority-foreign-namespace")
+        self.assertFalse(namespace.closed)
+        self.assertFalse(namespace.close())  # not the binding thread either
+        # Its binding thread has ended; a new thread is never that owner, even
+        # when the runtime reuses the finished thread's ident.
+        result, error = _in_thread(namespace.close)
+        self.assertEqual((result, error), (False, None))
+        self.assertFalse(namespace.closed)
+        for entry in namespace.entries.values():  # the test's own cleanup
+            m._retire(entry)
+
+
+def _descriptor_targets() -> dict[str, str]:
+    found = {}
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            found[name] = os.readlink(f"/proc/self/fd/{name}")
+        except OSError:
+            continue
+    return found
+
+
+@unittest.skipUnless(LINUX, "the namespace owner is Linux-only")
+class OwnedBindDeadlineTests(unittest.TestCase):
+    """A deadline passing after the owned directory is opened leaks nothing."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-owned-dl-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.owned = _private_directory(dir=self.root)
+
+    def bind(self, now: list[float]):
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        real_open = os.open
+
+        def advancing(path, flags, *args, **kwargs):
+            descriptor = real_open(path, flags, *args, **kwargs)
+            if path == self.owned:
+                now[0] = 2.0  # the caller's clock crosses the deadline here
+            return descriptor
+
+        with patch.object(m.os, "open", advancing):
+            return m.bind_namespace(
+                [], cwd=policy.OWNED_CWD_KEY, owned_cwd=self.owned, deadline=deadline
+            )
+
+    def test_deadline_after_the_open_refuses_with_zero_descriptor_growth(self) -> None:
+        baseline = _descriptor_targets()
+        with self.assertRaises(m.MediationUnknown) as refused:
+            self.bind([0.0])
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(_descriptor_targets(), baseline)
+        self.assertNotIn(self.owned, _descriptor_targets().values())
+
+    def test_positive_control_holds_then_releases_exactly_one_descriptor(self) -> None:
+        baseline = _descriptor_targets()
+        now = [0.0]
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        namespace = m.bind_namespace(
+            [], cwd=policy.OWNED_CWD_KEY, owned_cwd=self.owned, deadline=deadline
+        )
+        held = set(_descriptor_targets().items()) - set(baseline.items())
+        self.assertEqual([target for _fd, target in held], [self.owned])
+        self.assertTrue(namespace.close())
+        self.assertEqual(_descriptor_targets(), baseline)
+
+    def test_held_archive_deadline_refusal_leaks_nothing(self) -> None:
+        try:
+            from literate_ai.adapters.builders.python import sealed_startup_archive
+        except ImportError:
+            self.skipTest("Unsupported: the S1b sealed archive owner is not present")
+        archive = sealed_startup_archive({"encodings/__init__.py": b"# x\n"})
+        if not hasattr(archive, "descriptor"):
+            self.skipTest("Unsupported: sealed memfds unavailable")
+        self.addCleanup(archive.close)
+        baseline = _descriptor_targets()
+        now = [0.0]
+        deadline = m.MediationDeadline(1.0, clock=lambda: now[0])
+        real = m._verify_sealed
+
+        def verify_then_expire(*args, **kwargs):
+            result = real(*args, **kwargs)
+            now[0] = 2.0
+            return result
+
+        with (
+            patch.object(m, "_verify_sealed", verify_then_expire),
+            self.assertRaises(m.MediationUnknown) as refused,
+        ):
+            m.bind_namespace(
+                [],
+                cwd=policy.OWNED_CWD_KEY,
+                owned_cwd=self.owned,
+                startup_archive=archive,
+                deadline=deadline,
+            )
+        self.assertEqual(refused.exception.reason, "deadline:bind")
+        self.assertEqual(_descriptor_targets(), baseline)
 
 
 if __name__ == "__main__":
