@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from literate_ai.application.native_root_run import current_native_root_run
@@ -585,6 +586,45 @@ def write_project_test_receipt_finalized_candidate(
                 "interrupted stage is preserved for operator review",
             ) from exc
         return
+
+    def verify(published: Path) -> None:
+        loaded, canonical = load_project_test_receipt_candidate(published)
+        if loaded != candidate or canonical != content:
+            raise OSError
+
+    try:
+        # This retained caller keeps its original post-publication recheck.
+        publish_new_candidate_bytes(
+            destination,
+            content,
+            current,
+            verify=verify,
+            after_publication=current,
+        )
+    except (OSError, ProjectError) as exc:
+        raise ProjectError(
+            "project.test_receipt_candidate_write_failed",
+            "finalized project test receipt candidate must be atomically written "
+            "to one new external file",
+        ) from exc
+
+
+def publish_new_candidate_bytes(
+    destination: Path,
+    content: bytes,
+    current: Callable[[], None],
+    *,
+    verify: Callable[[Path], None] | None = None,
+    after_publication: Callable[[], None] | None = None,
+) -> None:
+    """Link staged bytes to one new path only after ``current`` accepts them.
+
+    The bytes are staged and verified in an owned sibling file. ``current`` runs
+    once, while the destination is absent, and is the last callback before the
+    no-clobber link. After the link only local storage checks run: identity and
+    ``verify``'s readback. ``after_publication`` exists solely for a caller that
+    already rechecked after publication. A refusal leaves no owned destination.
+    """
     temporary: Path | None = None
     committed_identity: tuple[int, int] | None = None
     try:
@@ -607,7 +647,9 @@ def write_project_test_receipt_finalized_candidate(
         os.chmod(temporary, 0o600)
         observed = temporary.stat()
         committed_identity = (observed.st_dev, observed.st_ino)
+        _require_staged_bytes(temporary, content, committed_identity)
         current()
+        _require_staged_bytes(temporary, content, committed_identity)
         if os.name == "nt":
             os.rename(temporary, destination)
         else:
@@ -615,12 +657,12 @@ def write_project_test_receipt_finalized_candidate(
         observed = destination.stat()
         if (observed.st_dev, observed.st_ino) != committed_identity:
             raise OSError
-        loaded, canonical = load_project_test_receipt_candidate(destination)
-        if loaded != candidate or canonical != content:
-            raise OSError
-        current()
+        if verify is not None:
+            verify(destination)
+        if after_publication is not None:
+            after_publication()
         _fsync_directory(parent)
-    except (OSError, ProjectError) as exc:
+    except BaseException:
         try:
             if destination.exists() and not destination.is_symlink():
                 observed = destination.stat()
@@ -628,14 +670,22 @@ def write_project_test_receipt_finalized_candidate(
                     destination.unlink()
         except OSError:
             pass
-        raise ProjectError(
-            "project.test_receipt_candidate_write_failed",
-            "finalized project test receipt candidate must be atomically written "
-            "to one new external file",
-        ) from exc
+        raise
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _require_staged_bytes(
+    temporary: Path, content: bytes, identity: tuple[int, int]
+) -> None:
+    observed = temporary.lstat()
+    if (
+        (observed.st_dev, observed.st_ino) != identity
+        or not stat.S_ISREG(observed.st_mode)
+        or temporary.read_bytes() != content
+    ):
+        raise OSError("staged candidate bytes changed before publication")
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -752,8 +802,13 @@ def update_project_test_receipt_finalized_value(
     finalized: ProjectTestReceiptFinalizedCandidate,
     *,
     project_revision_identity: ContentIdentity,
+    require_current: Callable[[], None] | None = None,
 ) -> dict[str, object]:
-    """Commit one in-memory receipt with its exact outer finalization context."""
+    """Commit one in-memory receipt with its exact outer finalization context.
+
+    ``require_current`` is the caller's local-only finalization guard. It runs
+    after this owner's last effectful callback, immediately before the commit.
+    """
 
     receipt = validate_project_test_receipt_finalized_value(
         project,
@@ -765,6 +820,7 @@ def update_project_test_receipt_finalized_value(
         receipt,
         finalized,
         _canonical_finalized_candidate_bytes(finalized),
+        require_current=require_current,
     )
 
 
@@ -773,6 +829,8 @@ def _update_project_test_receipt_bytes(
     receipt: ProjectTestReceipt,
     finalized: ProjectTestReceiptFinalizedCandidate | None,
     candidate: bytes,
+    *,
+    require_current: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     owner = current_native_root_run()
     target = _target(project, create_parent=True)
@@ -801,6 +859,8 @@ def _update_project_test_receipt_bytes(
         if before == candidate:
             if owner is not None:
                 owner.require_current()
+            if require_current is not None:
+                require_current()
             return {
                 "path": target.relative_to(project.root).as_posix(),
                 "identity": receipt.identity.uri,
@@ -838,6 +898,8 @@ def _update_project_test_receipt_bytes(
             )
         if owner is not None:
             owner.require_current()
+        if require_current is not None:
+            require_current()
         os.replace(temporary, target)
     except BaseException:
         temporary.unlink(missing_ok=True)

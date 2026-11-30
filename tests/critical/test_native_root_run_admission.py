@@ -81,6 +81,53 @@ class NativeRootRunAdmissionTests(unittest.TestCase):
         with self.assertRaises(NativeRootRunError):
             owner.remaining()
 
+    def late_binding_callback(self, mutate):
+        """Mutate inside the second binding observation of one currentness check."""
+        state = {"armed": False, "calls": 0}
+
+        def observe():
+            if state["armed"]:
+                state["calls"] += 1
+                if state["calls"] == 2:
+                    mutate()
+            return self.binding.distribution
+
+        binding = ResolvedStandardProjectLifecycleDriver(
+            self.binding.driver,
+            self.binding.distribution,
+            self.binding.policy,
+            observe,
+            lambda: self.binding.policy,
+        )
+        with self.assertRaises((NativeRootRunError, ProjectError)):
+            with admit_native_root_command(self.project, binding) as owner:
+                state["armed"] = True
+                # The same check refuses; not only the later context exit.
+                with self.assertRaises((NativeRootRunError, ProjectError)):
+                    owner.require_current()
+                self.assertEqual(state["calls"], 2)
+
+    def test_late_same_byte_manifest_replacement_refuses_the_same_check(self):
+        def replace_manifest():
+            replacement = self.path.with_suffix(".late-replacement")
+            replacement.write_bytes(self.path.read_bytes())
+            os.replace(replacement, self.path)
+
+        self.late_binding_callback(replace_manifest)
+
+    def test_late_contained_layout_appearance_refuses_the_same_check(self):
+        # A declared contained manifest changes the selected layout authority.
+        content = serialize_project_configuration(
+            replace(self.definition, framework_directory="litai")
+        )
+
+        def contain():
+            framework = self.root / "litai"
+            framework.mkdir()
+            (framework / PROJECT_FILENAME).write_bytes(content)
+
+        self.late_binding_callback(contain)
+
     def test_policy_removal_and_change_refuse_without_an_absent_fallback(self):
         for selected in (None, NativeRootRunPolicy(121, 3)):
             with self.subTest(selected=selected):
