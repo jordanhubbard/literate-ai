@@ -48,6 +48,7 @@ from .development_evidence import (
     BoundUnitDocuments,
     DevelopmentEvidenceDeadline,
     DevelopmentEvidenceUnknown,
+    issue_witnessed_subject_closure,
 )
 from .roadmap_unit import (
     OuterObservationPass,
@@ -127,7 +128,7 @@ class BridgedBoundUnitObservation:
         if built.pin is None:
             return None
         documents = built.documents
-        return BoundUnitDocuments(
+        issued = BoundUnitDocuments(
             pin=built.pin,
             receipt=built.receipt,
             binding=built.binding,
@@ -140,6 +141,20 @@ class BridgedBoundUnitObservation:
             target=built.target,
             open_residuals=frozenset(built.open_residuals),
         )
+        if not self._state.mediation:
+            return issued
+        # D61: a mediated run's documents carry the per-subject native closure
+        # only when the bound authority verifies the final child's LIVE
+        # witness for exactly S. Otherwise none is attached and both native
+        # residuals stay in the production gate (fail closed).
+        try:
+            return issue_witnessed_subject_closure(
+                issued,
+                authority=self._state.authority,
+                witness=getattr(self._state.final, "mediation_witness", None),
+            )
+        except DevelopmentEvidenceUnknown:
+            return issued
 
     @property
     def documents(self) -> BoundUnitDocuments | None:

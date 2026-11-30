@@ -398,7 +398,11 @@ SUBJECT_ESTABLISHED = (
 # carried in S only as the digest ``subject_observation``; and the names of
 # the built-in and frozen modules the child loaded. These are behaviour of the
 # producer's child, so ``consumer-subject-not-observed`` stays open.
-SUBJECT_UNESTABLISHED = ("subject_observation", "modules:built-in", "modules:frozen")
+# Built-in and frozen names are bounded by the reviewed runtime inventory
+# (contracts/mediated_consumer_inventory); which of them were imported is the
+# child's behaviour.
+SUBJECT_BOUNDED = ("modules:built-in", "modules:frozen")
+SUBJECT_UNESTABLISHED = ("subject_observation",)
 _SUBJECT_KEYS = frozenset(
     {
         "schema",
@@ -517,11 +521,31 @@ def bind_consumer_subject(
     for kind, entries in expected.items():
         if sorted(by_kind.get(kind, [])) != entries:
             raise _unknown(f"subject_modules:{kind}")
+    # Built-in and frozen modules: bounded by the reviewed inventory of the
+    # pinned runtime, whose libpython (where both tables are compiled) the
+    # consumer holds at the SAME approved digest.
+    from literate_ai.contracts.mediated_consumer_inventory import (
+        runtime_module_inventory,
+    )
+
+    inventory = runtime_module_inventory(runtime.name)
+    approved = dict(runtime.shared_runtime_libraries)
+    if (
+        inventory is None
+        or approved.get(inventory.libpython) != inventory.libpython_digest
+    ):
+        raise _unknown("subject_modules:inventory_unlisted")
+    reviewed = {
+        "built-in": frozenset(inventory.builtin_modules),
+        "frozen": frozenset(inventory.frozen_modules),
+    }
     for kind, entries in by_kind.items():
         if kind in expected:
             continue
-        if kind not in ("built-in", "frozen") or any(
-            origin is not None for _name, origin in entries
+        if (
+            kind not in reviewed
+            or any(origin is not None for _name, origin in entries)
+            or not {name for name, _origin in entries} <= reviewed[kind]
         ):
             raise _unknown(f"subject_modules:{kind}")
     residuals, open_residuals = subject["residuals"], subject["open_residuals"]
@@ -1422,6 +1446,7 @@ __all__ = [
     "SELECTION_KEY_SCHEMA",
     "MediatedInputObserver",
     "MediatedInputSelection",
+    "SUBJECT_BOUNDED",
     "SUBJECT_ESTABLISHED",
     "SUBJECT_UNESTABLISHED",
     "bind_consumer_subject",
