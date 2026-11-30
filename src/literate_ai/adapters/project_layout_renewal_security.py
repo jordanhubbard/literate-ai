@@ -228,7 +228,10 @@ def _create_windows(parent, name, children, fail):
 
 def closure_current():
     """True only when every policy value, every closure binding and every
-    closure function's code/defaults are the originals."""
+    closure function's code, defaults, keyword defaults and closure cells are
+    the originals: the same objects AND the same owned semantic state (a
+    mutable default/keyword-default dict or captured object mutated in place
+    keeps its identity, so its state fingerprint is compared too)."""
     namespace = globals()
     return not (
         any(
@@ -244,7 +247,8 @@ def closure_current():
             or function.__defaults__ is not defaults
             or function.__kwdefaults__ is not keywords
             or not _same_cells(_cells(function), cells)
-            for function, code, defaults, keywords, cells in _FUNCTIONS
+            or _state_fingerprint(function) != state
+            for function, code, defaults, keywords, cells, state in _FUNCTIONS
         )
     )
 
@@ -265,10 +269,16 @@ def _cells(function):
 
 def _same_cells(current, original):
     """Cell contents compared by IDENTITY (holding the originals keeps their
-    identities from being reused)."""
+    identities from being reused); their STATE is compared separately."""
     return len(current) == len(original) and all(
         now is then for now, then in zip(current, original, strict=True)
     )
+
+
+def _state_fingerprint(function):
+    """The owned semantic state a call reads besides its code: defaults,
+    keyword defaults and closure cell contents (fresh fingerprinter)."""
+    return Fingerprinter().function_state(function)
 
 
 def require_policy(fail):
@@ -329,128 +339,305 @@ _CODE_FIELDS = (
 )
 
 
+def _unsupported(message):
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    raise ProjectLayoutPlanError(
+        UNSUPPORTED_IDENTITY_VALUE.removeprefix("project.layout."), message
+    )
+
+
+UNSUPPORTED_IDENTITY_VALUE = "project.layout.renewal_identity_unsupported_value"
+_SCALARS = (bool, int, float, complex, str, bytes, slice)
+_INFINITE = float("inf")
+_HEAPTYPE = 1 << 9
+
+
+class Fingerprinter:
+    """One deterministic fingerprint pass (one ``producer_identity`` call).
+
+    Every value is bound by its OWNED SEMANTIC STATE, never by type alone:
+
+    - scalars (``None``, ``...``, bool/int/float/complex/str/bytes/slice) by
+      exact type and ``repr`` (immutable);
+    - tuple/list ordered, frozenset/set sorted, dict sorted, recursively (the
+      CURRENT contents, so an in-place mutation changes the digest);
+    - code by ``_CODE_FIELDS`` + ``co_consts``; functions by qualname, code,
+      ``__defaults__``, ``__kwdefaults__``, closure cells and ``__dict__``;
+    - classes defined in ``literate_ai`` by bases and their whole ``__dict__``;
+      interpreter/stdlib classes and builtin functions by module and qualname
+      (the interpreter is the identity's platform boundary, like the stdlib
+      functions the producer calls through its globals);
+    - C descriptors (member/getset/wrapper/method descriptors, method-wrapper)
+      by owner class and name: immutable; property/classmethod/staticmethod,
+      bound methods and ``functools.partial`` by their parts;
+    - instances of Python-defined classes by type, ``__dict__`` and every slot;
+    - a module, or a module's globals dict, by module name: the members the
+      producer reads through it are pinned by the binding tables that the
+      owners check on every call (``_bindings``, ``closure_current``,
+      ``_PREPARED_CLASS_ORIGIN``), and their values are digested there.
+
+    Anything else REFUSES with the typed ``UNSUPPORTED_IDENTITY_VALUE``. A
+    cycle is represented deterministically as ``("cycle", distance)`` (how
+    many levels up the path the revisited object is); too deep a structure
+    refuses typed. Memoization is per instance only (no global cache), keyed
+    by identity with the object held alive, and only for sub-results that do
+    not refer above themselves (context-free)."""
+
+    def __init__(self):
+        self._memo = {}
+        self._path = {}
+        self._depth = 0
+        self._low = _INFINITE
+
+    def code(self, code):
+        import hashlib
+
+        return self._guard(
+            lambda: (
+                "sha256:"
+                + hashlib.sha256(
+                    repr(
+                        tuple((name, getattr(code, name)) for name in _CODE_FIELDS)
+                        + (("co_consts", [self.value(v) for v in code.co_consts]),)
+                    ).encode()
+                ).hexdigest()
+            )
+        )
+
+    def function(self, function):
+        import hashlib
+
+        return (
+            "sha256:"
+            + hashlib.sha256(
+                repr(self._guard(lambda: self.value(function))).encode()
+            ).hexdigest()
+        )
+
+    def function_state(self, function):
+        return self._guard(
+            lambda: (
+                self.value(function.__defaults__),
+                self.value(function.__kwdefaults__),
+                self._cells(function),
+            )
+        )
+
+    def _guard(self, compute):
+        try:
+            return compute()
+        except RecursionError:
+            _unsupported("renewal identity value nests too deeply")
+
+    def _cells(self, function):
+        cells = []
+        for cell in function.__closure__ or ():
+            try:
+                contents = cell.cell_contents
+            except ValueError:
+                cells.append(("empty",))
+            else:
+                cells.append(self.value(contents))
+        return cells
+
+    def value(self, value):
+        kind = type(value)
+        if value is None or value is Ellipsis or kind in _SCALARS:
+            return (kind.__name__, repr(value))
+        key = id(value)
+        if key in self._path:
+            self._low = min(self._low, self._path[key])
+            return ("cycle", self._depth - self._path[key])
+        hit = self._memo.get(key)
+        if hit is not None and hit[0] is value:
+            return hit[1]
+        level = self._depth
+        self._path[key] = level
+        self._depth += 1
+        saved, self._low = self._low, _INFINITE
+        try:
+            result = self._describe(value, kind)
+        finally:
+            self._depth -= 1
+            del self._path[key]
+            inner, self._low = self._low, min(saved, self._low)
+        if inner >= level:
+            self._memo[key] = (value, result)
+        return result
+
+    def _items(self, values):
+        return [self.value(item) for item in values]
+
+    def _sorted(self, values):
+        return sorted(self._items(values), key=repr)
+
+    def _mapping(self, mapping):
+        return sorted(
+            ((self.value(k), self.value(v)) for k, v in mapping.items()), key=repr
+        )
+
+    def _describe(self, value, kind):
+        import enum
+        import functools
+        import types
+
+        if kind is types.CodeType:
+            return ("code", self.code(value))
+        if kind in (tuple, list):
+            return (kind.__name__, self._items(value))
+        if kind in (frozenset, set):
+            return (kind.__name__, self._sorted(value))
+        if kind is dict:
+            for module in tuple(sys.modules.values()):
+                if getattr(module, "__dict__", None) is value:
+                    return ("namespace", module.__name__)
+            return ("dict", self._mapping(value))
+        if kind is types.MappingProxyType:
+            # A read-only VIEW: its current contents are the underlying state.
+            return ("mappingproxy", self._mapping(value))
+        if kind is types.FunctionType:
+            return (
+                "function",
+                value.__module__,
+                value.__qualname__,
+                self.code(value.__code__),
+                self.value(value.__defaults__),
+                self.value(value.__kwdefaults__),
+                self._cells(value),
+                self._mapping(vars(value)),
+            )
+        if kind is types.ModuleType:
+            return ("module", value.__name__)
+        if isinstance(value, type):
+            head = ("type", value.__module__, value.__qualname__)
+            if not str(value.__module__).startswith("literate_ai"):
+                return head
+            return (
+                *head,
+                self._items(value.__bases__),
+                self._mapping(dict(vars(value))),
+            )
+        if kind in (types.BuiltinFunctionType, types.BuiltinMethodType):
+            owner = value.__self__
+            return (
+                "builtin",
+                value.__module__,
+                value.__qualname__,
+                self.value(owner),
+            )
+        if kind in (
+            types.MemberDescriptorType,
+            types.GetSetDescriptorType,
+            types.WrapperDescriptorType,
+            types.MethodDescriptorType,
+            types.ClassMethodDescriptorType,
+        ):
+            owner = value.__objclass__
+            return (
+                "descriptor",
+                kind.__name__,
+                owner.__module__,
+                owner.__qualname__,
+                value.__name__,
+            )
+        if kind is types.MethodWrapperType:
+            return ("method-wrapper", value.__name__, self.value(value.__self__))
+        if kind is property:
+            return ("property", self._items((value.fget, value.fset, value.fdel)))
+        if kind in (classmethod, staticmethod):
+            return (kind.__name__, self.value(value.__func__))
+        if kind is types.MethodType:
+            return ("method", self.value(value.__func__), self.value(value.__self__))
+        if kind is functools.partial:
+            return (
+                "partial",
+                self.value(value.func),
+                self.value(value.args),
+                self.value(value.keywords),
+            )
+        if isinstance(value, enum.Enum):
+            # A member: its class (by name; its members are class state),
+            # its name and its CURRENT value.
+            return (
+                "enum",
+                kind.__module__,
+                kind.__qualname__,
+                value.name,
+                self.value(value._value_),
+            )
+        if kind is object:
+            # A bare ``object()`` (``_EMPTY_CELL``) has no state at all; its
+            # identity is pinned by the binding table that holds it.
+            return ("object",)
+        if self._python_defined(kind):
+            return ("instance", self.value(kind), self._instance_state(value, kind))
+        _unsupported(
+            "renewal identity cannot bind the semantic state of a "
+            f"{kind.__module__}.{kind.__qualname__} value"
+        )
+
+    @staticmethod
+    def _python_defined(kind):
+        return all(
+            base is object or base.__flags__ & _HEAPTYPE and "__module__" in vars(base)
+            for base in kind.__mro__
+        ) and (
+            "__dict__" in dir(kind)
+            or any("__slots__" in vars(base) for base in kind.__mro__)
+        )
+
+    def _instance_state(self, value, kind):
+        missing = object()
+        slots = []
+        for base in kind.__mro__:
+            names = vars(base).get("__slots__", ())
+            for name in (names,) if isinstance(names, str) else names:
+                if name in ("__dict__", "__weakref__"):
+                    continue
+                attribute = name
+                if name.startswith("__") and not name.endswith("__"):
+                    attribute = f"_{base.__name__.lstrip('_')}{name}"
+                current = getattr(value, attribute, missing)
+                slots.append(
+                    (
+                        base.__qualname__,
+                        name,
+                        ("unset",) if current is missing else self.value(current),
+                    )
+                )
+        state = getattr(value, "__dict__", None)
+        return (slots, None if state is None else self._mapping(state))
+
+
 def code_fingerprint(code):
     """A deterministic digest of every execution-relevant code-object field
     (``_CODE_FIELDS`` plus ``co_consts`` recursively)."""
-    import hashlib
-
-    fields = tuple((name, getattr(code, name)) for name in _CODE_FIELDS) + (
-        ("co_consts", [value_fingerprint(value) for value in code.co_consts]),
-    )
-    return "sha256:" + hashlib.sha256(repr(fields).encode()).hexdigest()
+    return Fingerprinter().code(code)
 
 
-def function_fingerprint(function, _active=()):
-    """A deterministic digest of what CALLING ``function`` executes: its code,
-    ``__defaults__``, ``__kwdefaults__`` and closure cell contents (an empty
-    cell is recorded as empty). Recursion through closures is cycle-safe."""
-    import hashlib
-
-    if any(function is active for active in _active):
-        return "cycle:" + function.__qualname__
-    active = (*_active, function)
-    cells = []
-    for cell in function.__closure__ or ():
-        try:
-            contents = cell.cell_contents
-        except ValueError:
-            cells.append(("empty",))
-        else:
-            cells.append(value_fingerprint(contents, active))
-    fields = (
-        function.__qualname__,
-        code_fingerprint(function.__code__),
-        value_fingerprint(function.__defaults__, active),
-        value_fingerprint(function.__kwdefaults__, active),
-        cells,
-    )
-    return "sha256:" + hashlib.sha256(repr(fields).encode()).hexdigest()
+def function_fingerprint(function, fingerprinter=None):
+    """A deterministic digest of what CALLING ``function`` executes: code,
+    ``__defaults__``, ``__kwdefaults__``, closure cell contents and function
+    attributes, each by its owned semantic state (see ``Fingerprinter``)."""
+    return (fingerprinter or Fingerprinter()).function(function)
 
 
-def value_fingerprint(value, _active=()):
-    """A deterministic, process-independent description of a constant,
-    default or closure-cell value. Scalars by exact type and ``repr``;
-    containers recursively; functions by ``function_fingerprint``; code by
-    ``code_fingerprint``; modules by name; classes by module and qualname; a
-    module's globals dictionary by its module name (its members are pinned by
-    the owners' binding tables). Any other object is described by its type
-    only, because its default ``repr`` carries a per-process address; such
-    objects are pinned in-process by identity in the binding tables."""
-    import types
-
-    kind = type(value)
-    if (
-        value is None
-        or value is Ellipsis
-        or kind
-        in (
-            bool,
-            int,
-            float,
-            complex,
-            str,
-            bytes,
-            slice,
-        )
-    ):
-        return (kind.__name__, repr(value))
-    if kind is types.CodeType:
-        return ("code", code_fingerprint(value))
-    if kind in (tuple, list):
-        return (kind.__name__, [value_fingerprint(item, _active) for item in value])
-    if kind in (frozenset, set):
-        return (
-            kind.__name__,
-            sorted((value_fingerprint(item, _active) for item in value), key=repr),
-        )
-    if kind is dict:
-        for module in tuple(sys.modules.values()):
-            if getattr(module, "__dict__", None) is value:
-                return ("namespace", module.__name__)
-        return (
-            "dict",
-            sorted(
-                (
-                    (value_fingerprint(key, _active), value_fingerprint(item, _active))
-                    for key, item in value.items()
-                ),
-                key=repr,
-            ),
-        )
-    if kind is types.FunctionType:
-        return ("function", function_fingerprint(value, _active))
-    if kind is types.ModuleType:
-        return ("module", value.__name__)
-    if isinstance(value, type):
-        return ("type", value.__module__, value.__qualname__)
-    return ("object", kind.__module__, kind.__qualname__)
+def value_fingerprint(value, fingerprinter=None):
+    """A deterministic description of a value's owned semantic state, or the
+    typed ``UNSUPPORTED_IDENTITY_VALUE`` refusal (see ``Fingerprinter``)."""
+    found = fingerprinter or Fingerprinter()
+    return found._guard(lambda: found.value(value))
 
 
-def closure_identity_parts():
+def closure_identity_parts(fingerprinter=None):
     """Deterministic bytes of the CURRENT invoked closure for the producer
-    identity: functions by ``function_fingerprint`` (code, defaults, keyword
-    defaults, closure cells); values by type and repr; modules by name."""
-    import types
-
+    identity: every binding by its owned semantic state (``Fingerprinter``)."""
+    found = fingerprinter or Fingerprinter()
     for module, name, _original in ORIGINAL_CLOSURE:
         current = vars(module).get(name)
         head = f"{module.__name__}:{name}:".encode()
-        if isinstance(current, types.FunctionType):
-            yield head + current.__qualname__.encode() + b"\0"
-            yield function_fingerprint(current).encode()
-        elif isinstance(current, types.ModuleType):
-            yield head + b"module:" + current.__name__.encode()
-        elif isinstance(current, type):
-            yield (
-                head
-                + b"type:"
-                + current.__module__.encode()
-                + current.__qualname__.encode()
-            )
-        elif isinstance(current, (int, str, tuple, bytes)) or current is None:
-            yield head + type(current).__name__.encode() + repr(current).encode()
-        else:
-            yield head + b"object:" + type(current).__qualname__.encode()
+        yield head + repr(found._guard(lambda c=current: found.value(c))).encode()
 
 
 # The ACTUAL invoked closure (Codex producer-mode identity counter): every
@@ -473,6 +660,12 @@ _CLOSURE_NAMES = (
             "_cells",
             "_same_cells",
             "_EMPTY_CELL",
+            "_state_fingerprint",
+            "_unsupported",
+            "UNSUPPORTED_IDENTITY_VALUE",
+            "_SCALARS",
+            "_HEAPTYPE",
+            "Fingerprinter",
             "_CODE_FIELDS",
             "code_fingerprint",
             "function_fingerprint",
@@ -553,7 +746,14 @@ _EXPECTED_POLICY = {
 
 
 _FUNCTIONS = tuple(
-    (value, value.__code__, value.__defaults__, value.__kwdefaults__, _cells(value))
+    (
+        value,
+        value.__code__,
+        value.__defaults__,
+        value.__kwdefaults__,
+        _cells(value),
+        _state_fingerprint(value),
+    )
     for _module, _name, value in ORIGINAL_CLOSURE
     if type(value) is type(rewrite_policy)
 )

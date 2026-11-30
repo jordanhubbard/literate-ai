@@ -109,17 +109,21 @@ def producer_identity() -> str:
         publication.publish_prepared_pair,
     )
     digest = hashlib.sha256()
+    # One pass, memoized for THIS call only (shared closure DAGs).
+    fingerprinter = renewal_security.Fingerprinter()
     for function in functions:
         invoked = getattr(function, "__wrapped__", function)
         digest.update(function.__qualname__.encode("utf-8") + b"\0")
         # Deterministic (``marshal`` output varies with live refcounts) and
         # complete: code (incl. exception table, consts recursively),
         # defaults, keyword defaults and closure cell contents.
-        digest.update(renewal_security.function_fingerprint(invoked).encode())
+        digest.update(
+            renewal_security.function_fingerprint(invoked, fingerprinter).encode()
+        )
     # Constraint 4: the rewrite-security path both owners invoke, as its
     # CURRENT whole closure: functions (code and defaults), private helpers,
     # policy VALUES and module references (a changed global changes this).
-    for part in renewal_security.closure_identity_parts():
+    for part in renewal_security.closure_identity_parts(fingerprinter):
         digest.update(part + b"\0")
     return "sha256:" + digest.hexdigest()
 
