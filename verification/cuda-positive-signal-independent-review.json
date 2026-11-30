@@ -1,0 +1,24 @@
+{
+  "schema": "literate-ai/independent-review@1",
+  "goal": "CUDA-SIGNAL-001",
+  "verdict": "approve",
+  "reviewed_commit": "1ce51c933",
+  "reviewed_against": "7a3658da5",
+  "candidate": "b1e7a023dbff2586d297a95f0714672f31c3de29",
+  "files": {
+    "src/literate_ai/source_to_specification/inventory.py": "sha256:5491df4a5f4132edde3aee328210c7999b7f45bc9a8e4db5242e934ca9d51339",
+    "tests/critical/test_source_inventory_targets.py": "sha256:b07e948f9b8530e2d7c276756a8b9f163ffc505a4c424d5e811bff0e1e0eecf2"
+  },
+  "checks": [
+    "7 focused methods and 38 subtests pass",
+    "ruff check and format pass",
+    "probe: five positive cases detected that the predecessor missed; lookalike identifiers, uppercase forms and attribution blocks produce no signal; 131072-character window bound holds",
+    "attribution filter unchanged from reviewed 7a3658da5; no execution, network or file mutation"
+  ],
+  "non_blocking": [
+    "dlsym-style dynamic driver lookup is not detected (outside goal scope)",
+    "non-attribution prose naming CUDAToolkit is flagged, consistent with the existing \\bcuda\\b rule"
+  ],
+  "reviewer": "independent fresh-context agent review",
+  "recorded": "2026-11-28"
+}

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from literate_ai.adapters._processes import run_with_tree_kill
+from tests.support.windows_lock_observation import observed_temporary_directory
 
 
 class WindowsGateIsolationTests(unittest.TestCase):
@@ -30,14 +31,14 @@ class WindowsGateIsolationTests(unittest.TestCase):
         self.assertIn("--environment", result.stdout)
 
     def test_whole_script_watchdog_cancels_its_real_child(self):
-        with tempfile.TemporaryDirectory() as directory:
+        processes = []
+        with observed_temporary_directory(processes, ("started",)) as directory:
             root = Path(directory)
             marker = root / "started"
             program = (
                 "from pathlib import Path; import time; "
                 f"Path({str(marker)!r}).write_text('started'); time.sleep(60)"
             )
-            processes = []
             popen = subprocess.Popen
 
             def start(*args, **kwargs):
@@ -119,8 +120,48 @@ class WindowsGateIsolationTests(unittest.TestCase):
                 )
                 self.assertEqual((root / f"{step}.stderr.log").read_bytes(), b"")
 
-    def test_failed_check_terminates_its_owned_competing_process(self):
+    def test_parent_closes_each_log_before_the_next_check_starts(self):
+        # Only the parent's own copies are released early. Cleanup acceptance
+        # is unchanged: the directory below is removed without any retry.
         with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            streams = []
+            popen = subprocess.Popen
+
+            def start(*args, **kwargs):
+                # Every log handed to an earlier child is already closed here.
+                self.assertTrue(all(stream.closed for stream in streams))
+                process = popen(*args, **kwargs)
+                streams.extend((kwargs["stdout"], kwargs["stderr"]))
+                return process
+
+            commands = tuple(
+                (step, [sys.executable, "-c", f"print({step!r})"])
+                for step in ("wheel", "tests")
+            )
+            with (
+                patch.object(self.gate, "ROOT", root),
+                patch.object(self.gate.subprocess, "Popen", side_effect=start),
+            ):
+                self.gate._run_parallel_checks(commands, dict(os.environ), root)
+            self.assertEqual(len(streams), 4)
+            self.assertTrue(all(stream.closed for stream in streams))
+            for step, _command in commands:
+                self.assertEqual(
+                    (root / f"{step}.stdout.log").read_text().strip(), step
+                )
+
+    def test_failed_check_terminates_its_owned_competing_process(self):
+        launched = []
+        with observed_temporary_directory(
+            launched,
+            (
+                "wheel.stdout.log",
+                "wheel.stderr.log",
+                "tests.stdout.log",
+                "tests.stderr.log",
+            ),
+        ) as directory:
             root = Path(directory)
             ready = root / "sibling.ready"
             sleeping = (
@@ -133,7 +174,6 @@ class WindowsGateIsolationTests(unittest.TestCase):
                 "while not ready.exists() and time.monotonic()<deadline:\n"
                 " time.sleep(0.01)\nassert ready.exists()\nraise SystemExit(7)\n"
             )
-            launched = []
             popen = subprocess.Popen
 
             def start(*args, **kwargs):

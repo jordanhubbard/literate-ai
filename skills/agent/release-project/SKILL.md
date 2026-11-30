@@ -74,9 +74,9 @@ fastest-turnaround path; do not wait on hosted CI that the record makes optional
    prepare can complete, follow `skills/agent/package-artifacts/SKILL.md`
    (`litai package`) for every Component tagged with a package Flavor.
 4. `litai release check PLAN` from the exact clean prepared commit on the
-   named release line. On gate failure follow `evidence/SKILL.md`. A repaired
-   checkpoint completion exits 2 after clearing repair state; repeat the same check and
-   continue only when a fresh evaluation from gate one exits 0. On that same prepared
+   named release line. On gate failure follow `evidence/SKILL.md`. Checkpointed
+   gates no longer resume a repair: after a fix, repeat the same check, which reruns
+   from gate one, and continue only when that evaluation exits 0. On that same prepared
    revision, verify documentation rendering, media and presentation output, captions,
    installation examples and public links against the inventory; stale current-release
    claims or missing collateral block publication even if the software gate passes.

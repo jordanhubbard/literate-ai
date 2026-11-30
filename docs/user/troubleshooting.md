@@ -122,21 +122,36 @@ not a repair input.
 ## A generated candidate is replaced automatically
 
 The repository sample driver has a deliberately narrow automatic replacement policy.
-It recognizes exactly four versioned rejection kinds:
+It recognizes six versioned rejection kinds:
 
-- `generated-source-validation-rejected` requires an exact terminal failed `validate`
-  event and a `DependencyObservationError` cause carrying the same code. The generation
+- `generated-source-contract-rejected` and `generated-test-contract-rejected`
+  require a terminal failed generation stage, a typed allowlisted `CodingCliError`,
+  and no admitted lifecycle step. The source codes cover generated C++ Bazel
+  output/header/include contracts, missing JavaScript bundle modules and ambiguous
+  Rust Bazel crate roots. The test codes cover missing acceptance signatures,
+  duplicate arguments and expected-result shape mismatches. An arbitrary model
+  failure is not eligible.
+
+- `generated-source-validation-rejected` has two admission branches. The dependency
+  observation branch requires an exact terminal failed `validate` event and a
+  `DependencyObservationError` cause carrying the same code. The generation
   output must bind the candidate tree, source bundle, and generated suite, and no
   lifecycle step may have an admitted result. The closed allowlist is
-  `dependencies.bzlmod-authority-unsupported`,
+  `dependencies.import-bom-mismatch`, `dependencies.bzlmod-authority-unsupported`,
   `dependencies.bzlmod-dependency-duplicate`,
   `dependencies.bzlmod-generated-lock-forbidden`,
   `dependencies.bzlmod-literal-invalid`, `dependencies.bzlmod-module-ambiguous`,
   `dependencies.bzlmod-module-invalid`,
   `dependencies.bzlmod-module-location-invalid`,
   `dependencies.bzlmod-module-name-invalid`,
-  `dependencies.bzlmod-source-intent-invalid`, and
+  `dependencies.bzlmod-source-intent-invalid`,
+  `dependencies.bzlmod-source-composition-invalid`, and
   `dependencies.bzlmod-workspace-unsupported`.
+  The same rejection kind also admits a terminal typed static-validation failure
+  whose error findings are all among `validation.cpp_companion_header_missing`,
+  `validation.cpp_nonowning_text_member` and
+  `validation.cpp_translation_unit_included`, with exact candidate identities
+  and no downstream lifecycle result.
 - `generated-test-behavior-mismatch` requires an exact terminal `test-generated`
   mismatch whose failed run binds the generation output, source bundle, built artifact,
   generated suite, and expected/observed result identities.
@@ -146,11 +161,14 @@ It recognizes exactly four versioned rejection kinds:
   full-stack `backend`, carry a nonzero integer return code, and bind exact stdout and
   stderr SHA-256 digests. The rejection also binds the case and expected-result identity;
   absent or malformed process evidence fails closed.
-- `generated-source-build-rejected` requires an exact terminal C++ `build` failure after
+- `generated-source-build-rejected` requires an exact terminal `build` failure after
   validation, classification, and authorization completed. The actual `BuildError` and
-  failed event must both carry `builder.cpp_generated_source_rejected`, the generation
+  failed event must carry the same allowlisted code:
+  `builder.bazel_analyze_failed`, `builder.cpp_generated_source_rejected`,
+  `builder.rust_compile_failed`, `builder.rust_javascript_compile_failed` or
+  `builder.swift_generated_source_rejected`. The generation
   output must produce exact candidate-tree, source-bundle, and suite identities, and
-  neither a build result nor any downstream step may exist. The C++ builder emits that
+  neither a build result nor any downstream step may exist. The C++ builder emits its
   candidate-specific code only after its generated-source compile/link fails and a
   second compile-and-link canary succeeds with the same pinned compiler and linker.
 
@@ -163,17 +181,22 @@ attempts.
 
 If the canary also fails, the toolchain or environment remains a plausible cause and the
 builder returns terminal `builder.cpp_compile_failed`. Authentication, missing-tool,
-policy, other dependency, toolchain, build authorization, malformed-suite, and
+policy, other dependency, toolchain and build authorization failures, malformed-suite
+failures outside the three explicit generated-test contract codes, and
 independent-verifier failures are not retryable. Execution timeouts, process launch or
 authorization failures, invalid output, and a verifier-side nonzero exit are terminal.
-Python, Rust, JavaScript, generic native, and all Bazel build/resolution/analysis failures
-are also terminal. No category retries when its run, process, or terminal evidence is
+Build and analysis failures outside the exact allowlisted branches above are
+terminal, including generic Bazel full-build, resolution and dependency failures.
+No category retries when its run, process, or terminal evidence is
 missing or inconsistent. Do not weaken these checks to make a run retry. Fix the owning
 specification, Flavor, skill, host prerequisite, or adapter and start a new clean run.
 
 Bzlmod resolver, dependency-evidence, toolchain, framework, and unknown-code failures are
-not static generated-source admission evidence. A failure after `validate` or any later
-lifecycle result has been admitted is likewise terminal. For example,
+not static generated-source admission evidence. Each branch permits only its
+specified prior lifecycle results: the build branch requires completed validation,
+classification and authorization, while a source-admission failure permits no
+downstream result. A failure outside those exact stage and membership conditions
+is terminal. For example,
 `dependencies.bzlmod-evidence-missing` must never be added to the static allowlist.
 
 When Bazel is selected, resolution, analysis, source queries, the complete Bazel build,
@@ -332,54 +355,63 @@ litai project test-receipt require-current --project .
 ```
 
 A failure or skipped test cannot be represented by the passing-only receipt and must
-leave `verification/current.json` unchanged. A project mismatch, noncanonical existing
+leave the manifest-declared `test_receipt` unchanged (normally
+`litai/verification/current.json` in a fresh contained project; existing layouts
+retain their declared path). A project mismatch, noncanonical existing
 receipt, symlink, or concurrent replacement also fails closed. Do not edit the receipt
 by hand or append logs to it; replace it through the command after a passing run, then
 commit that single file so Git records history.
 
 ## `make python-check`/`make release-check` reruns everything after a small edit
 
-Both gates are fail-fast **repair-resume** checkpoints
-(`scripts/run_checkpointed_unittests.py`, `scripts/run_checkpointed_gates.py`), not a
-change-DAG-aware selective test runner. Two different granularities exist and they
-behave differently:
+This is intended. Both gates are fail-fast runners
+(`scripts/run_checkpointed_unittests.py`, `scripts/run_checkpointed_gates.py`). They
+are not change-aware selective test runners, and they no longer resume a repair from
+the point of failure.
 
-- `python-check`'s checkpoint (`OBJ_DIR/python-test-checkpoint.json`) stores completed
-  individual test names beneath one aggregate suite pin. That pin covers the lifecycle-
-  driver TCB plus the ordered discovered test list and all discovered test-class source
-  bytes. Changing any covered test source invalidates reuse for the whole suite; an
-  unchanged aggregate pin may reuse the exact tests that passed in an unfinished run.
-- `release-check`'s checkpoint (`OBJ_DIR/release-checkpoint.json`) tracks whole named
-  gates (`repository-layout-check`, `python-check`, `lint`, `wheel-check`, ...). Each
-  gate is bound to either the resolved lifecycle-driver TCB pin or the documentation-
-  authority pin as appropriate. The checkpoint also records global completion order;
-  prior passes are reusable only when the combined completed names are the exact prefix
-  of the current ordered gate plan and each remains under the same pin. A changed plan
-  resets repair progress. This is still coarser than a dependency-aware selective test
-  graph and does not fingerprint the entire commit or the worker environment.
+A Make recipe or a Python test can read any file, environment variable, tool or
+remote state. Nothing in these runners enforces or verifies those reads, so their
+input coverage is unknown (TEST-CACHE-001 row 1), and unknown means execution. The
+lifecycle-driver TCB and documentation-authority pins identify the run; they do not
+cover what the gates and tests read. Every invocation therefore:
 
-Both reset themselves automatically the instant a full run succeeds -- the checkpoint
-file only survives between invocations when the previous run *failed* partway through,
-specifically so the next run can resume from the point of failure instead of starting
-over.
+- starts at gate one or test one and stops at the first failure;
+- discards progress recorded by an earlier failed run;
+- never skips a gate or suite because a stored receipt is trusted;
+- executes every test that has a known-failure annotation.
 
-**Do**: after a failure, just rerun the same `make` target plain. It resumes from
-where it stopped; this is the entire point of the mechanism.
+The checkpoint files (`OBJ_DIR/release-checkpoint.json`,
+`OBJ_DIR/python-test-checkpoint.json`) still record the progress of the current
+run, the last report and any retained known-failure annotations. A run that
+passes completely returns 0. That status and its report are observed outcomes of
+a fresh execution, not acceptance of a qualified candidate: these runners do not
+yet detect source or input changes made while they run, so a run can observe a
+mixed candidate. Mutation and concurrency protection (TEST-CACHE-001 row 6) is
+not implemented and remains open.
 
-**Don't**: delete the checkpoint file (or pass `--reset`) before every run "to be
-safe." That discards genuine resume state and forces a full rerun from test/gate one
-every time, for no benefit, on every gate/test whether or not it was affected by your
-change.
+**Do**: after a failure, fix the cause and rerun the same `make` target. To iterate
+faster on one failure, narrow the suite yourself (for example
+`make python-check PYTHON_TEST_PATTERN='test_one_module.py'`), then run the
+complete gate again.
 
-**Do** reset explicitly (`make release-check-reset`, or the finer-grained
-`run_checkpointed_unittests.py --state ... --reset` equivalent) before re-validating a
-**different commit or worker** whose checkpoint might hold gate-level "passed" state
-recorded against a different exact state. The framework pins cover declared TCB and
-documentation authority, not every repository path, external dependency, or host-state
-input, and final release evidence must begin at gate one. This matters most for a
-persistent SSH worker fleet (`litai release check --target local`): reset every worker's
-checkpoint whenever you resync it to new source before trusting its next release
-attestation, even when the automatic pin comparison would invalidate most prior work.
+`make release-check-reset` and the `--reset` option remain available. You no longer
+need them to discard the outer runners' own repair progress, because these runners
+never reuse it. That fresh start covers only that outer checkpoint progress. It does
+not make the whole release current:
+
+- The nested `installed-e2e` gate (`scripts/installed_e2e_gate.py`) now runs its
+  proof on every invocation. It never reads, writes or removes the old
+  `.literate-ai-installed-e2e.json` sentinel, and `make installed-e2e-status` and
+  `--status` are gone. It proves the committed `HEAD`, never uncommitted edits. It
+  resolves that commit once, exports it, and records the commit, its tree and the
+  observed source match on its evidence node. `make release-check` refuses a dirty
+  tree before this gate runs, and any run fails if `HEAD` or the working tree
+  changes while it runs. `make validate` and direct runs only label a dirty tree.
+  These are before-and-after observations, not a mutation guard. A passing run is
+  an observation under unqualified input coverage, not release qualification.
+- Guards against inputs changing during a run (mixed candidates) are not
+  implemented. Final release acceptance, including checking that the installed-e2e
+  subject is the release candidate, remains open (TEST-CACHE-001).
 
 ### Configure parallel test execution
 
@@ -411,6 +443,16 @@ access to shared host state. Its entire module runs alone between completed modu
 groups. Prefer temporary fixture roots and dynamically assigned ports. This marker
 applies to the checkpoint adapter; pytest has its own scheduling rules.
 
+For a measured long module, an optional module-level `LITAI_TEST_PRIORITY` integer
+from 0 through 100 starts higher values earlier within the same nonserial segment.
+The default is 0; equal values retain discovery order. Whole modules, internal
+case order, case IDs and serial barriers stay intact. One-worker debugging keeps
+ordinary unittest order. Invalid hints refuse before any worker starts. This is
+only a scheduling hint: fail-fast may change which peers started before failure,
+while source binding, validated outcomes, cancellation and fresh release checks
+remain authoritative. Use measured evidence before adding a hint; it requires no
+new consumer configuration or duration database.
+
 The native Windows release gate accepts `--test-workers auto|N`, also defaulting
 from `PYTHON_TEST_WORKERS`. Its pytest step uses file-group workers, a private
 base temporary directory, fail-fast and JUnit reports. Each Windows invocation
@@ -419,10 +461,8 @@ Temporary fixtures and both JUnit reports remain there after failure or success;
 a later invocation does not delete earlier runs or the legacy `<checkout>.tmp`
 tree. Inspect and archive evidence before explicitly cleaning completed runs.
 `1` disables
-xdist. Its pytest gate has no checkpoint resume contract; the Make adapter retains
-that contract. Parallel repair still exits 2 after finishing a resumed run and
-requires a fresh from-zero pass for release evidence. Worker count does not bypass
-known-failure context checks or `--release-evidence`.
+xdist. Neither the pytest gate nor the Make adapter resumes a repair: every run
+starts at the first test. Worker count does not change that.
 
 ### A classified failure wastes every repair rerun
 
@@ -434,28 +474,32 @@ universal-authority identity), the original failure fingerprint and evidence nod
 credential-free cause/reason, and either manual revalidation or an expiry.
 
 The built-in Python adapter derives that pin from the exact discovered test-source
-bytes as well as the framework authority. Changing a test therefore invalidates every
-annotation bound to the old suite pin before the adapter decides whether to execute
-it. External runners must supply their own exact source pin when importing events.
+bytes as well as the framework authority. Changing a test therefore leaves every
+annotation bound to the old suite pin without a match. External runners must
+supply their own exact source pin when importing events.
 
-A matching repair run does not execute that one test. It emits a synthetic
-`known-failure`, continues with later tests, persists the full outcome totals as
-`last_report` in the checkpoint, and exits nonzero. It can never create or replace a
-passing project-test receipt. Changed source, context, failure fingerprint, expiry, a
-malformed record, or a requested revalidation fails closed; the test executes.
-Release-evidence runs always start at test one and execute annotated tests.
+An annotation is retained debt, not permission to skip. The built-in Python and
+gate runners cannot cover what a test reads, so they execute annotated tests like
+any other test and report their observed outcomes. Those outcomes are not
+acceptance of a qualified candidate. A successful built-in run, including a
+`--release-evidence` run or one after `revalidate`, does not clear an annotation:
+an execution with unknown input coverage might have observed a mixed candidate,
+and mutation and concurrency protection (TEST-CACHE-001 row 6) is not implemented
+and remains open. It can never create or replace a passing project-test receipt.
 
-Use `inspect` to make retained debt visible, `revalidate` to force the next exact test
-execution, and `clear` only after remediation or an explicit operator decision. Never
-put credentials, private endpoint tokens, or raw logs in the annotation.
-A clean run in another context clears reusable pass progress but preserves annotations
-for the contexts in which their failures were observed.
+Use `inspect` to keep retained debt visible. `revalidate` marks an annotation
+for revalidation; it is a request, not a clear. Use `clear` only after remediation
+or an explicit operator decision. Never put credentials, private endpoint tokens
+or raw logs in the annotation.
 
 ## OpenSpec validation tools are missing
 
 Node.js is needed for repository contributor validation, including the locally pinned
-OpenSpec/documentation tree. Install it with `make tools-install`, then run
-`make openspec-check`. Normal Python import does not require Node.js. Canonical project
+OpenSpec/documentation tree. Install supported Node.js and npm through your
+platform's approved runtime setup first. Then run `make tools-install` to install
+the pinned contributor packages, followed by `make openspec-check`.
+`make tools-install` requires npm and does not install Node.js itself.
+Normal Python import does not require Node.js. Canonical project
 users install documentation tooling through npm so Literate AI can verify package ownership and
 bypass the package's launcher scripts; standalone shell or `.cmd` wrappers are not an
 admitted runtime.

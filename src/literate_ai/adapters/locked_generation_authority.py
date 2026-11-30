@@ -36,7 +36,12 @@ from literate_ai.contracts.component_locking import (
     ResolvedComponentAsset,
 )
 from literate_ai.contracts.identity import ContentIdentity, ContentReference
-from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
+from literate_ai.projects import (
+    PinnedInputClosure,
+    PinnedInputClosureError,
+    ProjectError,
+    project_observation_pass,
+)
 from literate_ai.storage import FileSystemCAS
 
 _catalog_observations: ContextVar[
@@ -45,14 +50,17 @@ _catalog_observations: ContextVar[
 
 
 @contextmanager
-def read_only_component_catalog_observations() -> Iterator[None]:
+def read_only_component_catalog_observations(
+    *, isolated: bool = False
+) -> Iterator[None]:
     """Share parsing within one request; every load still fully revalidates.
 
     These are parsed observations, not cached currentness decisions or grants.
     Owning execution boundaries retain their existing final authority checks.
+    An isolated frame restores its ambient frame without adding observations to it.
     """
 
-    if _catalog_observations.get() is not None:
+    if not isolated and _catalog_observations.get() is not None:
         yield
         return
     token = _catalog_observations.set({})
@@ -60,6 +68,31 @@ def read_only_component_catalog_observations() -> Iterator[None]:
         yield
     finally:
         _catalog_observations.reset(token)
+
+
+@contextmanager
+def _locked_authority_observation_pass() -> Iterator[None]:
+    """Share pure project observations within one lock read or recheck.
+
+    Each Flavor reference otherwise re-reads and re-parses the project's
+    contained catalog coordinates, which dominates every repeated SDK
+    currentness check. The pass is scoped to this one call, every pinned byte is
+    still read afresh, and closing it re-observes each shared value with no pass
+    active, so a project change during the call still fails closed.
+    """
+
+    completed = False
+    try:
+        with project_observation_pass():
+            yield
+            completed = True
+    except ProjectError as exc:
+        if not completed:
+            raise
+        raise LockedGenerationAuthorityReaderError(
+            "component_lock.project_changed",
+            "project configuration changed during Component lock admission",
+        ) from exc
 
 
 class LockedGenerationAuthorityReaderError(RuntimeError):
@@ -93,6 +126,8 @@ class LockedGenerationAuthoritySnapshot:
         default=None, repr=False, compare=False
     )
 
+    _replay_repository_sources: bool = field(default=False, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         if (self._lock_store is None) != (self._component_lock is None):
             raise TypeError("lock store and Component lock must be supplied together")
@@ -111,6 +146,18 @@ class LockedGenerationAuthoritySnapshot:
 
     def component_authoring_content(self, authoring_identity: ContentIdentity) -> bytes:
         return self._read(self._catalog.component_authoring_content, authoring_identity)
+
+    def component_root(self, authoring_identity: ContentIdentity) -> Path:
+        """Resolve a selected Component location without trusting caller paths."""
+
+        if authoring_identity not in {
+            node.revision.authoring_identity for node in self.authority.lock.nodes
+        }:
+            raise LockedGenerationAuthorityReaderError(
+                "component_lock.component_unselected",
+                "Component location requires membership in the current lock",
+            )
+        return self._read(self._catalog.component_root, authoring_identity)
 
     def component_content(
         self, authoring_identity: ContentIdentity, reference: ContentReference
@@ -144,6 +191,10 @@ class LockedGenerationAuthoritySnapshot:
     def require_unchanged(self) -> None:
         """Fail if any exact byte admitted by the reader has changed."""
 
+        with _locked_authority_observation_pass():
+            self._require_unchanged()
+
+    def _require_unchanged(self) -> None:
         try:
             if self._lock_store is not None and self._component_lock is not None:
                 self._lock_store.require_current(self._component_lock)
@@ -157,7 +208,11 @@ class LockedGenerationAuthoritySnapshot:
                 self._catalog,
                 target_name=self._target_name,
                 flavor_selectors=self._flavor_selectors,
-                **({"locked_repository_sources": sources} if sources else {}),
+                **(
+                    {"locked_repository_sources": sources}
+                    if sources or self._replay_repository_sources
+                    else {}
+                ),
             )
             if current.identity != self._resolution_plan_identity:
                 raise LockedGenerationAuthorityReaderError(
@@ -185,8 +240,14 @@ class LockedGenerationAuthoritySnapshot:
 class FilesystemLockedGenerationAuthorityReader:
     """Read one canonical lock against a safely snapshotted current catalog."""
 
-    def __init__(self, planner: FilesystemComponentLockPlanner | None = None) -> None:
+    def __init__(
+        self,
+        planner: FilesystemComponentLockPlanner | None = None,
+        *,
+        replay_repository_sources: bool = False,
+    ) -> None:
         self._planner = planner or FilesystemComponentLockPlanner()
+        self._replay_repository_sources = replay_repository_sources
 
     def read(
         self,
@@ -212,6 +273,18 @@ class FilesystemLockedGenerationAuthorityReader:
     ) -> ComponentCatalogSnapshot:
         """Capture one exact filesystem catalog without resolving policy."""
 
+        with _locked_authority_observation_pass():
+            return self._load_catalog(
+                component_root, flavor_roots=flavor_roots, prior_catalog=prior_catalog
+            )
+
+    def _load_catalog(
+        self,
+        component_root: Path,
+        *,
+        flavor_roots: tuple[Path, ...],
+        prior_catalog: ComponentCatalogSnapshot | None,
+    ) -> ComponentCatalogSnapshot:
         try:
             observations = (
                 _catalog_observations.get()
@@ -251,6 +324,18 @@ class FilesystemLockedGenerationAuthorityReader:
     ) -> LockedGenerationAuthoritySnapshot:
         """Resolve one accepted lock solely against an exact captured catalog."""
 
+        with _locked_authority_observation_pass():
+            return self._resolve(
+                catalog, target_name=target_name, flavor_selectors=flavor_selectors
+            )
+
+    def _resolve(
+        self,
+        catalog: ComponentCatalogSnapshot,
+        *,
+        target_name: str,
+        flavor_selectors: tuple[str, ...],
+    ) -> LockedGenerationAuthoritySnapshot:
         try:
             lock_store = ComponentLockStore(catalog.root)
             lock = lock_store.read_from_catalog(authorings=catalog.authorings)
@@ -262,10 +347,20 @@ class FilesystemLockedGenerationAuthorityReader:
                 target_name=target_name,
                 flavor_selectors=flavor_selectors,
             )
+            source_options = {}
+            if self._replay_repository_sources:
+                # Read-only authored operations reconstruct the resolution plan
+                # from the accepted lock. A missing dependency must fail closed.
+                source_options["locked_repository_sources"] = tuple(
+                    source
+                    for node in lock.nodes
+                    for source in node.revision.repository_sources
+                )
             plan = self._planner.plan_snapshot(
                 catalog,
                 target_name=target_name,
                 flavor_selectors=flavor_selectors,
+                **source_options,
             )
             expected = ComponentLockResolver().resolve(
                 plan, expected_input_evidence_identity=plan.identity
@@ -298,7 +393,11 @@ class FilesystemLockedGenerationAuthorityReader:
                 catalog,
                 target_name=target_name,
                 flavor_selectors=flavor_selectors,
-                **({"locked_repository_sources": sources} if sources else {}),
+                **(
+                    {"locked_repository_sources": sources}
+                    if sources or self._replay_repository_sources
+                    else {}
+                ),
             )
             if current_plan.identity != plan.identity:
                 raise LockedGenerationAuthorityReaderError(
@@ -328,6 +427,7 @@ class FilesystemLockedGenerationAuthorityReader:
             flavor_selectors,
             lock_store,
             lock,
+            self._replay_repository_sources,
         )
 
 

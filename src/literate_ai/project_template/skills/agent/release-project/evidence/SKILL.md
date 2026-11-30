@@ -19,10 +19,10 @@ or replay a completed expensive gate to learn why it failed.
    run and with operator authorization. Default keep is 1. Pass
    `--include-failed` only when reclaiming failed diagnostics.
 
-A resumed repair is not release attestation. Let it finish the remaining named gates;
-the checkpoint runner then clears repair progress and exits with rerun-required status
-2. Repeat the same release check, and accept attestation only when that next invocation
-evaluates from gate one and exits 0. Then publish only from a current prepared identity.
+The checkpoint runner no longer resumes a repair; diagnostic resume and its
+rerun-required status 2 have been removed. After a fix, repeat the same release check:
+it evaluates from gate one. Accept attestation only when an invocation runs every gate
+from gate one and exits 0. Then publish only from a current prepared identity.
 The retained release plan and verification must name the
 derived release class and stable predecessor; contribution dispositions must
 name their milestone; required collateral must bind its local source hashes,

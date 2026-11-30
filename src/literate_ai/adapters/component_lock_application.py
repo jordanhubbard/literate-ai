@@ -10,7 +10,12 @@ from literate_ai.contracts import (
     ContentIdentity,
     rebuild_project_authority_identity,
 )
-from literate_ai.projects import LoadedProject, PinnedInputClosureError
+from literate_ai.projects import (
+    LoadedProject,
+    PinnedInputClosureError,
+    project_observation_pass,
+    read_only_project_configuration_parses,
+)
 
 from .component_lock_planning import (
     ComponentCatalogSnapshot,
@@ -84,6 +89,15 @@ def current_project_component_lock_bindings(
     project: LoadedProject,
 ) -> tuple[tuple[ComponentLock, ComponentCatalogSnapshot], ...]:
     """Preserve each verified selection's canonical source-reference context."""
+    # One read-only pass shares its pure project observations; closing the pass
+    # re-observes each of them before any binding is returned.
+    with read_only_project_configuration_parses(), project_observation_pass():
+        return _current_project_component_lock_bindings(project)
+
+
+def _current_project_component_lock_bindings(
+    project: LoadedProject,
+) -> tuple[tuple[ComponentLock, ComponentCatalogSnapshot], ...]:
     bindings: list[tuple[ComponentLock, ComponentCatalogSnapshot]] = []
     reader = FilesystemLockedGenerationAuthorityReader()
     catalog = None
@@ -134,9 +148,16 @@ def current_component_lock_identity(component_root: Path) -> ContentIdentity:
 def current_component_lock(component_root: Path) -> ComponentLock:
     """Read one exact current lock and its complete pinned input closure."""
 
+    return current_component_lock_binding(component_root)[0]
+
+
+def current_component_lock_binding(
+    component_root: Path,
+) -> tuple[ComponentLock, ComponentCatalogSnapshot]:
+    """Expose the same verified selection with its actual pinned-input context."""
     return _read_current_component_lock(
         component_root, FilesystemLockedGenerationAuthorityReader(), None
-    )[0]
+    )
 
 
 def _read_current_component_lock(

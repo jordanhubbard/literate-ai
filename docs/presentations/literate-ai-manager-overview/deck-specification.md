@@ -44,12 +44,13 @@ Every slide carries speaker notes recording its authority and its limits.
 
 The deck also carries a second, shorter labeled sequence — release engineering —
 positioned in Consequences, after the application-DAG and fan-out claims and before the
-investment horizon. That sequence must show a real fail-fast/resume checkpoint state
-(not a hypothetical), name both dispatch targets (a private worker fleet and GitHub
-Actions) as the same gate under one command while stating that GitLab is recognized but
-fail-closed as unsupported, show real recorded per-step timing evidence, and state what
-a provenance pin protects against and what happens when it fails. It must also make the
-release evidence boundary visible: execution leaves a hierarchical, pointer-bearing
+investment horizon. That sequence must show the real fail-fast checkpoint behaviour
+(not a hypothetical: a repair invokes every gate again from gate one), name both
+dispatch targets (a private worker fleet and GitHub Actions) as the same gate under one
+command while stating that GitLab is recognized but fail-closed as unsupported, show
+real recorded per-step timing evidence, and state what a provenance pin protects
+against and what happens when it fails. It must also make the release evidence
+boundary visible: execution leaves a hierarchical, pointer-bearing
 ledger, but that ledger indexes evidence rather than authorizing or accepting a release.
 
 ## Release Policy
@@ -111,8 +112,10 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
 
 ### Release engineering (labeled technical sequence)
 
-19. Release checks resume from where they stopped, not from zero. Draw every name in
-    the current Makefile `RELEASE_GATES` list (15 as of 1.3.0).
+19. Release checks fail fast, then rerun from gate one. Draw every name in the current
+    Makefile `RELEASE_GATES` list (15 as of 1.3.0) for both the failed run and the
+    repair run, which invokes every gate again with no outer checkpoint prefix skipped;
+    pins identify a run and prove no coverage.
 20. Release Policy: writable `main`, exact-main RCs, and locked release lines. Preserve
     the one-gate target diagram while making the policy explicit: only README Release
     Engineers merge or create/publish major/minor; configured loose writers get only a
@@ -130,13 +133,12 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
 
 ### Consequences (continued)
 
-23. The 1.3 release builds on the 1.2 repair, cross-host worker, Mix, and forge
-    foundation. It adds reviewed original-source first binding, target-bound Python
-    source projection, FreeBSD worker and target foundations, native SDK tree custody,
-    and retained execution hardening. Distinguish these implemented framework slices
-    from complete FreeBSD platform admission, Windows ARM64 host realization, remote
-    native-package custody, production action-DAG/LAN-cache qualification, and the
-    remaining retained-project end-to-end acceptance deferred to 1.4 or 1.3.1.
+23. Show how an importing team evaluates a retained Cargo library in the 1.4
+    candidate. Preparing a locked SDK supplies an input for provider qualification.
+    The provider applies its acknowledged qualification plan and supplies the resulting
+    reference and archive to the importer. Checking the archive identifies missing packages. Materializing supplies
+    those packages. Admission requires the consumer's ordered gates and reviewed
+    per-target tests. Identify the independent provider and consumer run as pending.
 24. The end state is a living portfolio of intent.
 25. Start with one demanding application. Build for the portfolio.
 26. Build the system that builds the software.
@@ -145,7 +147,7 @@ collection with worktree and pull-request inspection. Keep 26 slides by revising
 
 The two-week horizon is a target, not a readiness guarantee. It covers four connected outcomes:
 
-1. Exercise installed 1.3 retained-source, native-custody, worker, package, and
+1. Exercise installed 1.4 candidate retained-source, native-custody, worker, package, and
    native-acceptance slices against a demanding downstream application and carry them
    through explicit evidence.
 2. Realize the production-containment contract as supported host backends.

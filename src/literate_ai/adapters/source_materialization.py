@@ -39,6 +39,7 @@ _EXCLUDED_NAMES = frozenset(
         ".pytest_cache",
         ".ruff_cache",
         ".venv",
+        ".litai-venv",
         "__pycache__",
         "_build",
         "node_modules",
@@ -65,8 +66,14 @@ def discover_accepted_source_provider_binding(
     *,
     entry_identities: tuple[ContentIdentity, ...] = (),
     component_lock_identity: ContentIdentity | None = None,
+    cache_root: Path | None = None,
 ) -> tuple[str, ContentIdentity] | None:
-    """Recover one portable provider binding from valid transported membership."""
+    """Recover one portable provider binding from valid transported membership.
+
+    ``cache_root`` names the default runtime store of an explicit cache-directory
+    custody, such as a remote receiver's restored attempt. Without it the
+    operator-configured project default is read.
+    """
 
     from literate_ai.cache_directories import resolve_cache_directories
 
@@ -77,7 +84,8 @@ def discover_accepted_source_provider_binding(
     )
     from literate_ai.projects import discover_project
 
-    cache_root = resolve_cache_directories(root).build_dir / "accepted-source-cache"
+    if cache_root is None:
+        cache_root = resolve_cache_directories(root).build_dir / "accepted-source-cache"
     try:
         caches = readonly_standard_source_caches(discover_project(root), cache_root)
         entries = verified_source_cache_entries(

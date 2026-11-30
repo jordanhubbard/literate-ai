@@ -33,7 +33,10 @@ class CheckpointedGateTests(unittest.TestCase):
         self.evidence_environment.start()
         self.addCleanup(self.evidence_environment.stop)
 
-    def test_repaired_success_requires_a_clean_release_evidence_rerun(self) -> None:
+    def test_repair_after_failure_reruns_every_gate_from_gate_one(self) -> None:
+        # The repository root declares a lifecycle driver, but that binds the
+        # rebuild TCB, not what a Make gate reads. Coverage is unknown, so the
+        # recorded progress of the failed run is diagnostic only and never reused.
         first_calls: list[str] = []
 
         def fail_expensive(gate: str) -> int:
@@ -56,17 +59,17 @@ class CheckpointedGateTests(unittest.TestCase):
         ]
         self.assertEqual(completed, ["fast"])
 
-        resumed_calls: list[str] = []
+        repair_calls: list[str] = []
         self.assertEqual(
             run_gates(
                 suite="release",
                 gates=self.gates,
                 state_path=self.state,
-                runner=lambda gate: resumed_calls.append(gate) or 0,
+                runner=lambda gate: repair_calls.append(gate) or 0,
             ),
-            2,
+            0,
         )
-        self.assertEqual(resumed_calls, ["expensive", "final"])
+        self.assertEqual(repair_calls, list(self.gates))
         self.assertFalse(self.state.exists())
 
         release_calls: list[str] = []

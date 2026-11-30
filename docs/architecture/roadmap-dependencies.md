@@ -71,6 +71,10 @@ and misspelled phases fail closed. `litai work record` accepts repeated
 `--completion-prerequisite` arguments. These fields do not change checkboxes or
 authorize scope moves.
 
+`litai work close` refuses to close an item while any work ID in its
+`Completion prerequisites` is still open. Release phases are not locally
+observable, so their evidence remains the item's own unchecked boxes.
+
 Release execution phases are `ready`, `prepared`, `checked`, `published`,
 `verified` and `synchronized`. Each later phase requires the preceding one;
 `checked` means the prepared candidate's release check. The separate `qualified`
@@ -92,6 +96,38 @@ review must still check that it faithfully describes acceptance criteria. The
 incident fixture preserves the historical sentences and an explicit semantic
 transcription rather than claiming natural-language inference.
 
+## Post-publication release obligations
+
+Acceptance that can exist only after a release is published, such as provider,
+tag or README readback, is release execution rather than goal acceptance. Record
+it as a separately identified obligation:
+
+```markdown
+### [ ] RELEASE-COLLATERAL-READBACK-001 — Read back published README and provider collateral
+
+- **Release execution:** 1.4.0 (post-publication obligation split from RELEASE-COLLATERAL-001)
+- **Completion prerequisites:** RELEASE-COLLATERAL-001, release:1.4.0:published
+```
+
+`Release execution` starts with one exact version and appears at most once. That
+item must name `release:VERSION:published`, `verified` or `synchronized` as a
+completion prerequisite, and must have no `Release target` or manifest entry for
+any release; validation reports `roadmap.release_execution_invalid` otherwise.
+The goal it came from keeps its release target, manifest inclusion and every
+prepublication criterion. Goal checkboxes have no phase exemption: an unchecked
+box blocks readiness whatever its prose says, and declaring a goal as release
+execution is refused. The release-closing item lists each readback obligation in
+its own `Completion prerequisites`, so `litai work close` cannot close it first.
+Whether moved text is genuinely post-publication remains a review question; the
+validator cannot interpret prose.
+
+The 1.3.1 [execution checklist](../roadmap/1.3.1-release-execution.md) and
+RELEASE-INTEGRATION-005 established this separation. In 1.4.0,
+RELEASE-COLLATERAL-001 and RELEASE-CLOSURE-001 carried their live readbacks as
+goal checkboxes, so readiness required publication. Those readbacks are now
+RELEASE-COLLATERAL-READBACK-001 and RELEASE-CLOSURE-READBACK-001; nothing is
+deferred or removed.
+
 ## Write and validation coverage
 
 - Work record/close validate before returning proposals; the CLI additionally
@@ -111,6 +147,12 @@ transcription rather than claiming natural-language inference.
 - Documentation graph validation checks conventional queue dependencies. Project
   validation additionally loads policy-selected/custom queues and manifests.
   Release readiness checks the complete ledger graph.
+- Queue selection (release policy, goal manifest, selected queue, conventional
+  queue, then an additional queue) and its exact errors belong to the
+  application function `validate_project_roadmap`, which reads only through a
+  caller-supplied read port. The adapter `require_project_roadmap_acyclic`
+  supplies the prospective overlay, a bounded role observation or the
+  filesystem as that port; it selects nothing itself.
 - `make documentation-check` runs the read-only
   `scripts/check_roadmap_dependencies.py` gate. Documentation-only CI and Python
   test cells include deterministic cycle regressions.

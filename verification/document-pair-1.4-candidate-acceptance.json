@@ -1,0 +1,78 @@
+{
+  "schema": "literate-ai/document-pair-acceptance@1",
+  "contract": "components/document-pair/acceptance/document-pair.md",
+  "accepted": true,
+  "counts": {
+    "pass": 11,
+    "fail": 0,
+    "not-applicable": 0
+  },
+  "scenarios": [
+    {
+      "requirement": "The manifest resolves",
+      "scenario": "Manifest is complete and well-formed",
+      "state": "pass",
+      "detail": "ecosystem=google-workspace, members=['narrative', 'presentation']"
+    },
+    {
+      "requirement": "The authoring package reproduces the artifact",
+      "scenario": "Every required package element is present",
+      "state": "pass",
+      "detail": "8 elements under literate-ai-manager-overview"
+    },
+    {
+      "requirement": "The manifest resolves",
+      "scenario": "No credential material is present",
+      "state": "pass",
+      "detail": "manifest and package scanned"
+    },
+    {
+      "requirement": "Access matches the declared audience",
+      "scenario": "Audience is not widened",
+      "state": "pass",
+      "detail": "realized at or below declared organization"
+    },
+    {
+      "requirement": "Access matches the declared audience",
+      "scenario": "Unauthorized publication does not occur",
+      "state": "pass",
+      "detail": "no member published without recorded authorization"
+    },
+    {
+      "requirement": "The manifest resolves",
+      "scenario": "Realized members match the declaration",
+      "state": "pass",
+      "detail": "declared=['narrative', 'presentation'], realized=['narrative', 'presentation']"
+    },
+    {
+      "requirement": "The presentation member satisfies the geometry contract",
+      "scenario": "No element escapes the surface",
+      "state": "pass",
+      "detail": "26 pages at (1280, 720), 0 escaping elements"
+    },
+    {
+      "requirement": "The presentation member satisfies the geometry contract",
+      "scenario": "Text-bearing frames do not overlap",
+      "state": "pass",
+      "detail": "26 pages, 0 overlapping text-bearing frames"
+    },
+    {
+      "requirement": "The presentation member satisfies the geometry contract",
+      "scenario": "Every page carries notes",
+      "state": "pass",
+      "detail": "26/26 pages carry non-empty notes"
+    },
+    {
+      "requirement": "The narrative member satisfies the structure contract",
+      "scenario": "Heading levels do not skip",
+      "state": "pass",
+      "detail": "73 headings, no skipped level"
+    },
+    {
+      "requirement": "The authoring package reproduces the artifact",
+      "scenario": "No unresolved placeholder ships",
+      "state": "pass",
+      "detail": "member text scanned"
+    }
+  ]
+}

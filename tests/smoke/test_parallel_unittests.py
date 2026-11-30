@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,9 @@ from unittest.mock import patch
 from literate_ai.adapters.project_lifecycle_driver import (
     lifecycle_driver_implementation_identity,
 )
+from literate_ai.evidence_ledger import open_run
+from literate_ai.evidence_timing import summarize_module_timing
+from literate_ai.parallel_unittest_timing import FILENAME, read_module_timing
 from literate_ai.parallel_unittests import available_workers
 from literate_ai.projects import LoadedProject, ProjectConfigurationStore
 
@@ -41,13 +45,59 @@ class ParallelUnittestTests(unittest.TestCase):
         )
 
     def run_suite(
-        self, workers: int = 2, timeout: float = 20, extra: tuple[str, ...] = ()
+        self,
+        workers: int = 2,
+        timeout: float = 20,
+        extra: tuple[str, ...] = (),
+        timing_write_failure: bool = False,
+        scratch_cleanup: str | None = None,
+        before_runner: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        entry = ["-m", "literate_ai.test_checkpointing"]
+        if timing_write_failure:
+            entry = [
+                "-c",
+                "import runpy; from unittest.mock import patch; "
+                "patch('literate_ai.parallel_unittest_timing.MAX_RECORD_BYTES', "
+                "1).start(); "
+                "runpy.run_module('literate_ai.test_checkpointing', "
+                "run_name='__main__')",
+            ]
+        if scratch_cleanup is not None:
+            entry = [
+                "-c",
+                "import runpy, time\n"
+                "from pathlib import Path\n"
+                "import literate_ai.parallel_unittests as runner\n"
+                "original = runner.shutil.rmtree\n"
+                "def cleanup(path, *args, **kwargs):\n"
+                "    if Path(path).name.startswith('litai-pt-'):\n"
+                + (
+                    "        raise OSError('controlled scratch cleanup failure')\n"
+                    if scratch_cleanup == "failure"
+                    else (
+                        "        until = time.monotonic_ns() + 300_000_000\n"
+                        "        while (left := until - time.monotonic_ns()) > 0:\n"
+                        "            time.sleep(left / 1e9)\n"
+                    )
+                )
+                + "    return original(path, *args, **kwargs)\n"
+                "runner.shutil.rmtree = cleanup\n"
+                "runpy.run_module('literate_ai.test_checkpointing', "
+                "run_name='__main__')",
+            ]
+        if before_runner is not None:
+            entry = [
+                "-c",
+                "import runpy\n"
+                + textwrap.dedent(before_runner)
+                + "\nrunpy.run_module('literate_ai.test_checkpointing', "
+                "run_name='__main__')",
+            ]
         return subprocess.run(
             [
                 sys.executable,
-                "-m",
-                "literate_ai.test_checkpointing",
+                *entry,
                 "python",
                 "--state",
                 str(self.state),
@@ -68,12 +118,272 @@ class ParallelUnittestTests(unittest.TestCase):
             timeout=60,
         )
 
+    def test_timing_observes_barriers_crash_and_cancellation_without_owning_results(
+        self,
+    ):
+        for name, other in (("a", "b"), ("b", "a")):
+            self.module(
+                name,
+                f'''
+                import time, unittest
+                from pathlib import Path
+                class Tests(unittest.TestCase):
+                    def test_overlap(self):
+                        Path("{name}.ready").touch()
+                        deadline = time.monotonic() + 20
+                        while not Path("{other}.ready").exists():
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.01)
+                    @classmethod
+                    def tearDownClass(cls):
+                        Path("{name}.finished").touch()
+            ''',
+            )
+        self.module(
+            "c",
+            """
+            import unittest
+            from pathlib import Path
+            LITAI_TEST_SERIAL = True
+            class Tests(unittest.TestCase):
+                def test_barrier(self):
+                    self.assertTrue(Path("a.finished").exists())
+                    self.assertTrue(Path("b.finished").exists())
+                    self.assertFalse(Path("e.ready").exists())
+        """,
+        )
+        self.module(
+            "d",
+            """
+            import os, time, unittest
+            from pathlib import Path
+            class Tests(unittest.TestCase):
+                def test_crash(self):
+                    deadline = time.monotonic() + 20
+                    while not Path("e.ready").exists():
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(.01)
+                    os._exit(23)
+        """,
+        )
+        self.module(
+            "e",
+            """
+            import time, unittest
+            from pathlib import Path
+            class Tests(unittest.TestCase):
+                def test_cancelled(self):
+                    Path("e.ready").touch()
+                    time.sleep(30)
+        """,
+        )
+        self.module(
+            "f",
+            """
+            import unittest
+            from pathlib import Path
+            LITAI_TEST_SERIAL = True
+            class Tests(unittest.TestCase):
+                def test_never_started(self):
+                    Path("f.started").touch()
+        """,
+        )
+        completed = self.run_suite()
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        report = json.loads(self.report.read_text())
+        artifacts = list(self.root.rglob(FILENAME))
+        self.assertEqual(len(artifacts), 1)
+        path = artifacts[0]
+        records, issues, size = read_module_timing(
+            path.parent.resolve(), path.parent.name
+        )
+        self.assertEqual(issues, [])
+        summary = summarize_module_timing(records, invocation=path.parent.name)
+        self.assertEqual(summary["issues"], [])
+        self.assertEqual(summary["coverage"], "complete")
+        self.assertEqual(summary["selected_modules"], 6)
+        self.assertEqual(summary["observed_peak_module_overlap"], 2)
+        rows = {row["module"]: row for row in summary["modules"]}
+        offsets = {name: row["offsets_seconds"] for name, row in rows.items()}
+        for name in ("test_a", "test_b"):
+            self.assertLessEqual(
+                offsets[name]["cleanup_complete"], offsets["test_c"]["setup_begin"]
+            )
+        for name in ("test_d", "test_e"):
+            self.assertLessEqual(
+                offsets["test_c"]["cleanup_complete"], offsets[name]["setup_begin"]
+            )
+        self.assertEqual(rows["test_d"]["disposition"], "worker-error")
+        self.assertEqual(rows["test_e"]["disposition"], "peer-cancelled")
+        self.assertEqual(rows["test_f"]["disposition"], "not-started-after-failure")
+        self.assertIsNone(rows["test_f"]["elapsed_seconds"])
+        self.assertFalse((self.root / "f.started").exists())
+        self.assertLess(len(records), 64)
+        self.assertLess(size, 64 * 8192)
+        for name in ("a.ready", "b.ready", "a.finished", "b.finished", "e.ready"):
+            (self.root / name).unlink()
+        self.state.unlink()
+        self.report.unlink()
+        failed_diagnostics = self.run_suite(timing_write_failure=True)
+        self.assertEqual(failed_diagnostics.returncode, completed.returncode)
+        self.assertEqual(failed_diagnostics.stderr.count("module timing incomplete"), 1)
+        repeated_report = json.loads(self.report.read_text())
+        self.assertEqual(repeated_report["summary"], report["summary"])
+        self.assertEqual(repeated_report["outcomes"], report["outcomes"])
+
     def test_worker_count_validation(self) -> None:
         for invalid in (0, -1, True, "2.5", "01", "invalid"):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 available_workers(invalid)
         self.assertEqual(available_workers("3"), 3)
         self.assertGreaterEqual(available_workers("auto"), 1)
+
+    def test_spawn_return_timing_is_sampled_before_bind_and_written_after_it(self):
+        self.module(
+            "one",
+            """
+            import unittest
+            class Tests(unittest.TestCase):
+                def test_pass(self):
+                    self.assertTrue(True)
+        """,
+        )
+        completed = self.run_suite(
+            before_runner="""
+            import json, time
+            from pathlib import Path
+            from literate_ai.adapters._processes import ProcessTreeOwnership
+            from literate_ai.parallel_unittest_timing import ModuleTiming
+            original_bind = ProcessTreeOwnership.bind
+            original_emit = ModuleTiming.emit
+            observations = {}
+            def bind(owner, pid):
+                observations["bind_started_ns"] = time.monotonic_ns()
+                original_bind(owner, pid)
+                observations["bind_finished_ns"] = time.monotonic_ns()
+            def emit(writer, kind, **values):
+                if kind == "spawn_returned":
+                    offset = values.get("offset_ns")
+                    Path("bind-observation.json").write_text(json.dumps({
+                        "bound_before_diagnostic": "bind_finished_ns" in observations,
+                        "sample_precedes_bind": (isinstance(offset, int)
+                            and offset + writer.origin
+                                <= observations["bind_started_ns"]),
+                    }))
+                original_emit(writer, kind, **values)
+            ProcessTreeOwnership.bind = bind
+            ModuleTiming.emit = emit
+        """
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            json.loads((self.root / "bind-observation.json").read_text()),
+            {"bound_before_diagnostic": True, "sample_precedes_bind": True},
+        )
+
+    def test_timing_includes_scratch_cleanup_and_keeps_failed_deletion_open(self):
+        self.module(
+            "one",
+            """
+            import unittest
+            class Tests(unittest.TestCase):
+                def test_pass(self):
+                    self.assertTrue(True)
+        """,
+        )
+        for mode in ("delay", "failure"):
+            with self.subTest(mode=mode):
+                before = set(self.root.rglob(FILENAME))
+                self.state.unlink(missing_ok=True)
+                completed = self.run_suite(scratch_cleanup=mode)
+                paths = set(self.root.rglob(FILENAME)) - before
+                self.assertEqual(len(paths), 1)
+                path = paths.pop()
+                request = json.loads((path.parent / "0/request.json").read_text())
+                self.addCleanup(shutil.rmtree, request["scratch"], ignore_errors=True)
+                records, issues, _ = read_module_timing(
+                    path.parent.resolve(), path.parent.name
+                )
+                self.assertEqual(issues, [])
+                result = summarize_module_timing(records, invocation=path.parent.name)
+                row = result["modules"][0]
+                if mode == "delay":
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(result["coverage"], "complete")
+                    # Require the full injected interval in the same clock's
+                    # integer observations; Windows tick quantization and float
+                    # subtraction cannot shorten the fixture's promised span.
+                    offsets = {
+                        record["kind"]: record["offset_ns"] for record in records
+                    }
+                    for field, begin in (
+                        ("scratch_cleanup_seconds", "scratch_removal_begin"),
+                        ("cleanup_seconds", "cleanup_begin"),
+                    ):
+                        elapsed_ns = offsets["scratch_removed"] - offsets[begin]
+                        self.assertGreaterEqual(elapsed_ns, 300_000_000)
+                        self.assertAlmostEqual(row[field], elapsed_ns / 1e9, places=9)
+                    self.assertEqual(row["scratch_disposition"], "removed")
+                    self.assertEqual(
+                        row["elapsed_seconds"],
+                        row["offsets_seconds"]["scratch_removed"]
+                        - row["offsets_seconds"]["setup_begin"],
+                    )
+                else:
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn("unclosed_invocation", result["issues"])
+                    self.assertIsNone(row["elapsed_seconds"])
+                    self.assertIsNone(row["cleanup_seconds"])
+                    self.assertEqual(row["scratch_disposition"], "unknown")
+
+    def test_timing_registers_once_with_the_owning_evidence_run(self):
+        from literate_ai.parallel_unittest_timing import ROLE, registered_module_timings
+
+        self.module(
+            "one",
+            """
+            import unittest
+            class Tests(unittest.TestCase):
+                def test_pass(self):
+                    self.assertTrue(True)
+        """,
+        )
+        with patch.dict(os.environ, {"OBJ_DIR": str(self.root / "objects")}):
+            evidence = open_run(self.root, operation="timing-control")
+            self.assertIsNotNone(evidence)
+            self.environment["OBJ_DIR"] = str(self.root / "objects")
+            self.environment["LITAI_EVIDENCE_RUN"] = str(evidence.root)
+            completed = self.run_suite()
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            index = evidence.reduced()
+            pointers = [
+                output
+                for node in index["nodes"]
+                for output in node["outputs"]
+                if output["role"] == ROLE
+            ]
+            self.assertEqual(len(pointers), 1)
+            result = registered_module_timings(index, evidence.root)
+            self.assertEqual(result["issues"], [])
+            self.assertEqual(len(result["invocations"]), 1)
+            self.assertEqual(result["invocations"][0]["coverage"], "complete")
+            self.assertEqual(result["invocations"][0]["selected_modules"], 1)
+            # CI uploads only the evidence directory. Reopen that exact archive
+            # after removing the original evidence and private worker spool.
+            archive = shutil.make_archive(
+                str(self.root / "evidence-export"),
+                "zip",
+                root_dir=evidence.root.parent,
+            )
+            shutil.rmtree(evidence.root.parent)
+            shutil.rmtree(self.root / "workers")
+            downloaded = (self.root / "downloaded").resolve()
+            shutil.unpack_archive(archive, downloaded)
+            relocated = downloaded / evidence.root.name
+            exported_index = json.loads((relocated / "index.json").read_bytes())
+            exported = registered_module_timings(exported_index, relocated)
+            self.assertEqual(exported, result)
+            self.assertFalse(Path(pointers[0]["path"]).is_absolute())
 
     def test_modules_overlap_with_private_directories(self) -> None:
         for name, other in (("a", "b"), ("b", "a")):
@@ -127,6 +437,82 @@ class ParallelUnittestTests(unittest.TestCase):
         result = self.run_suite()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_priority_dispatch_preserves_groups_ties_and_serial_barriers(self) -> None:
+        for name in "abcdefg":
+            priority = 100 if name == "d" else 10 if name in "cfg" else 0
+            self.module(
+                name,
+                f'''
+                import unittest
+                from pathlib import Path
+                LITAI_TEST_PRIORITY = {priority}
+                LITAI_TEST_SERIAL = {name == "d"}
+                class Tests(unittest.TestCase):
+                    def test_01(self):
+                        if "{name}" == "d":
+                            for before in "abc":
+                                self.assertEqual(
+                                    Path(before + ".sequence").read_text(), "12"
+                                )
+                            for after in "efg":
+                                self.assertFalse(Path(after + ".sequence").exists())
+                        elif "{name}" in "efg":
+                            self.assertEqual(Path("d.sequence").read_text(), "12")
+                        Path("{name}.sequence").write_text("1")
+                        with Path("starts").open("a") as output:
+                            output.write("{name}\\n")
+                    def test_02(self):
+                        self.assertEqual(Path("{name}.sequence").read_text(), "1")
+                        Path("{name}.sequence").write_text("12")
+                ''',
+            )
+        completed = self.run_suite()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(self.report.read_text())["summary"]["passed"], 14)
+        paths = list(self.root.rglob(FILENAME))
+        self.assertEqual(len(paths), 1)
+        records, issues, _size = read_module_timing(
+            paths[0].parent.resolve(), paths[0].parent.name
+        )
+        self.assertEqual(issues, [])
+        names = {
+            row["module_id"]: row["module"]
+            for row in records
+            if row["kind"] == "selected"
+        }
+        self.assertEqual(
+            [
+                names[row["module_id"]]
+                for row in records
+                if row["kind"] == "setup_begin"
+            ],
+            ["test_c", "test_a", "test_b", "test_d", "test_f", "test_g", "test_e"],
+        )
+        workers = self.root / "workers"
+        before = set(workers.iterdir())
+        for name in "abcdefg":
+            (self.root / (name + ".sequence")).unlink()
+        (self.root / "starts").unlink()
+        serial = self.run_suite(workers=1)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertEqual(
+            (self.root / "starts").read_text().splitlines(), list("abcdefg")
+        )
+        original = (self.root / "test_c.py").read_text()
+        self.report.unlink()
+        for invalid in ("True", "101", "-1", '"10"'):
+            with self.subTest(invalid=invalid):
+                (self.root / "test_c.py").write_text(
+                    original.replace(
+                        "LITAI_TEST_PRIORITY = 10", "LITAI_TEST_PRIORITY = " + invalid
+                    )
+                )
+                rejected = self.run_suite()
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("LITAI_TEST_PRIORITY must be an integer", rejected.stderr)
+                self.assertEqual(set(workers.iterdir()), before)
+                self.assertFalse(self.report.exists())
+
     def _declare_checkpoint_authority(self) -> None:
         source = ProjectConfigurationStore(SOURCE.parent).read().definition
         (self.root / "driver.py").write_text("# Immutable fixture driver authority.\n")
@@ -175,9 +561,9 @@ class ParallelUnittestTests(unittest.TestCase):
                 )
                 if declared:
                     self._declare_checkpoint_authority()
-                self._repair_out_of_order(declared)
+                self._repair_out_of_order()
 
-    def _repair_out_of_order(self, declared: bool) -> None:
+    def _repair_out_of_order(self) -> None:
         self.module(
             "a",
             """
@@ -188,17 +574,23 @@ class ParallelUnittestTests(unittest.TestCase):
                     with Path("a.executions").open("a") as log:
                         log.write("a\\n")
                 def test_repair(self):
-                    time.sleep(.3)
+                    # Fail only after the other worker has flushed its report.
+                    # A fixed sleep races process startup on a busy host.
+                    deadline = time.monotonic() + 20
+                    while not Path("b.finished").exists():
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(.01)
                     self.assertTrue(Path("fixed").exists())
         """,
         )
         self.module(
             "b",
             """
-            import unittest
+            import atexit, unittest
             from pathlib import Path
             class Tests(unittest.TestCase):
                 def test_fast(self):
+                    atexit.register(Path("b.finished").touch)
                     with Path("executions").open("a") as log:
                         log.write("b\\n")
                 @unittest.skip("intentional repair skip")
@@ -207,10 +599,13 @@ class ParallelUnittestTests(unittest.TestCase):
         )
         first = self.run_suite()
         self.assertEqual(first.returncode, 1, first.stderr)
+        # "fixed" is an external precondition that no authority covers. Declared
+        # lifecycle-driver authority does not bind what the tests read, so the
+        # repair is a complete fresh execution in both projects.
         (self.root / "fixed").touch()
         repair = self.run_suite()
-        self.assertEqual(repair.returncode, 2 if declared else 0, repair.stderr)
-        executions = 1 if declared else 2
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        executions = 2
         self.assertEqual((self.root / "a.executions").read_text(), "a\n" * executions)
         self.assertEqual(json.loads(self.report.read_text())["summary"]["skipped"], 1)
         self.assertEqual((self.root / "executions").read_text(), "b\n" * executions)
@@ -410,16 +805,19 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
                 )
                 if declared:
                     self._declare_checkpoint_authority()
-                self._known_failure_semantics(declared)
+                self._known_failure_semantics()
 
-    def _known_failure_semantics(self, declared: bool) -> None:
+    def _known_failure_semantics(self) -> None:
         from literate_ai.contracts.identity import ContentIdentity, canonical_identity
         from literate_ai.contracts.known_test_failures import (
             KnownTestFailureAnnotation,
             KnownTestFailureCause,
             KnownTestFailurePolicy,
         )
-        from literate_ai.known_failure_checkpoints import annotate_known_failure
+        from literate_ai.known_failure_checkpoints import (
+            annotate_known_failure,
+            inspect_known_failures,
+        )
 
         self.module(
             "a",
@@ -458,13 +856,11 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
         )
         result = self.run_suite(extra=arguments)
         self.assertEqual(result.returncode, 1, result.stderr)
+        # Input coverage is unknown in both projects: the annotated test executes.
         self.assertEqual(
-            json.loads(self.report.read_text())["summary"]["known_failed"],
-            1 if declared else 0,
+            json.loads(self.report.read_text())["summary"]["known_failed"], 0
         )
-        self.assertEqual(
-            (self.root / "executions").read_text(), "once\n" * (1 if declared else 2)
-        )
+        self.assertEqual((self.root / "executions").read_text(), "once\n" * 2)
         result = self.run_suite(
             extra=("--context-identity", canonical_identity({"worker": "b"}).uri)
         )
@@ -476,8 +872,14 @@ raise SystemExit(run_unittest_suite(unittest.TestSuite([test, test]),
         result = self.run_suite(extra=(*arguments, "--release-evidence"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.report.read_text())["summary"]["passed"], 1)
+        self.assertEqual((self.root / "executions").read_text(), "once\n" * 4)
+        # A success under unknown coverage never clears retained debt.
         self.assertEqual(
-            (self.root / "executions").read_text(), "once\n" * (3 if declared else 4)
+            [
+                item.test_key
+                for item in inspect_known_failures(self.state, "python-unittest")
+            ],
+            [report["outcomes"][0]["test_key"]],
         )
 
     def test_windows_gate_exposes_parallel_fail_fast_and_serial_debugging(self) -> None:

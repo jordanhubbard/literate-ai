@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from literate_ai.projects import load_project
 from tests.support.fixtures_test_project_update_adapter import _origin
 from tests.support.root_parent_adapter import RootParentProjectInitializationAdapter
 
@@ -16,11 +17,13 @@ class CargoWrapperAdoptionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cargo"), "Cargo required for native adoption")
     def test_native_cargo_baseline_and_wrapper_lock_bind_retained_shim(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "cargo-project"
+            # `proj` and `adoption` stay short. Cargo's test executable is
+            # linked at `target/debug/build/<package>/<hash>/out/<package>-<hash>.exe`,
+            # and link.exe cannot open a path longer than 259 characters.
+            root = Path(directory) / "proj"
             (root / "src").mkdir(parents=True)
             (root / "Cargo.toml").write_text(
-                '[package]\nname="litai-adoption-fixture"\nversion="0.1.0"\n'
-                'edition="2021"\n',
+                '[package]\nname="adoption"\nversion="0.1.0"\nedition="2021"\n',
                 encoding="utf-8",
             )
             original = (
@@ -33,15 +36,20 @@ class CargoWrapperAdoptionTests(unittest.TestCase):
                 standard_binding_provider=lambda: None,
                 initialization_origin_provider=lambda: _origin("a", "1.4.0"),
             ).initialize(root, convert=True, source_intelligence_provider="none")
+            project = load_project(root)
             manifest = json.loads(
-                (root / "literate.project.json").read_text(encoding="utf-8")
+                project.context.manifest_path.read_text(encoding="utf-8")
             )
             self.assertIn(
                 "+flavor://literate-ai/lang-rust", manifest["default_flavor_selectors"]
             )
-            wrapper = root / "components/legacy-project-wrapper"
+            # Retained source keeps its application coordinate; the wrapper's
+            # framework metadata is placed under the declared framework root.
+            wrapper_coordinate = "components/legacy-project-wrapper"
+            implementation = root / wrapper_coordinate / "implementation"
+            wrapper = project.framework_root / wrapper_coordinate
             self.assertEqual(
-                (wrapper / "implementation/src/main.rs").read_text(encoding="utf-8"),
+                (implementation / "src/main.rs").read_text(encoding="utf-8"),
                 original,
             )
             lock = json.loads(

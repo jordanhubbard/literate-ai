@@ -98,6 +98,11 @@ def _px(v: float) -> Emu:
     return Emu(round(v * PX))
 
 
+def _font(size_px: float) -> Pt:
+    """Type sizes are authored in canvas px (96dpi), like every coordinate."""
+    return Pt(size_px * 72 / 96)
+
+
 def _set_alpha(fill, opacity: float) -> None:
     solid_fill = fill.fore_color._xFill
     srgb = solid_fill.find(qn("a:srgbClr"))
@@ -147,7 +152,7 @@ def text(slide, value, x, y, w, h, size=28, color=C["ink"], bold=False, **opts):
             para.alignment = align
         for run in para.runs:
             run.font.name = font_name
-            run.font.size = Pt(size)
+            run.font.size = _font(size)
             run.font.bold = bold
             run.font.italic = italic
             run.font.color.rgb = _rgb(color)
@@ -195,10 +200,10 @@ def labeled_card(slide, x, y, w, h, fill, heading, body, heading_color, body_col
         para.alignment = PP_ALIGN.CENTER
         para.text = line
         if i == 0:
-            para.space_after = Pt(10)
+            para.space_after = _font(10)
         for run in para.runs:
             run.font.name = FONT
-            run.font.size = Pt(heading_size if i == 0 else body_size)
+            run.font.size = _font(heading_size if i == 0 else body_size)
             run.font.bold = True
             run.font.color.rgb = _rgb(heading_color if i == 0 else body_color)
     tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -410,7 +415,7 @@ def build() -> Path:
     add_image_cover(s, "application-foundry")
     wash(s, 0, 0, 610, H, 0.36)
     pill(s, "THE NEXT STEP", 70, 50, 150, C["white"], C["ink"])
-    text(s, "The goal is not better\ncode generation.", 70, 126, 490, 105, 45, C["white"], True)
+    text(s, "The goal is not better\ncode generation.", 70, 126, 490, 105, 38, C["white"], True)
     text(s, "It is the governed creation of complete applications: interfaces, services, resources, tests, packages, releases, and runtime projections.", 72, 278, 440, 126, 21, C["fog"])
     text(s, "An application foundry.", 72, 486, 400, 38, 28, C["orange2"], True)
     footer(s, 6, True)
@@ -654,7 +659,7 @@ def build() -> Path:
     add_image_cover(s, "one-many")
     wash(s, 0, 0, 585, H, 0.30)
     pill(s, "COMPOUNDING REUSE", 70, 48, 202, C["white"], C["ink"])
-    text(s, "One application intent\ncan serve many products\nand runtimes.", 70, 122, 455, 158, 44, C["white"], True)
+    text(s, "One application intent\ncan serve many products\nand runtimes.", 70, 122, 500, 158, 36, C["white"], True)
     text(s, "Flavors make language, OS, build, packaging, deployment, and hardware variation explicit—without forking behavior.", 72, 336, 430, 112, 20, C["fog"])
     shape(s, "roundRect", 72, 462, 440, 58, C["panel"], radius="rounded-lg")
     text(s, "Packaging composes too: pip + Conan can serve different\ncommunities from the same exact Component authority.", 92, 474, 410, 36, 13, C["fog"])
@@ -699,7 +704,7 @@ def build() -> Path:
     add_image_cover(s, "manager-section")
     wash(s, 0, 0, 620, H, 0.40)
     pill(s, "ONE OPERATING MODEL", 70, 50, 205, C["white"], C["ink"])
-    text(s, "One authority connects\nroadmap to operations.", 70, 136, 500, 96, 39, C["white"], True)
+    text(s, "One authority connects\nroadmap to operations.", 70, 136, 500, 96, 34, C["white"], True)
     text(s, "Product intent, engineering execution, program dependencies, and operational evidence become different views of the same content-identified system.", 72, 286, 460, 118, 19, C["fog"])
     for i, label in enumerate(["ROADMAP", "ENGINEERING", "RELEASE", "OPERATIONS"]):
         pill(s, label, 620 + i * 150, 620, 132, C["green2"] if i == 3 else C["panel"], C["white"])
@@ -714,7 +719,7 @@ def build() -> Path:
     add_image_cover(s, "legacy-transform")
     shape(s, "rect", 0, 0, 660, H, C["ink"])
     pill(s, "MODERNIZATION", 70, 50, 155, C["white"], C["ink"])
-    text(s, "Existing systems become\nstarting knowledge.", 70, 124, 540, 96, 40, C["white"], True)
+    text(s, "Existing systems become\nstarting knowledge.", 70, 124, 540, 96, 35, C["white"], True)
     steps = [
         ("INDEX", "inert mirror", "01"),
         ("DRAFT", "reviewable specs", "02"),
@@ -767,37 +772,39 @@ def build() -> Path:
         "Native build and package managers remain delegated execution engines, never specification authority.",
     ])
 
-    # 19 - RELEASE ENGINEERING 1/4 - checkpointed resume
+    # 19 - RELEASE ENGINEERING 1/4 - fail-fast checks that rerun from gate one
     s = add_slide(C["white"])
-    title(s, "Release checks resume from where they stopped, not from zero.", "A checkpoint is keyed by content, not by intent to skip work — so a resumed pass is always safe to trust, and is never silently promoted to a full pass.", False, 19, "RELEASE ENGINEERING · 1/4")
-    gates = ["layout", "export", "python", "lint", "format", "openspec", "doc-check", "driver", "skills", "e2e", "wheel", "install", "proj-e2e", "samples", "receipt"]
+    title(s, "Release checks fail fast, then rerun from gate one.", "Not selective testing: a gate can read anything, so no earlier pass, stored receipt or known-failure note lets the outer runner skip a gate or test. Pins name the run; they prove no coverage.", False, 19, "RELEASE ENGINEERING · 1/4")
+    # Order is the Makefile RELEASE_GATES order.
+    gates = ["layout", "export", "lint", "format", "openspec", "doc-check", "python", "driver", "skills", "e2e *", "wheel", "install", "proj-e2e", "samples", "receipt"]
     gate_w = 71
     start_x = 70
     y0 = 316
     for i, g in enumerate(gates):
         x = start_x + i * (gate_w + 5)
-        state = "done" if i < 7 else ("failed" if i == 7 else "pending")
-        fill = C["green2"] if state == "done" else (C["red"] if state == "failed" else C["fog"])
-        stroke = "none" if state != "pending" else C["line"]
+        state = "passed" if i < 7 else ("failed" if i == 7 else "not-run")
+        fill = C["green2"] if state == "passed" else (C["red"] if state == "failed" else C["fog"])
+        stroke = "none" if state != "not-run" else C["line"]
         shape(s, "roundRect", x, y0, gate_w, 44, fill, radius="rounded-lg", stroke=stroke, strokeWidth=1)
-        text(s, g, x, y0 + 15, gate_w, 20, 8, C["ink"] if state != "pending" else C["steel"], True, align="center")
-    text(s, "FIRST RUN — stops at driver-review, exit status names an interrupted run", 70, 368, 900, 20, 13, C["red"], True)
-    arrow(s, 200, 412, 300, C["orange"])
-    text(s, "resume", 210, 392, 100, 18, 12, C["orange"], True)
+        text(s, g, x, y0 + 15, gate_w, 20, 8, C["ink"] if state != "not-run" else C["steel"], True, align="center")
+    text(s, "FIRST RUN — fails at driver-review; the gates after it never start", 70, 368, 900, 20, 13, C["red"], True)
+    # The repair arrow spans the seven gates that passed before: they run again.
+    arrow(s, 70, 412, 70 + 7 * (gate_w + 5) - 5, C["orange"])
+    text(s, "fix, then rerun: these seven are invoked again", 80, 390, 520, 18, 12, C["orange"], True)
     for i, g in enumerate(gates):
         x = start_x + i * (gate_w + 5)
-        state = "skipped" if i < 7 else "done"
-        fill = C["panel"] if state == "skipped" else C["green2"]
-        shape(s, "roundRect", x, 432, gate_w, 44, fill, radius="rounded-lg")
-        text(s, g, x, 432 + 15, gate_w, 20, 8, C["muted"] if state == "skipped" else C["ink"], True, align="center")
-    text(s, "SECOND RUN — the first seven gates are not rerun; only driver-review onward executes", 70, 484, 900, 20, 13, C["green"], True)
-    shape(s, "roundRect", 70, 528, 1140, 96, C["code"], radius="rounded-lg")
-    mono(s, "python-check: content-hash per test module — always safe to trust a resume\nrelease-check: gate-name list only, no content fingerprint — reset explicitly\n                before re-validating a checkout against a different commit", 92, 546, 1096, 64, 13, C["fog"])
+        shape(s, "roundRect", x, 432, gate_w, 44, C["green2"], radius="rounded-lg")
+        text(s, g, x, 432 + 15, gate_w, 20, 8, C["ink"], True, align="center")
+    text(s, "REPAIR RUN — all 15 gates are invoked again from gate one; no passed prefix is skipped", 70, 484, 900, 20, 13, C["green"], True)
+    shape(s, "roundRect", 70, 524, 1140, 116, C["code"], radius="rounded-lg")
+    mono(s, "python-check:  starts at test one; known-failure tests still run\nrelease-check: starts at gate one; a stored receipt never skips a gate\npins:          identify the run; they do not prove what it read\nfull pass:     exit 0 is an observed fresh run, not release acceptance\n* e2e:         its nested installed-e2e sentinel can still skip (open)", 92, 536, 1096, 98, 13, C["fog"])
     footer(s, 19)
     notes(s, [
-        "Authority: scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, and docs/user/troubleshooting.md's checkpoint sections.",
-        "Gate names abbreviated for slide width; the real 15-gate list is repository-layout-check, public-export-check, python-check, lint, format-check, openspec-check, documentation-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (see the Makefile's RELEASE_GATES). There is no codegraph-ready gate.",
-        "A checkpointed run that resumed prior state deliberately reports a distinct exit status from a from-scratch clean pass and asks for one more full run before it counts as release evidence — a resumed pass is never silently promoted to the same evidentiary weight as a full one.",
+        "Authority: scripts/run_checkpointed_gates.py, scripts/run_checkpointed_unittests.py, src/literate_ai/test_checkpointing.py, docs/user/troubleshooting.md's \"make python-check/make release-check reruns everything after a small edit\" section, and docs/roadmap/pinned-test-dispatch.md (TEST-CACHE-001 slice 1a).",
+        "Gate names abbreviated for slide width; the real 15-gate list, in order, is repository-layout-check, public-export-check, lint, format-check, openspec-check, documentation-check, python-check, driver-review, skills-check, installed-e2e, wheel-check, install-check, installed-project-e2e, samples, test-receipt-current (the Makefile's RELEASE_GATES).",
+        "Current behaviour (after TEST-CACHE slice 1a): a Make recipe or Python test can read any file, environment variable, tool or remote state, and nothing verifies those reads, so input coverage is unknown and unknown means execution. release-check and python-check therefore start at gate one or test one on every run, stop at the first failure, discard progress from an earlier failed run, never skip a gate or suite because a stored receipt is trusted, and execute every test that carries a known-failure annotation. The lifecycle-driver TCB, documentation-authority and suite pins identify the run; they are report coordinates, not coverage. This is outer-runner behaviour only: native build caches and the selected-wheel artifact sharing inside the release sequence are kept intentionally, so a re-invoked gate does not necessarily start cold.",
+        "Limits: a complete pass returns 0, but that is an observed outcome of a fresh run, not acceptance of a qualified candidate. Guards against inputs changing during a run are not implemented, retained known-failure debt is never cleared by a pass, and final release acceptance remains open (TEST-CACHE-001). The nested installed-e2e gate (scripts/installed_e2e_gate.py) still keeps its own success sentinel and can skip its proof inside an otherwise fresh release-check; that is open work.",
+        "Historical: earlier editions of this slide showed release-check reusing an exact gate prefix and python-check reusing passed tests under unchanged pins, with a resumed repair exiting 2. Slice 1a removed that diagnostic resume and the special exit status 2 for a completed resumed repair from both runners; a failing gate's own exit code, which may be 2, is still propagated. The separate sample fan-out runner (scripts/fanout_samples.py, slide 15) is unchanged: it still resumes provisional target checkpoints and exits 2, asking for a from-the-beginning rerun before release evidence.",
     ])
 
     # 20 - RELEASE ENGINEERING 2/4 - Release Policy
@@ -827,34 +834,45 @@ def build() -> Path:
         "Every PR body has exactly one Literate-AI-Release: major.minor or Literate-AI-Release: none line. Missing, duplicate, malformed, stale, and other-line values remain unknown.",
         "LitAI enforces command authorization and state. Forge branch protection is separate and should mirror this policy; no live forge-protection claim is made here.",
         "Peer-work collection records exact merged or reason-bearing dead markers, inspects open PRs and every worktree, rejects stale/unmerged/protected/dirty state, plans by default, and requires --apply --authorize-delete.",
-        "ADR 0034 adds a Python-owned contribution sweep and authenticated document-pair preflight for every major or minor cut. This slide does not claim v1.3.0 is already published.",
+        "ADR 0034 adds a Python-owned contribution sweep and authenticated document-pair preflight for every major or minor cut. The release operator verifies both published documents before cutting a minor release.",
         "Gate target selection remains local worker fleet or GitHub Actions with the same declared gate; GitLab is recognized but fail-closed, and a single legacy-local VM remains complete when no fleet is configured.",
-        "1.3 retains the explicit SemVer release policy. When the policy declares qualification, release check defaults to a tiered target: each platform x action cell is covered by the host running the coding CLI, then one workers.json worker per remaining platform, then CI; litai release qualify records exact-HEAD coverage.",
+        "The candidate retains the explicit SemVer release policy. When the policy declares qualification, release check defaults to a tiered target: each platform x action cell is covered by the host running the coding CLI, then one workers.json worker per remaining platform, then CI; litai release qualify records exact-HEAD coverage.",
     ])
 
     # 21 - RELEASE ENGINEERING 3/4 - every step times itself
     s = add_slide(C["white"])
-    title(s, "Every step times itself.", "Generation, build, test, and release each record one structured span — diagnostic, never authority.", False, 21, "RELEASE ENGINEERING · 3/4")
-    stages21 = ["resolve", "generate", "build", "test", "run", "accept"]
-    widths = [70, 190, 130, 150, 90, 160]
+    title(s, "Every step times itself.", "Every litai command records one structured span — diagnostic, never authority.", False, 21, "RELEASE ENGINEERING · 3/4")
+    # Verbatim recorded spans: one real working session, 2026-11-10T17:36-17:38Z
+    # (verification/manager-overview-recorded-spans.json).
+    session21 = [
+        ("project.tracker", 47),
+        ("project.tracker", 24),
+        ("work", 64),
+        ("project.validate", 2708),
+        ("project.guidance", 67),
+        ("project.guidance", 63),
+    ]
+    box_w = 182
+    longest = max(ms for _label, ms in session21)
     x = 70
-    for label, w in zip(stages21, widths, strict=True):
-        shape(s, "roundRect", x, 316, w, 56, C["panel"], radius="rounded-lg")
-        text(s, label, x, 336, w, 20, 12, C["white"], True, align="center")
-        bar_w = max(10, w - 20)
+    for label, ms in session21:
+        shape(s, "roundRect", x, 316, box_w, 56, C["panel"], radius="rounded-lg")
+        text(s, label, x, 336, box_w, 20, 12, C["white"], True, align="center")
+        bar_w = max(4, round((box_w - 20) * ms / longest))
         shape(s, "rect", x + 10, 388, bar_w, 10, C["orange"])
-        x += w + 8
-    text(s, "relative recorded duration per stage, one real run", 70, 410, 500, 20, 12, C["steel"])
+        text(s, f"{ms:,} ms", x + 10, 400, box_w - 20, 16, 10, C["steel"])
+        x += box_w + 8
+    text(s, "recorded duration_ms per command, one real working session (2026-11-10)", 70, 418, 700, 20, 12, C["steel"])
     shape(s, "roundRect", 70, 440, 1140, 188, C["code"], radius="rounded-lg")
-    text(s, "one structured JSON-Lines span per command", 92, 454, 500, 18, 11, C["orange2"], True)
-    mono(s, '{"stage": "build", "target": {"kind": "local", "id": "worker-a"},\n "coding_cli": "claude", "model": "claude-sonnet-5",\n "start": "2026-08-19T18:41:02Z", "end": "2026-08-19T18:44:11Z",\n "duration_seconds": 189.4, "outcome": "pass"}', 92, 480, 1096, 132, 13, C["fog"])
+    text(s, "one recorded JSON-Lines span (verbatim)", 92, 454, 500, 18, 11, C["orange2"], True)
+    mono(s, '{"coding_cli": null, "duration_ms": 2708,\n "ended_at": "2026-11-10T17:37:56.525444+00:00", "error_code": null,\n "extra": {}, "model": null, "ok": true, "run_id": "1386172621bc4bc485ae23e221e6a27e",\n "schema": "urn:literate-ai:schema:v1:performance-span", "stage": "cli.project.validate",\n "started_at": "2026-11-10T17:37:53.817220+00:00", "target_id": "project.validate",\n "target_kind": "command"}', 92, 478, 1096, 140, 12, C["fog"])
     caption_bar(s, "Diagnostic, never authority: a read-only or missing build root never fails the command it observes.", 648)
     footer(s, 21)
     notes(s, [
         "Authority: src/literate_ai/perf.py and src/literate_ai/cli/perf.py.",
-        "Every top-level litai command, and every worker dispatched during a --target local fan-out, records this span shape: stage, target kind and id, coding CLI, model, start/end timestamps, duration, and pass/fail outcome.",
+        "Every top-level litai command, and every worker dispatched during a --target local fan-out, records one span: stage, target kind and id, coding CLI, model, start/end timestamps, duration_ms, ok and error code.",
         "litai perf show / litai perf chart --dir PATH can report on an archived copy of that telemetry directly, so it survives past the disposable build directory being cleaned.",
-        "The field values shown are a representative shape, not a claim about any specific historical run's exact numbers.",
+        "The six bars and the JSON span are verbatim recorded telemetry from one real working session on 2026-11-10 (17:36-17:38 UTC); bar lengths are proportional to the recorded duration_ms. The spans are retained in verification/manager-overview-recorded-spans.json.",
     ])
 
     # 22 - RELEASE ENGINEERING 4/4 - provenance pin
@@ -863,12 +881,19 @@ def build() -> Path:
     shape(s, "roundRect", 70, 272, 552, 250, C["panel"], radius="rounded-lg", stroke=C["orange"], strokeWidth=2)
     text(s, "WHAT THE PIN PROTECTS", 92, 288, 500, 22, 15, C["orange"], True)
     text(s, "One content-addressed digest over the declared source-file closure. Any change invalidates it. Re-recording is an explicit one-line diff.", 92, 318, 508, 56, 14, C["fog"], fit=True)
-    chip(s, "pinned   sha256:c36c33630e23…", 92, 384, 508, C["code"], C["green2"], 13)
-    chip(s, "computed sha256:c36c33630e23…", 92, 426, 508, C["code"], C["green2"], 13)
-    text(s, "match — current lifecycle driver TCB", 92, 472, 508, 22, 13, C["orange2"], True)
+    # Read from this source revision's literate.project.json at build time, so the
+    # slide never shows another revision's digest as current.
+    driver = json.loads((REPO / "literate.project.json").read_text(encoding="utf-8"))[
+        "lifecycle_driver"
+    ]
+    pinned = driver["implementation_identity"]["digest"]
+    chip(s, f"recorded pin  sha256:{pinned[:12]}…", 92, 384, 508, C["code"], C["green2"], 13)
+    text(s, "driver-review recomputes it and refuses any mismatch", 92, 430, 508, 40, 13, C["orange2"], True)
     shape(s, "roundRect", 658, 272, 552, 250, C["code"], radius="rounded-lg")
-    text(s, "A REAL PIN CHECK", 680, 288, 500, 22, 13, C["orange2"], True)
-    mono(s, "lifecycle driver : sample-host-conformance\nstate            : current\ndeclared TCB:\n    scripts/run_samples.py\n    src/literate_ai\n    tests/conformance/support/runtime_oracles.py\n    …", 680, 318, 508, 180, 12, C["fog"])
+    text(s, "DECLARED TCB IN THIS SOURCE", 680, 288, 500, 22, 13, C["orange2"], True)
+    paths = driver["implementation_paths"]
+    listing = "\n".join(f"    {path}" for path in paths[:5]) + ("\n    …" if len(paths) > 5 else "")
+    mono(s, f"lifecycle driver : {driver['driver_id']}\nrecorded pin     : sha256:{pinned[:12]}…\nimplementation paths:\n{listing}", 680, 318, 508, 180, 12, C["fog"])
     # Evidence chain as chevrons, not a paragraph.
     stages22 = ["release", "gate", "host", "sample", "variant", "phase"]
     for i, label in enumerate(stages22):
@@ -879,7 +904,7 @@ def build() -> Path:
     footer(s, 22, True)
     notes(s, [
         "Authority: src/literate_ai/adapters/project_lifecycle_driver.py (lifecycle_driver_implementation_identity, the TCB pin), scripts/review_lifecycle_driver.py, and docs/user/troubleshooting.md.",
-        "The right-panel excerpt is a shortened rendering of the current scripts/review_lifecycle_driver.py pin-check output and declared implementation paths, generated from this repository rather than a hypothetical.",
+        "The recorded pin and the declared implementation paths are read from literate.project.json of the source revision this deck was built from; they are not a claim about any other revision. make driver-review (scripts/review_lifecycle_driver.py) recomputes the digest over those paths and refuses when it differs from the recorded pin.",
         "The documentation-authority marker (docs/architecture/design-traceability.md) is the same fail-closed pattern applied to the documentation surface instead of the source closure.",
         "Evidence authority: src/literate_ai/evidence_ledger.py, src/literate_ai/project_releases.py, and src/literate_ai/step_harness.py. The ledger indexes and points; it does not authorize a build or accept a release.",
         "Failure custody retains failed sample scratch, installed workspaces, and diagnostics; successful steps still clean up. The sample scratch remains external to the checkout.",
@@ -890,27 +915,25 @@ def build() -> Path:
     add_image_cover(s, "engineering-section")
     wash(s, 0, 0, 700, H, 0.58)
     wash(s, 700, 0, W - 700, 252, 0.62)
-    title(s, "1.3 advances retained source and native custody.", "Reviewed original-source binding, target-bound Python projection, FreeBSD identities, and SDK tree custody build on 1.2.", True, 23)
+    title(s, "How a team admits a retained Cargo library", "The 1.4 candidate gives importers four steps from a locked SDK to a tested consumer.", True, 23)
     work = [
-        ("ADOPT", "Reviewed original-source first binding"),
-        ("TARGET", "Python projections + FreeBSD identities"),
-        ("CARRY", "SDK trees, aliases, and package topology"),
-        ("HARDEN", "Retained execution and receipt boundaries"),
+        ("PREPARE", "Prepare the SDK and qualify the provider"),
+        ("CHECK", "Verify the archive and identify missing packages"),
+        ("MATERIALIZE", "Provision the reviewed packages"),
+        ("ADMIT", "Run consumer gates and per-target tests"),
     ]
     for i, (a, b) in enumerate(work):
         y = 272 + i * 80
         line(s, 70, y, 8, 64, C["green2"] if i == 0 else C["orange"])
         text(s, a, 96, y, 480, 26, 18, C["white"], True)
         text(s, b, 96, y + 28, 480, 28, 15, C["fog"])
-    caption_bar(s, "Landed framework slices; unfinished native and platform admission moves to 1.3.1 or 1.4.", 648, C["code"], C["orange2"], True)
+    caption_bar(s, "Independent provider and consumer qualification is pending.", 648, C["code"], C["orange2"], True)
     footer(s, 23, True)
     notes(s, [
-        "The 1.2 foundation remains: bounded candidate repair, cross-host action workers, native Mix builds, forge-default coordination, tiered qualification, plus the 1.1 scheduler/cache/package/native-acceptance foundation and 1.0 operator/release boundaries.",
-        "ADOPT: reviewed first Standard binding and original-source admission preserve existing receipt policy, historical evidence, and source authority. Retained execution and downstream release admission remain separate gates.",
-        "TARGET: target-bound Python source projection keeps original source intact while binding reviewed exclusions to exact marker and lock authority. FreeBSD worker and target identities landed as development foundations, not complete platform acceptance.",
-        "CARRY: versioned SDK tree, alias, hard-link, package-plan, and topology contracts preserve exact producer and consumer custody. Decoding or relocating a tree grants no producer, package, or release admission by itself.",
-        "HARDEN: retained execution now binds Windows system context, executable intent, scoped secondary identities, runtime paths, and current installed bytes more tightly. Several native end-to-end qualifications remain deliberately deferred.",
-        "Deferred from 1.3.0: bounded diagnostics and reliability fixes move to 1.3.1; complete FreeBSD admission, Windows ARM64 realization, remote native packaging, production action-DAG/LAN-cache proof, and broader retained-project feature contracts move to 1.4.",
+        "The operator procedure in docs/user/retained-cargo.md describes the provider and importer responsibilities under ADR 0040.",
+        "For a locked native SDK, the provider prepares the selected component and target. The provider uses the SDK completion digest and size to plan qualification. Applying the acknowledged plan publishes the qualification reference and archive for the importer.",
+        "Check verifies the provider qualification, reviewed importer files, archive, and any installed packages. Materialize provisions missing packages under the declared disposable roots.",
+        "Admission requires the reviewed source roots to be absent and runs the ordered consumer gates and independently reviewed per-target tests. The release still needs a genuine independent provider archive and matching consumer run.",
     ])
 
     # 24 - end state
@@ -918,7 +941,7 @@ def build() -> Path:
     add_image_cover(s, "living-portfolio")
     wash(s, 0, 0, 575, H, 0.35)
     pill(s, "THE END STATE", 70, 50, 145, C["white"], C["ink"])
-    text(s, "A living portfolio\nof intent.", 70, 136, 430, 104, 48, C["white"], True)
+    text(s, "A living portfolio\nof intent.", 70, 136, 430, 104, 42, C["white"], True)
     text(s, "Shared capabilities evolve once. Products compose them independently. Every change carries its dependency path and proof forward.", 72, 294, 420, 118, 21, C["fog"])
     text(s, "Software becomes a regeneratable knowledge system.", 72, 506, 440, 64, 25, C["orange2"], True)
     footer(s, 24, True)
@@ -929,7 +952,7 @@ def build() -> Path:
 
     # 25 - the ask
     s = add_slide(C["fog"])
-    title(s, "Use the exact parallel path. Harden for the portfolio.", "Take one demanding downstream application through installed 1.3 retained-source, worker, package, and native-custody paths, then invest in production operations.", False, 25)
+    title(s, "Use the exact parallel path. Harden for the portfolio.", "Take one demanding downstream application through installed 1.4 candidate retained-source, worker, package, and native-custody paths, then invest in production operations.", False, 25)
     asks = [
         ("TWO WEEKS", "Containment + operational hardening", C["orange"]),
         ("ONE APPLICATION", "Installed adoption through retained", C["blue"]),
@@ -941,10 +964,10 @@ def build() -> Path:
         text(s, a, x, 328, 330, 34, 22, C["ink"], True)
         text(s, b, x, 372, 330, 72, 17, C["steel"])
     shape(s, "roundRect", 240, 560, 800, 46, C["ink"], radius="rounded-full")
-    text(s, "Decision: fund hardening and select one 1.2 production adopter.", 268, 574, 744, 22, 16, C["white"], True, align="center", fit=True)
+    text(s, "Fund hardening and select one downstream application.", 268, 574, 744, 22, 16, C["white"], True, align="center", fit=True)
     footer(s, 25)
     notes(s, [
-        "This is the decision slide. The requested outcome is production-hardening investment plus selection of the first downstream 1.2 production adoption.",
+        "This is the decision slide. The requested outcome is production-hardening investment plus selection of a downstream application for qualification.",
         "The third column is not boilerplate: proving the loop while relaxing the gates would prove nothing, because acceptance is what makes the result a release candidate rather than a code dump.",
     ])
 

@@ -1,0 +1,68 @@
+{
+  "schema": "literate-ai/native-worker-qualification-observation@1",
+  "goal": "SDK-ADMISSION-LIMITS-001",
+  "observed": "2026-11-29",
+  "verdict": "passed-scoped",
+  "verdict_summary": "After the user's libmap fix, the exact installed b126dab44 wheel passes all 52 installed SSH, package and return controls on msibsd-local: 0 failures, 0 errors, 0 skips. Every production import comes from the installed wheel. The scope is these controls only. The canonical installed public-SDK cell and the 144 MiB SDK build regression were not run here (msibsd lacks cmake and non-interactive sudo), so the open evidence item stays open.",
+  "candidate": {
+    "revision": "b126dab44c667898514fedd60940eb463f0a7e81",
+    "branch": "work/puck-takeover",
+    "wheel": "literate_ai-1.4.0-py3-none-any.whl",
+    "wheel_sha256": "338e179b134f5f0e49c67274b3d1e238c6d7ddcfb1a4f2b0a7da211760c60398",
+    "wheel_distribution_origin_git_revision": "b126dab44c667898514fedd60940eb463f0a7e81",
+    "installed_origin_git_revision": "b126dab44c667898514fedd60940eb463f0a7e81",
+    "installed_distribution_identity": "sha256:7e9f9578c4691135236efb37a31f7f6aca5306ef3effc2482a48b716a36bb618",
+    "test_source_archive": "git archive --format=tar b126dab44c667898514fedd60940eb463f0a7e81",
+    "test_source_sha256": "e6c648d5776784d31edafc70b30638b524399a89a8731d8abc303cf5422ca373",
+    "build_command": "python -m pip wheel --no-deps --wheel-dir <dir> <clean detached worktree at candidate>"
+  },
+  "worker": {
+    "alias": "msibsd-local (ssh)",
+    "system": "FreeBSD",
+    "release": "16.0-CURRENT n290239-cb38d6498a24 (GENERIC)",
+    "machine": "amd64",
+    "cpus": 24,
+    "physical_memory_bytes": 33708634112,
+    "python": "3.12.15",
+    "native_tools": {"pkg-static": "/usr/local/sbin/pkg-static", "bsdtar": "/usr/bin/bsdtar", "cmake": null},
+    "libmap_state": "The user commented out the libGLX_indirect.so.0 line in /usr/local/etc/libmap.d/mesa.conf. Now only nvidia.conf maps libGLX_indirect.so.0 (to libGLX_nvidia.so.0). Re-checked before the run.",
+    "workspace": "~/litai/q-sdkadm/b126 (new, created by this run; sibling ~/litai/qual-http-cache-20261128 not touched)",
+    "install": "fresh python3.12 venv, non-editable pip install of the exact wheel; dependencies came offline (--no-index) from the worker-local wheelhouse built earlier (pyproject.toml unchanged)"
+  },
+  "commands": [
+    "python3.12 -m venv venv",
+    "venv/bin/python -m pip install --no-index --find-links ../wheelhouse wheel/literate_ai-1.4.0-py3-none-any.whl",
+    "env TMPDIR=$PWD/tmp venv/bin/python -I installed_controls.py <test-source> <result> ssh-package-controls tests.critical.test_action_ssh_transport tests.critical.test_action_package_worker tests.critical.test_retained_project_package tests.critical.test_retained_project_freebsd_package tests.critical.test_freebsd_tree_packaging tests.critical.test_retained_return_blob"
+  ],
+  "runner": "installed_controls.py works like run_cell.py's owner-control step: test-source supplies tests/ only and is put on sys.path; every imported literate_ai module must resolve inside the venv's site-packages, otherwise the run fails.",
+  "result": {
+    "selected": 52,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 303.588,
+    "production_modules_verified_in_installed_prefix": 706,
+    "escaped_imports": 0,
+    "exit_code": 0,
+    "summary_sha256": "4853d644b2d7159d7ce38355585893570855dba468fa32520f3455f216c26cf4",
+    "imports_sha256": "47193c00cf3408f4486d2f7443466e6d861f2c10667937394f9ae09f7d1342f6",
+    "native_cases_executed": [
+      "SshActionTransportTests.test_freebsd_native_shell_runs_actual_receiver_with_exact_request_bytes",
+      "RetainedProjectPackageTests.test_live_native_unit_construction_reopens_without_installing",
+      "RetainedProjectFreeBsdPackageTests.test_native_retained_package_is_repeatable_and_reopens_exact_payload (actual pkg-static)"
+    ],
+    "passed": true
+  },
+  "missing_prerequisites": "None of the six modules needed cmake or sudo; all 52 cases ran with no skips.",
+  "comparison_with_previous_msibsd_run": {
+    "revision": "178421aefa565da6dfb3b08eebb21c23a524b109",
+    "result": "29 passed, 1 failure, 22 errors. All 23 were 'Conflicting library maps are not qualified', caused by the duplicate libGLX_indirect.so.0 mapping the user has since removed.",
+    "record": "verification/sdk-admission-limits-freebsd-workers-178421ae.json"
+  },
+  "scope_limits": [
+    "Installed owner controls may use protocol fixtures; this is not a complete authenticated controller-to-worker PACKAGE/LINK round trip.",
+    "The canonical installed public-SDK cell is still not qualified: on a2faec026 on freebsd-local it hit the harness's 3600-second limit (verification/sdk-admission-limits-freebsd-workers-a2faec02.json).",
+    "The 144 MiB SDK source-admission regression was not run on b126dab44.",
+    "No product, compiler SDK or release admission is claimed."
+  ]
+}

@@ -60,9 +60,10 @@ Start with [Getting started](getting-started.md) for a runnable tour, then use
 below are task-specific follow-ons.
 
 Use [current features and release posture](current-features.md) when you need the
-version-aware answer: `main` is the 1.4.0 development line, and 1.3.1 is the latest
-published release with its own historical qualification record. The
-[visual labs](https://github.com/jordanhubbard/literate-ai/blob/main/labs) provide the shortest playful route from one Component to a
+version-aware answer. This guide describes 1.4.0; 1.3.1 keeps its own historical
+qualification record. The
+[visual labs](https://github.com/jordanhubbard/literate-ai/blob/main/labs), retained
+from the 1.3.1 curriculum, provide a playful route from one Component to a
 multimedia Component DAG.
 
 For a presentation-ready view of a project's effective repositories, Components,
@@ -73,9 +74,11 @@ authority-graph view, not a general source-code browser.
 ### I have an existing source tree
 
 1. [Install Literate AI](installation.md).
-2. Run `litai doctor`, then inspect `litai onboard adopt PATH`. Re-run it with
-   `--apply --acknowledge` when the catalog can wrap the tree. Follow
-   `skills/agent/convert-project/SKILL.md` after the harness stamps the taxonomy.
+2. Run `litai doctor`, then inspect `litai onboard adopt PATH`. Its default native
+   profile preserves the existing source, build tools and CI. Review the plan,
+   then re-run with `--apply --acknowledge` and follow `litai/SKILL.md` and the
+   project's native checks. Select `--profile convert` explicitly when conversion
+   is intended, and follow `skills/agent/convert-project/SKILL.md` for that path.
    See [Getting started](getting-started.md).
 3. Inverse [source to specification](source-to-specification.md) remains a later
    authority-transfer tool for promoting original source to spec-led release

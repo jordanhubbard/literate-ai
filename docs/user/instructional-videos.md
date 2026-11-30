@@ -79,7 +79,8 @@ recorded narration, per-turn video clips and an offline browser companion. It
 passes those clips and recordings through the existing video CLI. Neither Motion
 nor a hosted speech service becomes a framework dependency. Its cast and voices
 are project choices; the reusable parts are the timing, accessibility and QA
-patterns. The [full 1.3.1 film](../courses/full-onboarding/README.md) uses that
+patterns. The [full 1.3.1 film](../courses/full-onboarding/README.md), retained as
+1.3.1 history rather than 1.4 material, uses that
 treatment. Its 86 recorded turns, final rendering, fresh scoped evidence, captions,
 normal-speed listening/viewing review and exact media approval are published with the
 [release media](../../media/courses/eight-hours-to-make-coffee/video/eight-hours-to-make-coffee.mp4)

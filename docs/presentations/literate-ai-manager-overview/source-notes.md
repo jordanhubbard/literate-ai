@@ -1,5 +1,17 @@
 # Factual claim ledger
 
+## 1.4.0 candidate edition
+
+The reference revision for this draft is `9e4299d9457ce636b407946a26667b7effb58d17`.
+The installed CLI exposes SDK preparation and three operations for a retained Cargo
+library. The importing team can inspect the reviewed archive before writing packages,
+then provision packages before running admission. Admission requires the ordered
+consumer gates and the independently reviewed per-target tests. See
+[the operator procedure](../../user/retained-cargo.md) and
+[ADR 0040](../../decisions/0040-retained-cargo-library-bridge.md).
+The independent provider archive and matching consumer run are outstanding.
+
+
 ## 1.3.0 edition publication (2026-10-24)
 
 The stable Google Workspace pair was updated in place from exact source revision
@@ -773,17 +785,61 @@ duplicate, or stale" section (the documentation-authority marker).
 everything after a small edit" section documents the same checkpoint mechanics for
 users, not only this ledger.
 
-- A checkpointed test/gate run records only tests or gates that actually executed and
+- **Current (corrected 2026-11-29, after TEST-CACHE slice 1a; against
+  `docs/user/troubleshooting.md`, `src/literate_ai/test_checkpointing.py` and
+  `docs/roadmap/pinned-test-dispatch.md`):** `release-check` and `python-check` are
+  fail-fast runners and no longer resume a repair. A Make recipe or Python test can read
+  any file, environment variable, tool or remote state, and nothing verifies those
+  reads, so their input coverage is unknown, and unknown means execution. Every run
+  starts at gate one or test one, stops at the first failure, discards progress recorded
+  by an earlier failed run, never skips a gate or suite because a stored receipt is
+  trusted, and executes every test that carries a known-failure annotation; annotations
+  are retained debt, never reused as permission to skip. The lifecycle-driver TCB,
+  documentation-authority and suite pins identify a run; they are report coordinates and
+  prove no coverage. There is no diagnostic resume; the special exit status 2 for a
+  completed resumed repair is removed (a failing gate's own exit code, which may be 2,
+  is still propagated). A complete pass returns 0, which is an observed outcome of a fresh run, not
+  acceptance of a qualified candidate: guards against inputs changing during a run are
+  not implemented, a pass never clears retained debt, and final release acceptance
+  remains open (TEST-CACHE-001). The nested `installed-e2e` gate
+  (`scripts/installed_e2e_gate.py`) still keeps an unqualified success sentinel and can
+  skip its proof inside an otherwise fresh `release-check`; that is open work. The
+  separate sample fan-out runner (`scripts/fanout_samples.py`) is unchanged by slice 1a:
+  it still resumes provisional target checkpoints and exits 2, asking for a
+  from-the-beginning rerun before release evidence. The gate order is the Makefile
+  `RELEASE_GATES` order, with `python-check` seventh, after `documentation-check`.
+  This is outer-runner behaviour only; native build caches and selected-wheel artifact
+  sharing in the release sequence are kept intentionally. Slide 19 draws the failed first
+  run and a repair run that invokes all 15 gates again with no passed prefix skipped.
+- *Historical (superseded by slice 1a; the 1.4.0 candidate entry corrected earlier on
+  2026-11-29 against `src/literate_ai/test_checkpointing.py` and
+  `docs/roadmap/pinned-test-dispatch.md`):* a checkpointed test/gate run records only
+  tests or gates that actually executed and passed, and an interrupted run resumes from
+  that point. Both paths use
+  `PinDispatchService`. `python-check` stores completed individual test names beneath
+  one aggregate suite pin covering the lifecycle-driver TCB, the ordered discovered test
+  list and all discovered test-class source. `release-check` binds each gate to the
+  lifecycle-driver TCB pin or the documentation-authority pin and reuses prior passes
+  only as the exact prefix of the current ordered gate plan; without resolvable
+  framework authority it resets repair progress and uses no persisted receipts, so
+  nothing is reused, not even within a same-revision repair.
+  The pins do not cover every repository path, external dependency or worker
+  environment, so reset before validating a different commit or worker. Dependency-bound
+  selective reuse is open work (TEST-CACHE-001). The gate order is the Makefile
+  `RELEASE_GATES` order, with `python-check` seventh, after `documentation-check`.
+- *Historical (superseded; retained as the earlier ledger entry):* A checkpointed
+  test/gate run records only tests or gates that actually executed and
   passed; a run interrupted partway resumes from that exact point on the next
   invocation rather than restarting. `python-check`'s checkpoint is keyed by a content
   hash of each test module's own bytes, so it is always safe to trust a resume. The
   coarser `release-check` gate-level checkpoint has no such content fingerprint — it
   tracks only the ordered gate-name list — so it is reset explicitly before
   re-validating a checkout against a different commit than it last ran against.
-- A checkpointed run that resumed any prior state deliberately reports a distinct exit
-  status from a genuine, from-scratch clean pass, and asks for one more full run before
-  its result counts as release evidence — a resumed pass is not silently promoted to
-  the same evidentiary weight as a full one.
+- *Historical (superseded by slice 1a for `release-check` and `python-check`; still
+  true of the sample fan-out runner):* A checkpointed run that resumed any prior state
+  deliberately reports a distinct exit status from a genuine, from-scratch clean pass,
+  and asks for one more full run before its result counts as release evidence — a
+  resumed pass is not silently promoted to the same evidentiary weight as a full one.
 - `litai release check --target local|github|gitlab` accepts all three target names,
   but GitLab is recognized and fail-closed as unsupported rather than dispatched.
   Local and GitHub execution use the same declared gate command

@@ -2,493 +2,135 @@
 
 ## Unreleased
 
-- Retained Cargo native tests follow validated compiler-reported artifact paths
-  across Cargo's intermediate layout changes, preserving runtime byte and
-  namespace custody, original target accounting and existing limits.
-  The native incremental-cache fixture likewise locates its actual library
-  while preserving byte and timestamp reuse/invalidation assertions.
-
-- Expose complete retained-project ZIP packaging through the public CLI using
-  the existing Standard admission and selected ZIP provider. Preserve original
-  authority, exact retained provenance and independent archive verification;
-  read-only intent and parsed receipts grant no package or release authority.
-  Public read-only plans avoid implicit host configuration and telemetry;
-  invalid current locks retain bounded typed CLI errors.
-  Installed native-project qualification remains open under issue #22.
-
-- Existing repositories default to a contained native adoption profile under
-  `litai/`, preserving source, build tools, CI and custom instructions. Explicit
-  `--profile convert` retains conversion. Native policy updates use three-way
-  merging; committed removal preserves custom files and staging, binds exact Git
-  before-images and exposes recovery without automatic index restoration.
-  Catalog imports, reparenting and framework release execution remain unavailable
-  in this minimal profile; bootstrap does not establish execution qualification.
-- Reject incompatible installed live-model selection before creating a runtime
-  or installing a candidate; offline installation remains model-independent.
-
-- Managed SSH jobs require a fresh lease covering their execution deadline and
-  configured cleanup waits. Release drains the recorded active attempt; explicit
-  cancellation binds its exact attempt ID. Lost controllers retain outstanding
-  work, and cancelled or expired attempts cannot supply accepted results.
-
-- Rerun checks when the project dependency authority cannot be resolved; a suite
-  name or unchanged test module alone no longer authorizes checkpoint reuse.
-
-- Prevent recursive Make dry-run, query and touch modes from recording unexecuted
-  release gates as successful or clearing retained repair progress.
-
-- Share one exact qualified wheel across release installation checks, with immutable
-  candidate selection, source/version/origin checks and staged byte verification.
-  Preserve independent source installation and all installed behavior checks.
-
-- `release-check` refuses stale driver, runner and documentation review before starting expensive
-  qualification; its later driver check and clean release rerun rule remain intact.
-- Recorded dynamic workers support explicit lease lookup and acknowledged,
-  idempotent release through an optional private management command. Lost replies
-  retain recovery intent; changed registrations and static workers are preserved.
-
-- Optional contribution roadmap manifests now round-trip without weakening required
-  milestone, unknown-field or path validation (upstream PR 442, issue 441).
-- Export checks preserve their denied-reference coverage while avoiding repeated
-  scanning of long suffix-free inputs (upstream PR 428, issue 427).
-- Windows process cleanup avoids redundant `taskkill` after confirmed Job Object
-  termination; uncertain ownership still uses fallback cleanup (upstream PR 428,
-  issue 426).
-
-- Release evidence now times artifact qualification and final receipt validation.
-  `litai release evidence timing` reads the latest ledger records and reports
-  elapsed intervals, overlapping child coverage and gaps without double-counting
-  nested jobs or inventing durations for interrupted runs. Timing is diagnostic;
-  source, artifact and receipt qualification requirements remain in force.
-- Materialize generic JavaScript direct-library imports from exact sealed provider
-  artifacts, with native Node export maps, truthful generic source-BOM declarations
-  and rejection of built-in or consumer-scope collisions (#447).
-  Expected directory keys remain portable on Windows while retaining exact
-  namespace, mode, byte and link/reparse verification.
-
-- Exercise adopted-project identity migration through the installed console in the
-  whole-wheel gate, using two successive renames and real retained build, unit-test
-  and package phases with preserved historical evidence.
-
-- Wheel qualification accepts a complete reviewed dependency wheel directory for
-  offline binary-only installs and both worker bootstrap paths, preserving pinned
-  dependencies on targets without published binary wheels (#418).
-
-- Capability deadline qualification observes actual original child cleanup, including
-  expiry before a receiver writes its PID file, without extending caller budgets (#420).
-
-- Standalone source promotion can explicitly select root repository lineage with
-  `spec accept --project-target ... --root-project`; default inheritance and
-  retained-host integration remain unchanged (#402).
-
-- Remote evidence transfer preserves stricter inherited POSIX soft and hard
-  file-size ceilings, including zero limits (#372).
-
-- Preserve independent library-acceptance error codes in `spec qualify`, including
-  retained-evidence runs, while keeping archive I/O failures distinct (#404).
-
-- Installed continuation qualification binds native builds to its installed Python,
-  preserving exact bytecode checks when PATH contains a different supported runtime.
-
-- Installed-wheel qualification exercises lazy project startup and strict MAC BOM
-  rejection, verifying installed module origins and exact candidate bytes (#121).
-
-- Complete current-main native qualification of retained Windows system context,
-  base/private interpreter DLL capture, and the five-minute C++ discovery bound;
-  preserve command drift, missing-sidecar and guarded native build refusals (#102, #103).
-
-- Record the included Codex runtime-state and remote file-ceiling work as explicit
-  1.4 roadmap and release-manifest gates; both remain incomplete pending
-  review and native qualification.
-- Retain standalone Windows MSVC setup and C++ discovery timings in native qualification while preserving the five-minute default and caller-selected bounds.
-- Renew retained Windows command, source/context drift and missing native sidecar checks through the noneditable wheel on base and private interpreters (#102, #103).
-
-- Add reviewed identity migration for original-source converted projects, preserving immutable rename lineage and requiring fresh qualification under the new project ID.
-
-- Qualify native Windows CPU pressure with all eight native controls and the noneditable local/standalone-receiver acceptance case; preserve required-pressure refusal and explicit unsupported processor groups (#348).
-- Initial tree HTML publication retains bounded private transaction records before output mutation and through index commit, preserving interrupted attempts and foreign journal changes (#279). Recovery and rerender remain unfinished.
-- Cross-platform worker wheelhouse export considers compatible older glibc-2 floors for an explicit PEP 600 target, preserving architecture, target identity and offline closure verification (#356).
-
-- Go applications compile their native behavior tests from `source/tests/litai_runtime.go`; the guarded builder binds the actual offline compiler-consumed source graph (#324).
-- Inert conversion recognizes JavaScript/TypeScript module and JSX suffixes while preserving sensitive, binary, generated, large, minified and test precedence (#328).
-- Large library import commands retain every declared mapping and bind the complete typed surface identity within the finite argument limit (#330).
-- Repository checkout checks Git LFS JSON-inventory support before configuring a remote. FreeBSD SDK staging propagates exact source-only Git trust to the clone child through a disposable config (#305).
-
-- Measure native Windows CPU pressure with bounded timing counters while preserving required-metric refusal for unavailable or uncovered systems.
-
-- Source promotion exposes explicit `authorized-policy` reviews and a separate
-  operator acceptance opt-in while preserving human-only defaults and signed
-  source/graph/authority binding. These choices grant intent review, not host
-  execution or regenerative qualification. Complete source/wheel, installed policy-only
-  console and exact review/resulting-main CI now qualify this CLI boundary (#358).
-
-
-- Generated projects receive the same release-project collateral checklist as the
-  framework: current READMEs, release notes, introductions, videos, captions,
-  slides and linked assets must be refreshed and reviewed with the release source
-  before publication (#340).
-
-- Retained execution guards derive receiver and source-plan checks from the same
-  fresh canonical preparation. Each guard still measures a new nonce and keeps
-  all direct byte, dependency, SDK, tool, revocation and deadline checks. Custom
-  callbacks retain independent replanning; plan values grant no execution.
-
-- Host bootstrap requires Git 2.43 or newer and Git LFS 3.2 or newer for
-  scoped ownership checks and complete JSON LFS inventories. Worker alignment
-  reports incompatible selected Git/LFS tools and rechecks declared repairs.
-
-- Python library qualification retains standard-library imports while preserving isolated startup and exact artifact-origin checks (#306).
-
-- Command workers preserve normal failed RUN diagnostics with the original input artifact reference, while retaining pre-execution failures and rejecting failed build/test artifact exports.
-- Worker-alignment and retained-receiver test fixtures use portable declared remote workspaces while preserving native local paths.
-
-- Windows coding-agent test compilers retain configured temporary/system variables while applying MSVC overrides.
-
-- Composed retained-tree packages apply canonical directory permissions under permissive and restrictive worker umasks. Independent verification still rejects later permission changes.
-
-- Worktree audit inputs retain bounded Git operation metadata and reject changed
-  descendant bytes or directory membership; complete audit and retirement
-  authority remain separate requirements.
-
-- Add installed-wheel adoption coverage for retained third-party Component-shaped
-  files, using real unittest, build, package and parity controls. Exercise public
-  status with an explicitly selected local shim and preserve native/Python
-  requirements and adopted-project inputs. Installed macOS and Linux adoption
-  journeys preserve retained dependency files named like framework authority (#212).
-
-- Native x64 MSVC setup preserves the selected toolset's complete version option
-  across CMD argument parsing, while retaining required compiler variables.
-
-- Retained receiver construction prepares its execution request once and reuses
-  the same typed worker selection and plan. Capability publication, reservation
-  and execution still reopen current authority; no preparation is cached.
-
-- Add real-CAS contract controls for retained SDK metadata batching, overflow fallback, canonical bytes and strict currentness/custody refusal.
-
-- Batch retained SDK command metadata under the original live owner while preserving full boundary currentness and exact evidence identities.
-
-- Remote retained SDK producer and consumer grants honor the original action's
-  deadline, capped at three hours, so long source verification does not outlive
-  an unrelated ten-minute grant. Expiry, revocation and current-custody checks
-  remain enforced; local and other build-grant defaults are unchanged.
-
-- Worker alignment uses the discovered coding CLI executable for its help and
-  model checks, including declared Windows tool locations outside `PATH`.
-
-- `litai project test-receipt promote-retained` re-verifies an admitted
-  retained-project run against the current project and its receipt policy and writes
-  the finalized candidate that `project test-receipt update` accepts (issue #295; ADR
-  0060 accepted). Promotion performs no build, test, acceptance, SDK, model or
-  worker execution; trusted bounded read-only metadata helpers remain permitted.
-  The exact project policy still applies.
-
-- Windows compiler preflight finds native Visual Studio toolsets outside `PATH`
-  before acquisition, preserving explicit compiler selections. C++ developer
-  setup follows the selected compiler's compilation target instead of always
-  selecting x64 libraries, and forwards complete CMD option/value pairs.
-
-- Worker capability and hardware probes allow up to five minutes within the caller
-  deadline. Retained receiver startup avoids a redundant full preview while
-  preserving registration custody and full publication and execution checks.
-
-- POSIX and Windows worker probes preserve observed NVIDIA devices with unknown
-  memory when the device reports permission text. Requirements needing a known
-  memory capacity still refuse; no capacity is inferred.
-
-- Published retained-tree HTML can be checked without writable caches or restored
-  publication ownership. Projects can opt into a bounded tree-declaration registry
-  and an additive freshness gate while legacy verification reports stay unchanged.
-- Add owned POSIX fault controls for retained-tree HTML source recapture, index substitution, generation custody and unpublished budget failures.
-
-- Add bounded retained-tree HTML plans and acknowledged initial offline publication. Recovery, per-unit joins and native/browser qualification remain open.
-
-- Bare Component runs resolve their declared demonstration inputs from the
-  Component name even when selected through a project-relative path. Remote
-  processes that exit nonzero retain bounded, redacted failure evidence rather
-  than failing a secondary evidence-manifest validation.
-
-- Retained Cargo v2 development reserves fresh internal scratch roots through
-  live wrapper/source custody and exclusive publication of known private inodes.
-  Complete input capture accepts only those live exclusions and still captures
-  the entire declared Cargo home. Existing-output reopening, materialization and
-  public execution/admission integration remain pending.
-
-- Adoption: select and recheck a compatible GNU Make executable for the
-  framework-owned wrapper, preserving original harness commands and the external
-  workspace-link guard when the host's default Make is BSD Make.
-
-- FreeBSD attempt supervisors reap completed orphaned children during long runs,
-  preserving the primary child's actual exit status and final cleanup checks.
-
-- Native dependency hashes stream fresh file bytes with bounded memory while
-  preserving path, descriptor and mutation checks for large SDK images.
-
-- Retained receivers can preview original-byte verification intent before live
-  source transport exists. Actual execution still reopens original metadata
-  under current custody before starting a fresh lifecycle.
-
-- FreeBSD dependency rechecks reuse bounded native ABI and filter facts for exact
-  image and inspector bytes. Loader configuration and complete closure stay fresh.
-
-- Retained original-byte verification can bind the original receipt, run, LINK
-  and package projection to a distinct fresh admission through explicit evidence.
-  Original archive identities remain fixed; native qualification is pending.
-
-- Retained return-blob transport binds current private registration, worker
-  catalog and CAS custody without rerunning project execution planning per object.
-  Full result admission remains an independent controller operation.
-
-- Retained SDK evidence copying polls live receiver custody during bounded CAS
-  traversal, with full authority validation before copying and before success.
-
-- Adopted-project status resolves selected project-local Flavors by canonical
-  identity. Toolchain-free shims add no requirements; custom local observation
-  probes refuse explicitly, and copied framework Flavors retain their host tools.
-  Installed macOS, Linux and Windows status journeys preserve actual host-readiness
-  results (#268).
-
-- C++ toolchain discovery, including MSVC environment initialization, now defaults
-  to a finite five-minute budget instead of one minute.
-
-- Retained receivers compose host observation and fresh planning checks without
-  repeating the complete receiver preview at each nested platform check.
-  Custom callbacks retain conservative validation and configured deadlines.
-- Original-byte retained package verification accepts explicit custody leases up
-  to three hours, while preserving its one-hour default and finite expiry checks.
-
-- Retained harness receipts reject implementation paths with symlinked or
-  redirected ancestors, including aliases that point back inside the project.
-
-- Workers: add opt-in v2 descriptors with literal execution, upload and download
-  commands for operator-provided jump, scheduler and connector routes. Share
-  bounded process and transfer custody while preserving existing v1 registrations.
-  Installed/native qualification, including Windows connectors, remains required.
-
-- Worker hardware probes preserve unavailable NVIDIA memory as unknown instead
-  of emitting malformed JSON when a successful query returns permission text.
-
-- Windows ARM64 compiler acquisition uses Microsoft's shared Visual Studio
-  installer with the ARM64 toolset selected. Native compiler image checks still
-  determine readiness, including after an installer reports success.
-
-- Retained unit packages qualify locked declarations through their registered
-  Component paths, preserving exact captured-source ownership for nested catalogs.
-  Invalid declarations refuse during preflight before SDK execution.
-
-- Windows ARM64 baseline runtime detection checks the two required native DLLs,
-  allowing an unrelated x64 runtime companion without weakening selected-image checks.
-
-- Retained SDK packages distinguish completed-command evidence from execution
-  grants. Commands still require unexpired authorization through teardown; later
-  retention checks live owners and fresh revocations without extending grants.
-
-- Worker failure diagnostics now include bounded nested cause locations while
-  omitting exception messages, local values and host paths.
-
-- Windows ARM64: add a distinct host-install realization and bounded executable/
-  runtime-image observations. Preserve existing tools, refuse unverified image
-  chains and report unsupported capabilities explicitly; native qualification
-  remains required.
-
-- Adoption: include Node manifests and JavaScript sources in mixed-language plans,
-  including Rust/pnpm workspaces, while preserving primary Cargo/CMake selection.
-
-- Retained PACKAGE diagnostics: preserve authenticated worker failure frames and
-  completed native guardian responses before reservation release. Bounded failure
-  locations omit exception arguments and host paths; recovery records remain
-  diagnostics rather than execution or admission grants.
-
-- Retained unit verification: add distinct `verify-plan` and `verify` operations
-  for existing archives under fresh lifecycle admission. Bind the original result
-  and selected custody, stream bounded incoming artifacts, refuse a different
-  projection, and rehash the selected source before final admission. Native SSH
-  and scale qualification remain required for release.
-
-- Retained PACKAGE capability refresh: bind canonical measurement to the exact
-  private action and perform fresh full intent validation once per refresh.
-  Registration and native ownership checks bracket measurement; custom callbacks
-  and lookalike probe subclasses retain the original full validation path.
-
-- Retained PACKAGE supervision: check the attempt and private registration during
-  frequent parent polls; retain full intent validation before native launch and
-  final admission, plus the child's live authority checks. Prelaunch refusals
-  release only proven never-started reservations, separately from native cleanup.
-
-- Tests: keep SSH workspace descriptors portable while using native temporary
-  storage for retained receiver scope checks on Windows.
-
-- Source scanning: identical finding-bearing content at multiple paths no longer
-  crashes reports; distinct source content, rules and occurrences retain their
-  findings and blocking severity.
-
-- Diagnostics: store new timing spans in operator state, keyed by the selected
-  object root, so first-command telemetry cannot poison custom caches. Reports
-  retain existing cache-local logs and honor explicit object-root selection.
-
-- Retained PACKAGE receivers: reuse parsed Component/Flavor catalogs and project
-  definitions within one request, with isolated returned definitions, fresh file
-  reads, project-context checks and complete catalog/selected-input validation.
-
-- Tests: isolate original-adoption CLI diagnostics while preserving complete
-  project snapshots and recorded refusal telemetry.
-
-- Native SDK source admission: allow up to 1,000,000 files, 1 GiB per file and
-  16 GiB total while preserving source identity, security and custody checks.
-
-- Retained packaging foundation: add bounded canonical tree shards and explicit
-  unit ownership with typed dependencies. Preserve composed link topology and
-  shared structural directories without copying another unit's payload. Public
-  per-unit packaging and native worker qualification remain in progress.
-
-- Whole-project continuation: distribute exact accepted-source selectors to their
-  current Component roots, reject foreign selections before execution, and retain
-  aggregate publication IDs while preserving cache history.
-
-- Accepted-source continuation: scope provider discovery to the requested Component
-  lock and honor existing exact cache-entry selectors before ambiguity rejection.
-  Authenticate the choice through dispatch, fresh acceptance and artifact/run
-  replay while preserving historical memberships.
-
-- Accepted-source transport: include declared readable project-relative caches in
-  the authenticated source archive even when Git ignores them. Preserve cache
-  roots, read policy and fresh acceptance without invoking a coding agent.
-
-- Worktrees: add internal read-only audit-input capture and private immutable
-  observation journals with interrupted-publication recovery. Preserve source and
-  peer index metadata; full audit and retirement remain pending.
-
-- Worktrees: add bounded read-only ownership discovery for registered checkouts
-  and legacy peers. Distinguish independent repositories and unresolved custody,
-  preserve operator data, and refuse changes observed during discovery. Full
-  migration audit and retirement remain separate requirements.
-
-- Worker bootstrap: recognize FreeBSD and use its declared native package and
-  coding-agent requirements. Observation-only detection skips clock queries and
-  adjustment; explicit installation retains best-effort native synchronization.
-
-- Accepted-source builds: discover verified retained source in project-declared
-  readable cache targets without creating stores during lookup; preserve membership,
-  uniqueness and write-only policy checks.
-
-- Adoption: show recovery outcomes before verbose failures and retain bounded, redacted private failure reports outside project rollback, without deleting older evidence.
-
-- Adoption: preserve bounded baseline failure diagnostics through onboarding and document explicit external JavaScript dependency bindings for source-only sandboxes.
-
-- Restore original source and Git custody after failed lift-shift parity. Require
-  complete quarantine before deleting scaffold, retain unexpected recovery
-  contents, and report incomplete recovery explicitly.
-
-- Preserve ignored tracked files and untracked siblings when adoption quarantines
-  partly tracked directories. Keep indexed aliases and staged changes through
-  rollback, recognize dangling relative aliases, and refuse failed Git recovery
-  without silently losing index custody or deleting untouched source.
-
-- Keep onboarding plans free of performance-log writes so planning from the
-  target directory preserves its reviewed identity. Retain apply diagnostics,
-  real plan-drift refusal and custody of pre-existing build content.
-
-- Keep retained `implementation/` dependencies and outputs outside Component
-  validation and authority/lock discovery. Reuse the bounded catalog boundary,
-  preserve nested authored Components and reject actual legacy-only authoring.
-
-- Preserve multicall invocation names in host tool probes so `rustc` and `cargo`
-  aliases execute their selected tools rather than the resolved rustup manager.
-  Keep declared package provenance and version checks; rustup-only provider
-  readiness remains a separate proposed design.
-
-- Provide an explicitly started loopback reference HTTP artifact cache with
-  separate reader/writer credentials, conditional immutable publication, bounded
-  pending uploads and connection deadlines, and the existing committed-cache
-  quota/retention owner. Document private TLS-proxy deployment and native
-  qualification requirements; cache bytes remain untrusted.
-
-- Keep native child promotion on its reviewed build-system choice or an exact,
-  unambiguous parent preference instead of adding template Bazel alongside it.
-  Preserve conflicting-axis and no-op refusals; clarify that qualification uses
-  accepted defaults without replaying already-folded selectors.
-
-- Add explicit project-specific catalog and pinned-input scale ceilings for large
-  retained trees, preserving ordinary defaults and independent per-file bounds.
-  Bind limits to project authority through loading, lock planning and validation;
-  keep pinned byte accounting linear in admitted files.
-
-- Add opt-in mechanical verification of the remote default-branch README against
-  published GitHub release titles, tags, asset URLs, sizes and SHA-256 digests.
-  Preserve stable release entries during prerelease verification and reject stale
-  or contradictory release claims with expected and observed values.
-
-- Isolate plain Python library acceptance from ambient interpreter/site startup
-  and disable bytecode writes; retain separately admitted wheel and SDK drivers.
-
-- Add an explicitly pinned zero-argument public-signature contract and versioned
-  exhaustive generated-test coverage, binding the mode through recipes and source
-  evidence while preserving default v1 diversity and private acceptance answers.
-  Refuse incompatible aggregate project case minima before generation.
-
-- Detect root Cargo workspaces as Rust despite incidental Python/C++ helpers,
-  preserve mixed-language observations and propose Cargo packaging.
-- Keep retained conversion locks on the existing pipeline-delegation Flavor,
-  preserving original Cargo commands instead of imposing generated-code requirements.
-- Distinguish failing retained commands from capped recorded-output excerpts;
-  oversized successful output remains accepted and its full stream digest retained.
-
-- Verify Rust library symbols shared by multiple capabilities without emitting
-  duplicate imports; retain every declared capability and missing-symbol refusal.
-- Clarify release README update ordering and derive asset digests from published
-  provider metadata or downloaded published bytes before final verification.
-
-- Keep project lifecycle lock and owner files out of Git after initialization
-  and framework updates, while preserving local ignore overlays.
-
-- Document all 88 canonical skills in a task-oriented catalog, including document,
-  presentation, host and deployment boundaries; compare Google skills discovery
-  and composition with revision-pinned reuse recommendations.
-
-- Reuse compatible Cargo target directories across Standard builds, preserving
-  unchanged source timestamps and verifying retained workspace integrity. Keep
-  toolchain/target isolation, fresh dependency evidence and failed-build cleanup.
-
-
-- Support both OpenCode v1 and v2 coding CLIs. Preserve v1 pure-mode generation;
-  detect v2 capabilities and use a private server with native deny-by-default
-  permissions, owned configuration verification, and captured server diagnostics.
-  V2 uses fresh provider state and process environment credentials; saved logins
-  remain supported by the v1 path.
-  Worker model checks also select v2 standalone mode. Existing host-install v1
-  pins remain valid; v2 rejects ambient configuration it cannot isolate.
-- Retry one bounded retained remote cleanup against the same exact
-  controller-owned attempt paths when the first cleanup returns nonzero. Admit
-  the already-returned lifecycle result only after cleanup succeeds, and remain
-  fail-closed after the bounded retry.
-
-- Preserve the direct baseline's exact admitted authored-source paths through
-  retained wrapper parity, including tracked source beneath conventionally
-  generated directory names, while continuing to exclude new build output.
-
-- Retry one verifier-owned retained wrapper-parity source capture when the
-  pre-dispatch local archive fails transiently. Preserve the successful direct
-  baseline in memory, bound the retry to the same source and process, and keep
-  changed source, invalid scope, transport, and post-dispatch failures closed.
-
-- Admit Repo Tools' authoritative current-run test count from either a
-  configured build tree or the default root `_testoutput` directory, while
-  preserving bounded paths, freshness checks, and symlink refusal.
-
-- Keep long SSH and SCP lifecycle channels alive with bounded OpenSSH
-  server-alive probes, so otherwise-silent retained build/test/package runs can
-  return their exact result instead of losing the controller connection.
-
-- Retained remote execution: clean exact controller-owned attempt workspaces even
-  when native build tools create read-only output directories, without following
-  symlinks or broadening cleanup scope.
-
-- Add independent 1.3.1 lab projects with real Component/Flavor locks, authored
-  retained inputs and verifier-owned browser contracts. Make `litai build` and
-  `litai run` the attendee path; keep preview assembly in a maintainer guide.
-  Include project inputs in the offline kit and scope lab CI to source/browser
-  checks. Progressive multi-Component curriculum work remains open.
-- Welcome Unprompted AI attendees with a from-zero setup guide, emailed OpenRouter key instructions and accurate assistant choices. Record the published 1.3.1 downloads and the temporary resource-driven Windows matrix suspension, with restoration required next release.
-- Scope conference website scripts and the two 1.3.1 publication records to documentation feedback; preserve broader qualification for product source, lab implementations and unknown records.
+### 1.4.0 highlights
+
+<!-- RELEASE-COLLATERAL-001: reviewed against candidate cb9073b2c. Reconcile this
+summary with docs/roadmap/release-goals.json before `litai release prepare`. -->
+
+Literate AI 1.4.0 concentrates on two things: shortening the time a change takes
+to travel through a pull request in a Literate AI–managed repository, including
+this one, and making existing-repository adoption dependable. The detailed
+entries, linked at the end of this summary, list changes made since 1.3.1. Entries already published in
+1.3.0 and 1.3.1 now appear under those release headings.
+
+**Less repeated work in pull-request cycles**
+
+- One project-validation pass shares its pure observations, such as the manifest,
+  contained catalog coordinates and validated skill catalog, instead of
+  recomputing them for every retained guard. Before the pass closes, it observes
+  every reused value again and refuses the pass if any value changed.
+- Locked Component reads and rechecks share the same bounded observation pass
+  instead of recomputing contained catalog coordinates for every Flavor reference.
+  Every pinned byte is still read afresh, and a change made during the call fails
+  closed.
+- CI timing reports critical-path and runner time only when every node supplies
+  explicit dependency or runner records. Parent containment is no longer counted as
+  a dependency, and overlapping intervals on one runner are merged.
+- Full qualification no longer repeats platform-smoke modules that the Windows
+  test shards and macOS qualification already run. Ordinary pull requests keep
+  them.
+- CI profile selection now has a draft Component specification for review. The
+  selection script remains the authority.
+
+This release removes repeated validation and authority rechecks; it makes no
+timing claim. Measured improvements will be reported from fresh qualified
+measurements.
+
+**Existing-repository adoption**
+
+- `litai onboard adopt` keeps retained dependency trees out of Component
+  discovery and keeps planning telemetry out of the reviewed target. Git custody of
+  tracked-but-ignored files and relative aliases is preserved across conversion
+  moves. A failed lift-shift parity run restores the original custody.
+- Adoption selects reviewed baseline commands for a single root. It detects Cargo
+  workspaces ahead of incidental helper languages, keeps retained wrapper locks on
+  their delegation Flavor, and keeps bounded failure diagnostics and the recovery
+  outcome.
+- `litai onboard adopt --provider-delegate cursor` installs one explicit Cursor
+  discovery rule. `litai status` names the repository's own checks and where to
+  record native evidence. Framework publication stays unselected by default.
+- Adopted projects resolve host tools through their selected Flavors. The bounded
+  C++ toolchain discovery deadline is now five minutes.
+
+**Libraries, languages and qualification**
+
+- Rust libraries can expose one symbol through several capabilities. JavaScript
+  export maps are compared independently of key order. Generic Python library
+  imports are isolated from ambient `PYTHONPATH` while standard-library imports
+  keep working. Complete import authority fits within the bounded verifier
+  command.
+- Inert conversion recognizes `.mjs`, `.cjs`, `.jsx`, `.mts`, `.cts` and `.tsx`
+  as source. Go runtime tests are compiled into the native artifact again.
+  Identical content at several paths no longer produces duplicate scan findings.
+- Typed native acceptance failures keep their codes in the qualification CLI.
+  Standalone source promotion accepts an explicit root parent. The binary
+  framework dependency closure is qualified for each supported Python runtime.
+
+**Workers, Windows and hosts**
+
+- Native Windows retained execution binds its system context and captures complete
+  fixture executable inputs. Native Windows CPU pressure is measured in bounded
+  form.
+- Worker wheelhouse export resolves compatible glibc floors. NVIDIA memory reports
+  that contain permission text are qualified. Remote evidence transport preserves
+  inherited file-size ceilings.
+- SDK admission limits now cover modern SDK source sizes. A bounded reference HTTP
+  shared-cache service is documented and qualified across two FreeBSD workers.
+
+**Releases and review**
+
+- Published-release verification checks the remote default-branch README. The
+  README update order and the provenance of asset digests are documented.
+- Policy review authority is reported truthfully. The human-only review default
+  remains; an authorized-policy reviewer must be selected explicitly, and operator
+  acceptance is a separate opt-in.
+- New contained projects created by `litai init` can use versioned
+  `litai release`. A contained project is eligible only with conversion authority
+  naming it, or when its initialization baseline records that contained creation
+  and no conversion output. The native adoption profile, moved projects without
+  conversion authority, and projects whose baseline and origin records disagree
+  are still refused.
+- Lifecycle lock state stays out of Git in initialized and updated projects.
+- Every minor or major release must refresh its user-facing documentation and
+  collateral, recorded through a reviewed inventory.
+
+**Upgrading from 1.3.1**
+
+Install the 1.4.0 wheel into a fresh Python 3.11-or-newer virtual environment
+and run `litai doctor`. Existing 1.3.1 root-layout projects keep their recorded
+paths. New projects created with `litai onboard create` use the contained `litai/`
+framework directory. After intentionally upgrading a non-editable framework wheel,
+use the reviewed `litai project lifecycle rebind-standard` plan and apply before
+rebuilding. Never hand-edit a Standard distribution pin.
+
+**Deferred to 1.5.0**
+
+With recorded user approval
+([approval record](https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/verification/1.4.0-approved-deferrals.json)),
+the following work moves to 1.5.0 and is not part of 1.4.0:
+
+- complete derived-project `litai/` containment and migration qualification;
+- existing-repository delivery as the primary adoption path (SDLC-001);
+- declared execution-worker routing, command-worker reachability and worker
+  telemetry;
+- bounded cost for repeated SDK, retained, HTML and native observations, and
+  native Windows wheel timing;
+- large retained catalogs and input closures, relocated retained layouts, per-unit
+  retained packages and FreeBSD transport, and hierarchical retained-tree cards;
+- qualified native child addition and revision, retained Python bridges, retained
+  receipt promotion and public retained SDK producers;
+- shadow-repository qualification, project-scoped worktree placement, native
+  Windows ARM64 host installation, multicall host-probe aliases, reviewed Cargo
+  workspace compatibility and offline Rust verifier dependencies;
+- authored native graph qualification, native acceptance repair, source asset
+  promotion, static source intake and the lab authority refresh.
+
+The complete list of changes since 1.3.1 is in
+[Literate AI 1.4.0 detailed changes](https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/release-notes/1.4.0-changes.md).
+
+## 1.3.1 - 2026-10-29
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.3.1/README.md)
 
 - Record the release owner’s explicit 1.3.1-only Windows qualification exception.
   Linux and macOS, current lifecycle evidence, artifact custody and publication
@@ -524,81 +166,10 @@
   imports and during documentation, project and release validation. Report cycle
   paths through work items and release phases without removing release goals.
 
-- Match the native Windows gate to hosted CI's dependency-observation isolation:
-  run the live admitted-receiver case serially, then run the remaining suite once
-  with normal parallelism. Retain separate JUnit reports and unchanged live deadlines.
-
-- Add explicit non-POSIX ACL-brand refusal and handle-cleanup regression coverage;
-  retain source-bound native, parallel-package and installed-wheel proof for the
-  completed ACL-preflight and changed-ancestor diagnostics goals.
-
-- Apply documentation-only CI selection to exact default-branch pushes as well as
-  pull requests. Keep full qualification for product changes, unknown diffs, manual
-  runs, release branches and tags; documentation publication remains independent.
-
-- Publish a browsable conference documentation website with the HTML deck, approved
-  onboarding film and captions, truthful interactive lab material, a two-hour presenter
-  guide, search and a downloadable offline attendee kit. Deploy the website independently
-  of product CI so conference documentation can reach attendees promptly.
-
-- Correct the visual labs' illustrative-role diagrams and authored-source provenance;
-  expand Grumpy Counter's UI/animation/acceptance specification, label its modulus
-  control and neutral integer 1, and expose complete bundled sources plus a separate
-  color-keyed surrounding-harness panel. Canonical progressive lab conversion remains
-  in progress; these documentation checks are not lifecycle admission.
-
-- Restore proportional PR feedback for Elixir/Mix: ordinary changes retain one
-  Ubuntu native smoke cell, Elixir-scoped changes run all six OS/version cells, and
-  main and release qualification remain exhaustive. Treat `PROJECT.md` and
-  `CONTRIBUTING.md` as documentation-only inputs so prose changes do not rebuild the
-  product matrix.
-- Add a version-aware current-feature map, synchronize the main documentation entry
-  points with the 1.4.0 development line and separate 1.3.1 patch program, and add a
-  reproducible conference evolution deck. Its primary artifact is now a self-contained,
-  offline HTML5 presentation with keyboard, touch, notes, fullscreen, deep-link, reduced
-  motion, and print support; PowerPoint remains an editable compatibility export.
-- Add six progressive, cheeky, free-standing visual labs that expose their Component
-  specifications and interactive DAGs while spanning math, physics, audio, music, 3D,
-  and video.
-- Preflight the selected FreeBSD POSIX ACL backend inside the authorized retained
-  workspace before input capture. Apply, read back and exactly restore a real
-  named-user access/default ACL probe, remove its private directory, and report an
-  actionable POSIX.1e mount-option diagnostic when the filesystem refuses ACLs.
-- Preserve fail-closed retained-root verification while reporting the exact
-  missing, redirected or identity-replaced ancestor, lineage depth and
-  expected/current filesystem identities. Add deterministic concurrent ancestor
-  replacement coverage so a byte-identical replacement remains a refusal with
-  actionable evidence.
-
-- Always load an existing release policy during contribution sweeps, including
-  when callers supply both version and current milestone explicitly, so those
-  convenience arguments cannot bypass the policy-bound roadmap goal manifest.
-  Explicit-version standalone sweeps remain available only when the policy file
-  is genuinely absent; malformed policy still fails closed.
-
-- Qualify the real Windows admitted-receiver dependency closure in a dedicated
-  non-xdist CI step so hosted-runner contention cannot consume its unchanged
-  per-observation production deadline; retain the same live profile and native
-  dependency checks and fail the Windows job if the isolated proof fails.
-
 - Publish the user-approved 1.3.1 animated onboarding film, *Eight Hours to Make
   Coffee*, with 86 recorded NVIDIA Magpie voice turns, complete SRT/WebVTT captions,
   poster, rebuildable authoring sources, exact review provenance and independently
   verified media hashes. Retain the previous film and its historical evidence.
-
-- Add explicit current-request semantic payload re-admission and separately
-  policy-controlled prior signed release binary input adoption. Both retain
-  immutable prior evidence and require fresh signed native qualification and
-  single-use authorization; neither adapter activates native dispatch or asserts
-  source-build equivalence for binaries with unknown original compiler facts.
-
-- Bound optional action-DAG reservations across CPU, memory, disk and network,
-  serialize named mutable authorities within one coordinator, and coalesce
-  immutable payload production while separately admitting each current request.
-  Opt-in command BUILD integration reopens exact verified payload custody, keeps
-  original build and fresh admission evidence separate, and retains failed command
-  diagnostics. Declared safe BUILD/TEST actions support bounded identity-bound
-  retries with retained attempts; mutable package/signing actions cannot retry.
 
 - Add an optional animated onboarding authoring pilot with articulated SVG
   characters, recorded NVIDIA Magpie voice auditions, an offline Motion companion
@@ -609,31 +180,43 @@
   five real project integrations, with recorded-result and native-scope limits.
   Add a paced, restart-safe full-episode speech and rendering pipeline; the resulting
   12:04.896 local candidate passes deterministic chapter QA and independent media
-  verification. The user subsequently approved the complete film, which is now
-  published with 1.3.1; the pilot-stage pending status is superseded by the
-  approved-film publication entry above.
+  verification. Complete listening/playback approval and publication remain pending.
   Video and presentation skills require explicit visual direction and separate
   motion-quality review before publication.
 
-- Command action adapters (generation, test, acceptance, link, package,
-  authorization, execution, build intent, plan finalization, build and
-  finalize) now hold a worker as unknown ownership after any receiver
-  `failure_code` response or post-actuation transport failure. The hold covers
-  all of that worker's slots for the life of the indexer's slots, and the next
-  acquisition fails with `action_slots.ownership_unknown` when no other eligible
-  worker remains. Only trusted owner evidence passed to
-  `CommandActionSlots.resolve_ownership` (owned-terminal exit or an admitted
-  fenced lease) releases it. The one built-in self-resolution is a pre-staging
-  FINALIZE `grant_unavailable` on a held grant-wait reservation; a grant lost
-  later is reported as `action_finalize.grant_lost`. Known follow-ups: opt-in
-  coalesced BUILD production has no production caller of `resolve_production`,
-  so an unknown producer failure keeps that input key blocked for the builder's
-  life. The unactivated semantic/binary adapters still spend their single-use
-  grant before the final policy/plan re-check.
+- Match the native Windows gate to hosted CI's dependency-observation isolation:
+  run the live admitted-receiver case serially, then run the remaining suite once
+  with normal parallelism. Retain separate JUnit reports and unchanged live deadlines.
+
+- Preserve fail-closed retained-root verification while reporting the exact
+  missing, redirected or identity-replaced ancestor, lineage depth and
+  expected/current filesystem identities. Add deterministic concurrent ancestor
+  replacement coverage so a byte-identical replacement remains a refusal with
+  actionable evidence.
+
+- Preflight the selected FreeBSD POSIX ACL backend inside the authorized retained
+  workspace before input capture. Apply, read back and exactly restore a real
+  named-user access/default ACL probe, remove its private directory, and report an
+  actionable POSIX.1e mount-option diagnostic when the filesystem refuses ACLs.
+
+- Scope documentation-only default-branch pushes and pull requests to documentation
+  checks, retaining full qualification for product changes and release refs. Run
+  the Windows admitted-receiver proof separately from parallel test contention.
+
+- Always load an existing release policy during contribution sweeps, including
+  when callers supply both version and current milestone explicitly, so those
+  convenience arguments cannot bypass the policy-bound roadmap goal manifest.
+  Explicit-version standalone sweeps remain available only when the policy file
+  is genuinely absent; malformed policy still fails closed.
 
 - Require every release goal to be explicit in the roadmap and complete before
   publication. Preserve deferred goals in a machine-checked release ledger and allow
   a move only with recorded user approval and a named future release.
+
+## 1.3.0 - 2026-10-25
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.3.0/README.md)
+
 - Fail document-pair publication preflight when a stable Google Workspace resource
   has an anonymous or foreign-domain reader grant, preserving the declared
   organization-restricted audience.

@@ -1,0 +1,11 @@
+{
+  "schema": "literate-ai/release-deferral@1",
+  "goal": "LOCK-CHECK-SCALE-001",
+  "source_release": "1.4.0",
+  "destination_release": "1.5.0",
+  "approved_by": "user",
+  "approved_on": "2026-11-29",
+  "approval_quote": "defer the quadratic lock check to 1.5.0",
+  "evidence": "verification/retained-scale-freebsd-1.4-candidate.json",
+  "boundary": "Only the project-wide lock --check scaling defect is deferred. RETAINED-SCALE-LIMITS-001 remains a 1.4.0 goal; per-Component lock checks and the verify lock gate are unaffected."
+}
