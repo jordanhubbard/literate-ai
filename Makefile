@@ -206,6 +206,10 @@ python-check: python-version $(DEV_PREREQUISITE) ## Validate the Python framewor
 	$(RUN_PYTHON_COMMAND) scripts/check_host_path_policy.py .
 	LITAI_REQUIRE_PINNED_PIP_WHEEL=1 PYTHONPATH=src $(STEP) python-check -- $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_unittests.py --state "$(PYTHON_TEST_CHECKPOINT)" --start-directory "$(PYTHON_TEST_START_DIRECTORY)" --pattern "$(PYTHON_TEST_PATTERN)" --verbosity "$(PYTHON_TEST_VERBOSITY)" --workers "$(PYTHON_TEST_WORKERS)" --worker-timeout "$(PYTHON_TEST_WORKER_TIMEOUT)" --report "$(PYTHON_TEST_REPORT)"$(if $(filter 1,$(PYTHON_TEST_RELEASE_EVIDENCE)), --release-evidence,)
 
+.PHONY: legacy-131-cache
+legacy-131-cache: python-version ## Cache and verify the pinned published 1.3.1 wheel for layout fixtures (set LITAI_LEGACY_131_CACHE).
+	PYTHONPATH=src:. $(RUN_PYTHON_COMMAND) -m tests.support.legacy_131_projects bootstrap $(if $(LITAI_LEGACY_131_CACHE),"$(LITAI_LEGACY_131_CACHE)",)
+
 .PHONY: finite-acceptance-check
 finite-acceptance-check: python-version $(RUNTIME_PREREQUISITE) ## Verify fractional application/library acceptance and identity compatibility.
 	PYTHONPATH=src $(RUN_PYTHON_COMMAND) -m unittest \

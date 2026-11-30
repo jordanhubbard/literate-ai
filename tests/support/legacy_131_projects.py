@@ -213,6 +213,47 @@ class Refusal:
     stderr: str
 
 
+# Variables a platform needs for subprocesses (Python, pip, Git) to start and
+# resolve executables. Values are inherited; nothing host-specific is recorded.
+_WINDOWS_REQUIRED = (
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+)
+
+
+def _platform_environment(home: Path, work: Path) -> dict[str, str]:
+    """Return the isolated base environment the current platform requires.
+
+    Windows processes need SystemRoot, PATHEXT, ComSpec and friends, and use
+    TEMP/TMP and USERPROFILE/APPDATA where POSIX uses TMPDIR and HOME; those
+    are redirected into the private work directory. POSIX needs nothing
+    beyond the common variables set by the caller.
+    """
+    if os.name != "nt":
+        return {}
+    environment = {
+        key: os.environ[key]
+        for key in _WINDOWS_REQUIRED
+        if os.environ.get(key) is not None
+    }
+    environment.update(
+        TEMP=str(work),
+        TMP=str(work),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+    )
+    return environment
+
+
 class Legacy131Environment:
     """A private venv holding the pinned 1.3.1 wheel, with an isolated HOME."""
 
@@ -225,6 +266,7 @@ class Legacy131Environment:
         self.venv = self.work / "venv-1.3.1"
         self.isolation = _network_isolation()
         self.env = {
+            **_platform_environment(self.home, self.work),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.home),
             "TMPDIR": str(self.work),
