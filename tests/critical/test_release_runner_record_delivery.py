@@ -13,9 +13,12 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from literate_ai.adapters import release_runner_minting as minting
 from literate_ai.adapters import release_runner_record_delivery as delivery
 from literate_ai.adapters.release_runner_admission import MintedRunner
 from literate_ai.adapters.release_runner_minting import minted_runner, runner_api
@@ -70,6 +73,13 @@ class StubCustodian:
             )
         if mode == "after":
             raise SshTransportError("execution.ssh_timed_out", "no answer")
+        if mode in ("crlf", "crcrlf", "prefixed"):
+            # A Windows Python receiver prints CRLF line endings.
+            line = out.getvalue().removesuffix("\n")
+            ending = {"crlf": "\r\n", "crcrlf": "\r\r\n", "prefixed": "\r\n"}[mode]
+            if mode == "prefixed":
+                line = "noise " + line
+            return SshProcessResult(status, (line + ending).encode(), b"")
         return SshProcessResult(status, out.getvalue().encode(), b"")
 
 
@@ -133,7 +143,7 @@ class RecordDeliveryTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.slot.stat().st_mode), 0o600)
         self.assertEqual(json.loads(self.slot.read_text()), minted.to_dict())
         self.assertEqual(
-            self.sink.remove("litai-e4-901-linux-ffffffffffffffff"), "other"
+            self.sink.remove("litai-e4-901-linux-ffffffffffffffff"), "foreign"
         )
         self.assertTrue(self.slot.exists())
         self.assertEqual(self.sink.remove(minted.runner_name), "removed")
@@ -223,6 +233,92 @@ class RecordDeliveryTests(unittest.TestCase):
             with self.assertRaises(ReceiptEvidencePipelineError):
                 delivery.receive(f"put {payload}", self.custodian)
             self.assertFalse((self.base / "elsewhere").exists())
+
+    # -- Codex b7e46d264 counters (one control each) -------------------------
+
+    def test_a_stale_concurrent_remove_never_deletes_a_later_mint(self):
+        # (1) remove(A) x2 racing a put(B): the stale remove must not unlink B.
+        first, later = record(), record("litai-e4-902-linux-fedcba9876543210", "4343")
+        minting.write_minted_record(self.slot, first)
+        real = minting.MintedRunner.from_dict
+        racing: list[threading.Thread] = []
+
+        def second_remove_then_put():
+            minting.remove_minted_record(self.slot, first.runner_name)
+            minting.write_minted_record(self.slot, later)
+
+        def validated_then_race(value):
+            minted = real(value)
+            if not racing:
+                racing.append(threading.Thread(target=second_remove_then_put))
+                racing[0].start()
+                racing[0].join(timeout=1.0)  # blocks on the slot lock if held
+            return minted
+
+        with mock.patch.object(minting.MintedRunner, "from_dict", validated_then_race):
+            minting.remove_minted_record(self.slot, first.runner_name)
+        racing[0].join(timeout=10)
+        self.assertFalse(racing[0].is_alive())
+        self.assertEqual(json.loads(self.slot.read_text()), later.to_dict())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX FIFOs only")
+    def test_a_fifo_slot_is_refused_without_blocking(self):
+        # (2) a FIFO in the slot: refused promptly as an unknown state.
+        os.mkfifo(self.slot, 0o600)
+        outcome: list[object] = []
+
+        def remove():
+            try:
+                outcome.append(
+                    minting.remove_minted_record(self.slot, record().runner_name)
+                )
+            except Exception as exc:  # noqa: BLE001 - recorded for the assertion
+                outcome.append(exc)
+
+        worker = threading.Thread(target=remove, daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            # Unblock the reader so the test can finish, then fail.
+            descriptor = os.open(self.slot, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(descriptor)
+            worker.join(timeout=5)
+            self.fail("remove blocked on a FIFO slot")
+        (result,) = outcome
+        self.assertIsInstance(result, ReceiptEvidencePipelineError)
+        self.assertEqual(result.code, "runner.record_unknown")
+        self.assertTrue(self.slot.exists())
+
+    def test_an_unreadable_own_slot_is_never_reported_cleaned(self):
+        # (3) the own slot becomes invalid: no silent success, the slot is kept.
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            with self.mint() as minted:
+                self.slot.write_text("{not a record")
+        self.assertEqual(caught.exception.code, "runner.retire_failed")
+        self.assertIn(
+            f"minted record of runner {minted.runner_name}", str(caught.exception)
+        )
+        self.assertEqual(self.slot.read_text(), "{not a record")
+        self.assertEqual(self.api.state["runners"], {})
+        self.slot.unlink()
+
+    def test_exactly_one_crlf_terminated_answer_counts(self):
+        # (4) a Windows receiver's CRLF answer is the answer; nothing looser.
+        self.stub.fail.update(put="crlf", remove="crlf")
+        minted = record()
+        self.sink.put(minted)
+        self.assertEqual(self.sink.remove(minted.runner_name), "removed")
+        for mode in ("crcrlf", "prefixed"):
+            with self.subTest(mode):
+                self.stub.fail["put"] = mode
+                with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+                    self.sink.put(minted)
+                self.assertEqual(
+                    caught.exception.code, "runner.record_delivery_unknown"
+                )
+                self.stub.fail.pop("put")
+                self.assertEqual(self.sink.remove(minted.runner_name), "removed")
+                self.stub.fail["remove"] = "crlf"
 
     def test_the_forced_command_answers_one_line(self):
         out = io.StringIO()

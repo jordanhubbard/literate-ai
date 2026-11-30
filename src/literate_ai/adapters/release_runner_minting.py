@@ -208,11 +208,32 @@ def unique_runner_name(request: MintRequest) -> str:
     return f"{request.label}-{secrets.token_hex(8)}"
 
 
-def write_minted_record(path: Path, minted: MintedRunner) -> None:
-    """Create the protected record exclusively (0600); never overwrite one."""
+MAX_RECORD_BYTES = 8192
+SLOT_LOCK_SECONDS = 30.0
 
-    path = Path(path)
-    parent = path.parent
+
+@contextmanager
+def _slot_lock(path: Path) -> Iterator[None]:
+    """Serialize every put and remove of one slot across processes.
+
+    The existing same-host advisory lock owner (``exclusive_cache_lock``) holds
+    ``<slot>.lock`` beside the slot, so a remove's compare and unlink are atomic
+    with respect to every other put or remove of that slot.
+    """
+
+    from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
+
+    lock = Path(path).absolute().with_name(Path(path).name + ".lock")
+    try:
+        with exclusive_cache_lock(lock, timeout_seconds=SLOT_LOCK_SECONDS):
+            yield
+    except CacheLockError as exc:
+        raise ReceiptEvidencePipelineError(
+            "runner.record_locked", "the minted-record slot lock is unavailable"
+        ) from exc
+
+
+def _require_record_directory(parent: Path) -> None:
     if not parent.is_dir() or parent.is_symlink():
         _error("runner.record_invalid", "the record directory must exist")
     if os.name == "posix":
@@ -221,51 +242,70 @@ def write_minted_record(path: Path, minted: MintedRunner) -> None:
             _error("runner.record_invalid", "the record directory must be private")
         if status.st_uid != os.geteuid():
             _error("runner.record_invalid", "the record directory is not ours")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags, 0o600)
-    except FileExistsError:
-        _error("runner.record_exists", "a minted record already exists there")
-    # This call created the file exclusively, so it alone owns (and on any
-    # failure removes) the partial record; a pre-existing file is never touched.
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(minted.to_dict(), stream, sort_keys=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
 
 
-MAX_RECORD_BYTES = 8192
+def write_minted_record(path: Path, minted: MintedRunner) -> None:
+    """Create the protected record exclusively (0600); never overwrite one."""
+
+    path = Path(path)
+    _require_record_directory(path.parent)
+    with _slot_lock(path):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags, 0o600)
+        except FileExistsError:
+            _error("runner.record_exists", "a minted record already exists there")
+        # This call created the file exclusively, so it alone owns (and on any
+        # failure removes) the partial record; a pre-existing file is never
+        # touched.
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(minted.to_dict(), stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
 
 
 def remove_minted_record(path: Path, runner_name: str) -> str:
-    """Remove the record only if it is exactly ``runner_name``'s.
+    """Remove the slot only if it is exactly ``runner_name``'s valid record.
 
-    Returns ``removed``, ``absent`` or ``other`` (a record that is not this
-    runner's, or unreadable, is never touched).
+    Under the slot lock, returns ``removed``, ``absent`` or ``foreign`` (a VALID
+    record of another runner, which is preserved). A slot that cannot be read as
+    one bounded regular file holding a valid record is an UNKNOWN state: it is
+    never removed and raises ``runner.record_unknown``, so no caller can report
+    it as cleaned up.
     """
 
+    from literate_ai.projects import ProjectError
+    from literate_ai.test_receipts import _read_bounded
+
     path = Path(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-    except FileNotFoundError:
-        return "absent"
-    except OSError:
-        return "other"
-    with os.fdopen(descriptor, "rb") as stream:
-        content = stream.read(MAX_RECORD_BYTES + 1)
-    try:
-        minted = MintedRunner.from_dict(json.loads(content))
-    except (ValueError, ReceiptEvidencePipelineError):
-        return "other"
-    if len(content) > MAX_RECORD_BYTES or minted.runner_name != runner_name:
-        return "other"
-    path.unlink()
-    return "removed"
+    _require_record_directory(path.parent)
+    with _slot_lock(path):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return "absent"
+        try:
+            # The existing bounded regular-file reader: O_NOFOLLOW|O_NONBLOCK,
+            # fstat before any read, stable identity after it.
+            content = _read_bounded(
+                path,
+                code="runner.record_unknown",
+                label="minted record",
+                maximum_bytes=MAX_RECORD_BYTES,
+            )
+            minted = MintedRunner.from_dict(json.loads(content))
+        except (ProjectError, ValueError, ReceiptEvidencePipelineError) as exc:
+            raise ReceiptEvidencePipelineError(
+                "runner.record_unknown", "the slot holds no readable minted record"
+            ) from exc
+        if minted.runner_name != runner_name:
+            return "foreign"
+        path.unlink()
+        return "removed"
 
 
 class LocalRecordSink:
@@ -395,7 +435,13 @@ def minted_runner(
             job_name=request.job_name,
         )
         record_attempted = True
-        sink.put(minted)
+        try:
+            sink.put(minted)
+        except ReceiptEvidencePipelineError as exc:
+            if exc.code == "runner.record_exists":
+                # Definitely not written: the slot holds another mint.
+                record_attempted = False
+            raise
         deliver(config)
         del config
         yield minted
@@ -439,7 +485,9 @@ def _retire(
             )
     if sink is not None:
         try:
-            sink.remove(runner_name)
+            outcome = sink.remove(runner_name)
+            if outcome not in ("removed", "absent", "foreign"):
+                _error("runner.record_unknown", "the slot removal is unconfirmed")
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed
             code = getattr(exc, "code", None) or getattr(exc, "errno", None)
             failures.append(

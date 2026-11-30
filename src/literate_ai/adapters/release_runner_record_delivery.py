@@ -16,7 +16,12 @@ carries the record there and removes it again, over the canonical SSH transport:
     host has ONE slot, ``current.json``: a second concurrent mint is refused
     (``runner.record_exists``).
   - ``remove <runner name>``: removes ``current.json`` only if it is exactly that
-    runner's record (``removed``/``absent``/``other``).
+    runner's valid record (``removed``/``absent``/``foreign``); an unreadable or
+    invalid slot is refused as ``runner.record_unknown``, never reported removed.
+
+  Put and remove of one slot are serialized by the slot lock, so a stale remove
+  can never delete a later mint's record. Every answer is exactly one line; the
+  sender accepts exactly that line ending in LF or in one CRLF (Windows).
 
 * **Sender** (:class:`SshRecordSink`): the coordinator side, a record sink for
   ``release_runner_minting.minted_runner``. Only a well-formed receiver answer
@@ -139,12 +144,18 @@ def main(arguments=None, environ=None) -> int:
     environ = os.environ if environ is None else environ
     try:
         answer = receive(environ.get("SSH_ORIGINAL_COMMAND", ""), args.directory)
-    except (ReceiptEvidencePipelineError, OSError) as exc:
+    except (ReceiptEvidencePipelineError, OSError, RuntimeError) as exc:
         code = getattr(exc, "code", None) or "runner.record_io"
         print(f"{ANSWER} refused {code}")
         return 1
     print(answer)
     return 0
+
+
+def _one_line(answer: str, expected: str) -> bool:
+    """Exactly ``expected`` and one line ending: LF, or one CRLF (Windows)."""
+
+    return answer in (f"{expected}\n", f"{expected}\r\n")
 
 
 class SshRecordSink:
@@ -187,9 +198,9 @@ class SshRecordSink:
             status, answer = self._call(f"put {_encode(minted)}")
         except SshTransportError as exc:
             raise self._unknown("delivery", name) from exc
-        if status == 0 and answer == f"{ANSWER} stored {name}\n":
+        if status == 0 and _one_line(answer, f"{ANSWER} stored {name}"):
             return
-        if status == 1 and answer == f"{ANSWER} refused runner.record_exists\n":
+        if status == 1 and _one_line(answer, f"{ANSWER} refused runner.record_exists"):
             _error("runner.record_exists", f"{self.endpoint} already holds a mint")
         raise self._unknown("delivery", name)
 
@@ -198,8 +209,8 @@ class SshRecordSink:
             status, answer = self._call(f"remove {runner_name}")
         except SshTransportError as exc:
             raise self._unknown("removal", runner_name) from exc
-        for outcome in ("removed", "absent", "other"):
-            if status == 0 and answer == f"{ANSWER} {outcome} {runner_name}\n":
+        for outcome in ("removed", "absent", "foreign"):
+            if status == 0 and _one_line(answer, f"{ANSWER} {outcome} {runner_name}"):
                 return outcome
         raise self._unknown("removal", runner_name)
 
