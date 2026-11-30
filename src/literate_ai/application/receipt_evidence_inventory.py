@@ -67,6 +67,9 @@ _PROVISIONING_LINES = tuple(
         r'Add-Content -Path \$env:GITHUB_PATH -Value "[^"]*"',
         r"python scripts/stage_elixir_(qualification_tools|hex)\.py --output \S+"
         r"( \$\{\{ matrix\.hex_args \}\})?",
+        # The pinned pip wheel the dependency-evidence controls verify by digest.
+        r"python -m pip download --no-deps --only-binary=:all: "
+        r'--dest "\$RUNNER_TEMP/pinned-pip" pip==[0-9.]+',
         # The receipt-evidence collector and its discovery download package
         # evidence; they are not evidence.
         r"python scripts/receipt_evidence\.py collect --job "

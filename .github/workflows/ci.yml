@@ -373,6 +373,13 @@ jobs:
       - name: Install isolated OpenSpec tooling
         if: matrix.task == 'conformance'
         run: make tools-install
+      - name: Stage the pinned pip wheel for dependency-evidence controls
+        if: matrix.task == 'conformance'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pinned-pip" pip==26.2.1
+          echo "LITAI_TEST_PIP_WHEEL=$RUNNER_TEMP/pinned-pip/pip-26.2.1-py3-none-any.whl" >> "$GITHUB_ENV"
       - name: Run conformance gates
         if: matrix.task == 'conformance'
         # Both Linux versions preserve all modules across whole-module partitions.
@@ -762,6 +769,13 @@ jobs:
           if ($missing.Count -gt 0) {
             throw "Required Windows tools are unavailable on PATH: $($missing -join ', ')"
           }
+      - name: Stage the pinned pip wheel for dependency-evidence controls
+        if: matrix.task == 'windows-tests'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pinned-pip" pip==26.2.1
+          echo "LITAI_TEST_PIP_WHEEL=$RUNNER_TEMP/pinned-pip/pip-26.2.1-py3-none-any.whl" >> "$GITHUB_ENV"
       - name: Verify native Windows scaffold publication in isolation
         if: matrix.task == 'windows-tests' && matrix.group == 3
         shell: pwsh
@@ -1077,7 +1091,7 @@ jobs:
           - name: "macos-latest / Python 3.14 (smoke)"
             python: "3.14"
             group: 0
-            test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py"
+            test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py test_retained_python_interpreter.py"
           - name: "macos-latest / Python 3.11 (authored 1 of 4)"
             python: "3.11"
             group: 5
@@ -1179,6 +1193,12 @@ jobs:
           set -euo pipefail
           go version
           python -c 'from literate_ai.adapters.builders.go import discover_go_toolchain; discover_go_toolchain(); print("Go toolchain preflight passed")'
+      - name: Stage the pinned pip wheel for dependency-evidence controls
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pinned-pip" pip==26.2.1
+          echo "LITAI_TEST_PIP_WHEEL=$RUNNER_TEMP/pinned-pip/pip-26.2.1-py3-none-any.whl" >> "$GITHUB_ENV"
       - name: Run full macOS conformance partition
         timeout-minutes: 120
         env:
