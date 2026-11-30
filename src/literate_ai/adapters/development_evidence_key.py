@@ -20,6 +20,18 @@ What this proves, and what it does not:
   already provisions these private inputs.
 - The held release-key exclusion and the declared telemetry-scope comparisons
   remain defence in depth. The declared scopes are not a complete inventory.
+- Use is purpose-bound in process (S4d item 4). The only signer a document
+  yields is ``PurposeBoundDevelopmentSigner``, bound at load time to one
+  development scope: the ``literate-ai-local-dev:`` repository, the consumer
+  contract (workflow), the runtime target and the development store id. It
+  signs only canonical in-toto statements whose predicate is a passed
+  ``DerivationRun`` in exactly that scope, or an ``EvidenceLocator`` for that
+  store. Every other payload type, predicate (``PlatformRun``,
+  ``EvidenceMatrix``), repository, workflow, target, store or status is refused
+  before any signature, as ``key_purpose_refused``; release statements are
+  therefore never signed with this key. It exposes no private bytes and cannot
+  be copied or serialized. A same-user process that reads the key file itself
+  is outside the same-operator model; this binds the key's API, not the file.
 
 Loading never generates, imports, converts, trusts or activates a key.
 ``create_development_evidence_key`` (k2) generates a new key only when an
@@ -40,11 +52,21 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from literate_ai._filesystem import UnsafeFilesystemPathError, require_safe_directory
-from literate_ai.contracts.identity import canonical_json_bytes
-from literate_ai.security.evidence.dsse import DsseError
+from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
+from literate_ai.security.evidence.dsse import DsseEnvelope, DsseError
 from literate_ai.security.evidence.ed25519 import Ed25519EvidenceSigner
+from literate_ai.security.evidence.records import DerivationRun, EvidenceLocator
+from literate_ai.security.evidence.statements import (
+    STATEMENT_MEDIA_TYPE,
+    EvidenceStatement,
+    EvidenceStatementError,
+)
 
 DEVELOPMENT_EVIDENCE_PURPOSE = "roadmap-unit-development-reuse"
+# The only repository prefix and store id a development key may sign for. The
+# configuration owner checks the same literals (development_evidence_configuration).
+DEVELOPMENT_KEY_REPOSITORY_PREFIX = "literate-ai-local-dev:"
+DEVELOPMENT_KEY_STORE_ID = "literate-ai-local-dev"
 DEVELOPMENT_EVIDENCE_KEY_SCHEMA = "literate-ai/development-evidence-key@1"
 DEVELOPMENT_EVIDENCE_KEY_COMMAND = "litai development-evidence key create"
 DEVELOPMENT_EVIDENCE_KEY_COMMAND_VERSION = "1"
@@ -79,6 +101,102 @@ def _no_number(_value: str):
     _refuse()
 
 
+_SIGNER_ISSUE = object()
+
+
+class PurposeBoundDevelopmentSigner:
+    """The ONLY signer a development key yields: one declared scope, no other use.
+
+    ``sign`` accepts exactly a canonical in-toto statement (payload type
+    ``STATEMENT_MEDIA_TYPE``) whose predicate is either a passed
+    ``DerivationRun`` with this scope's repository, workflow and target, or an
+    ``EvidenceLocator`` for this scope's store. Anything else, including any
+    release-shaped statement, is refused before a signature is computed.
+    """
+
+    __slots__ = ("_signer", "_repository", "_workflow", "_target", "_store_id")
+
+    def __init__(
+        self,
+        issue,
+        signer: Ed25519EvidenceSigner,
+        *,
+        repository: str,
+        workflow: ContentIdentity,
+        target: ContentIdentity,
+        store_id: str,
+    ):
+        if issue is not _SIGNER_ISSUE:
+            raise TypeError("a purpose-bound signer is issued by its key document")
+        if (
+            type(signer) is not Ed25519EvidenceSigner
+            or type(repository) is not str
+            or not repository.startswith(DEVELOPMENT_KEY_REPOSITORY_PREFIX)
+            or len(repository) == len(DEVELOPMENT_KEY_REPOSITORY_PREFIX)
+            or type(workflow) is not ContentIdentity
+            or type(target) is not ContentIdentity
+            or store_id != DEVELOPMENT_KEY_STORE_ID
+        ):
+            _refuse("key_scope_invalid")
+        self._signer = signer
+        self._repository = repository
+        self._workflow = workflow
+        self._target = target
+        self._store_id = store_id
+
+    @property
+    def public_key(self) -> bytes:
+        return self._signer.public_key
+
+    @property
+    def key_identity(self) -> str:
+        return self._signer.key_identity
+
+    def scope(self) -> tuple[str, ContentIdentity, ContentIdentity, str]:
+        return (self._repository, self._workflow, self._target, self._store_id)
+
+    def _require_purpose(self, payload_type: object, payload: object) -> None:
+        if payload_type != STATEMENT_MEDIA_TYPE or type(payload) is not bytes:
+            _refuse("key_purpose_refused")
+        try:
+            statement = EvidenceStatement.from_bytes(payload)
+            canonical = statement.to_bytes() == payload
+        except (EvidenceStatementError, ValueError, TypeError):
+            _refuse("key_purpose_refused")
+        if not canonical:
+            _refuse("key_purpose_refused")
+        predicate = statement.predicate
+        if type(predicate) is DerivationRun:
+            context = predicate.context
+            if (
+                context.repository == self._repository
+                and context.workflow == self._workflow
+                and context.target == self._target
+                and predicate.status == "passed"
+            ):
+                return
+        elif type(predicate) is EvidenceLocator:
+            if predicate.store_id == self._store_id:
+                return
+        _refuse("key_purpose_refused")
+
+    def sign(self, payload_type: str, payload: bytes) -> DsseEnvelope:
+        self._require_purpose(payload_type, payload)
+        return self._signer.sign(payload_type, payload)
+
+    def __repr__(self) -> str:
+        return "PurposeBoundDevelopmentSigner(<purpose-bound>)"
+
+    def __copy__(self):
+        _refuse("key_not_copyable")
+
+    def __deepcopy__(self, memo):
+        _refuse("key_not_copyable")
+
+    def __reduce__(self):
+        _refuse("key_not_restorable")
+
+
 class DevelopmentEvidenceKey:
     """A validated purpose document held for one operation; not a grant."""
 
@@ -88,8 +206,23 @@ class DevelopmentEvidenceKey:
         self.public_key = public_key
         self._private_key = private_key
 
-    def signer(self) -> Ed25519EvidenceSigner:
-        return Ed25519EvidenceSigner(self._private_key)
+    def signer(
+        self,
+        *,
+        repository: str,
+        workflow: ContentIdentity,
+        target: ContentIdentity,
+        store_id: str,
+    ) -> PurposeBoundDevelopmentSigner:
+        """The one purpose-bound signer for exactly this development scope."""
+        return PurposeBoundDevelopmentSigner(
+            _SIGNER_ISSUE,
+            Ed25519EvidenceSigner(self._private_key),
+            repository=repository,
+            workflow=workflow,
+            target=target,
+            store_id=store_id,
+        )
 
     def __repr__(self) -> str:
         return "DevelopmentEvidenceKey(<purpose-bound>)"
@@ -340,7 +473,10 @@ __all__ = [
     "DEVELOPMENT_EVIDENCE_KEY_COMMAND_VERSION",
     "DEVELOPMENT_EVIDENCE_KEY_SCHEMA",
     "DEVELOPMENT_EVIDENCE_PURPOSE",
+    "DEVELOPMENT_KEY_REPOSITORY_PREFIX",
+    "DEVELOPMENT_KEY_STORE_ID",
     "MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES",
+    "PurposeBoundDevelopmentSigner",
     "create_development_evidence_key",
     "DevelopmentEvidenceKey",
     "DevelopmentEvidenceKeyError",
