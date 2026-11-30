@@ -197,7 +197,19 @@ class StandardProjectReleaseService:
         actor: str,
         reason: str,
         now: datetime | None = None,
+        tested_pin_authority: object | None = None,
     ) -> StandardProjectReleaseResult:
+        """Package, assemble and publish one accepted Standard lifecycle.
+
+        With ``tested_pin_authority`` (only the original
+        ``ReleaseSignedReceiptAuthority``), each package, the release set and the
+        final publication are each admitted against a freshly re-authenticated
+        signed receipt whose tested-pin binding covers this exact Component.
+        """
+
+        admit = _tested_pin_admission(
+            tested_pin_authority, lifecycle, component_lock, execution_plan
+        )
         if not lifecycle.successful or lifecycle.receipt_identity is None:
             raise StandardProjectReleaseError(
                 "publication requires a successful accepted Standard lifecycle"
@@ -228,6 +240,13 @@ class StandardProjectReleaseService:
                         "package output has no immutable byte custody"
                     )
                 created[artifact.blob.identity] = reader(artifact.blob)
+            admit(
+                tuple(
+                    item.source_identity
+                    for item in plan.inputs
+                    if item.kind is PackageFileKind.ARTIFACT
+                )
+            )
             results.append((declaration, result))
             executions.append((plan, result))
 
@@ -245,6 +264,7 @@ class StandardProjectReleaseService:
             evidence_manifest=evidence_manifest,
             read_blob=release_reader,
         )
+        admit(None)
         request = create_publication_request_from_release(
             release,
             component_lock=component_lock,
@@ -274,6 +294,9 @@ class StandardProjectReleaseService:
         manifest = PublicationManifest.create(
             request=request, authorization=authorization, created_at=issued
         )
+        # Use-time admission: expiry or revocation since the earlier checks refuses
+        # here, before anything becomes published.
+        admit(None)
         transfer = validate_transfer_receipt_for_release(
             request, self.publication.publish(manifest, self.target)
         )
@@ -292,6 +315,70 @@ class StandardProjectReleaseService:
         return StandardProjectReleaseResult(
             lifecycle, tuple(executions), release, request, transfer, receipt
         )
+
+
+def _tested_pin_admission(authority, lifecycle, component_lock, execution_plan):
+    """Return a callable that re-authenticates and admits at each call."""
+
+    if authority is None:
+        return lambda artifacts: None
+    from literate_ai.adapters.release_evidence import ReleaseSignedReceiptAuthority
+    from literate_ai.application.current_evidence import PreparedCurrentEvidence
+    from literate_ai.application.standard_tested_pin_admission import (
+        require_standard_tested_pin_membership,
+    )
+    from literate_ai.application.standard_tested_pin_binding import (
+        StandardTestedPinBindingError,
+        standard_lifecycle_artifact_identities,
+        standard_lifecycle_resolved_sbom_identities,
+    )
+
+    if type(authority) is not ReleaseSignedReceiptAuthority:
+        raise StandardProjectReleaseError(
+            "tested-pin admission requires the original signed receipt authority"
+        )
+    root = next(
+        (
+            item
+            for item in lifecycle.node_results
+            if item.component_revision == execution_plan.root_revision
+        ),
+        None,
+    )
+    if root is None or root.build_evidence is None:
+        raise StandardProjectReleaseError("root Component has no accepted SBOM")
+
+    def admit(artifacts):
+        try:
+            project_id, prepared = authority.require_current()
+            if type(prepared) is not PreparedCurrentEvidence:
+                raise StandardProjectReleaseError(
+                    "signed receipt authority returned an unverified value"
+                )
+            require_standard_tested_pin_membership(
+                prepared,
+                project_id=project_id,
+                lifecycle=lifecycle,
+                component_lock_identity=component_lock.identity,
+                artifact_identities=(
+                    standard_lifecycle_artifact_identities(lifecycle)
+                    if artifacts is None
+                    else artifacts
+                ),
+                resolved_sbom_identities=(
+                    standard_lifecycle_resolved_sbom_identities(lifecycle)
+                    if artifacts is None
+                    else (root.build_evidence.resolved_sbom.bom_identity,)
+                ),
+            )
+        except StandardProjectReleaseError:
+            raise
+        except (StandardTestedPinBindingError, ValueError, TypeError, OSError) as exc:
+            raise StandardProjectReleaseError(
+                "signed tested-pin admission failed"
+            ) from exc
+
+    return admit
 
 
 __all__ = [

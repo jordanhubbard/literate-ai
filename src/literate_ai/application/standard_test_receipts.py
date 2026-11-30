@@ -72,6 +72,14 @@ def _aggregate(kind: str, identities: Iterable[ContentIdentity]) -> ContentIdent
     )
 
 
+def standard_accepted_roots_identity(
+    candidates: Iterable[ProjectTestReceiptFinalizedCandidate],
+) -> ContentIdentity:
+    """The aggregate subject a multi-root receipt names for its exact root set."""
+
+    return _aggregate("accepted-roots", (item.identity for item in candidates))
+
+
 def _strict_nodes(
     lifecycle: StandardProjectLifecycleResult,
 ) -> tuple[StandardNodeLifecycleResult, ...]:
@@ -478,7 +486,7 @@ def combine_standard_project_test_receipts(
     combined_revision = rebuild_project_authority_identity(
         validated_project_identity, component_lock_identities
     )
-    subject = _aggregate("accepted-roots", (item.identity for item in candidates))
+    subject = standard_accepted_roots_identity(candidates)
     binding = None
     if bound:
         assert root_bindings is not None
@@ -536,5 +544,6 @@ __all__ = [
     "StandardTestReceiptProjectionError",
     "combine_standard_project_test_receipts",
     "project_standard_project_test_receipt",
+    "standard_accepted_roots_identity",
     "standard_project_test_receipt_binding",
 ]

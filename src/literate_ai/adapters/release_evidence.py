@@ -93,6 +93,11 @@ def _document(path):
 def verify_release_current_evidence(root: Path, binding):
     """Reauthenticate the configured map; no stored success flag is consumed."""
 
+    _, checked = _verify_release_current(root, binding)
+    return checked.current.identity.uri
+
+
+def _verify_release_current(root: Path, binding):
     binding = validate_release_evidence_policy(binding)
     project = discover_project(root)
     if project is None:
@@ -180,4 +185,42 @@ def verify_release_current_evidence(root: Path, binding):
         != current
     ):
         raise ValueError("release evidence current map changed")
-    return checked.current.identity.uri
+    return project, checked
+
+
+class ReleaseSignedReceiptAuthority:
+    """The configured release policy's signed receipt, authenticated on every use.
+
+    It holds only the release root and its reviewed ``authenticated_receipt``
+    binding. ``require_current`` runs the full original verification each time, so
+    a revocation, expiry, policy or authority change between two uses refuses the
+    later one. It is never constructed from, or answered by, a stored result.
+    """
+
+    __slots__ = ("_binding", "_root")
+
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("ReleaseSignedReceiptAuthority cannot be subclassed")
+
+    def __init__(self, root: Path, binding) -> None:
+        if not isinstance(root, Path):
+            raise TypeError("root must be a Path")
+        self._root = root
+        self._binding = validate_release_evidence_policy(binding)
+
+    @classmethod
+    def from_release_policy(cls, root: Path) -> "ReleaseSignedReceiptAuthority":
+        """Use the release policy's reviewed binding; unconfigured refuses."""
+
+        from literate_ai.project_releases import load_release_policy
+
+        _, policy = load_release_policy(root)
+        if policy.authenticated_receipt is None:
+            raise ValueError("release evidence receipt policy is not configured")
+        return cls(root, policy.authenticated_receipt)
+
+    def require_current(self):
+        """Return ``(project_id, PreparedCurrentEvidence)`` freshly verified now."""
+
+        project, checked = _verify_release_current(self._root, self._binding)
+        return project.definition.project_id, checked
