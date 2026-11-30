@@ -101,7 +101,9 @@ class BoundedDecodingTests(unittest.TestCase):
         limits.setdefault("maximum_bytes", 1 << 20)
         with self.assertRaises(DevelopmentEvidenceUnknown) as refused:
             selection.bounded_json(raw, **limits)
-        self.assertEqual(refused.exception.code, f"development_evidence.mediated_selection:{reason}")
+        self.assertEqual(
+            refused.exception.code, f"development_evidence.mediated_selection:{reason}"
+        )
 
     def test_limits_apply_before_any_object_is_built(self) -> None:
         self.assertEqual(
@@ -208,7 +210,10 @@ class BoundedDecodingTests(unittest.TestCase):
                 selection._closure_hint(
                     value, maximum_files=4, maximum_file=10, total=10
                 )
-            self.assertEqual(refused.exception.code, f"development_evidence.mediated_selection:{reason}")
+            self.assertEqual(
+                refused.exception.code,
+                f"development_evidence.mediated_selection:{reason}",
+            )
 
 
 # --- The real signed fixture ------------------------------------------------
