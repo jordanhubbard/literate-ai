@@ -496,9 +496,12 @@ def _updated_imports(
     *,
     excluded_paths: frozenset[str] = frozenset(),
     observation=None,
+    materialized_at: str | None = None,
 ) -> CatalogImportsFile:
     current = _required_imports(root, observation)
-    planned_imports = catalog_imports_for_plan(planned.catalogs)
+    planned_imports = catalog_imports_for_plan(
+        planned.catalogs, materialized_at=materialized_at
+    )
     kept = tuple(
         imported
         for imported in current.imports

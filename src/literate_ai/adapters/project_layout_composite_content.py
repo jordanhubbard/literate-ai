@@ -119,7 +119,9 @@ def _evidence_unbound(root: Path, observation) -> None:
         )
 
 
-def _catalog_stage(root, planned, choices, resolutions, bases, observation):
+def _catalog_stage(
+    root, planned, choices, resolutions, bases, observation, materialized_at
+):
     """``FilesystemRepositoryUpdateAdapter.apply``'s selection, checks, post
     bytes, modes, provenance and checkpoint advance, as writes."""
     from literate_ai.contracts import (
@@ -249,6 +251,7 @@ def _catalog_stage(root, planned, choices, resolutions, bases, observation):
                 )
             ),
             observation=observation,
+            materialized_at=materialized_at,
         )
         imports_bytes = (
             json.dumps(imports.to_dict(), indent=2, ensure_ascii=False) + "\n"
@@ -265,6 +268,7 @@ def _catalog_stage(root, planned, choices, resolutions, bases, observation):
                 "before": previous_imports,
                 "after": imports_bytes,
                 "proof": "provenance",
+                "bound": {"materialized_at": materialized_at},
             }
         )
     for item in contract.files:
@@ -345,9 +349,17 @@ def plan_composite_content(
     provider,
     origin_provider,
     observation=None,
+    materialized_at: str | None = None,
 ) -> CompositeContent:
     """Plan the composite content (see the module docstring). Raises the
-    owners' typed errors; writes nothing."""
+    owners' typed errors; writes nothing.
+
+    ``materialized_at``: the import provenance timestamp. The prospective plan
+    fixes it once (now) and binds it in the provenance effect row; the native
+    re-plan reuses exactly the bound value, so the post-image is a function of
+    the reviewed plan."""
+    from datetime import UTC, datetime
+
     from literate_ai.application.project_updates import ProjectUpdateService
     from literate_ai.application.repository_lineage import resolve_repository_lineage
     from literate_ai.contracts import (
@@ -371,6 +383,8 @@ def plan_composite_content(
     from .update_merge import UpdateBases, parse_resolutions
 
     root = Path(root)
+    if materialized_at is None:
+        materialized_at = datetime.now(UTC).isoformat()
     if choices["record_work_items"]:
         raise ProjectLayoutPlanError(
             "update_option_unsupported",
@@ -498,6 +512,7 @@ def plan_composite_content(
         },
         bases,
         observation,
+        materialized_at,
     )
     lineage_writes = _lineage_stage(root, lineage_update, follow, observation)
     framework_resolutions = {

@@ -413,6 +413,12 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 RoadmapDependencyError,
             )
 
+            # The ONE bound provenance timestamp (owner input fixed at planning).
+            stamps = [
+                row["bound"]["materialized_at"]
+                for row in bound["effects"]
+                if row.get("proof") == "provenance" and "bound" in row
+            ]
             try:
                 composite = plan_composite_content(
                     root,
@@ -420,6 +426,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     raw,
                     provider=_provider(),
                     origin_provider=self._origin(),
+                    materialized_at=stamps[0] if len(stamps) == 1 else None,
                 )
                 effects = effect_rows(list(composite.writes))
                 if _composite_identity(composite, choices, effects) != bound[

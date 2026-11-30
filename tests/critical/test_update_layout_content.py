@@ -1162,6 +1162,11 @@ class ParentContentStepTests(_Parent):
             None,
             provider=self.provider,
             origin_provider=lambda: self.origin,
+            materialized_at=next(
+                row["bound"]["materialized_at"]
+                for row in planned.effects
+                if row["proof"] == "provenance"
+            ),
         )
         self.assertEqual(effect_rows(list(native.writes)), list(planned.effects))
         self.assertEqual(native.record(), planned.private.record())

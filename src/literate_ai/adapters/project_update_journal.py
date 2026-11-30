@@ -364,6 +364,10 @@ def effect_rows(writes: list[dict]) -> list[dict]:
         mode = _explicit_mode(write)
         if mode is not None:
             row["mode"] = mode
+        if "bound" in write:
+            # An owner input the post-image depends on (e.g. the provenance
+            # timestamp), fixed once at planning and bound with the effect.
+            row["bound"] = dict(write["bound"])
         rows.append(row)
     return rows
 
