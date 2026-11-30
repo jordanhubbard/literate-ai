@@ -75,8 +75,10 @@ sandbox-class owner, Linux aarch64 only.
 - **Identity.** A run records the policy identity (tables, compiled filter and
   stage), the namespace identity (content, normalized facts and the namespace
   model version) and the launch identity (mode, loader and executable digests,
-  arguments and environment). Incidental PIDs, descriptors, memfd inodes and
-  addresses are excluded.
+  arguments, environment, and standard input's delivery mode, byte size and
+  SHA-256 digest, never its raw bytes). Standard input must be exactly `bytes`
+  and within its byte bound before it is hashed. Incidental PIDs, descriptors,
+  memfd inodes and addresses are excluded.
 - **Observation only.** A `MediatedRun` is always Unknown in these slices. It
   closes no residual, changes no residual list or gate, and grants no coverage,
   marker, record, trust, signing, skip or reuse authority. A constructed or
