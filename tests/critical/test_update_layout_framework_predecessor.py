@@ -271,5 +271,131 @@ class MetadataCoordinationAdmissionTests(LegacyFixture):
         self.assertEqual(self.code(self.read), "project.layout.foreign_state")
 
 
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class FrameworkPredecessorModeTests(LegacyFixture):
+    """The framework owner planned against the issued metadata predecessor.
+
+    Real owner round-trips on the CURRENT-source ``LEGACY_ROOT_FIXTURE``
+    (Git and no-Git); not the published 1.3.1 journeys.
+    """
+
+    def prospective(self):
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+
+        value, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        return value, plan, observe_project_layout(self.root, predecessor=value)
+
+    def test_observation_carries_its_issued_predecessor(self):
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+            require_observation_predecessor,
+        )
+
+        value, _plan, observation = self.prospective()
+        self.assertIs(observation.predecessor, value)
+        self.assertIs(require_observation_predecessor(observation), value)
+        # A native observation carries none.
+        other = Path(self.root.parent / "native")
+        shutil.copytree(self.root, other)
+        _second, plan = predecessor.metadata_predecessor(other, (_REFERENCE,))
+        self.apply_metadata_at(other, plan)
+        self.assertIsNone(observe_project_layout(other).predecessor)
+
+    def apply_metadata_at(self, root, plan):
+        from literate_ai.adapters.project_layout_migration import (
+            apply_legacy_layout_migration,
+        )
+
+        apply_legacy_layout_migration(
+            root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+
+    def test_foreign_snapshot_or_context_pairing_refuses(self):
+        import dataclasses
+
+        from literate_ai.adapters.project_layout_planning import (
+            require_observation_predecessor,
+        )
+
+        value, _plan, observation = self.prospective()
+        for field, replacement in (
+            ("snapshot", dataclasses.replace(value.snapshot)),
+            ("context", dataclasses.replace(value.context)),
+        ):
+            with self.subTest(field=field):
+                forged = dataclasses.replace(observation, **{field: replacement})
+                self.assertEqual(
+                    self.code(lambda f=forged: require_observation_predecessor(f)),
+                    "project.layout.predecessor_invalid",
+                )
+                with modeled_origin():
+                    self.assertEqual(
+                        self.code(
+                            lambda f=forged: (
+                                resources.observe_original_framework_resources(f)
+                            )
+                        ),
+                        "project.layout.predecessor_invalid",
+                    )
+
+    def resource_roundtrip(self):
+        """Prospective resources equal live resources after the real apply."""
+        value, plan, observation = self.prospective()
+        with modeled_origin():
+            planned = resources.observe_original_framework_resources(observation)
+        self.assertIs(planned.snapshot, value.snapshot)
+        self.apply_metadata_at(self.root, plan)
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+
+        with modeled_origin():
+            live = resources.observe_original_framework_resources(
+                observe_project_layout(self.root)
+            )
+        self.assertEqual(planned.identity, live.identity)
+        self.assertEqual(dict(planned.files), dict(live.files))
+        self.assertEqual(dict(planned.roles), dict(live.roles))
+        # The applied tree no longer matches the predecessor: the planned
+        # resources refuse at their next currentness boundary.
+        with modeled_origin():
+            self.assertIn(
+                self.code(
+                    lambda: resources.require_current_framework_resources(planned)
+                ),
+                {
+                    # the metadata owner's own input check: now contained
+                    "project.layout.migration_profile",
+                    "project.layout.target_occupied",
+                },
+            )
+
+    def test_resources_in_predecessor_mode_without_git(self):
+        self.resource_roundtrip()
+
+    def test_resources_in_predecessor_mode_in_git(self):
+        commit(self.root)
+        self.resource_roundtrip()
+
+    def test_resources_refuse_a_changed_predecessor_source(self):
+        _value, _plan, observation = self.prospective()
+        with modeled_origin():
+            planned = resources.observe_original_framework_resources(observation)
+            path = self.root / ".literate" / "initialization-origin.json"
+            path.write_bytes(path.read_bytes() + b" ")
+            self.assertIn(
+                self.code(
+                    lambda: resources.require_current_framework_resources(planned)
+                ),
+                {"project.layout.plan_stale", "project.layout.capture_changed"},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,8 @@ from literate_ai.adapters.project_layout_planning import (
     _capture,
     _git_state,
     _json,
+    _prospective_framework_git_state,
+    require_observation_predecessor,
 )
 from literate_ai.contracts import (
     ProjectDefinition,
@@ -119,7 +121,22 @@ def _native_root(root, original=None):
     return value
 
 
-def _project_current(snapshot, context, git_pair):
+def _project_current(snapshot, context, git_pair, predecessor=None):
+    if predecessor is not None:
+        # S6 predecessor mode: the framework directory is the predecessor's
+        # CREATED coordinate, so there is no live framework binding. The
+        # witness is the issuing owners' full currentness (inputs, absence,
+        # source security, root node), the live root node bound by the
+        # predecessor, and the predicted Git pair.
+        predecessor.require_current()
+        _native_root(snapshot.root, tuple(predecessor.root_node[:3]))
+        state = _git_state(snapshot.root)
+        if (
+            state,
+            _prospective_framework_git_state(snapshot.root, state),
+        ) != git_pair:
+            _fail("original current project/context/Git authority changed")
+        return
     if context.directory_binding is None:
         _fail("original project namespace witness unavailable")
     _native_root(snapshot.root, context.directory_binding[0][:3])
@@ -248,7 +265,11 @@ def _producer_namespace(nodes):
     return {
         path: {
             **row,
-            **({"stamp": row["stamp"][:3]} if row["kind"] == "directory" else {}),
+            **(
+                {"stamp": row["stamp"][:3]}
+                if row["kind"] == "directory" and row["stamp"] is not None
+                else {}
+            ),
         }
         for path, row in nodes.items()
     }
@@ -296,6 +317,8 @@ def observe_original_framework_resources(observation):
     _classes_current()
     _initializer_current()
     snapshot, context = observation.snapshot, observation.context
+    # S6: an issued predecessor bound to this observation's own objects.
+    predecessor = require_observation_predecessor(observation)
     if (
         type(snapshot) is not ProjectConfigurationSnapshot
         or type(context) is not ProjectContext
@@ -372,8 +395,10 @@ def observe_original_framework_resources(observation):
 
     def producer_current():
         locator_current()
-        _project_current(snapshot, context, git_pair)
-        nodes, content = _capture(snapshot.root, selected_scopes=metadata_paths)
+        _project_current(snapshot, context, git_pair, predecessor)
+        nodes, content = _capture(
+            snapshot.root, selected_scopes=metadata_paths, predecessor=predecessor
+        )
         if (
             _producer_namespace(nodes) != _producer_namespace(metadata_nodes)
             or content != metadata_bytes

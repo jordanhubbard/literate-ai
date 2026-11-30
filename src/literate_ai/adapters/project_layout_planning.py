@@ -606,6 +606,38 @@ class ProjectLayoutObservation:
     observations: object
     contents: object
     update_bases: object | None = None
+    # S6: the ISSUED ``PlannedPredecessor`` this observation was planned
+    # against (``observe_project_layout(predecessor=)``), else None. A
+    # consumer in predecessor mode requires ``snapshot is predecessor.snapshot``
+    # and ``context is predecessor.context`` (``require_observation_predecessor``).
+    predecessor: object | None = None
+
+
+def require_observation_predecessor(observation):
+    """The observation's issued predecessor (or None), bound to its objects.
+
+    A predecessor-mode consumer uses exactly the predecessor's OWN snapshot
+    and context objects; any other pairing, or an unissued/forged
+    predecessor, refuses ``predecessor_invalid``.
+    """
+    if type(observation) is not ProjectLayoutObservation:
+        _fail("predecessor_invalid", "original project observation required")
+    value = observation.predecessor
+    if value is None:
+        return None
+    from literate_ai.adapters.project_layout_predecessor import (
+        require_original_predecessor,
+    )
+
+    require_original_predecessor(value)
+    if observation.snapshot is not value.snapshot or (
+        observation.context is not value.context
+    ):
+        _fail(
+            "predecessor_invalid",
+            "observation snapshot/context are not the predecessor's own",
+        )
+    return value
 
 
 def plan_project_layout(start: Path) -> dict[str, Any]:
@@ -895,6 +927,8 @@ def observe_project_layout(
             result,
             MappingProxyType(observed),
             MappingProxyType(contents),
+            None,
+            predecessor,
         )
     initialized = {item.path: item for item in baseline.files}
     blockers: list[dict[str, str]] = []
@@ -1356,6 +1390,7 @@ def observe_project_layout(
         MappingProxyType(observed),
         MappingProxyType(contents),
         bases,
+        predecessor,
     )
 
 
