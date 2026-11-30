@@ -43,6 +43,7 @@ from literate_ai.adapters.development_evidence import (
     BoundUnitDocuments,
     DevelopmentEvidenceDeadline,
     DevelopmentEvidenceUnknown,
+    issue_consumer_subject_closure,
 )
 from literate_ai.adapters.development_evidence_store import (
     MAXIMUM_SELECTION_HINT_BYTES,
@@ -531,15 +532,20 @@ def bind_consumer_subject(
             or value != sorted(set(value))
         ):
             raise _unknown("subject_residuals")
-    # A mediated S1 subject omits the residuals the S1 owner names in the
-    # reviewed ``MEDIATED_SUBJECT_CLOSURES`` (item 2, coordinated); only those
-    # may be absent. Until that table exists, every required one must appear.
-    mediated_closures = {
-        name
-        for name, *_rest in getattr(mediation_policy, "MEDIATED_SUBJECT_CLOSURES", ())
-    }
-    required = set(REQUIRED_OPEN_RESIDUALS) - mediated_closures
-    if not required <= set(residuals) <= set(RUNTIME_SUBJECT_RESIDUALS):
+    # This consumer binds only a MEDIATED S (its mediation section equals the
+    # consumer's own P, whose policy identity folds the reviewed
+    # ``MEDIATED_SUBJECT_CLOSURES``). Under that policy the mediated S1
+    # subject omits exactly those residuals, so they must be ABSENT here; every
+    # other required-open residual must still appear. The unmediated subject
+    # (bridge path, never bound here) keeps the full required set.
+    closed = frozenset(
+        name for name, _mechanism in mediation_policy.MEDIATED_SUBJECT_CLOSURES
+    )
+    if (
+        set(residuals) & closed
+        or not set(REQUIRED_OPEN_RESIDUALS) - closed <= set(residuals)
+        or not set(residuals) <= set(RUNTIME_SUBJECT_RESIDUALS) - closed
+    ):
         raise _unknown("subject_residuals")
     derived = sorted(
         (set(residuals) | set(mediation_policy.OPEN_RESIDUALS))
@@ -1399,6 +1405,11 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         open_residuals=frozenset(residuals)
         | frozenset(mediation_policy.OPEN_RESIDUALS)
         | {CONSUMER_SUBJECT_RESIDUAL},
+    )
+    # D61: the reviewed per-subject native closure, issued only after the
+    # full rebuild and binding above, for this consumer's own P.
+    documents = issue_consumer_subject_closure(
+        documents, projection=projection.identity
     )
     held["documents"] = documents
     deadline.remaining()
