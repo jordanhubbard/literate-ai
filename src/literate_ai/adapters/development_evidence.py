@@ -440,10 +440,20 @@ def _prepare(
     revision: str,
     started_at: int,
     finished_at: int,
+    deadline: DevelopmentEvidenceDeadline,
 ) -> _Prepared:
-    signer = configuration.signer
-    if signer is None or documents.journal_bytes is None:
+    key = configuration.signer
+    if key is None or documents.journal_bytes is None:
         raise DevelopmentEvidenceUnknown("producer_inputs_missing")
+
+    def sign(statement: EvidenceStatement) -> bytes:
+        # Checked before and after each signature. A signature already in
+        # progress is ordinary in-process work and is not interrupted.
+        deadline.remaining()
+        envelope = key.sign(STATEMENT_MEDIA_TYPE, statement.to_bytes()).to_bytes()
+        deadline.remaining()
+        return envelope
+
     receipt, journal = (
         _document_ref(documents.receipt_bytes),
         _document_ref(documents.journal_bytes),
@@ -472,9 +482,7 @@ def _prepare(
         journal,
         "passed",
     )
-    envelope_bytes = signer.sign(
-        STATEMENT_MEDIA_TYPE, EvidenceStatement(run).to_bytes()
-    ).to_bytes()
+    envelope_bytes = sign(EvidenceStatement(run))
     root = BlobRef(
         hashlib.sha256(envelope_bytes).hexdigest(),
         len(envelope_bytes),
@@ -495,9 +503,7 @@ def _prepare(
     claims = tuple(
         SignedEvidenceRetention(
             locator,
-            signer.sign(
-                STATEMENT_MEDIA_TYPE, EvidenceStatement(locator).to_bytes()
-            ).to_bytes(),
+            sign(EvidenceStatement(locator)),
         )
         for locator in (
             EvidenceLocator(configuration.store_id, reference, retained_until)
@@ -678,7 +684,9 @@ def produce_development_evidence(
                 revision=selected_revision,
                 started_at=started_at,
                 finished_at=finished_at,
+                deadline=deadline,
             )
+            deadline.remaining()
             checked = verify_retained_evidence_graph(
                 prepared.root,
                 requirements=prepared.requirements,
