@@ -286,7 +286,10 @@ default SSH shell can collapse a failure to 1 (Windows PowerShell `-c` does), so
 the controller takes the status from the marker and uses the SSH exit status
 only as a cross-check:
 - marker 0 requires SSH status 0;
-- a nonzero marker accepts SSH status 1, the same code, or its 8-bit truncation;
+- a nonzero marker k accepts SSH status 1, the same code k when k is 1 to 254,
+  or k modulo 256 only when that result is 2 to 254; an SSH status of 0 or 255
+  is never accepted for a nonzero marker (for example marker 256 with SSH status
+  0 is unknown);
 - any other combination, SSH status 255, or a missing, malformed, duplicate or
   foreign marker is `release.worker_exit_unknown`, never a pass.
 
