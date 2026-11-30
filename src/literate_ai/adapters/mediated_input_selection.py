@@ -207,8 +207,41 @@ def stdlib_label_path(label: str, *, stdlib_dir: Path) -> Path:
     return stdlib_dir / _stdlib_member(label.removeprefix("stdlib:"))
 
 
-def _closure_hint(value: object, *, maximum_files: int, maximum_file: int, total: int):
-    """Validate one untrusted closure document's shape and bounds; no reads."""
+_MAXIMUM_LABEL_BYTES = 1024
+
+
+def _label(value: object, seen: set[str]) -> str:
+    if (
+        type(value) is not str
+        or not value
+        or len(value.encode("utf-8", "surrogatepass")) > _MAXIMUM_LABEL_BYTES
+        or value in seen
+    ):
+        raise _unknown("closure_label")
+    seen.add(value)
+    return value
+
+
+def _closure_hint(
+    value: object,
+    *,
+    maximum_files: int,
+    maximum_file: int,
+    total: int,
+    label_path: Callable[[str], Path],
+    boundary: Path,
+):
+    """COMPLETE preflight of one untrusted closure document; no read at all.
+
+    Exactly the owner's ``PinnedInputClosure.to_dict`` shape: the key set
+    (``absences`` present only when non-empty), the schema, strict-int
+    ``file_count`` and ``total_bytes`` equal to the actual inputs, entries in
+    the owner's label order, every label a non-empty string of at most 1024
+    bytes that is unique and maps (``label_path``) to exactly one path below
+    ``boundary``, each entry's byte bound, each absence's ``missing_components``
+    within its path's depth, and the closure ``identity`` rebuilt from the
+    owner's identity document. Returns (inputs, absences) with their paths.
+    """
 
     if type(value) is not dict:
         raise _unknown("closure_shape")
@@ -221,67 +254,104 @@ def _closure_hint(value: object, *, maximum_files: int, maximum_file: int, total
     absences = value.get("absences", [])
     if type(inputs) is not list or type(absences) is not list:
         raise _unknown("closure_shape")
+    if "absences" in value and not absences:
+        raise _unknown("closure_shape")
     if not inputs and not absences:
         raise _unknown("closure_empty")
     if len(inputs) + len(absences) > maximum_files:
         raise _unknown("closure_count")
     seen: set[str] = set()
     sizes = 0
+    planned_inputs = []
+    planned_absences = []
+
+    def one_path(labels: list[str]) -> Path:
+        paths = {label_path(label) for label in labels}
+        if len(paths) != 1:
+            raise _unknown("closure_label_paths")
+        (path,) = paths
+        try:
+            relative = path.relative_to(boundary)
+        except ValueError as exc:
+            raise _unknown("closure_boundary") from exc
+        if not relative.parts:
+            raise _unknown("closure_boundary")
+        return path
+
     for item in inputs:
-        if (
-            type(item) is not dict
-            or set(item) != {"labels", "content_identity", "bytes"}
-            or type(item["labels"]) is not list
-            or not item["labels"]
-            or type(item["content_identity"]) is not str
-            or not _SHA256.fullmatch(item["content_identity"])
-            or type(item["bytes"]) is not int
-            or not 0 <= item["bytes"] <= maximum_file
-        ):
+        if type(item) is not dict or set(item) != {
+            "labels",
+            "content_identity",
+            "bytes",
+        }:
             raise _unknown("closure_entry")
-        sizes += item["bytes"]
+        labels = item["labels"]
+        if type(labels) is not list or not labels:
+            raise _unknown("closure_label")
+        labels = [_label(label, seen) for label in labels]
+        identity = item["content_identity"]
+        size = item["bytes"]
+        if type(identity) is not str or not _SHA256.fullmatch(identity):
+            raise _unknown("closure_entry")
+        if type(size) is not int or not 0 <= size <= maximum_file:
+            raise _unknown("closure_entry")
+        sizes += size
         if sizes > total:
             raise _unknown("closure_bytes")
-        for label in item["labels"]:
-            if type(label) is not str or label in seen:
-                raise _unknown("closure_label")
-            seen.add(label)
+        planned_inputs.append((labels, identity, one_path(labels)))
     for item in absences:
-        if (
-            type(item) is not dict
-            or set(item) != {"labels", "missing_components"}
-            or type(item["labels"]) is not list
-            or not item["labels"]
-        ):
+        if type(item) is not dict or set(item) != {"labels", "missing_components"}:
             raise _unknown("closure_entry")
-        for label in item["labels"]:
-            if type(label) is not str or label in seen:
-                raise _unknown("closure_label")
-            seen.add(label)
-    return inputs, absences
-
-
-def _replay(closure, inputs, absences, path_of: Callable[[str], Path], boundary):
-    """Pin exactly the validated labels; every label's path is derived, never read."""
-
-    for item in inputs:
-        paths = {path_of(label) for label in item["labels"]}
-        if len(paths) != 1:
-            raise _unknown("closure_label_paths")
-        (path,) = paths
-        for label in item["labels"]:
-            closure.pin(
-                path,
-                boundary=boundary,
-                label=label,
-                expected_identity=item["content_identity"],
+        labels = item["labels"]
+        if type(labels) is not list or not labels:
+            raise _unknown("closure_label")
+        labels = [_label(label, seen) for label in labels]
+        path = one_path(labels)
+        missing = item["missing_components"]
+        depth = len(path.relative_to(boundary).parts)
+        if type(missing) is not int or not 1 <= missing <= depth:
+            raise _unknown("closure_absence")
+        planned_absences.append((labels, missing, path))
+    # The owner's order: entries sorted by their label tuple.
+    for planned in (planned_inputs, planned_absences):
+        order = [tuple(labels) for labels, _value, _path in planned]
+        if order != sorted(order):
+            raise _unknown("closure_order")
+    count, total_bytes = value["file_count"], value["total_bytes"]
+    if type(count) is not int or count != len(inputs):
+        raise _unknown("closure_file_count")
+    if type(total_bytes) is not int or total_bytes != sizes:
+        raise _unknown("closure_total_bytes")
+    document: dict[str, object] = {
+        "schema": "literate-ai/pinned-input-closure@1",
+        "inputs": [
+            {"labels": labels, "content_identity": identity, "bytes": item["bytes"]}
+            for (labels, identity, _path), item in zip(
+                planned_inputs, inputs, strict=True
             )
-    for item in absences:
-        paths = {path_of(label) for label in item["labels"]}
-        if len(paths) != 1:
-            raise _unknown("closure_label_paths")
-        (path,) = paths
-        for label in item["labels"]:
+        ],
+    }
+    if planned_absences:
+        document["absences"] = [
+            {"labels": labels, "missing_components": missing}
+            for labels, missing, _path in planned_absences
+        ]
+    claimed = value["identity"]
+    if type(claimed) is not str or claimed != canonical_identity(document).uri:
+        raise _unknown("closure_identity")
+    return planned_inputs, planned_absences
+
+
+def _replay(closure, planned_inputs, planned_absences, boundary) -> None:
+    """Pin exactly the preflighted labels at their recorded identities."""
+
+    for labels, identity, path in planned_inputs:
+        for label in labels:
+            closure.pin(
+                path, boundary=boundary, label=label, expected_identity=identity
+            )
+    for labels, _missing, path in planned_absences:
+        for label in labels:
             closure.pin_absent(path, boundary=boundary, label=label)
 
 
@@ -891,49 +961,35 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         or manifest["mediated_namespace"] != projection.runtime_namespace
     ):
         raise _unknown("manifest_shape")
+    stdlib_dir = Path(runtime.stdlib_dir)
+    # COMPLETE preflight of both closures before the first candidate read.
     data_inputs, data_absences = _closure_hint(
         manifest["data"],
         maximum_files=DEFAULT_MAXIMUM_PINNED_INPUT_FILES,
         maximum_file=_MAXIMUM_DATA_FILE_BYTES,
         total=_MAXIMUM_DATA_TOTAL_BYTES,
+        label_path=lambda label: data_label_path(label, root=root, shape=shape),
+        boundary=root,
     )
     stdlib_inputs, stdlib_absences = _closure_hint(
         manifest["stdlib"],
         maximum_files=DEFAULT_MAXIMUM_PINNED_INPUT_FILES,
         maximum_file=_MAXIMUM_DATA_FILE_BYTES,
         total=_MAXIMUM_DATA_TOTAL_BYTES,
+        label_path=lambda label: stdlib_label_path(label, stdlib_dir=stdlib_dir),
+        boundary=stdlib_dir,
     )
-    # Every label is validated before the first read.
-    for item in data_inputs + data_absences:
-        for label in item["labels"]:
-            data_label_path(label, root=root, shape=shape)
-    stdlib_dir = Path(runtime.stdlib_dir)
-    for item in stdlib_inputs + stdlib_absences:
-        for label in item["labels"]:
-            stdlib_label_path(label, stdlib_dir=stdlib_dir)
     deadline.remaining()
     data = PinnedInputClosure(
         maximum_file_bytes=_MAXIMUM_DATA_FILE_BYTES,
         maximum_total_bytes=_MAXIMUM_DATA_TOTAL_BYTES,
     )
-    _replay(
-        data,
-        data_inputs,
-        data_absences,
-        lambda label: data_label_path(label, root=root, shape=shape),
-        root,
-    )
+    _replay(data, data_inputs, data_absences, root)
     stdlib = PinnedInputClosure(
         maximum_file_bytes=_MAXIMUM_DATA_FILE_BYTES,
         maximum_total_bytes=_MAXIMUM_DATA_TOTAL_BYTES,
     )
-    _replay(
-        stdlib,
-        stdlib_inputs,
-        stdlib_absences,
-        lambda label: stdlib_label_path(label, stdlib_dir=stdlib_dir),
-        stdlib_dir,
-    )
+    _replay(stdlib, stdlib_inputs, stdlib_absences, stdlib_dir)
     held["data"], held["stdlib"] = data, stdlib
     deadline.remaining()
     own_manifests = _bound_manifests_document(

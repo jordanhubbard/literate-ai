@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -170,50 +171,113 @@ class BoundedDecodingTests(unittest.TestCase):
             ):
                 selection.stdlib_label_path(label, stdlib_dir=stdlib)
 
-    def test_closure_hints_are_shape_and_budget_checked(self) -> None:
-        good = {
-            "schema": "literate-ai/pinned-input-closure@1",
-            "identity": "sha256:" + "0" * 64,
-            "file_count": 1,
-            "total_bytes": 3,
-            "inputs": [
-                {
-                    "labels": ["roadmap:a"],
-                    "content_identity": "sha256:" + "1" * 64,
-                    "bytes": 3,
-                }
-            ],
-        }
-        selection._closure_hint(good, maximum_files=4, maximum_file=10, total=10)
+    def genuine(self) -> tuple[dict, Path]:
+        """A closure document issued by the real owner, below a private root."""
+
+        from literate_ai.projects import PinnedInputClosure
+
+        root = Path(tempfile.mkdtemp(prefix="litai-s4d3b-closure-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "docs").mkdir()
+        (root / "docs" / "a.md").write_bytes(b"alpha")
+        (root / "docs" / "b.md").write_bytes(b"beta!")
+        closure = PinnedInputClosure()
+        closure.pin(root / "docs" / "a.md", boundary=root, label="roadmap:docs/a.md")
+        closure.pin(root / "docs" / "b.md", boundary=root, label="roadmap:docs/b.md")
+        closure.pin_absent(
+            root / "docs" / "gone" / "c.md",
+            boundary=root,
+            label="roadmap:docs/gone/c.md",
+        )
+        return closure.to_dict(), root
+
+    def preflight(self, value, root):
+        return selection._closure_hint(
+            value,
+            maximum_files=8,
+            maximum_file=1024,
+            total=4096,
+            label_path=lambda label: selection.data_label_path(
+                label, root=root, shape="root"
+            ),
+            boundary=root,
+        )
+
+    def test_genuine_closure_passes_preflight_with_its_paths(self) -> None:
+        value, root = self.genuine()
+        inputs, absences = self.preflight(value, root)
+        self.assertEqual(
+            [path for _labels, _identity, path in inputs],
+            [root / "docs" / "a.md", root / "docs" / "b.md"],
+        )
+        self.assertEqual(
+            [(missing, path) for _labels, missing, path in absences],
+            # The owner counts from the first missing component to the leaf.
+            [(2, root / "docs" / "gone" / "c.md")],
+        )
+
+    def test_every_malformed_field_is_refused_by_preflight(self) -> None:
+        import copy
+
+        value, root = self.genuine()
+
+        def changed(edit):
+            document = copy.deepcopy(value)
+            edit(document)
+            return document
+
+        long_label = "roadmap:" + "x" * 1017  # 1025 bytes
         cases = {
-            "closure_shape": {**good, "extra": 1},
-            "closure_empty": {**good, "inputs": []},
-            "closure_count": {**good, "inputs": good["inputs"] * 5},
-            "closure_bytes": {
-                **good,
-                "inputs": [
-                    {**good["inputs"][0], "bytes": 9},
-                    {**good["inputs"][0], "labels": ["roadmap:b"], "bytes": 9},
-                ],
-            },
-            "closure_label": {
-                **good,
-                "inputs": [good["inputs"][0], {**good["inputs"][0]}],
-            },
-            "closure_entry": {**good, "inputs": [{**good["inputs"][0], "bytes": 11}]},
+            "closure_identity": [
+                lambda d: d.update(identity="sha256:" + "f" * 64),
+                lambda d: d.update(identity="not-an-identity"),
+                lambda d: d["inputs"][0].update(content_identity="sha256:" + "e" * 64),
+            ],
+            "closure_file_count": [
+                lambda d: d.update(file_count=999),
+                lambda d: d.update(file_count=True),
+                lambda d: d.update(file_count="2"),
+            ],
+            "closure_total_bytes": [
+                lambda d: d.update(total_bytes=-1),
+                lambda d: d.update(total_bytes=11.0),
+            ],
+            "closure_label": [
+                lambda d: d["inputs"][0].update(labels=[long_label]),
+                lambda d: d["inputs"][0].update(labels=[""]),
+                lambda d: d["inputs"][0].update(labels=[]),
+                lambda d: d["inputs"][1].update(labels=["roadmap:docs/a.md"]),
+            ],
+            "closure_absence": [
+                lambda d: d["absences"][0].update(missing_components=0),
+                lambda d: d["absences"][0].update(missing_components=9),
+                lambda d: d["absences"][0].update(missing_components="1"),
+            ],
+            "closure_shape": [
+                lambda d: d.update(absences=[]),
+                lambda d: d.update(extra=1),
+            ],
+            "closure_order": [lambda d: d["inputs"].reverse()],
+            "coordinate_unsafe": [
+                lambda d: d["inputs"][0].update(labels=["roadmap:../a.md"]),
+                lambda d: d["absences"][0].update(labels=["roadmap:/etc/x"]),
+            ],
+            "data_label_unreviewed": [
+                lambda d: d["inputs"][0].update(labels=["stdlib:json.py"]),
+            ],
+            "closure_entry": [lambda d: d["inputs"][0].update(bytes=2048)],
         }
-        for reason, value in cases.items():
-            with (
-                self.subTest(reason=reason),
-                self.assertRaises(DevelopmentEvidenceUnknown) as refused,
-            ):
-                selection._closure_hint(
-                    value, maximum_files=4, maximum_file=10, total=10
+        for reason, edits in cases.items():
+            for index, edit in enumerate(edits):
+                with (
+                    self.subTest(reason=reason, case=index),
+                    self.assertRaises(DevelopmentEvidenceUnknown) as refused,
+                ):
+                    self.preflight(changed(edit), root)
+                self.assertEqual(
+                    refused.exception.code,
+                    f"development_evidence.mediated_selection:{reason}",
                 )
-            self.assertEqual(
-                refused.exception.code,
-                f"development_evidence.mediated_selection:{reason}",
-            )
 
 
 # --- The real signed fixture ------------------------------------------------
@@ -389,6 +453,192 @@ class ZeroChildConsumerTests(_SignedFixture):
         self.assertIs(decision.action, DispatchAction.RUN)
         decision = decide_development_evidence(observe=observer, **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+
+
+class PreflightTripwireTests(_SignedFixture):
+    """A malformed candidate manifest refuses before ANY candidate-selected read."""
+
+    def test_no_selected_read_before_the_complete_preflight(self) -> None:
+        import hashlib
+        from dataclasses import replace
+
+        from literate_ai.adapters.development_evidence_store import (
+            DevelopmentEvidenceIndexEntry,
+            commit_evidence_objects,
+            read_index_entry,
+        )
+        from literate_ai.adapters.evidence_storage import FileSystemEvidenceStore
+        from literate_ai.contracts.blobs import BlobRef
+        from literate_ai.contracts.identity import canonical_json_bytes
+        from literate_ai.projects import PinnedInputClosure
+
+        production = self.produce()
+        observer = self.observer()
+        decide_development_evidence(observe=observer, **self.common())
+        self.write_hint(observer.last_key, production)
+        pin = production.documents.pin
+        plan = pin_plan_identity(pin)
+        entry = DevelopmentEvidenceIndexEntry.from_bytes(
+            read_index_entry(self.inputs.index_root, pin.identity, plan)
+        )
+        store = FileSystemEvidenceStore(self.inputs.store_root)
+        original = store.get_bytes(entry.object_map["manifests"])
+        entry_path = (
+            self.inputs.index_root / pin.identity.digest / (plan.digest + ".json")
+        )
+        selected = []
+        real_pin, real_absent = PinnedInputClosure.pin, PinnedInputClosure.pin_absent
+        candidate = ("roadmap:", "layout:", "stdlib:")
+
+        def pin_spy(closure, path, *, boundary, label, **kwargs):
+            if label.startswith(candidate):
+                selected.append(label)
+            return real_pin(closure, path, boundary=boundary, label=label, **kwargs)
+
+        def absent_spy(closure, path, *, boundary, label):
+            if label.startswith(candidate):
+                selected.append(label)
+            return real_absent(closure, path, boundary=boundary, label=label)
+
+        edits = {
+            "identity": lambda d: d.update(identity="sha256:" + "f" * 64),
+            "file_count": lambda d: d.update(file_count=999),
+            "total_bytes": lambda d: d.update(total_bytes=-1),
+            "label": lambda d: d["inputs"][0].update(labels=["roadmap:" + "x" * 1017]),
+        }
+        for name, edit in edits.items():
+            with self.subTest(field=name):
+                manifest = json.loads(original)
+                edit(manifest["data"])
+                content = canonical_json_bytes(manifest)
+                reference = BlobRef(
+                    hashlib.sha256(content).hexdigest(),
+                    len(content),
+                    media_type=entry.object_map["manifests"].media_type,
+                )
+                commit_evidence_objects(self.inputs.store_root, ((reference, content),))
+                objects = tuple(
+                    (role, reference if role == "manifests" else ref)
+                    for role, ref in entry.objects
+                )
+                os.chmod(entry_path, 0o600)
+                write_private(entry_path, replace(entry, objects=objects).to_bytes())
+                selected.clear()
+                with (
+                    mock.patch.object(PinnedInputClosure, "pin", pin_spy),
+                    mock.patch.object(PinnedInputClosure, "pin_absent", absent_spy),
+                ):
+                    decision = decide_development_evidence(
+                        observe=observer, **self.common()
+                    )
+                self.assertIs(decision.action, DispatchAction.RUN)
+                self.assertEqual(selected, [], decision.reason)
+                self.assertTrue(
+                    decision.reason.startswith(
+                        "development_evidence.mediated_selection:closure_"
+                    ),
+                    decision.reason,
+                )
+        # The genuine entry again: the replay does read, and SKIP is reached.
+        write_private(entry_path, entry.to_bytes())
+        selected.clear()
+        with (
+            mock.patch.object(PinnedInputClosure, "pin", pin_spy),
+            mock.patch.object(PinnedInputClosure, "pin_absent", absent_spy),
+        ):
+            decision = decide_development_evidence(observe=observer, **self.common())
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        self.assertTrue(selected)
+
+
+class LegacyAndBoundsTests(_SignedFixture):
+    """An old producer's S (no projection) and an oversized object both miss."""
+
+    def entry(self):
+        import hashlib
+
+        from literate_ai.adapters.development_evidence_store import (
+            DevelopmentEvidenceIndexEntry,
+            commit_evidence_objects,
+            read_index_entry,
+        )
+        from literate_ai.adapters.evidence_storage import FileSystemEvidenceStore
+        from literate_ai.contracts.blobs import BlobRef
+
+        production = self.produce()
+        observer = self.observer()
+        decide_development_evidence(observe=observer, **self.common())
+        self.write_hint(observer.last_key, production)
+        pin = production.documents.pin
+        plan = pin_plan_identity(pin)
+        entry = DevelopmentEvidenceIndexEntry.from_bytes(
+            read_index_entry(self.inputs.index_root, pin.identity, plan)
+        )
+        path = self.inputs.index_root / pin.identity.digest / (plan.digest + ".json")
+        store = FileSystemEvidenceStore(self.inputs.store_root)
+
+        def swap(role, reference=None, content=None):
+            from dataclasses import replace
+
+            if content is not None:
+                reference = BlobRef(
+                    hashlib.sha256(content).hexdigest(),
+                    len(content),
+                    media_type=entry.object_map[role].media_type,
+                )
+                commit_evidence_objects(self.inputs.store_root, ((reference, content),))
+            objects = tuple(
+                (name, reference if name == role else ref)
+                for name, ref in entry.objects
+            )
+            os.chmod(path, 0o600)
+            write_private(path, replace(entry, objects=objects).to_bytes())
+
+        return observer, entry, store, swap
+
+    def test_subject_without_projection_is_refused(self) -> None:
+        from literate_ai.contracts.identity import canonical_json_bytes
+
+        observer, entry, store, swap = self.entry()
+        subject = json.loads(store.get_bytes(entry.object_map["observation"]))
+        del subject["mediation"]["projection"]
+        swap("observation", content=canonical_json_bytes(subject))
+        decision = decide_development_evidence(observe=observer, **self.common())
+        self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertEqual(
+            decision.reason,
+            "development_evidence.mediated_selection:projection_missing",
+        )
+
+    def test_oversized_object_is_refused_before_any_fetch(self) -> None:
+        from literate_ai.adapters.evidence_storage import FileSystemEvidenceStore
+        from literate_ai.contracts.blobs import BlobRef
+
+        observer, entry, _store, swap = self.entry()
+        original = entry.object_map["observation"]
+        swap(
+            "observation",
+            reference=BlobRef(
+                original.digest,
+                selection.MAXIMUM_SUBJECT_BYTES + 1,
+                media_type=original.media_type,
+            ),
+        )
+        fetched = []
+        real = FileSystemEvidenceStore.get_bytes
+
+        def spy(store, reference):
+            fetched.append(reference.size)
+            return real(store, reference)
+
+        with mock.patch.object(FileSystemEvidenceStore, "get_bytes", spy):
+            decision = decide_development_evidence(observe=observer, **self.common())
+        self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertEqual(
+            decision.reason,
+            "development_evidence.mediated_selection:object_size:observation",
+        )
+        self.assertNotIn(selection.MAXIMUM_SUBJECT_BYTES + 1, fetched)
 
 
 # --- The kernel-enforced zero-spawn proof ------------------------------------
