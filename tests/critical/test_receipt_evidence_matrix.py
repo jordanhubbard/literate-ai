@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from literate_ai.application.receipt_evidence_matrix import (
     ReceiptEvidenceError,
@@ -25,10 +26,12 @@ from tests.support.standard_tested_pin_fixtures import (
     FINISHED,
     REQUIRED_JOBS,
     bound_root,
+    evidence_job,
     evidence_jobs,
     evidence_manifest,
     private_signer,
     signed_chain,
+    step_reports,
     synthetic_root,
     trust_policy,
     unittest_report,
@@ -139,7 +142,7 @@ class ReceiptEvidenceMatrixTests(unittest.TestCase):
             self.candidate,
             self.binding,
             manifest=evidence_manifest(head="c" * 40),
-            jobs=evidence_jobs(head="c" * 40),
+            jobs=evidence_jobs(manifest=evidence_manifest(head="c" * 40)),
         )
         with self.assertRaisesRegex(ValueError, "revision-mismatch"):
             _verify(
@@ -206,18 +209,47 @@ class ReceiptEvidenceMatrixTests(unittest.TestCase):
             )
 
 
+FOREIGN_REPORT = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "receipt-evidence-foreign-report.json"
+)
+
+
 class ClosedManifestTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.candidate, cls.binding = bound_root()
+        cls.manifest = evidence_manifest()
+        cls.jobs = evidence_jobs()
 
     def refuse(self, code, *, manifest=None, jobs=None):
         with self.assertRaises(ReceiptEvidenceError) as caught:
             signed_chain(self.candidate, self.binding, manifest=manifest, jobs=jobs)
         self.assertEqual(caught.exception.code, code)
 
+    def first(self):
+        cell, requirements = REQUIRED_JOBS[0]
+        return cell, requirements[0]
+
+    def rebuilt(self, *, reports=None, archive=None, **edits):
+        cell, requirement = self.first()
+        job = evidence_job(
+            cell,
+            requirement,
+            101,
+            manifest=self.manifest,
+            reports=reports,
+            **({"archive": archive} if archive is not None else {}),
+            **edits,
+        )
+        return (job, *self.jobs[1:])
+
+    def test_positive_closed_manifest_signs(self):
+        _verify(signed_chain(self.candidate, self.binding))
+
     def test_job_set_must_be_exactly_the_required_jobs(self):
-        jobs = evidence_jobs()
+        jobs = self.jobs
         self.refuse("receipt_evidence.job_set_mismatch", jobs=jobs[1:])
         extra = replace(jobs[0], name="conformance-3.11-9", artifact_id="9999")
         self.refuse("receipt_evidence.job_set_mismatch", jobs=(*jobs, extra))
@@ -229,10 +261,14 @@ class ClosedManifestTests(unittest.TestCase):
             "receipt_evidence.artifact_duplicate", jobs=(jobs[0], reused, *jobs[2:])
         )
         with self.assertRaises(ReceiptEvidenceError):
-            evidence_manifest(required=(("linux", ("a",)), ("macos", ("a",))))
+            evidence_manifest(
+                required=(
+                    ("linux", REQUIRED_JOBS[0][1]),
+                    ("macos", REQUIRED_JOBS[0][1]),
+                )
+            )
 
     def test_jobs_from_another_run_attempt_or_head_refuse(self):
-        jobs = evidence_jobs()
         for change in (
             {"run_id": "4243"},
             {"run_attempt": "2"},
@@ -241,11 +277,10 @@ class ClosedManifestTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.refuse(
                     "receipt_evidence.job_foreign",
-                    jobs=(replace(jobs[0], **change), *jobs[1:]),
+                    jobs=(replace(self.jobs[0], **change), *self.jobs[1:]),
                 )
 
     def test_unsuccessful_jobs_are_not_platform_passes(self):
-        jobs = evidence_jobs()
         for conclusion in (
             "skipped",
             "cancelled",
@@ -257,22 +292,137 @@ class ClosedManifestTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.refuse(
                     "receipt_evidence.job_not_successful",
-                    jobs=(replace(jobs[0], conclusion=conclusion), *jobs[1:]),
+                    jobs=(replace(self.jobs[0], conclusion=conclusion), *self.jobs[1:]),
                 )
 
+    def test_artifact_digest_must_be_the_downloaded_archive(self):
+        self.refuse(
+            "receipt_evidence.archive_digest_invalid",
+            jobs=(
+                replace(self.jobs[0], artifact_digest="not-a-digest"),
+                *self.jobs[1:],
+            ),
+        )
+        self.refuse(
+            "receipt_evidence.archive_digest_mismatch",
+            jobs=(
+                replace(self.jobs[0], artifact_digest="sha256:" + "0" * 64),
+                *self.jobs[1:],
+            ),
+        )
+        # A report digest is not an archive digest.
+        _, requirement = self.first()
+        report = step_reports(requirement)[requirement.steps[0].step]
+        self.refuse(
+            "receipt_evidence.archive_digest_mismatch",
+            jobs=(
+                replace(
+                    self.jobs[0],
+                    artifact_digest="sha256:" + hashlib.sha256(report).hexdigest(),
+                ),
+                *self.jobs[1:],
+            ),
+        )
+        self.refuse(
+            "receipt_evidence.archive_invalid",
+            jobs=self.rebuilt(archive=b"not a zip archive"),
+        )
+
+    def test_complete_foreign_report_refuses(self):
+        foreign = FOREIGN_REPORT.read_bytes()
+        _, requirement = self.first()
+        step = requirement.steps[0].step
+        self.refuse(
+            "receipt_evidence.report_foreign",
+            jobs=self.rebuilt(reports=step_reports(requirement, **{step: foreign})),
+        )
+        # The same complete foreign report in every job and step also refuses.
+        jobs = []
+        for job in self.jobs:
+            cell_requirement = next(
+                item
+                for _, items in REQUIRED_JOBS
+                for item in items
+                if item.name == job.name
+            )
+            jobs.append(
+                evidence_job(
+                    job.cell,
+                    cell_requirement,
+                    int(job.job_id),
+                    manifest=self.manifest,
+                    reports={item.step: foreign for item in cell_requirement.steps},
+                )
+            )
+        with self.assertRaises(ReceiptEvidenceError) as caught:
+            signed_chain(self.candidate, self.binding, jobs=tuple(jobs))
+        self.assertIn(
+            caught.exception.code,
+            {"receipt_evidence.report_overwritten", "receipt_evidence.report_foreign"},
+        )
+
+    def test_arbitrary_one_case_report_from_another_suite_refuses(self):
+        _, requirement = self.first()
+        step = requirement.steps[0].step
+        other = unittest_report(
+            1, suite="another-suite", pin=requirement.steps[0].pin_identity
+        )
+        self.refuse(
+            "receipt_evidence.report_foreign",
+            jobs=self.rebuilt(reports=step_reports(requirement, **{step: other})),
+        )
+
+    def test_stale_report_or_stale_collector_refuses(self):
+        cell, requirement = self.first()
+        stale_manifest = evidence_manifest(head="e" * 40)
+        stale_archive = evidence_job(
+            cell, requirement, 101, manifest=stale_manifest
+        ).archive
+        self.refuse(
+            "receipt_evidence.collector_mismatch",
+            jobs=self.rebuilt(archive=stale_archive),
+        )
+        # A report swapped after the collector recorded the step's digest.
+        archive = _swap_entry(
+            self.jobs[0].archive,
+            f"reports/{requirement.steps[0].step}.json",
+            unittest_report(5, pin=requirement.steps[0].pin_identity),
+        )
+        self.refuse(
+            "receipt_evidence.collector_mismatch", jobs=self.rebuilt(archive=archive)
+        )
+
+    def test_missing_or_overwritten_step_report_refuses(self):
+        _, requirement = self.first()
+        archive = _drop_entry(
+            self.jobs[0].archive, f"reports/{requirement.steps[-1].step}.json"
+        )
+        self.refuse(
+            "receipt_evidence.step_set_mismatch", jobs=self.rebuilt(archive=archive)
+        )
+        # An overwritten checkpoint report: both steps retained the final bytes.
+        reports = step_reports(requirement)
+        last = reports[requirement.steps[-1].step]
+        overwritten = {step: last for step in reports}
+        self.refuse(
+            "receipt_evidence.report_overwritten",
+            jobs=self.rebuilt(reports=overwritten),
+        )
+
     def test_reports_need_actual_passing_cases(self):
-        jobs = evidence_jobs()
+        _, requirement = self.first()
+        step = requirement.steps[0]
         cases = {
             "receipt_evidence.report_not_passing": (
-                unittest_report(0),
-                unittest_report(0, skipped=4),
-                unittest_report(3, failed=1),
-                unittest_report(3, known=1),
+                unittest_report(0, pin=step.pin_identity),
+                unittest_report(0, skipped=4, pin=step.pin_identity),
+                unittest_report(3, failed=1, pin=step.pin_identity),
+                unittest_report(3, known=1, pin=step.pin_identity),
             ),
             "receipt_evidence.report_invalid": (
                 b'{"passed": true}',
                 b"not json",
-                unittest_report(3)[:-2],
+                unittest_report(3, pin=step.pin_identity)[:-2],
             ),
         }
         for code, reports in cases.items():
@@ -280,31 +430,22 @@ class ClosedManifestTests(unittest.TestCase):
                 with self.subTest(code=code, report=report[:24]):
                     self.refuse(
                         code,
-                        jobs=(
-                            replace(jobs[0], reports=(("python-test-report", report),)),
-                            *jobs[1:],
+                        jobs=self.rebuilt(
+                            reports=step_reports(requirement, **{step.step: report})
                         ),
                     )
-        self.refuse(
-            "receipt_evidence.report_missing",
-            jobs=(replace(jobs[0], reports=()), *jobs[1:]),
-        )
 
     def test_skips_are_retained_but_never_counted_as_passes(self):
-        jobs = evidence_jobs()
-        report = unittest_report(2, skipped=5)
+        _, requirement = self.first()
+        step = requirement.steps[0]
         prepared = signed_chain(
             self.candidate,
             self.binding,
-            jobs=(
-                replace(
-                    jobs[0],
-                    reports=(
-                        ("python-test-report", report),
-                        ("python-test-report-1", unittest_report(1)),
-                    ),
-                ),
-                *jobs[1:],
+            jobs=self.rebuilt(
+                reports=step_reports(
+                    requirement,
+                    **{step.step: unittest_report(2, skipped=5, pin=step.pin_identity)},
+                )
             ),
         )
         _verify(prepared)
@@ -316,8 +457,29 @@ class ClosedManifestTests(unittest.TestCase):
         self.assertEqual(len(environments), 1)
         self.assertIn(b'"skipped":5', environments[0])
         self.assertIn(b'"passed":2', environments[0])
-        self.assertIn(b"python-test-report-1", environments[0])
-        self.assertEqual(len(REQUIRED_JOBS), 3)
+        self.assertIn(b"python-check", environments[0])
+
+
+def _rewrite(archive, transform):
+    import io
+    import zipfile
+
+    source = zipfile.ZipFile(io.BytesIO(archive))
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as target:
+        for member in source.infolist():
+            result = transform(member.filename, source.read(member))
+            if result is not None:
+                target.writestr(member, result)
+    return stream.getvalue()
+
+
+def _swap_entry(archive, name, content):
+    return _rewrite(archive, lambda entry, data: content if entry == name else data)
+
+
+def _drop_entry(archive, name):
+    return _rewrite(archive, lambda entry, data: None if entry == name else data)
 
 
 if __name__ == "__main__":

@@ -296,14 +296,60 @@ def private_signer(seed=0):
 
 HEAD = REVISION
 RUN_ID, RUN_ATTEMPT = "4242", "1"
-REQUIRED_JOBS = (
-    ("linux", ("conformance-3.11-0", "conformance-3.11-1")),
-    ("macos", ("macos-qualification-3.11-1",)),
-    ("windows", ("windows-tests-3.12-1",)),
+REQUIRED_JOB_STEPS = (
+    (
+        "linux",
+        (
+            ("conformance-3.11-0", ("python-check", "validate")),
+            ("conformance-3.11-1", ("python-check",)),
+        ),
+    ),
+    ("macos", (("macos-qualification-3.11-1", ("python-check", "python-check-1")),)),
+    ("windows", (("windows-tests-3.12-1", ("python-check",)),)),
 )
 
 
-def unittest_report(passed=3, *, skipped=0, failed=0, known=0, suite="python-unittest"):
+def step_pin(job, step):
+    return canonical_identity(("g-report-pin", job, step))
+
+
+def required_jobs(shape=REQUIRED_JOB_STEPS):
+    """Reviewed per-job step requirements, as G5 derives them from the CI profile."""
+
+    from literate_ai.application.receipt_evidence_matrix import (
+        ReceiptEvidenceJobRequirement,
+        ReceiptEvidenceStepRequirement,
+    )
+
+    return tuple(
+        (
+            cell,
+            tuple(
+                ReceiptEvidenceJobRequirement(
+                    job,
+                    tuple(
+                        ReceiptEvidenceStepRequirement(
+                            step,
+                            f"make python-check PYTHON_TEST_PATTERN={job}/{step}",
+                            "python-unittest",
+                            step_pin(job, step),
+                        )
+                        for step in steps
+                    ),
+                )
+                for job, steps in jobs
+            ),
+        )
+        for cell, jobs in shape
+    )
+
+
+REQUIRED_JOBS = required_jobs()
+
+
+def unittest_report(
+    passed=3, *, skipped=0, failed=0, known=0, suite="python-unittest", pin=None
+):
     """A real KnownTestFailureReport document as run_checkpointed_unittests writes."""
 
     from literate_ai.contracts.known_test_failures import (
@@ -336,7 +382,7 @@ def unittest_report(passed=3, *, skipped=0, failed=0, known=0, suite="python-uni
     total = passed + skipped + failed + known
     report = KnownTestFailureReport(
         suite,
-        canonical_identity("g-report-pin"),
+        pin or canonical_identity("g-report-pin"),
         None,
         False,
         KnownTestFailureSummary(total, passed + failed, passed, failed, known, skipped),
@@ -363,30 +409,52 @@ def evidence_manifest(*, head=HEAD, attempt=RUN_ATTEMPT, required=REQUIRED_JOBS)
     )
 
 
-def evidence_jobs(*, required=REQUIRED_JOBS, head=HEAD, attempt=RUN_ATTEMPT, **edits):
-    from literate_ai.application.receipt_evidence_matrix import ReceiptEvidenceJob
+def step_reports(requirement, **overrides):
+    """Passing real-shape reports for one job requirement, keyed by step."""
 
+    reports = {
+        step.step: unittest_report(pin=step.pin_identity) for step in requirement.steps
+    }
+    reports.update(overrides)
+    return reports
+
+
+def evidence_job(cell, requirement, number, *, manifest=None, reports=None, **edits):
+    from literate_ai.application.receipt_evidence_matrix import (
+        ReceiptEvidenceJob,
+        receipt_evidence_job_archive,
+    )
+
+    manifest = manifest or evidence_manifest()
+    archive = edits.pop("archive", None) or receipt_evidence_job_archive(
+        manifest, requirement, reports or step_reports(requirement)
+    )
+    job = ReceiptEvidenceJob(
+        cell,
+        requirement.name,
+        str(number),
+        manifest.run_id,
+        manifest.run_attempt,
+        manifest.head_sha,
+        "success",
+        str(number + 1000),
+        f"{requirement.name}-reports",
+        "sha256:" + hashlib.sha256(archive).hexdigest(),
+        archive,
+    )
+    from dataclasses import replace
+
+    return replace(job, **edits)
+
+
+def evidence_jobs(*, required=REQUIRED_JOBS, manifest=None):
+    manifest = manifest or evidence_manifest(required=required)
     jobs = []
     number = 100
-    for cell, names in required:
-        for name in names:
+    for cell, requirements in required:
+        for requirement in requirements:
             number += 1
-            report = unittest_report()
-            jobs.append(
-                ReceiptEvidenceJob(
-                    cell,
-                    name,
-                    str(number),
-                    RUN_ID,
-                    attempt,
-                    head,
-                    "success",
-                    str(number + 1000),
-                    f"{name}-reports",
-                    "sha256:" + hashlib.sha256(report).hexdigest(),
-                    (("python-test-report", report),),
-                )
-            )
+            jobs.append(evidence_job(cell, requirement, number, manifest=manifest))
     return tuple(jobs)
 
 

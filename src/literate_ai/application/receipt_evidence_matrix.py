@@ -14,8 +14,10 @@ provider or writes a current pointer.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
+import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -170,17 +172,97 @@ class ReceiptEvidenceCell:
 
 _NUMBER = re.compile(r"[1-9][0-9]{0,19}\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
 _TERMINAL_SUCCESS = "success"
+RECEIPT_EVIDENCE_COLLECTOR_SCHEMA = "literate-ai/receipt-evidence-collector@1"
+RECEIPT_EVIDENCE_COLLECTOR = "receipt-evidence-collector.json"
+_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+_MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+
+
+def _portable(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _PORTABLE.fullmatch(value):
+        _error("receipt_evidence.manifest_invalid", f"{label} must be portable")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceStepRequirement:
+    """One reviewed step whose own report must be retained under its own name.
+
+    ``invocation`` is the exact reviewed command or selection for the step; the
+    report's suite, pin and context must equal the reviewed values.
+    """
+
+    step: str
+    invocation: str
+    suite: str
+    pin_identity: ContentIdentity
+    context_identity: ContentIdentity | None = None
+    minimum_passed: int = 1
+
+    def __post_init__(self) -> None:
+        _portable(self.step, "step")
+        if not isinstance(self.invocation, str) or not self.invocation:
+            _error("receipt_evidence.manifest_invalid", "step invocation required")
+        if not isinstance(self.suite, str) or not self.suite:
+            _error("receipt_evidence.manifest_invalid", "step suite required")
+        if not isinstance(self.pin_identity, ContentIdentity) or (
+            self.context_identity is not None
+            and not isinstance(self.context_identity, ContentIdentity)
+        ):
+            _error("receipt_evidence.manifest_invalid", "step identities")
+        if type(self.minimum_passed) is not int or self.minimum_passed < 1:
+            _error("receipt_evidence.manifest_invalid", "minimum passed cases")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "step": self.step,
+            "invocation": self.invocation,
+            "suite": self.suite,
+            "pin": self.pin_identity.uri,
+            "context": None
+            if self.context_identity is None
+            else self.context_identity.uri,
+            "minimum_passed": self.minimum_passed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptEvidenceJobRequirement:
+    """One required job and its complete, closed set of required steps."""
+
+    name: str
+    steps: tuple[ReceiptEvidenceStepRequirement, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            _error("receipt_evidence.manifest_invalid", "job name required")
+        if (
+            not isinstance(self.steps, tuple)
+            or not self.steps
+            or any(
+                not isinstance(item, ReceiptEvidenceStepRequirement)
+                for item in self.steps
+            )
+        ):
+            _error("receipt_evidence.manifest_invalid", "every job requires steps")
+        names = tuple(item.step for item in self.steps)
+        if names != tuple(sorted(set(names))):
+            _error("receipt_evidence.manifest_invalid", "steps unique and sorted")
+
+    def to_dict(self) -> dict[str, object]:
+        return {"name": self.name, "steps": [item.to_dict() for item in self.steps]}
 
 
 @dataclass(frozen=True, slots=True)
 class ReceiptEvidenceManifest:
     """Independently derived closed requirements for one exact workflow run.
 
-    ``required_jobs`` maps every required cell to the exact job names the selected
-    authoritative CI profile requires at this head. It is supplied by the caller from
-    that profile, never inferred from which artifacts happened to download.
+    ``required_jobs`` maps every required cell to the exact jobs, and every job to
+    the exact steps, the selected authoritative CI profile requires at this head.
+    The caller derives it from that reviewed profile, never from what downloaded.
     """
 
     repository: str
@@ -189,7 +271,7 @@ class ReceiptEvidenceManifest:
     head_sha: str
     workflow_ref: str
     workflow_sha: str
-    required_jobs: tuple[tuple[str, tuple[str, ...]], ...]
+    required_jobs: tuple[tuple[str, tuple[ReceiptEvidenceJobRequirement, ...]], ...]
     started_at: int
     finished_at: int
 
@@ -208,20 +290,29 @@ class ReceiptEvidenceManifest:
                 "receipt_evidence.manifest_invalid",
                 "required cells must be nonempty, unique and sorted",
             )
-        seen = set()
+        seen: set[str] = set()
         for cell, jobs in self.required_jobs:
             EvidenceArtifact(cell, _blob(b""))
-            if not jobs or tuple(sorted(set(jobs))) != jobs:
+            names = tuple(
+                item.name
+                for item in jobs
+                if isinstance(item, ReceiptEvidenceJobRequirement)
+            )
+            if (
+                not jobs
+                or len(names) != len(jobs)
+                or names != tuple(sorted(set(names)))
+            ):
                 _error(
                     "receipt_evidence.manifest_invalid",
                     "every cell requires a nonempty sorted job set",
                 )
-            if seen & set(jobs):
+            if seen & set(names):
                 _error(
                     "receipt_evidence.manifest_invalid",
                     "one job cannot satisfy two cells",
                 )
-            seen.update(jobs)
+            seen.update(names)
 
     @property
     def run(self) -> ReceiptEvidenceRun:
@@ -242,13 +333,21 @@ class ReceiptEvidenceManifest:
             "head_sha": self.head_sha,
             "workflow_ref": self.workflow_ref,
             "workflow_sha": self.workflow_sha,
-            "required_jobs": {cell: list(jobs) for cell, jobs in self.required_jobs},
+            "required_jobs": {
+                cell: [item.to_dict() for item in jobs]
+                for cell, jobs in self.required_jobs
+            },
         }
 
 
 @dataclass(frozen=True, slots=True)
 class ReceiptEvidenceJob:
-    """One completed job's authenticated coordinates and its named step reports."""
+    """One completed job's run coordinates and its exact downloaded artifact archive.
+
+    These fields are what the run's job and artifact listings report; they are
+    checked against the manifest and against the archive's own collector document
+    and bytes. Constructing one authenticates nothing.
+    """
 
     cell: str
     name: str
@@ -260,33 +359,106 @@ class ReceiptEvidenceJob:
     artifact_id: str
     artifact_name: str
     artifact_digest: str
-    reports: tuple[tuple[str, bytes], ...] = field(repr=False)
-
-    def coordinates(self) -> dict[str, object]:
-        return {
-            "name": self.name,
-            "job_id": self.job_id,
-            "artifact_id": self.artifact_id,
-            "artifact_name": self.artifact_name,
-            "artifact_digest": self.artifact_digest,
-            "reports": [
-                [name, hashlib.sha256(content).hexdigest()]
-                for name, content in self.reports
-            ],
-        }
+    archive: bytes = field(repr=False)
 
 
-def _report_passes(content: bytes) -> dict[str, int]:
+def _collector_document(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    reports: Mapping[str, bytes],
+) -> dict[str, object]:
+    """The collector document a job writes beside its step reports."""
+
+    return {
+        "schema": RECEIPT_EVIDENCE_COLLECTOR_SCHEMA,
+        "repository": manifest.repository,
+        "run_id": manifest.run_id,
+        "run_attempt": manifest.run_attempt,
+        "head_sha": manifest.head_sha,
+        "workflow_sha": manifest.workflow_sha,
+        "job": requirement.name,
+        "steps": {
+            step.step: {
+                "invocation": step.invocation,
+                "report": f"reports/{step.step}.json",
+                "sha256": hashlib.sha256(reports[step.step]).hexdigest(),
+            }
+            for step in requirement.steps
+        },
+    }
+
+
+def receipt_evidence_job_archive(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    reports: Mapping[str, bytes],
+) -> bytes:
+    """The deterministic archive a collector step uploads for one job."""
+
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            zipfile.ZipInfo(RECEIPT_EVIDENCE_COLLECTOR, (1980, 1, 1, 0, 0, 0)),
+            canonical_json_bytes(_collector_document(manifest, requirement, reports)),
+        )
+        for step in requirement.steps:
+            archive.writestr(
+                zipfile.ZipInfo(f"reports/{step.step}.json", (1980, 1, 1, 0, 0, 0)),
+                reports[step.step],
+            )
+    return stream.getvalue()
+
+
+def _archive_entries(archive: bytes) -> dict[str, bytes]:
+    if not isinstance(archive, bytes) or not 1 <= len(archive) <= _MAX_ARCHIVE_BYTES:
+        _error("receipt_evidence.archive_invalid", "archive bytes are invalid")
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            members = bundle.infolist()
+            if len(members) > 1024:
+                _error("receipt_evidence.archive_invalid", "too many entries")
+            entries: dict[str, bytes] = {}
+            total = 0
+            for member in members:
+                if member.is_dir() or member.filename in entries:
+                    _error("receipt_evidence.archive_invalid", "archive entries")
+                if member.file_size > _MAX_ENTRY_BYTES:
+                    _error("receipt_evidence.archive_invalid", "entry too large")
+                total += member.file_size
+                if total > _MAX_ARCHIVE_BYTES:
+                    _error("receipt_evidence.archive_invalid", "archive too large")
+                entries[member.filename] = bundle.read(member)
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError) as exc:
+        if isinstance(exc, ReceiptEvidenceError):
+            raise
+        raise ReceiptEvidenceError(
+            "receipt_evidence.archive_invalid", "artifact is not a valid archive"
+        ) from exc
+    return entries
+
+
+def _report_counts(
+    content: bytes, requirement: ReceiptEvidenceStepRequirement
+) -> dict[str, int]:
     try:
         report = KnownTestFailureReport.from_dict(json.loads(content))
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise ReceiptEvidenceError(
             "receipt_evidence.report_invalid", "report is not a test report"
         ) from exc
+    if (
+        report.suite != requirement.suite
+        or report.pin_identity != requirement.pin_identity
+        or report.context_identity != requirement.context_identity
+    ):
+        _error(
+            "receipt_evidence.report_foreign",
+            "report suite, pin or context is not the reviewed step's",
+        )
     summary = report.summary
     if (
         not report.passing
-        or summary.passed < 1
+        or summary.passed < requirement.minimum_passed
         or summary.known_failed
         or summary.executed < summary.passed
     ):
@@ -303,10 +475,91 @@ def _report_passes(content: bytes) -> dict[str, int]:
     }
 
 
+def _admit_job(
+    manifest: ReceiptEvidenceManifest,
+    requirement: ReceiptEvidenceJobRequirement,
+    job: ReceiptEvidenceJob,
+) -> tuple[dict[str, object], list[tuple[str, bytes]]]:
+    if (
+        job.run_id != manifest.run_id
+        or job.run_attempt != manifest.run_attempt
+        or job.head_sha != manifest.head_sha
+    ):
+        _error(
+            "receipt_evidence.job_foreign",
+            "job belongs to another run, attempt or head",
+        )
+    if job.conclusion != _TERMINAL_SUCCESS:
+        _error(
+            "receipt_evidence.job_not_successful",
+            "skipped, cancelled, timed-out or incomplete jobs do not pass",
+        )
+    if not _NUMBER.fullmatch(job.job_id) or not _NUMBER.fullmatch(job.artifact_id):
+        _error("receipt_evidence.job_invalid", "job and artifact ids")
+    _portable(job.artifact_name, "artifact name")
+    if not isinstance(job.artifact_digest, str) or not _DIGEST.fullmatch(
+        job.artifact_digest
+    ):
+        _error("receipt_evidence.archive_digest_invalid", "artifact digest format")
+    if not isinstance(job.archive, bytes) or (
+        "sha256:" + hashlib.sha256(job.archive).hexdigest() != job.artifact_digest
+    ):
+        _error(
+            "receipt_evidence.archive_digest_mismatch",
+            "downloaded archive bytes are not the listed artifact",
+        )
+    entries = _archive_entries(job.archive)
+    expected_names = {RECEIPT_EVIDENCE_COLLECTOR} | {
+        f"reports/{step.step}.json" for step in requirement.steps
+    }
+    if set(entries) != expected_names:
+        _error(
+            "receipt_evidence.step_set_mismatch",
+            "archive must hold exactly the collector and every required step report",
+        )
+    collector_bytes = entries[RECEIPT_EVIDENCE_COLLECTOR]
+    try:
+        collector = json.loads(collector_bytes)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise ReceiptEvidenceError(
+            "receipt_evidence.collector_invalid", "collector is not JSON"
+        ) from exc
+    reports = {
+        step.step: entries[f"reports/{step.step}.json"] for step in requirement.steps
+    }
+    if collector != _collector_document(manifest, requirement, reports):
+        _error(
+            "receipt_evidence.collector_mismatch",
+            "collector does not bind this run, job, step invocations and reports",
+        )
+    digests = [hashlib.sha256(content).hexdigest() for content in reports.values()]
+    if len(set(digests)) != len(digests):
+        _error(
+            "receipt_evidence.report_overwritten",
+            "two steps retained the same report bytes",
+        )
+    counts = {
+        step.step: _report_counts(reports[step.step], step)
+        for step in requirement.steps
+    }
+    checks = [(f"{job.job_id}-collector", collector_bytes)] + [
+        (f"{job.job_id}-{step}", content) for step, content in reports.items()
+    ]
+    coordinates = {
+        "name": job.name,
+        "job_id": job.job_id,
+        "artifact_id": job.artifact_id,
+        "artifact_name": job.artifact_name,
+        "artifact_digest": job.artifact_digest,
+        "counts": counts,
+    }
+    return coordinates, checks
+
+
 def receipt_evidence_cells(
     manifest: ReceiptEvidenceManifest, jobs: tuple[ReceiptEvidenceJob, ...]
 ) -> tuple[ReceiptEvidenceCell, ...]:
-    """Admit exactly the manifest's required jobs; anything else refuses."""
+    """Admit exactly the manifest's required jobs and steps; anything else refuses."""
 
     if not isinstance(manifest, ReceiptEvidenceManifest):
         raise TypeError("manifest must be a ReceiptEvidenceManifest")
@@ -315,58 +568,37 @@ def receipt_evidence_cells(
     ):
         raise TypeError("jobs must be ReceiptEvidenceJob values")
     required = {
-        (cell, name) for cell, names in manifest.required_jobs for name in names
+        (cell, item.name): item
+        for cell, requirements in manifest.required_jobs
+        for item in requirements
     }
     observed = [(item.cell, item.name) for item in jobs]
     if len(set(observed)) != len(observed):
         _error("receipt_evidence.job_duplicate", "a required job appears twice")
-    if set(observed) != required:
+    if set(observed) != set(required):
         _error(
             "receipt_evidence.job_set_mismatch",
             "jobs must be exactly the manifest's required jobs",
         )
-    artifacts = [item.artifact_id for item in jobs]
-    if len(set(artifacts)) != len(artifacts):
-        _error("receipt_evidence.artifact_duplicate", "one artifact for two jobs")
+    for values in (
+        [item.artifact_id for item in jobs],
+        [item.job_id for item in jobs],
+        [item.artifact_digest for item in jobs],
+    ):
+        if len(set(values)) != len(values):
+            _error("receipt_evidence.artifact_duplicate", "one artifact for two jobs")
     cells = []
-    for cell, _names in manifest.required_jobs:
-        environment = {"manifest": manifest.to_dict(), "jobs": []}
-        checks = []
+    for cell, _requirements in manifest.required_jobs:
+        environment: dict[str, object] = {"manifest": manifest.to_dict(), "jobs": []}
+        checks: list[tuple[str, bytes]] = []
         for job in sorted(
             (item for item in jobs if item.cell == cell), key=lambda item: item.name
         ):
-            if (
-                job.run_id != manifest.run_id
-                or job.run_attempt != manifest.run_attempt
-                or job.head_sha != manifest.head_sha
-            ):
-                _error(
-                    "receipt_evidence.job_foreign",
-                    "job belongs to another run, attempt or head",
-                )
-            if job.conclusion != _TERMINAL_SUCCESS:
-                _error(
-                    "receipt_evidence.job_not_successful",
-                    "skipped, cancelled, timed-out or incomplete jobs do not pass",
-                )
-            if not _NUMBER.fullmatch(job.job_id) or not _NUMBER.fullmatch(
-                job.artifact_id
-            ):
-                _error("receipt_evidence.job_invalid", "job and artifact ids")
-            if not job.reports:
-                _error("receipt_evidence.report_missing", "job retained no report")
-            report_names = tuple(name for name, _ in job.reports)
-            if report_names != tuple(sorted(set(report_names))) or any(
-                not _PORTABLE.fullmatch(name) for name in report_names
-            ):
-                _error("receipt_evidence.report_invalid", "report names")
-            counts = {}
-            for name, content in job.reports:
-                if not isinstance(content, bytes):
-                    _error("receipt_evidence.report_invalid", "report bytes")
-                counts[name] = _report_passes(content)
-                checks.append((f"{job.job_id}-{name}", content))
-            environment["jobs"].append({**job.coordinates(), "counts": counts})
+            coordinates, job_checks = _admit_job(
+                manifest, required[(cell, job.name)], job
+            )
+            environment["jobs"].append(coordinates)
+            checks.extend(job_checks)
         cells.append(ReceiptEvidenceCell(cell, environment, tuple(sorted(checks))))
     return tuple(cells)
 
@@ -673,11 +905,16 @@ __all__ = [
     "PreparedReceiptEvidence",
     "ReceiptEvidenceCell",
     "ReceiptEvidenceError",
+    "RECEIPT_EVIDENCE_COLLECTOR",
+    "RECEIPT_EVIDENCE_COLLECTOR_SCHEMA",
     "ReceiptEvidenceJob",
+    "ReceiptEvidenceJobRequirement",
     "ReceiptEvidenceManifest",
+    "ReceiptEvidenceStepRequirement",
     "ReceiptEvidenceRun",
     "prepare_receipt_evidence_matrix",
     "receipt_evidence_cells",
+    "receipt_evidence_job_archive",
     "receipt_evidence_plan_bytes",
     "receipt_evidence_target",
     "receipt_evidence_workflow",
