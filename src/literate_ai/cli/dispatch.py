@@ -2934,6 +2934,14 @@ def _parser() -> JsonArgumentParser:
         ),
     )
     rebuild.add_argument(
+        "--tested-pin-binding",
+        action="store_true",
+        help=(
+            "for a Standard lifecycle, name each root's typed tested-pin binding in "
+            "the receipt before it is written; it signs or attests nothing"
+        ),
+    )
+    rebuild.add_argument(
         "--keep-runtime",
         action="store_true",
         help="retain an automatically allocated successful Standard runtime",

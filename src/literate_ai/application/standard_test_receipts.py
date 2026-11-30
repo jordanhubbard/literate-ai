@@ -17,18 +17,30 @@ from literate_ai.contracts.standard_lifecycle_policy import (
 from literate_ai.contracts.testing import (
     PROJECT_TEST_OUTCOME_PASSED,
     PROJECT_TEST_SUITE_KIND,
+    PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND,
+    TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
     ProjectTestEvidence,
     ProjectTestReceipt,
     ProjectTestReceiptFinalizedCandidate,
     ProjectTestReceiptPolicy,
     ProjectTestReceiptProvisional,
     ProjectTestSummary,
+    TestedPinBinding,
+    require_tested_pin_binding,
 )
 
 from .standard_project_lifecycle import (
     StandardNodeLifecycleResult,
     StandardProjectLifecycleResult,
 )
+from .standard_tested_pin_binding import (
+    STANDARD_TESTED_PIN_BINDING_CONSUMER,
+    StandardTestedPinBindingError,
+    combined_standard_tested_pin_binding,
+    standard_root_tested_pin_binding,
+)
+
+_BINDING = PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND
 
 
 class StandardTestReceiptProjectionError(ValueError):
@@ -170,8 +182,14 @@ def project_standard_project_test_receipt(
     lifecycle_request_identity: ContentIdentity,
     lifecycle_invocation_identity: ContentIdentity,
     runner_identity: ContentIdentity,
+    tested_pin_binding_lock: ContentIdentity | None = None,
 ) -> ProjectTestReceipt:
-    """Project one successful Standard result through exact receipt policy."""
+    """Project one successful Standard result through exact receipt policy.
+
+    With ``tested_pin_binding_lock`` the receipt also names the root's typed
+    tested-pin binding, computed here before the receipt bytes exist, so any signed
+    subject built from them covers the binding. Without it the receipt is unchanged.
+    """
 
     if not isinstance(lifecycle_policy, StandardLifecyclePolicy):
         raise TypeError("lifecycle_policy must be a StandardLifecyclePolicy")
@@ -230,7 +248,24 @@ def project_standard_project_test_receipt(
             "require",
         )
     assert lifecycle.aggregate_receipt is not None
-    return ProjectTestReceipt(
+    binding = None
+    if tested_pin_binding_lock is not None:
+        try:
+            binding = standard_root_tested_pin_binding(
+                lifecycle,
+                project_id=project_id,
+                project_revision_identity=project_revision_identity,
+                component_lock_identity=tested_pin_binding_lock,
+                lifecycle_policy_identity=lifecycle_policy.identity,
+                receipt_policy_identity=receipt_policy.identity,
+                lifecycle_request_identity=lifecycle_request_identity,
+                lifecycle_command_identity=lifecycle_invocation_identity,
+                runner_identity=runner_identity,
+            )
+        except StandardTestedPinBindingError as exc:
+            _error(exc.code, exc.message)
+        evidence[_BINDING] = binding.identity
+    receipt = ProjectTestReceipt(
         project_id=project_id,
         project_revision_identity=project_revision_identity,
         subject_identity=lifecycle.aggregate_receipt.identity,
@@ -248,6 +283,63 @@ def project_standard_project_test_receipt(
             for kind, identity in sorted(evidence.items())
         ),
     )
+    if binding is not None:
+        _require_binding(receipt, binding, lifecycle.aggregate_receipt.identity)
+    return receipt
+
+
+def standard_project_test_receipt_binding(
+    lifecycle: StandardProjectLifecycleResult,
+    *,
+    project_id: str,
+    project_revision_identity: ContentIdentity,
+    lifecycle_policy: StandardLifecyclePolicy,
+    receipt_policy: ProjectTestReceiptPolicy,
+    lifecycle_request_identity: ContentIdentity,
+    lifecycle_invocation_identity: ContentIdentity,
+    runner_identity: ContentIdentity,
+    tested_pin_binding_lock: ContentIdentity,
+) -> TestedPinBinding:
+    """Recompute the exact binding the producer emits for the same inputs."""
+
+    try:
+        return standard_root_tested_pin_binding(
+            lifecycle,
+            project_id=project_id,
+            project_revision_identity=project_revision_identity,
+            component_lock_identity=tested_pin_binding_lock,
+            lifecycle_policy_identity=lifecycle_policy.identity,
+            receipt_policy_identity=receipt_policy.identity,
+            lifecycle_request_identity=lifecycle_request_identity,
+            lifecycle_command_identity=lifecycle_invocation_identity,
+            runner_identity=runner_identity,
+        )
+    except StandardTestedPinBindingError as exc:
+        _error(exc.code, exc.message)
+        raise
+
+
+def _require_binding(
+    receipt: ProjectTestReceipt,
+    binding: TestedPinBinding,
+    aggregate_receipt_identity: ContentIdentity,
+) -> None:
+    if binding.consumer_contract_identity != STANDARD_TESTED_PIN_BINDING_CONSUMER:
+        _error(
+            "standard_receipt.binding_mismatch",
+            "tested-pin binding names another consumer contract",
+        )
+    try:
+        require_tested_pin_binding(
+            receipt,
+            binding,
+            subject_correspondence=TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+            aggregate_receipt_identity=aggregate_receipt_identity,
+        )
+    except ValueError as exc:
+        raise StandardTestReceiptProjectionError(
+            "standard_receipt.binding_mismatch", str(exc)
+        ) from exc
 
 
 def combine_standard_project_test_receipts(
@@ -258,11 +350,46 @@ def combine_standard_project_test_receipts(
     component_lock_identities: tuple[ContentIdentity, ...],
     lifecycle_policy: StandardLifecyclePolicy,
     receipt_policy: ProjectTestReceiptPolicy,
+    root_bindings: tuple[TestedPinBinding, ...] | None = None,
 ) -> ProjectTestReceiptFinalizedCandidate:
-    """Bind the complete accepted root set without replacing any member proof."""
+    """Bind the complete accepted root set without replacing any member proof.
+
+    Tested-pin bindings are all or none. When every root names one, ``root_bindings``
+    supplies each root's document in candidate order and a combined binding over the
+    exact union is named by the aggregate receipt before its bytes exist.
+    """
 
     if not candidates or len(candidates) != len(component_lock_identities):
         _error("standard_receipt.root_set_mismatch", "one receipt per root is required")
+    named = [
+        any(item.kind == _BINDING for item in candidate.receipt.evidence)
+        if isinstance(candidate, ProjectTestReceiptFinalizedCandidate)
+        else False
+        for candidate in candidates
+    ]
+    bound = all(named)
+    if any(named) and not bound:
+        _error(
+            "standard_receipt.binding_incomplete",
+            "tested-pin bindings must cover every root or none",
+        )
+    if root_bindings is not None and (
+        not bound
+        or not isinstance(root_bindings, tuple)
+        or len(root_bindings) != len(candidates)
+        or any(not isinstance(item, TestedPinBinding) for item in root_bindings)
+    ):
+        _error(
+            "standard_receipt.binding_incomplete",
+            "one tested-pin binding per bound root receipt is required",
+        )
+    if bound and root_bindings is None:
+        _error(
+            "standard_receipt.binding_incomplete",
+            "bound root receipts require their tested-pin binding documents",
+        )
+    full = set(STANDARD_FULL_REBUILD_EVIDENCE_KINDS)
+    expected_kinds = full | {_BINDING} if bound else full
     observed_locks = []
     for candidate in candidates:
         if not isinstance(candidate, ProjectTestReceiptFinalizedCandidate):
@@ -284,7 +411,7 @@ def combine_standard_project_test_receipts(
             or receipt_policy.suite_id != lifecycle_policy.policy_id
             or receipt_policy.suite_version != lifecycle_policy.policy_version
             or evidence.get("test-runner") != receipt_policy.runner_identity
-            or set(evidence) != set(STANDARD_FULL_REBUILD_EVIDENCE_KINDS)
+            or set(evidence) != expected_kinds
             or set(lifecycle_policy.required_evidence_kinds)
             != set(STANDARD_FULL_REBUILD_EVIDENCE_KINDS)
             or not set(receipt_policy.required_evidence_kinds) <= set(evidence)
@@ -297,6 +424,20 @@ def combine_standard_project_test_receipts(
                 "standard_receipt.root_context_mismatch",
                 "root receipt does not bind the current project and Standard policy",
             )
+    if bound:
+        assert root_bindings is not None
+        for candidate, binding in zip(candidates, root_bindings, strict=True):
+            _require_binding(
+                candidate.receipt, binding, candidate.receipt.subject_identity
+            )
+            if any(
+                participant.lock_identity != candidate.component_lock_identities[0]
+                for participant in binding.participants
+            ):
+                _error(
+                    "standard_receipt.binding_mismatch",
+                    "root binding names a participant outside its root lock",
+                )
     if (
         len(set(observed_locks)) != len(observed_locks)
         or tuple(sorted(observed_locks, key=lambda item: item.uri))
@@ -325,14 +466,33 @@ def combine_standard_project_test_receipts(
     # Runner authorization is common to every member, not a new aggregate runner.
     evidence["test-runner"] = receipt_policy.runner_identity
     total = sum(candidate.receipt.summary.total for candidate in candidates)
+    combined_revision = rebuild_project_authority_identity(
+        validated_project_identity, component_lock_identities
+    )
+    subject = _aggregate("accepted-roots", (item.identity for item in candidates))
+    binding = None
+    if bound:
+        assert root_bindings is not None
+        try:
+            binding = combined_standard_tested_pin_binding(
+                root_bindings,
+                tested_subject_identity=subject,
+                project_id=project_id,
+                project_revision_identity=combined_revision,
+                plan_identity=evidence["lifecycle-plan"],
+                lifecycle_request_identity=evidence["lifecycle-request"],
+                lifecycle_command_identity=evidence["lifecycle-command"],
+                runner_identity=receipt_policy.runner_identity,
+                lifecycle_policy_identity=lifecycle_policy.identity,
+                receipt_policy_identity=receipt_policy.identity,
+            )
+        except StandardTestedPinBindingError as exc:
+            _error(exc.code, exc.message)
+        evidence[_BINDING] = binding.identity
     receipt = ProjectTestReceipt(
         project_id=project_id,
-        project_revision_identity=rebuild_project_authority_identity(
-            validated_project_identity, component_lock_identities
-        ),
-        subject_identity=_aggregate(
-            "accepted-roots", (item.identity for item in candidates)
-        ),
+        project_revision_identity=combined_revision,
+        subject_identity=subject,
         suite=candidates[0].receipt.suite,
         outcome=PROJECT_TEST_OUTCOME_PASSED,
         summary=ProjectTestSummary(total, total, 0, 0),
@@ -343,6 +503,8 @@ def combine_standard_project_test_receipts(
             ProjectTestEvidence(kind, value) for kind, value in sorted(evidence.items())
         ),
     )
+    if binding is not None:
+        _require_binding(receipt, binding, subject)
     provisional = ProjectTestReceiptProvisional(
         lifecycle_request_identity=evidence["lifecycle-request"],
         lifecycle_command_identity=evidence["lifecycle-command"],
@@ -365,4 +527,5 @@ __all__ = [
     "StandardTestReceiptProjectionError",
     "combine_standard_project_test_receipts",
     "project_standard_project_test_receipt",
+    "standard_project_test_receipt_binding",
 ]

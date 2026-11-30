@@ -511,10 +511,12 @@ def _standard_rebuild_from_args(
     )
     results: list[dict[str, object]] = []
     candidates: list[ProjectTestReceiptFinalizedCandidate] = []
+    bindings = []
     snapshots = []
 
     def collect(rebuilt, adapter, prepared, directories):
         candidates.append(rebuilt.finalized_receipt)
+        bindings.append(getattr(rebuilt, "tested_pin_binding", None))
         snapshots.append(prepared.locked_authority_snapshot)
         if observer is not None:
             observer(rebuilt, adapter, prepared, directories)
@@ -663,6 +665,11 @@ def _standard_rebuild_from_args(
                     component_lock_identities=locks,
                     lifecycle_policy=binding.policy,
                     receipt_policy=project.definition.test_receipt_policy,
+                    **(
+                        {"root_bindings": tuple(bindings)}
+                        if getattr(args, "tested_pin_binding", False)
+                        else {}
+                    ),
                 )
                 if live_run is not None:
                     live_run.require_current()
@@ -1083,6 +1090,9 @@ def _standard_rebuild_one_component_impl(
                             else None
                         ),
                         directory_custody_identity=directories.identity,
+                        tested_pin_binding=bool(
+                            getattr(args, "tested_pin_binding", False)
+                        ),
                         **({"live_run": live_run} if live_run is not None else {}),
                     )
                 )
@@ -1930,6 +1940,11 @@ def _rebuild_from_args_body(
         raise CliFailure(
             "rebuild.driver_unsupported",
             "the selected lifecycle driver binding is not supported by this CLI",
+        )
+    if getattr(args, "tested_pin_binding", False):
+        raise CliFailure(
+            "rebuild.tested_pin_binding_unsupported",
+            "--tested-pin-binding requires the Standard lifecycle driver",
         )
     if getattr(args, "from_accepted_source", False):
         raise CliFailure(
