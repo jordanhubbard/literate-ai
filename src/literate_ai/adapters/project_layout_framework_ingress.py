@@ -32,6 +32,7 @@ from literate_ai.adapters.project_layout_framework_observation import (
     _close_bound_source_nodes,
     capture_framework_reference_targets,
     capture_framework_source_scope,
+    prospective_framework_source_scope,
 )
 from literate_ai.adapters.project_layout_framework_resources import (
     _producer_namespace,
@@ -60,9 +61,12 @@ from literate_ai.adapters.project_layout_planning import (
     ProjectLayoutPlanError,
     _capture,
     _git_state,
+    _prospective_framework_git_state,
+    require_observation_predecessor,
 )
 from literate_ai.adapters.project_layout_predecessor import (
     admit_metadata_coordination,
+    mark_prospective,
 )
 from literate_ai.adapters.project_layout_recorded_component_capture import (
     capture_recorded_wrapper_component_transitions,
@@ -159,6 +163,16 @@ def _bind_original_ingress(imported_originals):
     ]
     _producer_namespace = imported_originals["_producer_namespace"]
     admit_metadata_coordination = imported_originals["admit_metadata_coordination"]
+    mark_prospective = imported_originals["mark_prospective"]
+    prospective_framework_source_scope = imported_originals[
+        "prospective_framework_source_scope"
+    ]
+    require_observation_predecessor = imported_originals[
+        "require_observation_predecessor"
+    ]
+    _prospective_framework_git_state = imported_originals[
+        "_prospective_framework_git_state"
+    ]
     observe_original_framework_resources = imported_originals[
         "observe_original_framework_resources"
     ]
@@ -502,7 +516,15 @@ def _bind_original_ingress(imported_originals):
             for name in _PRODUCERS
         ) + (snapshot.manifest_path.relative_to(snapshot.root).as_posix(),)
 
-    def _git_pair(snapshot, context):
+    def _git_pair(snapshot, context, predecessor=None):
+        if predecessor is not None:
+            # S6: the framework directory is the predecessor's CREATED
+            # coordinate; its Git state is the observation owner's prediction.
+            state = _invoke(_git_state, snapshot.root)
+            return (
+                state,
+                _invoke(_prospective_framework_git_state, snapshot.root, state),
+            )
         return (
             _invoke(_git_state, snapshot.root),
             _invoke(_git_state, context.framework_root),
@@ -730,12 +752,23 @@ def _bind_original_ingress(imported_originals):
             _fail("original canonical policy approval tuple required")
         if type(observation) is not ProjectLayoutObservation:
             _fail("original project observation required")
+        # S6: the observation's issued predecessor (its own snapshot/context).
+        predecessor = _invoke(require_observation_predecessor, observation)
+        if predecessor is not None and metadata_journal is not None:
+            _fail("a prospective observation has no applied metadata journal")
         if resources is None:
             resources = _invoke(observe_original_framework_resources, observation)
         _invoke(require_original_framework_resources, resources)
         snapshot, context = (resources.snapshot, resources.context)
         if observation.snapshot is not snapshot or observation.context is not context:
             _fail("same original project/resource observation required")
+        # Live root witness: the context binding natively, else the root node
+        # the predecessor bound (its framework directory does not exist yet).
+        root_binding = (
+            context.directory_binding[0]
+            if predecessor is None
+            else tuple(predecessor.root_node[:3])
+        )
         admission = (
             None
             if metadata_journal is None
@@ -786,13 +819,35 @@ def _bind_original_ingress(imported_originals):
             paths = tuple(sorted(paths))
 
             def capture():
-                root_nodes, root_contents, held = _invoke(
-                    capture_framework_source_scope, snapshot, context
-                )
+                if predecessor is None:
+                    root_nodes, root_contents, held = _invoke(
+                        capture_framework_source_scope, snapshot, context
+                    )
+                    view_nodes, view_contents = root_nodes, root_contents
+                else:
+                    # LIVE walk for the closing proof; its prospective view
+                    # (full predecessor currentness at this scan boundary).
+                    live = _invoke(
+                        capture_framework_source_scope,
+                        snapshot,
+                        context,
+                        predecessor=predecessor,
+                    )
+                    root_nodes = live[0]
+                    view_nodes, view_contents, held = _invoke(
+                        prospective_framework_source_scope,
+                        predecessor,
+                        snapshot,
+                        context,
+                        live,
+                    )
                 meta_nodes, meta_contents = _invoke(
-                    _capture, snapshot.root, selected_scopes=paths
+                    _capture,
+                    snapshot.root,
+                    selected_scopes=paths,
+                    **({} if predecessor is None else {"predecessor": predecessor}),
                 )
-                nodes, contents = (dict(root_nodes), dict(root_contents))
+                nodes, contents = (dict(view_nodes), dict(view_contents))
                 for path, row in meta_nodes.items():
                     if path in nodes and nodes[path] != row:
                         _fail("same source/producer native observations disagree")
@@ -1074,7 +1129,7 @@ def _bind_original_ingress(imported_originals):
                 _invoke(
                     capture_framework_reference_targets,
                     snapshot.root,
-                    context.directory_binding[0],
+                    root_binding,
                     reference_paths,
                 )
                 if reference_paths
@@ -1148,7 +1203,7 @@ def _bind_original_ingress(imported_originals):
                     _invoke(require_current_bounded_retained_source, retained)
                 if wrapper is not None:
                     _invoke(require_current_recorded_wrapper_source, wrapper)
-                if _git_pair(snapshot, context) != git_pair:
+                if _git_pair(snapshot, context, predecessor) != git_pair:
                     _fail("original project/framework Git pair changed")
                 _invoke(require_current_framework_resources, resources)
                 if retained is not None:
@@ -1183,17 +1238,27 @@ def _bind_original_ingress(imported_originals):
                     or (fresh_protected != protected)
                 ):
                     _fail("original framework/app/source/producer observation changed")
+                # Only LIVE native facts close; planned rows have no node
+                # (their predecessor re-proved its sources at capture).
                 _invoke(
                     _close_bound_source_nodes,
                     snapshot.root,
-                    context.directory_binding[0],
-                    fresh_source,
+                    root_binding,
+                    {
+                        path: row
+                        for path, row in fresh_source.items()
+                        if "planned" not in row
+                    },
                 )
                 _invoke(
                     _close_bound_source_nodes,
                     snapshot.root,
-                    context.directory_binding[0],
-                    fresh_meta,
+                    root_binding,
+                    {
+                        path: row
+                        for path, row in fresh_meta.items()
+                        if "planned" not in row
+                    },
                     metadata_directories=True,
                 )
 
@@ -1209,7 +1274,7 @@ def _bind_original_ingress(imported_originals):
                     fresh_references = _invoke(
                         capture_framework_reference_targets,
                         snapshot.root,
-                        context.directory_binding[0],
+                        root_binding,
                         reference_paths,
                     )
                     if (
@@ -1232,6 +1297,11 @@ def _bind_original_ingress(imported_originals):
             object.__setattr__(selection, "observation_owner", owner)
             _register(owner, values, selection)
             require_current_observed_framework_selection(selection)
+            if predecessor is not None:
+                # S6 constraint 2: planned against a predecessor, this
+                # selection is data for successors only; every mutating
+                # entrypoint refuses it (``refuse_prospective``).
+                _invoke(mark_prospective, selection, predecessor)
             return (public, selection)
         except BaseException as primary:
             if "selection" in locals():
@@ -1365,6 +1435,10 @@ def _bind_original_ingress(imported_originals):
             "bisect_left",
             "_producer_namespace",
             "admit_metadata_coordination",
+            "mark_prospective",
+            "prospective_framework_source_scope",
+            "require_observation_predecessor",
+            "_prospective_framework_git_state",
             "observe_original_framework_resources",
             "original_framework_initialization",
             "require_current_framework_resources",
@@ -1463,6 +1537,10 @@ def _bind_original_ingress(imported_originals):
                 "bisect_left",
                 "_producer_namespace",
                 "admit_metadata_coordination",
+                "mark_prospective",
+                "prospective_framework_source_scope",
+                "require_observation_predecessor",
+                "_prospective_framework_git_state",
                 "observe_original_framework_resources",
                 "original_framework_initialization",
                 "require_current_framework_resources",
@@ -1590,6 +1668,10 @@ globals().update(
                     "bisect_left",
                     "_producer_namespace",
                     "admit_metadata_coordination",
+                    "mark_prospective",
+                    "prospective_framework_source_scope",
+                    "require_observation_predecessor",
+                    "_prospective_framework_git_state",
                     "observe_original_framework_resources",
                     "original_framework_initialization",
                     "require_current_framework_resources",
@@ -1643,6 +1725,10 @@ globals().update(
                     bisect_left,
                     _producer_namespace,
                     admit_metadata_coordination,
+                    mark_prospective,
+                    prospective_framework_source_scope,
+                    require_observation_predecessor,
+                    _prospective_framework_git_state,
                     observe_original_framework_resources,
                     original_framework_initialization,
                     require_current_framework_resources,

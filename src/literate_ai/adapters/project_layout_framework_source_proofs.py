@@ -163,9 +163,30 @@ def prove_initialized_framework_file(
     resource owner, source namespace/bytes, application scope and producer state
     before opening another owner or applying effects. No filename or baseline
     alone establishes whole-file ownership, and no inherited source is invented.
+
+    In predecessor mode (S6: ``resources.predecessor``, issued for these
+    same snapshot/context objects) the context has no live framework binding,
+    so the source device witness is the predecessor's bound live root node,
+    and a planned (created) source row is admitted only as exactly its
+    issuing link's fact (``require_planned_row``), never with a native witness.
     """
     _data_current()
     require_original_framework_resources(resources)
+    predecessor = resources.predecessor
+    if predecessor is None:
+        root_device = snapshot.directory_binding[0][0]
+    else:
+        from literate_ai.adapters.project_layout_predecessor import (
+            require_original_predecessor,
+        )
+
+        require_original_predecessor(predecessor)
+        if (
+            predecessor.snapshot is not resources.snapshot
+            or predecessor.context is not resources.context
+        ):
+            _fail("predecessor belongs to another original project context")
+        root_device = predecessor.root_node[0]
     if (
         type(protected_paths) is not frozenset
         or type(imported_paths) is not frozenset
@@ -184,7 +205,26 @@ def prove_initialized_framework_file(
         _fail("application/imported source cannot be adopted as initialized framework")
     row = observations.get(source_path, {})
     content = contents.get(source_path)
-    if (
+    planned = type(row) is dict and "planned" in row
+    if planned:
+        # A predecessor-CREATED source (e.g. a reference edit): exactly its
+        # issuing link's planned fact, with no invented native witness.
+        if predecessor is None:
+            _fail("planned source row outside predecessor mode")
+        from literate_ai.adapters.project_layout_predecessor import (
+            require_planned_row,
+        )
+
+        require_planned_row(predecessor, source_path, row, content)
+        if (
+            type(content) is not bytes
+            or row.get("identity") != _identity(content)
+            or row.get("size") != len(content)
+            or type(row.get("mode")) is not int
+            or not 0 <= row["mode"] <= 0o7777
+        ):
+            _fail("exact planned regular source bytes unavailable")
+    elif (
         type(content) is not bytes
         or row.get("kind") != "file"
         or row.get("identity") != _identity(content)
@@ -194,7 +234,7 @@ def prove_initialized_framework_file(
         or type(row.get("stamp")) is not tuple
         or len(row["stamp"]) != 7
         or any(type(value) is not int for value in row["stamp"])
-        or row["stamp"][0] != snapshot.directory_binding[0][0]
+        or row["stamp"][0] != root_device
         or not stat.S_ISREG(row["stamp"][2])
         or row["stamp"][6] != 1
         or stat.S_IMODE(row["stamp"][2]) != row["mode"]

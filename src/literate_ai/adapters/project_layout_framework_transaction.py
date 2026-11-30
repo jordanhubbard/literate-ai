@@ -114,6 +114,13 @@ def journal_path(root, expected):
 
 def _entries(plan):
     plan = decode_framework_authority_plan(plan)
+    if type(plan["framework_node"]) is dict:
+        # A predecessor-bound (prospective) plan never applies or recovers.
+        raise ProjectLayoutPlanError(
+            "prospective_apply",
+            "a predecessor-bound framework plan never applies; re-plan natively "
+            "after the predecessor is published",
+        )
     if not plan["applicable"]:
         _fail("original framework plan has unresolved required owners")
     result = {}

@@ -67,7 +67,13 @@ def _bootstrap_current(proof, resources):
     if proof.resources is not resources or proof.logical != _BOOTSTRAP:
         _fail("helper requires the same original bootstrap source proof")
     nodes, contents = _capture(
-        resources.snapshot.root, selected_scopes=(proof.source_path,)
+        resources.snapshot.root,
+        selected_scopes=(proof.source_path,),
+        **(
+            {}
+            if resources.predecessor is None
+            else {"predecessor": resources.predecessor}
+        ),
     )
     if contents.get(proof.source_path) != proof.source_bytes or nodes.get(
         proof.source_path
@@ -76,9 +82,69 @@ def _bootstrap_current(proof, resources):
 
 
 def _absence(resources, coordinate):
+    if resources.predecessor is not None:
+        return _prospective_absence(
+            resources.predecessor, resources.snapshot.root, coordinate
+        )
     return _absence_at(
         resources.snapshot.root, resources.context.directory_binding[0][:3], coordinate
     )
+
+
+def _prospective_absence(predecessor, root, coordinate):
+    """The missing frontier once the predecessor's declared effects exist (S6).
+
+    Live ancestors are walked natively (bound to the predecessor's live root
+    node) down to the first coordinate the chain CREATES; below it the
+    frontier continues through the chain's planned facts only. A planned
+    directory is reported as such (never a fabricated native identity); a
+    planned file at the target refuses like an occupied one. An ancestry the
+    chain removes or renames is not modeled and refuses.
+    """
+    from literate_ai.adapters.project_layout_predecessor import (
+        _predecessor_sources,
+        require_original_predecessor,
+    )
+
+    require_original_predecessor(predecessor)
+    created, renamed = {}, set()
+    chain = []
+    link = predecessor
+    while link is not None:
+        chain.append(link)
+        link = link.previous
+    for link in reversed(chain):
+        for path, fact in link.created.items():
+            created[path] = (fact["kind"], fact["mode"], link.identity)
+        renamed.update(link.renamed)
+    parts = coordinate.split("/")
+    prefixes = ["/".join(parts[: index + 1]) for index in range(len(parts))]
+    sources = set(_predecessor_sources(predecessor))
+    if any(prefix in sources or prefix in renamed for prefix in prefixes):
+        _fail("creation ancestry is changed by the planned predecessor")
+    first = next(
+        (index for index, prefix in enumerate(prefixes) if prefix in created), None
+    )
+    if first is None:
+        return _absence_at(root, tuple(predecessor.root_node[:3]), coordinate)
+    # Live ancestors down to the planned coordinate, which must be absent
+    # live (the predecessor's view proved destination absence at capture).
+    witness = list(_absence_at(root, tuple(predecessor.root_node[:3]), prefixes[first]))
+    if witness[-1] != ("missing", prefixes[first]):
+        _fail("planned creation ancestry is occupied live")
+    witness.pop()
+    for index in range(first, len(prefixes)):
+        prefix = prefixes[index]
+        fact = created.get(prefix)
+        if fact is None:
+            witness.append(("missing", prefix))
+            break
+        if index == len(prefixes) - 1:
+            _fail("creation target already exists; equal bytes cannot replace it")
+        if fact[0] != "directory":
+            _fail("creation ancestry is not an original direct directory")
+        witness.append(("planned-directory", prefix, fact[1], fact[2]))
+    return tuple(witness)
 
 
 def _absence_at(root, expected, coordinate, *, _costs=False, _limits=None):

@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 from literate_ai import projects
 from literate_ai._filesystem import stat_identity_value
 from literate_ai.adapters import project_layout_policy_reference as policy_reference
+from literate_ai.adapters import project_layout_predecessor as predecessor_facts
 from literate_ai.adapters import (
     project_layout_recorded_wrapper_projection as wrapper_projector,
 )
@@ -110,6 +111,11 @@ _FUNCTIONS = (
         references.project_owned_runtime_references,
     ),
     (transitions, "reviewed_bootstrap_transition", _BOOTSTRAP),
+    (
+        predecessor_facts,
+        "planned_directory_token",
+        predecessor_facts.planned_directory_token,
+    ),
 )
 _CLASSES = tuple(
     (cls, tuple(vars(cls).items()), cls.__bases__, cls.__mro__)
@@ -1203,12 +1209,24 @@ def select_existing_framework_authority(
         "framework_directory": "litai",
         "inventory_identity": inventory["plan_identity"],
         "resource_selection_identity": resources.identity,
+        # S6 predecessor mode: the live root node the predecessor bound and
+        # the planned token of the framework directory it CREATES.
         "root_node": [
-            stat_identity_value(value) for value in context.directory_binding[0][:3]
+            stat_identity_value(value)
+            for value in (
+                context.directory_binding[0][:3]
+                if resources.predecessor is None
+                else resources.predecessor.root_node[:3]
+            )
         ],
         "framework_node": [
             stat_identity_value(value) for value in context.directory_binding[1][:3]
-        ],
+        ]
+        if resources.predecessor is None
+        else predecessor_facts.planned_directory_token(
+            resources.predecessor,
+            context.framework_root.relative_to(snapshot.root).as_posix(),
+        ),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],
         "placements": placements,

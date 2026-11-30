@@ -43,6 +43,7 @@ _PRIVATE = frozenset(
         ".gnupg",
     }
 )
+_OUTPUT_POLICY = "original source output policy; no disposal permission"
 _PRIVATE_SUFFIXES = (".sqlite", ".sqlite3", ".db", ".sock")
 
 
@@ -195,13 +196,35 @@ def _read(cursor, name, path, before):
             kernel.close(handle)
 
 
-def capture_framework_source_scope(snapshot, context):
+def capture_framework_source_scope(snapshot, context, *, predecessor=None):
     """Capture current local source inputs without following any observed alias.
 
     The original caller brackets this with current context/Git/resource owners.
     No scripts, Git tools, worker tools, mounts or service operations execute here.
+
+    ``predecessor`` (S6): the observation's ISSUED predecessor, whose own
+    snapshot/context these are. Its framework directory is a CREATED
+    coordinate, so the context has no live binding; the walk is bound to the
+    predecessor's recorded live root node instead. This returns the LIVE
+    walk (for the caller's closing proof); ``prospective_framework_source_scope``
+    derives the planned view from it.
     """
     root = snapshot.root
+    if predecessor is not None:
+        from literate_ai.adapters.project_layout_predecessor import (
+            require_original_predecessor,
+        )
+
+        require_original_predecessor(predecessor)
+        if (
+            context.root != root
+            or predecessor.snapshot is not snapshot
+            or predecessor.context is not context
+            or predecessor.root != root
+            or context.directory_binding is not None
+        ):
+            _fail("original source context witness unavailable")
+        return _capture_bound_source_scope(root, tuple(predecessor.root_node[:3]))
     if (
         context.root != root
         or context.directory_binding != snapshot.directory_binding
@@ -209,6 +232,51 @@ def capture_framework_source_scope(snapshot, context):
     ):
         _fail("original source context witness unavailable")
     return _capture_bound_source_scope(root, context.directory_binding[0][:3])
+
+
+def prospective_framework_source_scope(predecessor, snapshot, context, live):
+    """The source walk's view once the predecessor's declared effects exist.
+
+    ``live`` is ``capture_framework_source_scope(..., predecessor=)``. The
+    predecessor's prospective view re-proves the issuing owners' FULL
+    currentness at this boundary and requires removed and rewritten sources
+    to be their exact bound native rows (``prospective_view``). The created
+    framework directory is never walked natively (output policy), so its
+    planned subtree is dropped and it is held exactly as the native walk
+    holds an existing one. A live member below it refuses.
+    """
+    from literate_ai.adapters.project_layout_predecessor import prospective_view
+
+    nodes, contents, held = live
+    nodes, contents = dict(nodes), dict(contents)
+    prospective_view(predecessor, snapshot.root, nodes, contents, None)
+    framework = context.framework_root.relative_to(snapshot.root).as_posix()
+    if framework not in predecessor.created or any(
+        row["path"] == framework or row["path"].startswith(framework + "/")
+        for row in held
+    ):
+        _fail("planned framework directory is not the predecessor's creation")
+    for path in [
+        path for path in nodes if path == framework or path.startswith(framework + "/")
+    ]:
+        if "planned" not in nodes[path]:
+            _fail("live member below the planned framework directory")
+        nodes.pop(path)
+        contents.pop(path, None)
+    held = (
+        *held,
+        {
+            "path": framework,
+            "kind": "unopened-output",
+            "reason": _OUTPUT_POLICY,
+            "source": False,
+        },
+    )
+    return (
+        nodes,
+        contents,
+        tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+    )
 
 
 def _capture_bound_source_scope(
@@ -272,12 +340,7 @@ def _capture_bound_source_scope(
                 )
             )
             if name == ".git" or (name in _OUTPUTS and not retained_litai):
-                hold(
-                    path,
-                    "unopened-output",
-                    "original source output policy; no disposal permission",
-                    source=False,
-                )
+                hold(path, "unopened-output", _OUTPUT_POLICY, source=False)
                 continue
             private_name = name.casefold()
             private_base = private_name

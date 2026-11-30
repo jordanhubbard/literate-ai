@@ -164,6 +164,9 @@ class OriginalScaffoldResourceSelection:
     roles: object
     resource_identities: object
     identity: str
+    # S6: the observation's issued predecessor (None natively). Consumers
+    # that need a live framework witness use its planned facts instead.
+    predecessor: object
     _guard: object
 
     def require_current(self):
@@ -533,6 +536,7 @@ def observe_original_framework_resources(observation):
         MappingProxyType(roles),
         MappingProxyType(identities),
         identity,
+        predecessor,
         current,
     )
     owner = OriginalScaffoldResourceSelection(*values)

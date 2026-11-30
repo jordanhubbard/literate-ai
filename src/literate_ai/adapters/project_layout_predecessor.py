@@ -316,6 +316,49 @@ def _apply_link(link, observations, contents, census) -> None:
         _census_add(census, path)
 
 
+def planned_directory_token(predecessor, path: str) -> dict:
+    """Public, plain token of a directory the chain CREATES (no native node).
+
+    ``{"planned": <issuing link identity>, "mode": <planned mode>}``; refuses
+    unless the latest link creating ``path`` creates it as a directory.
+    """
+    require_original_predecessor(predecessor)
+    link = predecessor
+    while link is not None and path not in link.created:
+        link = link.previous
+    if link is None or link.created[path]["kind"] != "directory":
+        _fail(f"not a planned predecessor directory: {path}")
+    return {"planned": link.identity, "mode": link.created[path]["mode"]}
+
+
+def require_planned_row(predecessor, path: str, row, content) -> None:
+    """A prospective row is EXACTLY one chain link's created fact, or refuse.
+
+    For consumers that would otherwise demand a native witness: a planned
+    (created) coordinate has none, and none is invented (S6 constraint 3).
+    It is admitted only as the issuing link's own fact: the row's planned
+    token is that link's identity, the coordinate is in its ``created`` set,
+    kind/mode/size/bytes identity equal the planned fact, the bytes are the
+    planned bytes, and no stamp is claimed. The link's destination absence,
+    root custody and inputs were proved by ``prospective_view`` at capture.
+    """
+    require_original_predecessor(predecessor)
+    if type(row) is not dict or row.get("stamp") is not None:
+        _fail(f"planned row claims a native witness: {path}")
+    link = predecessor
+    while link is not None and link.identity != row.get("planned"):
+        link = link.previous
+    if link is None or path not in link.created:
+        _fail(f"planned row is not a predecessor creation: {path}")
+    fact = link.created[path]
+    if (
+        fact["kind"] != "file"
+        or row != {**_thaw(fact), "planned": link.identity, "stamp": None}
+        or content != link.contents.get(path)
+    ):
+        _fail(f"planned row differs from its predecessor creation: {path}")
+
+
 def _census_remove(census, path: str) -> None:
     if census is None:
         return

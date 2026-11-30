@@ -87,6 +87,18 @@ def decode_framework_authority_plan(value):
         identity(value[name])
     for name in ("root_node", "framework_node"):
         node = value[name]
+        if name == "framework_node" and type(node) is dict:
+            # S6 prospective plan: the framework directory a predecessor
+            # CREATES has only a planned token, never a native identity.
+            # Such a plan decodes for comparison but never applies.
+            if (
+                set(node) != {"planned", "mode"}
+                or type(node["mode"]) is not int
+                or not 0 <= node["mode"] <= 0o7777
+            ):
+                _fail("exact planned framework directory token required")
+            identity(node["planned"])
+            continue
         if (
             type(node) is not list
             or len(node) != 3
