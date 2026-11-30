@@ -33,7 +33,10 @@ from literate_ai.adapters.locked_generation_authority import (
     LockedGenerationAuthorityReaderError,
 )
 from literate_ai.adapters.models import CodingCliError
-from literate_ai.adapters.native_sdk_acquisition import NativeSdkProjectAcquisition
+from literate_ai.adapters.native_sdk_acquisition import (
+    NativeSdkProjectAcquisition,
+    require_original_native_sdk_inputs,
+)
 from literate_ai.adapters.project_lifecycle_driver import (
     ProjectLifecycleDriverAdapterError,
     bind_external_project_lifecycle_driver,
@@ -85,6 +88,7 @@ from literate_ai.contracts import (
     PROJECT_LIFECYCLE_EXTENSION_PHASES,
     STANDARD_FULL_REBUILD_EVIDENCE_KINDS,
     ComponentChangeSurface,
+    ComponentCommandPhase,
     ComponentInvalidationDecision,
     ContentIdentity,
     ProjectLifecycleDriver,
@@ -504,6 +508,11 @@ def _standard_root_product_result(
             # Admitted workers ran every command; this host has no runtime from
             # which to project a local invocation, so none is claimed.
             return None, None
+        if lifecycle_ports.execution_requires_native_sdk_scope(root_build_plan) is True:
+            # A native SDK consumer executes only inside scoped, authorized SDK
+            # custody that its lifecycle and acceptance already used; outside
+            # it there is no durable invocation, so none is claimed.
+            return None, None
         return (
             lifecycle_ports.execution_command(root_build_plan, root_exports),
             None,
@@ -544,6 +553,8 @@ def _standard_rebuild_from_args(
     cache_directories: CacheDirectories | None = None,
     observer: Callable[[Any, Any, Any, Any], None] | None = None,
     live_run: LiveNativeRootRun | None = None,
+    admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Route the ordinary command through the public in-process Standard adapter."""
 
@@ -581,8 +592,31 @@ def _standard_rebuild_from_args(
             observer=observer,
             update_receipt=bool(getattr(args, "update_receipt", False)),
             write_candidate=True,
-            hold_lock=True,
+            # An admitted continuation runs under its generate command's lock,
+            # and reused SDK inputs under their acquiring operation's lock.
+            hold_lock=admitted_continuation is None
+            and reused_native_sdk_inputs is None,
             **({"live_run": live_run} if live_run is not None else {}),
+            **(
+                {"admitted_continuation": admitted_continuation}
+                if admitted_continuation is not None
+                else {}
+            ),
+            **(
+                {"reused_native_sdk_inputs": reused_native_sdk_inputs}
+                if reused_native_sdk_inputs is not None
+                else {}
+            ),
+        )
+    if reused_native_sdk_inputs is not None:
+        raise CliFailure(
+            "native_sdk.component_required",
+            "reused SDK inputs rebuild one explicit Component",
+        )
+    if admitted_continuation is not None:
+        raise CliFailure(
+            "admission_dispatch.component_required",
+            "an admitted-source continuation rebuilds one explicit Component",
         )
     if getattr(args, "qualified_library_receivers", None) is not None:
         raise CliFailure(
@@ -853,6 +887,122 @@ def _standard_rebuild_from_args(
     return aggregated
 
 
+def _admitted_continuation_invalidation(
+    project: LoadedProject, prepared, continuation, revisions
+) -> ComponentInvalidationDecision:
+    """Revalidate the producer's schedule against this continuation's preparation."""
+
+    from literate_ai.adapters.admitted_source_dispatch import (
+        AdmittedRebuildContinuation,
+        AdmittedSourceDispatchError,
+        admitted_catalog_identity,
+        admitted_pin_catalog,
+    )
+    from literate_ai.adapters.project_validation import (
+        FilesystemProjectValidationAdapter,
+        ProjectValidationError,
+    )
+
+    if type(continuation) is not AdmittedRebuildContinuation:
+        raise TypeError("continuation must be this command's admitted continuation")
+    lock = prepared.locked_authority_snapshot.authority.lock
+    schedule = continuation.schedule
+    try:
+        inventory, authority = FilesystemProjectValidationAdapter().authority_inventory(
+            project.root, synchronize_source_intelligence=False
+        )
+        current = admitted_pin_catalog(
+            inventory,
+            authority_identity=authority,
+            lock=lock,
+            project_identity=project.definition.identity,
+        )
+    except ProjectValidationError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    except AdmittedSourceDispatchError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    if (
+        lock.identity != schedule.catalog.component_lock_identity
+        or authority != schedule.catalog.authority_identity
+        or admitted_catalog_identity(current)
+        != admitted_catalog_identity(schedule.catalog)
+        or schedule.invalidation.rebuild != revisions
+        or schedule.invalidation.retest != revisions
+        or schedule.invalidation.regenerate
+        or schedule.invalidation.changed_component != lock.root_revision
+    ):
+        raise CliFailure(
+            "admission_dispatch.catalog_changed",
+            "current authority, lock or execution nodes differ from the admission "
+            "schedule",
+        )
+    return schedule.invalidation
+
+
+_EXECUTE_PHASE = ComponentCommandPhase.EXECUTE
+
+
+def standard_native_sdk_acquisition(
+    project: LoadedProject,
+    binding: ResolvedStandardProjectLifecycleDriver,
+    *,
+    cache_root: Path,
+    acknowledged: bool,
+    actor: str,
+    reason: str,
+) -> NativeSdkProjectAcquisition:
+    """One single-use locked SDK acquisition under current Standard authority.
+
+    Constructing it has no effect. When called with a repository-sourced
+    snapshot it requires the host-execution acknowledgement, the unchanged
+    Standard driver binding and current reviewed project authority before any
+    SDK acquisition fetch or native build.
+    """
+
+    from literate_ai.projects import ProjectConfigurationStore
+    from literate_ai.security import (
+        AuthorizationError,
+        AuthorizationRevocationSet,
+        SecurityPolicy,
+    )
+
+    revocations = AuthorizationRevocationSet()
+    reviewed_project_bytes = None
+
+    def current_sdk_revocations():
+        nonlocal reviewed_project_bytes
+        binding.require_unchanged()
+        path = ProjectConfigurationStore.manifest_path(project.root)
+        if reviewed_project_bytes is None:
+            content = path.read_bytes()
+            current = discover_project(project.root)
+            if current is None or current.definition != project.definition:
+                raise AuthorizationError("native_sdk.project_authority_changed")
+            validated_project_authority_identity(project.root)
+            reviewed_project_bytes = content
+        if path.read_bytes() != reviewed_project_bytes:
+            raise AuthorizationError("native_sdk.project_authority_changed")
+        return revocations
+
+    return NativeSdkProjectAcquisition(
+        cache_root=cache_root,
+        source_intelligence_policy=project.definition.source_intelligence,
+        security_policy=SecurityPolicy(
+            canonical_identity(
+                {
+                    "policy": "standard-native-sdk-build@1",
+                    "standard_policy": binding.policy.identity.uri,
+                }
+            ).uri
+        ),
+        revocations=current_sdk_revocations,
+        environment=os.environ,
+        actor=actor,
+        reason=reason,
+        host_build_acknowledged=acknowledged,
+    )
+
+
 def _standard_rebuild_one_component(
     project: LoadedProject,
     binding: ResolvedStandardProjectLifecycleDriver,
@@ -867,6 +1017,8 @@ def _standard_rebuild_one_component(
     hold_lock: bool,
     runtime_root_override: Path | None = None,
     live_run: LiveNativeRootRun | None = None,
+    admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     arguments = dict(locals())
     if getattr(args, "qualified_library_receivers", None) is None:
@@ -900,8 +1052,31 @@ def _standard_rebuild_one_component_impl(
     runtime_root_override: Path | None = None,
     live_run: LiveNativeRootRun | None = None,
     qualified_library_builder=None,
+    admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Rebuild one locked Component through the public Standard adapter."""
+
+    if reused_native_sdk_inputs is not None and (
+        hold_lock
+        or admitted_continuation is not None
+        or qualified_library_builder is not None
+    ):
+        raise CliFailure(
+            "native_sdk.reuse_invalid",
+            "reused SDK inputs run only under their acquiring operation's lock",
+        )
+
+    if admitted_continuation is not None and (
+        hold_lock
+        or qualified_library_builder is not None
+        or not getattr(args, "from_accepted_source", False)
+    ):
+        raise CliFailure(
+            "admission_dispatch.continuation_invalid",
+            "an admitted continuation is accepted-source only and runs under "
+            "its producer command's lifecycle lock",
+        )
 
     if live_run is not None:
         live_run.require_current()
@@ -919,54 +1094,61 @@ def _standard_rebuild_one_component_impl(
                 "explicit cache directory custody belongs to a different project"
             )
         from literate_ai.adapters.component_acceptance import ComponentAcceptanceError
-        from literate_ai.projects import ProjectConfigurationStore, discover_project
-        from literate_ai.security import (
-            AuthorizationError,
-            AuthorizationRevocationSet,
-            SecurityPolicy,
+
+        original_sdk_inputs = (
+            reused_native_sdk_inputs
+            if admitted_continuation is None
+            else admitted_continuation.native_sdk_inputs
         )
-
-        revocations = AuthorizationRevocationSet()
-        reviewed_project_bytes = None
-
-        def current_sdk_revocations():
-            nonlocal reviewed_project_bytes
-            binding.require_unchanged()
-            path = ProjectConfigurationStore.manifest_path(project.root)
-            if reviewed_project_bytes is None:
-                content = path.read_bytes()
-                current = discover_project(project.root)
-                if current is None or current.definition != project.definition:
-                    raise AuthorizationError("native_sdk.project_authority_changed")
-                validated_project_authority_identity(project.root)
-                reviewed_project_bytes = content
-            if path.read_bytes() != reviewed_project_bytes:
-                raise AuthorizationError("native_sdk.project_authority_changed")
-            return revocations
-
-        acquisition = NativeSdkProjectAcquisition(
-            cache_root=directories.build_dir / "native-sdk-cache",
-            source_intelligence_policy=project.definition.source_intelligence,
-            security_policy=SecurityPolicy(
-                canonical_identity(
-                    {
-                        "policy": "standard-native-sdk-build@1",
-                        "standard_policy": binding.policy.identity.uri,
-                    }
-                ).uri
-            ),
-            revocations=current_sdk_revocations,
-            environment=os.environ,
-            actor="standard-rebuild",
-            reason="Build the locked SDK dependencies of the acknowledged project",
-            host_build_acknowledged=args.allow_host_execution,
+        reusing = admitted_continuation is not None or (
+            reused_native_sdk_inputs is not None
+        )
+        acquisition = (
+            None
+            if original_sdk_inputs is not None
+            else standard_native_sdk_acquisition(
+                project,
+                binding,
+                cache_root=directories.build_dir / "native-sdk-cache",
+                acknowledged=args.allow_host_execution,
+                actor="standard-rebuild",
+                reason="Build the locked SDK dependencies of the acknowledged project",
+            )
         )
 
         def acquire_sdk_inputs(snapshot):
-            if qualified_library_builder is None and any(
+            repository_sourced = any(
                 node.revision.repository_sources
                 for node in snapshot.authority.lock.nodes
-            ):
+            )
+            if reusing:
+                # The continuation (or a reusing caller) never builds: it reuses
+                # exactly the SDK inputs its producer acquired, under a validated
+                # borrow of the producer command's lock, after independent
+                # current checks.
+                if not repository_sourced:
+                    if original_sdk_inputs is not None:
+                        raise CliFailure(
+                            "admission_dispatch.native_sdk_inputs_unexpected",
+                            "the continuation's lock has no SDK dependency",
+                        )
+                    return None
+                if original_sdk_inputs is None:
+                    raise CliFailure(
+                        "admission_dispatch.native_sdk_inputs_missing",
+                        "the continuation requires its producer's original SDK "
+                        "inputs and never builds SDKs again",
+                    )
+                try:
+                    with borrow_project_lifecycle_lock(
+                        project.root, operation="sdk-reuse"
+                    ):
+                        return require_original_native_sdk_inputs(
+                            original_sdk_inputs, snapshot, environment=os.environ
+                        )
+                except ProjectLifecycleLockError as exc:
+                    raise CliFailure(exc.code, exc.message) from exc
+            if qualified_library_builder is None and repository_sourced:
                 if not hold_lock:
                     # The caller contract says the outer operation already holds
                     # the lock; only its validated live original owner grants it.
@@ -1157,6 +1339,10 @@ def _standard_rebuild_one_component_impl(
         revisions,
         revisions,
     )
+    if admitted_continuation is not None:
+        invalidation = _admitted_continuation_invalidation(
+            project, prepared, admitted_continuation, revisions
+        )
     operation = "update-receipt" if update_receipt else "rebuild"
     lock_context = (
         project_lifecycle_lock(project.root, operation=operation)
@@ -1227,6 +1413,11 @@ def _standard_rebuild_one_component_impl(
                             getattr(args, "tested_pin_binding", False)
                         ),
                         **({"live_run": live_run} if live_run is not None else {}),
+                        **(
+                            {"admitted_source": admitted_continuation.handoff}
+                            if admitted_continuation is not None
+                            else {}
+                        ),
                     )
                 )
                 if observer is not None:
@@ -1425,8 +1616,20 @@ def _standard_rebuild_one_component_impl(
                     "build_dir": str(directories.build_dir),
                     "obj_dir": str(directories.obj_dir),
                 }
+                ports = adapter.runtime.lifecycle_ports
                 if execution_command is not None:
                     result["execution_command"] = execution_command.to_dict()
+                elif (
+                    library_artifact is None
+                    and _EXECUTE_PHASE in ports.command_phases
+                    and ports.execution_requires_native_sdk_scope(root_build_plan)
+                    is True
+                ):
+                    # No durable invocation exists; a later run reopens current
+                    # SDK custody and authorizes a fresh scope from this template.
+                    result["native_sdk_execution"] = (
+                        ports.native_sdk_execution_template(root_build_plan)
+                    )
                 if library_artifact is not None:
                     result["library_artifact"] = library_artifact
                 if execution_entrypoints:
@@ -1883,9 +2086,27 @@ def rebuild_from_args(
     *,
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
+    admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
-    """Run one project-authorized full lifecycle and validate its external receipt."""
+    """Run one project-authorized full lifecycle and validate its external receipt.
 
+    ``reused_native_sdk_inputs`` is a caller operation's original live SDK
+    acquisition (for example ``litai build``), reused under a validated borrow
+    of that caller's lifecycle lock; the rebuild then never builds SDKs.
+    """
+
+    if admitted_continuation is not None or reused_native_sdk_inputs is not None:
+        from literate_ai.diagnostics import debug_stage
+
+        with debug_stage("rebuild", specification=str(args.specification)):
+            return _rebuild_from_args_body(
+                args,
+                cache_directories=cache_directories,
+                standard_observer=standard_observer,
+                admitted_continuation=admitted_continuation,
+                reused_native_sdk_inputs=reused_native_sdk_inputs,
+            )
     if getattr(args, "retained_project_plan", False):
         from literate_ai.adapters.readonly_authority import strict_readonly_authority
 
@@ -1921,8 +2142,23 @@ def _rebuild_from_args_body(
     *,
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
+    admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Run one project-authorized full lifecycle and validate its external receipt."""
+
+    continuation = {
+        **(
+            {}
+            if admitted_continuation is None
+            else {"admitted_continuation": admitted_continuation}
+        ),
+        **(
+            {}
+            if reused_native_sdk_inputs is None
+            else {"reused_native_sdk_inputs": reused_native_sdk_inputs}
+        ),
+    }
 
     if getattr(args, "qualified_library_receivers", None) is not None and any(
         getattr(args, name, None)
@@ -1981,6 +2217,11 @@ def _rebuild_from_args_body(
         ).load_optional()
     except ConversionAuthorityError as exc:
         raise CliFailure(exc.code, exc.message) from exc
+    if retained_project and admitted_continuation is not None:
+        raise CliFailure(
+            "admission_dispatch.continuation_invalid",
+            "an admitted continuation is not a retained-project admission",
+        )
     if retained_project:
         from .retained_project import retained_project_from_args
 
@@ -2042,6 +2283,7 @@ def _rebuild_from_args_body(
                     cache_directories=cache_directories,
                     observer=standard_observer,
                     live_run=live_run,
+                    **continuation,
                 )
                 live_run.require_current()
                 return {**result, "project_source_intelligence": project_index}
@@ -2071,8 +2313,14 @@ def _rebuild_from_args_body(
             args,
             cache_directories=cache_directories,
             observer=standard_observer,
+            **continuation,
         )
         return {**result, "project_source_intelligence": project_index}
+    if admitted_continuation is not None:
+        raise CliFailure(
+            "source_admission.standard_driver_required",
+            "an admitted continuation requires the Standard lifecycle",
+        )
     if retained_path:
         raise CliFailure(
             "retained_source.standard_required",

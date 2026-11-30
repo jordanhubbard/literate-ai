@@ -1856,6 +1856,13 @@ def _parser() -> JsonArgumentParser:
         help="repeat the exact build Flavor selectors when they were explicit",
     )
     run_command.add_argument(
+        "--sdk-revocations",
+        help=(
+            "absolute path to the operator's current revocations; required to run "
+            "a product built with locked native SDK dependencies"
+        ),
+    )
+    run_command.add_argument(
         "--entrypoint",
         help=(
             "named entrypoint to execute from a multi-entrypoint Component; "
@@ -2866,6 +2873,25 @@ def _parser() -> JsonArgumentParser:
         choices=("target-independent", "target-specific"),
         default="target-specific",
         help="declare whether generated source is portable across target profiles",
+    )
+    generate.add_argument(
+        "--rebuild-after-admit",
+        action="store_true",
+        help=(
+            "with --admit, continue in this command and under its project lifecycle "
+            "lock with an accepted-source Standard rebuild of exactly the members "
+            "admitted here; requires --allow-host-execution"
+        ),
+    )
+    generate.add_argument(
+        "--allow-host-execution",
+        action="store_true",
+        help=(
+            "acknowledge that --rebuild-after-admit compiles and executes host code, "
+            "and that a repository-sourced lock builds its locked SDK dependencies "
+            "on this host, for the selected specification, Flavors, SDK recipes, "
+            "skills and lifecycle driver"
+        ),
     )
     rebuild = commands.add_parser(
         "rebuild",

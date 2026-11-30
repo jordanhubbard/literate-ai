@@ -443,8 +443,15 @@ def create_execution_dispatch_request(
     artifact_reference: ContentReference | None = None,
     application_arguments: tuple[str, ...] = (),
     entrypoint: str | None = None,
+    native_sdk_builder=None,
+    replay_repository_sources: bool = False,
 ) -> ExecutionDispatchRequest:
-    """Bind one worker action to the exact current project/generation authority."""
+    """Bind one worker action to the exact current project/generation authority.
+
+    ``native_sdk_builder`` supplies a build or run operation's own live (or
+    freshly reopened) SDK inputs to this planning preparation; public ``plan``
+    and every other caller keep the read-only preparation.
+    """
 
     from literate_ai.project_source_index import (
         ProjectSourceIntelligenceError,
@@ -485,7 +492,13 @@ def create_execution_dispatch_request(
         accepted_source_selection=None,
     )
     prepared_authority = (
-        _prepare_generation(planning_args) if accepted_source_only else None
+        _prepare_generation(
+            planning_args,
+            native_sdk_builder=native_sdk_builder,
+            replay_repository_sources=replay_repository_sources,
+        )
+        if accepted_source_only or native_sdk_builder is not None
+        else None
     )
     accepted_binding = None
     accepted_selection = None

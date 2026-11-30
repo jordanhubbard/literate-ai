@@ -144,6 +144,7 @@ lists the per-project fields and their defaults.
 - [Standalone semantic unit execution, fresh-only](decisions/0077-standalone-semantic-unit-execution.md)
 - [Proposed inactive development evidence for the bound roadmap unit](decisions/0078-inactive-development-evidence.md)
 - [Same-execution native-input mediation, observation only](decisions/0079-native-input-mediation.md)
+- [Accepted admitted-source continuation in the admitting command](decisions/0080-admitted-source-continuation.md)
 - [User-directed work loop](architecture/user-directed-work-loop.md)
 - [Project release protocol](architecture/project-releases.md)
 - [Skill architecture](architecture/skills.md)

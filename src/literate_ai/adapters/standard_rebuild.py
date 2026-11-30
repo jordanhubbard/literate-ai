@@ -19,6 +19,9 @@ from literate_ai.application.component_generation_scheduling import (
     ComponentInvalidationDecision,
 )
 from literate_ai.application.native_root_run import LiveNativeRootRun
+from literate_ai.application.standard_source_admission import (
+    StandardAdmittedSourceHandoff,
+)
 from literate_ai.application.standard_test_receipts import (
     standard_project_test_receipt_binding,
 )
@@ -150,8 +153,19 @@ class FilesystemStandardRebuildRequest:
     project_runtime: ContainedProjectRuntime | None = None
     # Opt-in: the receipt names a typed tested-pin binding before its bytes exist.
     tested_pin_binding: bool = False
+    # In-memory members returned by this invocation's admission producer; only
+    # `litai generate --admit --rebuild-after-admit` supplies it, under its lock.
+    admitted_source: StandardAdmittedSourceHandoff | None = None
 
     def __post_init__(self) -> None:
+        if self.admitted_source is not None and (
+            type(self.admitted_source) is not StandardAdmittedSourceHandoff
+            or not self.accepted_source_only
+        ):
+            raise TypeError(
+                "admitted_source requires the typed producer handoff in "
+                "accepted-source mode"
+            )
         if self.live_run is not None and type(self.live_run) is not LiveNativeRootRun:
             raise TypeError("live_run must be the original LiveNativeRootRun")
         if (
@@ -436,6 +450,15 @@ class FilesystemStandardRebuildAdapter:
                 "accepted_source_only": request.accepted_source_only,
                 **(
                     {
+                        "admitted_source_handoff_identity": (
+                            request.admitted_source.identity.uri
+                        )
+                    }
+                    if request.admitted_source is not None
+                    else {}
+                ),
+                **(
+                    {
                         "project_runtime_custody_identity": (
                             request.project_runtime.identity.uri
                         )
@@ -496,6 +519,7 @@ class FilesystemStandardRebuildAdapter:
                     worker_source_selectors=request.source_selectors,
                     directory_custody_identity=request.directory_custody_identity,
                     fresh_source=self.retained_source is not None,
+                    admitted_source=request.admitted_source,
                     **(
                         {
                             "live_run": self.live_run,

@@ -336,6 +336,81 @@ class StandardSourceAdmissionService:
         return membership
 
 
+@dataclass(frozen=True, slots=True)
+class StandardAdmittedSourceHandoff:
+    """Members returned by this invocation's admission producer, kept in memory.
+
+    Only the command that called ``StandardSourceAdmissionService.admit`` builds
+    this value, from the memberships that call returned, and passes it to its own
+    continuation while it still holds the project lifecycle lock. That control
+    flow is the provenance. The expected orchestration request identities are
+    correspondence checks only: they are deterministic over locked authority and
+    equal in every invocation, so they never establish freshness.
+    """
+
+    memberships: tuple[StandardSourceAdmissionMembership, ...]
+    expected_orchestration_request_identities: tuple[ContentIdentity, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.memberships, tuple) or not self.memberships:
+            raise TypeError("handoff requires at least one admitted membership")
+        if any(
+            type(item) is not StandardSourceAdmissionMembership
+            for item in self.memberships
+        ):
+            raise TypeError("handoff members must be StandardSourceAdmissionMembership")
+        if not isinstance(self.expected_orchestration_request_identities, tuple) or len(
+            self.expected_orchestration_request_identities
+        ) != len(self.memberships):
+            raise TypeError("handoff requires one expected request per membership")
+        if any(
+            type(item) is not ContentIdentity
+            for item in self.expected_orchestration_request_identities
+        ):
+            raise TypeError("expected orchestration requests must be ContentIdentity")
+        revisions = [
+            item.evidence.component_revision_identity.uri for item in self.memberships
+        ]
+        if len(set(revisions)) != len(revisions):
+            raise StandardSourceAdmissionError(
+                "source_admission.handoff_duplicate",
+                "handoff names one Component revision more than once",
+            )
+
+    def by_revision(
+        self,
+    ) -> dict[str, tuple[StandardSourceAdmissionMembership, ContentIdentity]]:
+        return {
+            membership.evidence.component_revision_identity.uri: (membership, expected)
+            for membership, expected in zip(
+                self.memberships,
+                self.expected_orchestration_request_identities,
+                strict=True,
+            )
+        }
+
+    @property
+    def identity(self) -> ContentIdentity:
+        from literate_ai.contracts import canonical_identity
+
+        return canonical_identity(
+            {
+                "schema": "literate-ai/standard-admitted-source-handoff@1",
+                "members": sorted(
+                    [
+                        membership.identity.uri,
+                        expected.uri,
+                    ]
+                    for membership, expected in zip(
+                        self.memberships,
+                        self.expected_orchestration_request_identities,
+                        strict=True,
+                    )
+                ),
+            }
+        )
+
+
 def require_source_admission_for_worker(
     membership: StandardSourceAdmissionMembership,
     *,
@@ -397,6 +472,7 @@ def require_source_admission_for_worker(
 
 
 __all__ = [
+    "StandardAdmittedSourceHandoff",
     "StandardGeneratedSourceVerifier",
     "StandardSourceAdmissionError",
     "StandardSourceAdmissionPublisher",

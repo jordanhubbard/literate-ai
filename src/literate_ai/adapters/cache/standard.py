@@ -633,6 +633,11 @@ class FilesystemStandardSourceAdmissionPublisher:
         self.source_root = source_root
         self.source_custody = source_custody
         self.cache_key = cache_key
+        self._published_entry_by_membership: dict[ContentIdentity, ContentIdentity] = {}
+
+    def published_entry_identity(self, membership_identity):
+        """Report an actual immutable publication, never infer it from a hit."""
+        return self._published_entry_by_membership.get(membership_identity)
 
     def publish(self, membership: StandardSourceAdmissionMembership) -> ContentIdentity:
         from literate_ai.application.native_root_run import current_native_root_run
@@ -728,10 +733,12 @@ class FilesystemStandardSourceAdmissionPublisher:
                 "require_current": original_run.require_current,
                 "remaining": original_run.remaining,
             }
-        self.cache.publish(entry, caller_cas=self.caller_cas, **constraint)
+        published = self.cache.publish(entry, caller_cas=self.caller_cas, **constraint)
         membership_identity = membership.identity
         if original_run is not None:
             original_run.require_current()
+        if isinstance(published, ContentIdentity):
+            self._published_entry_by_membership[membership_identity] = published
         return membership_identity
 
 
