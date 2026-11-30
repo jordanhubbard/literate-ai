@@ -249,6 +249,23 @@ multi-entrypoint Component. Without `--entrypoint`, the first declared entrypoin
 the stable default. Single-entrypoint Components keep the original `litai run
 COMPONENT` form and reject a named selector.
 
+A product whose lock names repository sources consumes locked native SDKs. Local
+`litai build` for it requires `--allow-host-execution` (refusal:
+`native_sdk.host_build_not_acknowledged`) and runs on the local worker only
+(`build.native_sdk_worker_unsupported`). One build lock spans the single SDK
+acquisition, planning, rebuild and export; the rebuild reuses those SDK inputs.
+The export records the SDK completion by identity and size, the consumer, target,
+locked EXECUTE command template and bound tool, and no durable command: the SDK
+exists only inside an authorized scope. `litai run` of such a product requires
+`--sdk-revocations PATH`, the operator's current revocation set (refusals:
+`run.sdk_revocations_required`, `run.sdk_revocations_invalid`). It replays the
+recorded lock without fetching or building, reopens the SDK completion against
+current authority, tools and revocations (`run.native_sdk_completion_invalid`,
+`run.native_sdk_authorization_revoked`), re-derives the command and tool from
+current locked authority (`run.native_sdk_command_changed`,
+`run.native_sdk_tool_changed`) and runs once in a fresh SDK scope under a new
+short-lived grant.
+
 Recommended later combinable verbs (not implemented; do not treat as aliases
 today): `catalog graph` with `graph`; `project validate` with
 `verify --gate=authority`; `really-clean` with `clean --all`;

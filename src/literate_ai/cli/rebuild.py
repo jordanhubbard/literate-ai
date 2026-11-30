@@ -88,6 +88,7 @@ from literate_ai.contracts import (
     PROJECT_LIFECYCLE_EXTENSION_PHASES,
     STANDARD_FULL_REBUILD_EVIDENCE_KINDS,
     ComponentChangeSurface,
+    ComponentCommandPhase,
     ComponentInvalidationDecision,
     ContentIdentity,
     ProjectLifecycleDriver,
@@ -452,6 +453,7 @@ def _standard_rebuild_from_args(
     observer: Callable[[Any, Any, Any, Any], None] | None = None,
     live_run: LiveNativeRootRun | None = None,
     admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Route the ordinary command through the public in-process Standard adapter."""
 
@@ -489,14 +491,26 @@ def _standard_rebuild_from_args(
             observer=observer,
             update_receipt=bool(getattr(args, "update_receipt", False)),
             write_candidate=True,
-            # An admitted continuation runs under its generate command's lock.
-            hold_lock=admitted_continuation is None,
+            # An admitted continuation runs under its generate command's lock,
+            # and reused SDK inputs under their acquiring operation's lock.
+            hold_lock=admitted_continuation is None
+            and reused_native_sdk_inputs is None,
             **({"live_run": live_run} if live_run is not None else {}),
             **(
                 {"admitted_continuation": admitted_continuation}
                 if admitted_continuation is not None
                 else {}
             ),
+            **(
+                {"reused_native_sdk_inputs": reused_native_sdk_inputs}
+                if reused_native_sdk_inputs is not None
+                else {}
+            ),
+        )
+    if reused_native_sdk_inputs is not None:
+        raise CliFailure(
+            "native_sdk.component_required",
+            "reused SDK inputs rebuild one explicit Component",
         )
     if admitted_continuation is not None:
         raise CliFailure(
@@ -796,6 +810,9 @@ def _admitted_continuation_invalidation(
     return schedule.invalidation
 
 
+_EXECUTE_PHASE = ComponentCommandPhase.EXECUTE
+
+
 def standard_native_sdk_acquisition(
     project: LoadedProject,
     binding: ResolvedStandardProjectLifecycleDriver,
@@ -872,6 +889,7 @@ def _standard_rebuild_one_component(
     runtime_root_override: Path | None = None,
     live_run: LiveNativeRootRun | None = None,
     admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     arguments = dict(locals())
     if getattr(args, "qualified_library_receivers", None) is None:
@@ -906,8 +924,19 @@ def _standard_rebuild_one_component_impl(
     live_run: LiveNativeRootRun | None = None,
     qualified_library_builder=None,
     admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Rebuild one locked Component through the public Standard adapter."""
+
+    if reused_native_sdk_inputs is not None and (
+        hold_lock
+        or admitted_continuation is not None
+        or qualified_library_builder is not None
+    ):
+        raise CliFailure(
+            "native_sdk.reuse_invalid",
+            "reused SDK inputs run only under their acquiring operation's lock",
+        )
 
     if admitted_continuation is not None and (
         hold_lock
@@ -938,9 +967,12 @@ def _standard_rebuild_one_component_impl(
         from literate_ai.adapters.component_acceptance import ComponentAcceptanceError
 
         original_sdk_inputs = (
-            None
+            reused_native_sdk_inputs
             if admitted_continuation is None
             else admitted_continuation.native_sdk_inputs
+        )
+        reusing = admitted_continuation is not None or (
+            reused_native_sdk_inputs is not None
         )
         acquisition = (
             None
@@ -960,10 +992,11 @@ def _standard_rebuild_one_component_impl(
                 node.revision.repository_sources
                 for node in snapshot.authority.lock.nodes
             )
-            if admitted_continuation is not None:
-                # The continuation never builds: it reuses exactly the SDK
-                # inputs its producer acquired, under a validated borrow of the
-                # producer command's lock, after independent current checks.
+            if reusing:
+                # The continuation (or a reusing caller) never builds: it reuses
+                # exactly the SDK inputs its producer acquired, under a validated
+                # borrow of the producer command's lock, after independent
+                # current checks.
                 if not repository_sourced:
                     if original_sdk_inputs is not None:
                         raise CliFailure(
@@ -1436,8 +1469,20 @@ def _standard_rebuild_one_component_impl(
                     "build_dir": str(directories.build_dir),
                     "obj_dir": str(directories.obj_dir),
                 }
+                ports = adapter.runtime.lifecycle_ports
                 if execution_command is not None:
                     result["execution_command"] = execution_command.to_dict()
+                elif (
+                    library_artifact is None
+                    and _EXECUTE_PHASE in ports.command_phases
+                    and ports.execution_requires_native_sdk_scope(root_build_plan)
+                    is True
+                ):
+                    # No durable invocation exists; a later run reopens current
+                    # SDK custody and authorizes a fresh scope from this template.
+                    result["native_sdk_execution"] = (
+                        ports.native_sdk_execution_template(root_build_plan)
+                    )
                 if library_artifact is not None:
                     result["library_artifact"] = library_artifact
                 if execution_entrypoints:
@@ -1895,10 +1940,16 @@ def rebuild_from_args(
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
     admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
-    """Run one project-authorized full lifecycle and validate its external receipt."""
+    """Run one project-authorized full lifecycle and validate its external receipt.
 
-    if admitted_continuation is not None:
+    ``reused_native_sdk_inputs`` is a caller operation's original live SDK
+    acquisition (for example ``litai build``), reused under a validated borrow
+    of that caller's lifecycle lock; the rebuild then never builds SDKs.
+    """
+
+    if admitted_continuation is not None or reused_native_sdk_inputs is not None:
         from literate_ai.diagnostics import debug_stage
 
         with debug_stage("rebuild", specification=str(args.specification)):
@@ -1907,6 +1958,7 @@ def rebuild_from_args(
                 cache_directories=cache_directories,
                 standard_observer=standard_observer,
                 admitted_continuation=admitted_continuation,
+                reused_native_sdk_inputs=reused_native_sdk_inputs,
             )
     if getattr(args, "retained_project_plan", False):
         from literate_ai.adapters.readonly_authority import strict_readonly_authority
@@ -1944,14 +1996,22 @@ def _rebuild_from_args_body(
     cache_directories: CacheDirectories | None = None,
     standard_observer: Callable[[Any, Any, Any, Any], None] | None = None,
     admitted_continuation: Any = None,
+    reused_native_sdk_inputs: Any = None,
 ) -> dict[str, object]:
     """Run one project-authorized full lifecycle and validate its external receipt."""
 
-    continuation = (
-        {}
-        if admitted_continuation is None
-        else {"admitted_continuation": admitted_continuation}
-    )
+    continuation = {
+        **(
+            {}
+            if admitted_continuation is None
+            else {"admitted_continuation": admitted_continuation}
+        ),
+        **(
+            {}
+            if reused_native_sdk_inputs is None
+            else {"reused_native_sdk_inputs": reused_native_sdk_inputs}
+        ),
+    }
 
     if getattr(args, "qualified_library_receivers", None) is not None and any(
         getattr(args, name, None)

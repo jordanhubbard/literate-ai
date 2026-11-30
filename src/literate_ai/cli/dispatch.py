@@ -1848,6 +1848,13 @@ def _parser() -> JsonArgumentParser:
         help="repeat the exact build Flavor selectors when they were explicit",
     )
     run_command.add_argument(
+        "--sdk-revocations",
+        help=(
+            "absolute path to the operator's current revocations; required to run "
+            "a product built with locked native SDK dependencies"
+        ),
+    )
+    run_command.add_argument(
         "--entrypoint",
         help=(
             "named entrypoint to execute from a multi-entrypoint Component; "

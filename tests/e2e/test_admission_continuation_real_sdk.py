@@ -45,6 +45,7 @@ import sys
 import threading
 import unittest
 from dataclasses import dataclass, field
+from pathlib import Path
 from unittest.mock import patch
 
 import literate_ai.adapters.lifecycle_lock as lifecycle_lock_module
@@ -54,6 +55,9 @@ from literate_ai.adapters.builders._process import run_bounded_process
 from literate_ai.adapters.lifecycle_lock import current_lifecycle_owner
 from literate_ai.adapters.native_sdk_acquisition import NativeSdkProjectAcquisition
 from literate_ai.adapters.native_sdk_generation import native_sdk_generation_identities
+from literate_ai.adapters.standard_lifecycle_binding import (
+    resolve_standard_project_lifecycle_driver,
+)
 from literate_ai.contracts import (
     RepositoryRevisionKind,
     RepositoryRevisionSelector,
@@ -225,6 +229,27 @@ class _RealSdkContinuation(_PublicAdmissionContinuation):
             }
         )
         flavor.write_bytes(render_authoring_markdown(document, body))
+
+    def invoke(self, *arguments: str) -> tuple[int, dict]:
+        """The shared harness, plus the same driver seam for the SDK owners."""
+
+        def resolved(driver):
+            return resolve_standard_project_lifecycle_driver(
+                driver, distribution_observer=lambda: self.distribution
+            )
+
+        with contextlib.ExitStack() as stack:
+            for module in (
+                "literate_ai.cli.native_sdk_products",
+                "literate_ai.adapters.native_sdk_completion_producer",
+                "literate_ai.adapters.native_sdk_completion_packet",
+            ):
+                stack.enter_context(
+                    patch(
+                        module + ".resolve_standard_project_lifecycle_driver", resolved
+                    )
+                )
+            return super().invoke(*arguments)
 
     @contextlib.contextmanager
     def observe_sdk(self, *, reuse_borrow=None):
@@ -526,6 +551,242 @@ class RealRepositorySdkRefusalTests(_RealSdkContinuation):
         self.refused_before_effects(
             "recipe-drift", RECIPE_DRIFT_CODE, "--allow-host-execution"
         )
+
+
+class RealRepositorySdkBuildRunTests(_RealSdkContinuation):
+    """Public `litai build`, then `litai run` after the original scope closed."""
+
+    EXPORT_KEYS = {
+        "schema",
+        "completion",
+        "consumer_revision",
+        "target_identity",
+        "command_contract_identity",
+        "argv",
+        "tool",
+    }
+
+    def build_product(self) -> dict:
+        with self.observe_sdk(), observe_owners() as seen:
+            status, envelope = self.invoke(
+                "build",
+                SAMPLE,
+                "--project",
+                str(self.project),
+                "--allow-host-execution",
+            )
+        self.assertEqual(status, 0, envelope)
+        self.assertTrue(envelope["result"]["passed"], envelope)
+        # One SDK build under the one build lock; the rebuild reused the inputs.
+        self.require_one_real_sdk_build()
+        [inputs] = self.sdk.acquired
+        self.assertEqual(seen.locks, ["build"])
+        operations = [operation for operation, _owner in self.sdk.borrows]
+        self.assertEqual(operations[0], "sdk-acquisition")
+        self.assertEqual(set(operations[1:]), {"sdk-reuse"})
+        self.assertEqual(len({id(owner) for _op, owner in self.sdk.borrows}), 1)
+        self.assertTrue(self.sdk.reused)
+        self.assertTrue(all(item is inputs for item in self.sdk.reused))
+        [record_path] = self.project.rglob("generated/artifacts/*/execution.json")
+        self.record_path = record_path
+        record = json.loads(record_path.read_text())
+        self.assertEqual(record["argv"], [])
+        self.assertEqual(record["environment"], {})
+        native = record["native_sdk_execution"]
+        self.assertEqual(set(native), self.EXPORT_KEYS)
+        self.assertEqual(set(native["completion"]), {"identity", "size"})
+        self.assertIn("{native_sdk_inputs}", native["argv"])
+        flattened = json.dumps(native)
+        for marker in (
+            ".native-sdk-execution-",
+            ".packaged-sdk-",
+            ".litai-run-sdk-",
+            "native-sdk-cache",
+            str(self.root / "obj"),
+        ):
+            self.assertNotIn(marker, flattened)
+        # The original scope and the vendor checkout are gone before any run.
+        self.vendor.remove_source()
+        self.sdk = SdkObservation()
+        self.revocations = self.root / "sdk-revocations.json"
+        self.write_revocations(())
+        return native
+
+    def write_revocations(self, authorization_ids) -> None:
+        from literate_ai.security import AuthorizationRevocationSet
+
+        state = AuthorizationRevocationSet()
+        for authorization_id in authorization_ids:
+            state = state.revoke(
+                authorization_id, actor="operator", reason="control revocation"
+            )
+        self.revocations.write_text(json.dumps(state.to_dict()))
+
+    def run_product(self, *extra: str) -> tuple[int, dict]:
+        with self.observe_sdk(), observe_owners() as seen:
+            status, envelope = self.invoke(
+                "run", SAMPLE, "--project", str(self.project), *extra
+            )
+        # A run never fetches, builds, generates or admits.
+        self.assertEqual(self.sdk.transport, [])
+        self.assertEqual(self.sdk.verification_transport, [])
+        self.assertEqual(self.sdk.native, [])
+        self.assertEqual(self.sdk.acquired, [])
+        self.assertEqual(seen.generated_nodes, [])
+        self.assertEqual(seen.admission_calls, [])
+        return status, envelope
+
+    def refused(self, code: str, *extra: str) -> None:
+        status, envelope = self.run_product(*extra)
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(envelope["error"]["code"], code, envelope)
+
+    def run_with_revocations(self) -> tuple[int, dict]:
+        return self.run_product("--sdk-revocations", str(self.revocations))
+
+    def cas(self) -> Path:
+        cas = self.root / "build" / "native-sdk-cache" / "cas" / "blobs" / "sha256"
+        self.assertTrue(cas.is_dir(), cas)
+        return cas
+
+    def native_library_blob(self) -> Path:
+        blobs = [
+            path
+            for path in self.cas().rglob("*")
+            if path.is_file() and path.read_bytes()[:4] == b"\x7fELF"
+        ]
+        self.assertTrue(blobs)
+        return blobs[0]
+
+    def test_build_then_run_calls_the_sdk_after_scope_closure(self):
+        self.build_product()
+        self.refused("run.sdk_revocations_required")
+        status, envelope = self.run_with_revocations()
+        self.assertEqual(status, 0, envelope)
+        result = envelope["result"]
+        self.assertEqual(result["exit_status"], 0, result)
+        oracle = json.loads(
+            (
+                self.project / "litai/verification/acceptance/hello-component.json"
+            ).read_text()
+        )
+        self.assertEqual(
+            json.loads(result["stdout"]), oracle["cases"][0]["expected_result"]
+        )
+        # The program imports and calls the native SDK on every run.
+        [program] = [
+            path
+            for path in self.project.rglob("generated/artifacts/*/*")
+            if path.name != "execution.json"
+        ]
+        self.assertIn("import vendor_math", program.read_text())
+        self.assertFalse(list(self.root.rglob(".litai-run-sdk-*")))
+
+    def test_invalid_current_revocations_refuse(self):
+        self.build_product()
+        self.revocations.write_text("not a revocation set")
+        self.refused(
+            "run.sdk_revocations_invalid", "--sdk-revocations", str(self.revocations)
+        )
+
+    def test_missing_sdk_resource_refuses(self):
+        self.build_product()
+        self.native_library_blob().unlink()
+        status, envelope = self.run_with_revocations()
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(
+            envelope["error"]["code"], "run.native_sdk_completion_invalid", envelope
+        )
+
+    def test_drifted_sdk_resource_refuses(self):
+        self.build_product()
+        blob = self.native_library_blob()
+        content = bytearray(blob.read_bytes())
+        content[-1] ^= 0xFF
+        blob.chmod(0o644)
+        blob.write_bytes(bytes(content))
+        status, envelope = self.run_with_revocations()
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(
+            envelope["error"]["code"], "run.native_sdk_completion_invalid", envelope
+        )
+
+    def test_revoked_sdk_build_authorization_refuses(self):
+        native = self.build_product()
+        digest = native["completion"]["identity"].split(":", 1)[1]
+        packet = json.loads((self.cas() / digest[:2] / digest).read_bytes())
+        grants = []
+        for row in packet["builds"]:
+            grant = row["resolution"]["approval"]["authorization"]["digest"]
+            grants.append(
+                json.loads((self.cas() / grant[:2] / grant).read_bytes())[
+                    "authorization_id"
+                ]
+            )
+        self.write_revocations(grants)
+        status, envelope = self.run_with_revocations()
+        self.assertNotEqual(status, 0, envelope)
+        self.assertEqual(
+            envelope["error"]["code"], "run.native_sdk_authorization_revoked", envelope
+        )
+
+    def test_changed_export_record_refuses(self):
+        native = self.build_product()
+        original = self.record_path.read_text()
+
+        def changed(mutate):
+            record = json.loads(original)
+            mutate(record["native_sdk_execution"])
+            self.record_path.write_text(json.dumps(record))
+
+        index = next(
+            index
+            for index, item in enumerate(native["argv"])
+            if not item.startswith("{") and index > 0
+        )
+        cases = (
+            (
+                "template",
+                lambda value: value["argv"].__setitem__(index, "changed-token"),
+                "run.native_sdk_command_changed",
+            ),
+            (
+                "consumer",
+                lambda value: value.__setitem__(
+                    "consumer_revision", "sha256:" + "0" * 64
+                ),
+                "run.native_sdk_command_changed",
+            ),
+            (
+                "tool",
+                lambda value: value["tool"].__setitem__(
+                    "identity", "sha256:" + "1" * 64
+                ),
+                "run.native_sdk_tool_changed",
+            ),
+            (
+                "temporary path",
+                lambda value: value["tool"].__setitem__(
+                    "executable",
+                    str(self.root / ".native-sdk-execution-x" / "python"),
+                ),
+                "artifact_export.native_sdk_value_invalid",
+            ),
+            (
+                "grant object",
+                lambda value: value.__setitem__("grant", {"authorization_id": "x"}),
+                "artifact_export.invalid",
+            ),
+        )
+        for label, mutate, code in cases:
+            with self.subTest(label):
+                changed(mutate)
+                status, envelope = self.run_with_revocations()
+                self.assertNotEqual(status, 0, envelope)
+                self.assertEqual(envelope["error"]["code"], code, envelope)
+        self.record_path.write_text(original)
+        status, envelope = self.run_with_revocations()
+        self.assertEqual(status, 0, envelope)
 
 
 if __name__ == "__main__":

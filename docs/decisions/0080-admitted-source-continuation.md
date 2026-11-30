@@ -79,7 +79,21 @@ build was planned with) and refuses missing or changed inputs.
 An SDK consumer's execute command binds a manifest that exists only inside one
 authorized, scoped SDK execution. Its lifecycle, packaged executions and
 independent acceptance run in that scope; the Standard rebuild result therefore
-claims no durable `execution_command` for such a root.
+claims no durable `execution_command` for such a root. It reports the locked
+EXECUTE template instead.
+
+`litai build` of such a root acquires the SDKs once under one build lock (with
+`--allow-host-execution`), records the existing authored SDK completion packet
+from those live inputs, plans and rebuilds with the same inputs, and exports only
+the completion identity and size, consumer, target, command template and bound
+tool. `litai run` requires the operator's current revocations
+(`--sdk-revocations`), replays the recorded lock without fetching or building,
+reopens the completion against current authority, tools and revocations,
+re-derives the command and tool from current locked authority, and runs in a
+fresh SDK scope under a new short-lived grant. No temporary path, live owner or
+grant is persisted. An SDK command scope's postcheck failure never replaces the
+command's own failure; it is attached as secondary evidence and still refuses an
+otherwise successful command.
 
 The result keeps `source_admissions` and adds `admission_dispatch` and
 `admitted_rebuild`, the unchanged Standard rebuild result. A failed

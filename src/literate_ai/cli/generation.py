@@ -28,6 +28,7 @@ from literate_ai.adapters.legacy_generation_catalog import (
     load_flavor_catalog as _load_flavor_catalog,
 )
 from literate_ai.adapters.locked_generation_authority import (
+    FilesystemLockedGenerationAuthorityReader,
     LockedGenerationAuthorityReaderError,
 )
 from literate_ai.adapters.models import (
@@ -122,7 +123,9 @@ def _require_generation_project_index(project, *, synchronize: bool) -> None:
         raise CliFailure(exc.code, exc.message) from exc
 
 
-def _prepare_generation(args, *, native_sdk_builder=None) -> PreparedLockedGeneration:
+def _prepare_generation(
+    args, *, native_sdk_builder=None, replay_repository_sources: bool = False
+) -> PreparedLockedGeneration:
     component_root = Path(args.specification)
     explicit_selectors = tuple(getattr(args, "flavor", ()))
     project = discover_project(component_root)
@@ -140,12 +143,17 @@ def _prepare_generation(args, *, native_sdk_builder=None) -> PreparedLockedGener
     )
     # The shared adapter stays read-only. Only an operation that may acquire
     # locked SDKs supplies its own single-use builder for its own preparation.
+    # ``replay_repository_sources`` reads locked repository sources from their
+    # recorded lock instead of re-resolving them (a run of a built SDK product).
     locked_generation = (
         _LOCKED_GENERATION
-        if native_sdk_builder is None
+        if native_sdk_builder is None and not replay_repository_sources
         else FilesystemLockedGenerationApplicationAdapter(
             FilesystemLockedGenerationPreparationAdapter(
-                native_sdk_builder=native_sdk_builder
+                FilesystemLockedGenerationAuthorityReader(
+                    replay_repository_sources=replay_repository_sources
+                ),
+                native_sdk_builder=native_sdk_builder,
             )
         )
     )
@@ -376,6 +384,9 @@ def _plan_from_args_body(args, *, _prepared=None) -> dict[str, Any]:
         model_selector=LockedComponentModelSelectionAdapter(
             pipeline_model=pipeline_model
         ),
+        # Only a build or run operation's own prepared SDK inputs reach here;
+        # public ``plan`` prepares read-only and carries none.
+        native_sdk_inputs=prepared.native_sdk_inputs,
     )
     try:
         standard = planner.plan(locked_authority)

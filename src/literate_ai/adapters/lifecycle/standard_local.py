@@ -5588,6 +5588,51 @@ class LocalStandardLifecyclePorts:
         command = selected.command(ComponentCommandPhase.EXECUTE)
         return ComponentCommandRole.NATIVE_SDK_INPUTS in command.roles
 
+    def native_sdk_execution_template(
+        self, plan: StandardComponentBuildPlan
+    ) -> dict[str, object]:
+        """Describe the locked SDK execute command for a later fresh scope.
+
+        It carries the unsubstituted locked argv (role placeholders, including
+        ``{native_sdk_inputs}``), the bound tool command and environment with
+        their content-derived identity, and the consumer and target identities.
+        It names no SDK, manifest or temporary path and grants nothing: a later
+        run must reopen current SDK custody and authorize a new scope.
+        """
+        self._require_command_phase(ComponentCommandPhase.EXECUTE)
+        if self.execution_requires_native_sdk_scope(plan) is not True:
+            raise LocalStandardLifecycleError(
+                "execute command binds no scoped native SDK inputs"
+            )
+        contract = self._contract(plan.component_revision)
+        if contract.is_multi_entrypoint:
+            raise LocalStandardLifecycleError(
+                "multi-entrypoint native SDK products have no export template"
+            )
+        command = contract.command(ComponentCommandPhase.EXECUTE)
+        binding = self.tool_bindings[
+            contract.tool_binding(ComponentCommandPhase.EXECUTE).toolchain_identity.uri
+        ]
+        binding.require_unchanged()
+        content = LocalComponentToolBinding(
+            binding.executable,
+            binding.arguments,
+            environment=binding.environment,
+        )
+        return {
+            "schema": "literate-ai/native-sdk-execution-template@1",
+            "consumer_revision": plan.component_revision.uri,
+            "target_identity": contract.artifact_export.target_identity.uri,
+            "command_contract_identity": contract.identity.uri,
+            "argv": list(command.argv),
+            "tool": {
+                "executable": content.executable,
+                "arguments": list(content.arguments),
+                "environment": {name: value for name, value in content.environment},
+                "identity": content.toolchain_identity.uri,
+            },
+        }
+
     def execution_command(
         self,
         plan: StandardComponentBuildPlan,
