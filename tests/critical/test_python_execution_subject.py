@@ -239,32 +239,122 @@ class HeldDescriptorDigestTests(unittest.TestCase):
         self.assertLessEqual(sum(read), 64)
         self.assertEqual(len(read), 1)
 
-    def test_concurrently_growing_file_is_refused_promptly(self) -> None:
+    _GROWING_SIZE = 4 * 1024 * 1024
+    _SCHEDULE_SECONDS = 5.0
+
+    def _digest_with_writer_during_read(self, *, grow: bool):
+        """Run the real digest with a real writer appending DURING the read.
+
+        The schedule is deterministic: the writer thread waits until the digest
+        has taken its initial ``fstat`` and requested its first chunk, appends
+        one real block, and only then is that first real ``pread`` performed.
+        The writer keeps appending until the digest returns. With ``grow``
+        False it appends nothing (the unchanged-file control). Returns
+        ``(result_or_error, elapsed, appended_before_first_read)``.
+        """
+
         path = self.root / "growing"
-        path.write_bytes(b"x" * (4 * 1024 * 1024))
+        path.write_bytes(b"x" * self._GROWING_SIZE)
         descriptor = self._held(path)
+        original = python_builder_module._read_at
+        first_read = threading.Event()
+        appended = threading.Event()
         stop = threading.Event()
+        failures: list[BaseException] = []
 
         def writer():
-            with path.open("ab", buffering=0) as stream:
-                while not stop.is_set():
-                    stream.write(b"y" * 4096)
+            try:
+                if not first_read.wait(self._SCHEDULE_SECONDS):
+                    raise AssertionError("digest never reached its first read")
+                if grow:
+                    with path.open("ab", buffering=0) as stream:
+                        stream.write(b"y" * 4096)
+                        appended.set()
+                        while not stop.is_set():
+                            stream.write(b"y" * 4096)
+                            stop.wait(0.001)
+                else:
+                    appended.set()
+            except BaseException as exc:  # reported on the test thread
+                failures.append(exc)
+                appended.set()
+
+        calls = []
+
+        def read_after_writer(fd, size, offset):
+            calls.append(size)
+            if len(calls) == 1:
+                # Initial fstat is done; release the writer, then read for real.
+                first_read.set()
+                if not appended.wait(self._SCHEDULE_SECONDS):
+                    raise AssertionError("writer never ran during the read")
+            return original(fd, size, offset)
 
         thread = threading.Thread(target=writer)
         thread.start()
+        started = time.monotonic()
         try:
-            started = time.monotonic()
-            with self.assertRaises(BuildError) as error:
-                python_builder_module.held_descriptor_digest(descriptor)
+            with patch.object(python_builder_module, "_read_at", read_after_writer):
+                try:
+                    result = python_builder_module.held_descriptor_digest(descriptor)
+                except BuildError as error:
+                    result = error
             elapsed = time.monotonic() - started
         finally:
             stop.set()
-            thread.join()
+            first_read.set()
+            thread.join(self._SCHEDULE_SECONDS)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertTrue(appended.is_set())
+        # The full original size was requested in bounded chunks, nothing more.
+        self.assertEqual(sum(calls), self._GROWING_SIZE)
+        return result, elapsed, path
+
+    def _assert_growth_refused(self) -> None:
+        result, elapsed, path = self._digest_with_writer_during_read(grow=True)
+        self.assertGreater(path.stat().st_size, self._GROWING_SIZE)
+        self.assertIsInstance(result, BuildError, "BuildError not raised")
         self.assertIn(
-            error.exception.code,
-            {"builder.held_file_changed", "builder.held_file_timeout"},
+            result.code, {"builder.held_file_changed", "builder.held_file_timeout"}
         )
         self.assertLess(elapsed, 10)
+
+    def test_concurrently_growing_file_is_refused_promptly(self) -> None:
+        self._assert_growth_refused()
+
+    def test_unchanged_file_under_the_same_schedule_is_digested(self) -> None:
+        result, elapsed, path = self._digest_with_writer_during_read(grow=False)
+        self.assertNotIsInstance(result, BuildError)
+        self.assertEqual(path.stat().st_size, self._GROWING_SIZE)
+        self.assertEqual(result.size, self._GROWING_SIZE)
+        self.assertEqual(
+            result.digest,
+            "sha256:" + hashlib.sha256(b"x" * self._GROWING_SIZE).hexdigest(),
+        )
+        self.assertLess(elapsed, 10)
+
+    def test_growth_check_mutant_is_caught(self) -> None:
+        """Mutant: a digest that never re-observes the file after reading.
+
+        It reuses the initial ``fstat`` for the final one, so growth during the
+        read goes unseen; the growing-file assertion must then fail.
+        """
+
+        real_fstat = os.fstat
+        seen: dict[int, os.stat_result] = {}
+
+        def stale_fstat(descriptor):
+            if descriptor not in seen:
+                seen[descriptor] = real_fstat(descriptor)
+            return seen[descriptor]
+
+        with (
+            patch.object(python_builder_module.os, "fstat", stale_fstat),
+            self.assertRaises(self.failureException) as failure,
+        ):
+            self._assert_growth_refused()
+        self.assertIn("BuildError not raised", str(failure.exception))
 
     def test_size_budget_deadline_and_cancellation_bound_the_read(self) -> None:
         path = self.root / "image"
