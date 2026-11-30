@@ -538,6 +538,7 @@ class PythonToolchain:
         *,
         cwd: Path | None = None,
         timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
+        startup_archive: SealedStartupArchive | None = None,
     ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
         """Observe what one child started with ``flags`` and ``environment`` ran.
 
@@ -548,6 +549,13 @@ class PythonToolchain:
         detected change raises ``builder.python_execution_subject_changed`` and an
         unverifiable shape ``builder.python_execution_subject_unknown``. The result
         is always incomplete; see ``PythonExecutionSubject``.
+
+        With ``startup_archive`` (see ``sealed_startup_archive``) the child inherits
+        that sealed descriptor and ``PYTHONPATH`` names it; ``environment`` must not
+        set ``PYTHONPATH`` itself. Every startup module must then come from the
+        archive through ``zipimporter``, and at ready the child's descriptor must
+        be the parent's sealed inode with its exact size and bytes. Anything else
+        is ``builder.python_execution_subject_unknown``. This is observation only.
         """
 
         return _observe_execution_subject(
@@ -556,6 +564,7 @@ class PythonToolchain:
             environment,
             cwd=cwd,
             timeout_seconds=timeout_seconds,
+            startup_archive=startup_archive,
         )
 
 
@@ -1051,6 +1060,243 @@ class PythonInterpreterConfiguration:
     content: bytes | None
 
 
+_STARTUP_ARCHIVE_VARIABLE = "PYTHONPATH"
+# The descriptor number is a host detail; the subject records this placeholder in
+# its place, so two observations of the same archive are comparable.
+_STARTUP_ARCHIVE_PLACEHOLDER = "<startup-archive>"
+_STARTUP_ARCHIVE_LOADER = "zipimporter"
+_MAX_STARTUP_ARCHIVE_BYTES = 16 * 1024 * 1024
+_STARTUP_ARCHIVE_SEALS = ("F_SEAL_GROW", "F_SEAL_SEAL", "F_SEAL_SHRINK", "F_SEAL_WRITE")
+_STARTUP_ARCHIVE_DATE = (1980, 1, 1, 0, 0, 0)
+
+
+@dataclass(frozen=True, slots=True)
+class SealedStartupArchive:
+    """One STORED zip of startup sources in a sealed, owner-held memfd.
+
+    Produced only by ``sealed_startup_archive``. The descriptor is sealed against
+    write, shrink, grow and further seal changes, so its bytes cannot change
+    while any process holds it. The owner closes it with ``close``.
+    """
+
+    descriptor: int
+    size: int
+    digest: str
+    members: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        if type(self.descriptor) is not int or self.descriptor < 0:
+            raise ValueError("Startup archive descriptor must be a descriptor")
+        if type(self.size) is not int or self.size <= 0:
+            raise ValueError("Startup archive size must be positive")
+        _require_digest(self.digest, "Startup archive digest")
+        if not isinstance(self.members, tuple) or not self.members:
+            raise ValueError("Startup archive members must be a non-empty tuple")
+        for member, digest in self.members:
+            _startup_archive_member(member)
+            _require_digest(digest, "Startup archive member digest")
+        names = [member for member, _digest in self.members]
+        if names != sorted(set(names)):
+            raise ValueError("Startup archive members must be unique and sorted")
+
+    @property
+    def path(self) -> str:
+        """The child's path to the inherited descriptor (the same number)."""
+
+        return f"/proc/self/fd/{self.descriptor}"
+
+    def close(self) -> None:
+        os.close(self.descriptor)
+
+    def __enter__(self) -> SealedStartupArchive:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+@dataclass(frozen=True, slots=True)
+class PythonStartupArchive:
+    """The sealed archive a subject's startup modules were all loaded from.
+
+    ``modules`` names each startup module and the archive member it came from.
+    No descriptor number or host path is recorded.
+    """
+
+    digest: str
+    size: int
+    members: tuple[tuple[str, str], ...]
+    modules: tuple[tuple[str, str], ...]
+
+
+def _startup_archive_member(member: object) -> str:
+    if (
+        not isinstance(member, str)
+        or not member.isascii()
+        or not member.endswith(".py")
+        or member.startswith("/")
+        or any(part in {"", ".", ".."} for part in member.split("/"))
+        or "\\" in member
+    ):
+        raise ValueError("Startup archive members must be relative .py paths")
+    return member
+
+
+def _startup_archive_sealing():
+    """``(fcntl, required seal mask)``, or None where sealed memfds are absent."""
+
+    if not sys.platform.startswith("linux"):
+        return None
+    if not hasattr(os, "memfd_create") or not hasattr(os, "MFD_ALLOW_SEALING"):
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    if any(
+        not hasattr(fcntl, name)
+        for name in ("F_ADD_SEALS", "F_GET_SEALS", *_STARTUP_ARCHIVE_SEALS)
+    ):
+        return None
+    mask = 0
+    for name in _STARTUP_ARCHIVE_SEALS:
+        mask |= getattr(fcntl, name)
+    return fcntl, mask
+
+
+def _startup_archive_bytes(sources: tuple[tuple[str, bytes], ...]) -> bytes:
+    """Deterministic STORED zip: fixed order, date, mode and creator."""
+
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        for member, content in sources:
+            info = zipfile.ZipInfo(member, _STARTUP_ARCHIVE_DATE)
+            info.compress_type = zipfile.ZIP_STORED
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def sealed_startup_archive(
+    held_sources: Mapping[str, bytes],
+) -> SealedStartupArchive | PythonExecutionSubjectUnsupported:
+    """Write exactly ``held_sources`` as a STORED zip into a sealed memfd.
+
+    ``held_sources`` maps archive members (``encodings/__init__.py``) to the exact
+    bytes the caller already holds; nothing is read from disk here. The memfd is
+    created with ``MFD_ALLOW_SEALING`` and sealed with WRITE, SHRINK, GROW and
+    SEAL, then read back and compared. A host without sealed memfds returns
+    ``PythonExecutionSubjectUnsupported`` (Unknown to a consumer). It publishes
+    nothing and claims no coverage.
+    """
+
+    import errno
+
+    if not isinstance(held_sources, Mapping) or not held_sources:
+        raise ValueError("Startup archive needs at least one held source")
+    sources = []
+    for member, content in sorted(held_sources.items()):
+        _startup_archive_member(member)
+        if type(content) is not bytes:
+            raise ValueError("Startup archive sources must be exact bytes")
+        sources.append((member, content))
+    if sum(len(content) for _member, content in sources) > _MAX_STARTUP_ARCHIVE_BYTES:
+        raise ValueError("Startup archive sources exceed their size budget")
+    sealing = _startup_archive_sealing()
+    if sealing is None:
+        return PythonExecutionSubjectUnsupported("startup-archive-sealing-unavailable")
+    fcntl, mask = sealing
+    content = _startup_archive_bytes(tuple(sources))
+    if len(content) > _MAX_STARTUP_ARCHIVE_BYTES:
+        raise ValueError("Startup archive exceeds its size budget")
+    try:
+        descriptor = os.memfd_create(
+            "literate-ai-startup-archive", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+        )
+    except OSError as exc:
+        if exc.errno in {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP}:
+            return PythonExecutionSubjectUnsupported(
+                "startup-archive-sealing-unavailable"
+            )
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive memfd failed") from exc
+    try:
+        written = 0
+        while written < len(content):
+            written += os.write(descriptor, content[written:])
+        fcntl.fcntl(descriptor, fcntl.F_ADD_SEALS, mask)
+        archive = SealedStartupArchive(
+            descriptor=descriptor,
+            size=len(content),
+            digest=f"sha256:{hashlib.sha256(content).hexdigest()}",
+            members=tuple(
+                (member, f"sha256:{hashlib.sha256(source).hexdigest()}")
+                for member, source in sources
+            ),
+        )
+        _require_startup_archive(archive)
+    except OSError as exc:
+        os.close(descriptor)
+        if exc.errno in {errno.EINVAL, errno.EOPNOTSUPP}:
+            return PythonExecutionSubjectUnsupported(
+                "startup-archive-sealing-unavailable"
+            )
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive could not seal") from exc
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return archive
+
+
+def _require_startup_archive(
+    archive: SealedStartupArchive, pid: int | None = None
+) -> None:
+    """Fail Unknown unless the owner's memfd is sealed, exact, and the child's.
+
+    With ``pid`` the child's ``/proc/<pid>/fd/<n>`` must name the same inode
+    (device and inode) as the owner's descriptor.
+    """
+
+    if type(archive) is not SealedStartupArchive:
+        raise TypeError("startup archive must come from sealed_startup_archive")
+    sealing = _startup_archive_sealing()
+    if sealing is None:
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive sealing is unavailable")
+    fcntl, mask = sealing
+    try:
+        owned = os.fstat(archive.descriptor)
+        seals = fcntl.fcntl(archive.descriptor, fcntl.F_GET_SEALS)
+        content = _read_at(archive.descriptor, archive.size + 1, 0)
+    except OSError as exc:
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive is unreadable") from exc
+    if seals & mask != mask:
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive is not sealed")
+    if (
+        not stat.S_ISREG(owned.st_mode)
+        or owned.st_size != archive.size
+        or len(content) != archive.size
+        or f"sha256:{hashlib.sha256(content).hexdigest()}" != archive.digest
+    ):
+        raise BuildError(_SUBJECT_UNKNOWN, "Startup archive bytes differ")
+    if pid is None:
+        return
+    try:
+        inherited = os.stat(
+            os.path.join(_PROC_ROOT, str(pid), "fd", str(archive.descriptor))
+        )
+    except OSError as exc:
+        raise BuildError(
+            _SUBJECT_UNKNOWN, "Probe child startup archive descriptor is unreadable"
+        ) from exc
+    if (inherited.st_dev, inherited.st_ino) != (owned.st_dev, owned.st_ino):
+        raise BuildError(
+            _SUBJECT_UNKNOWN, "Probe child startup archive descriptor was replaced"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class PythonExecutionSubjectUnsupported:
     """This host cannot observe the subject; a consumer treats it as Unknown."""
@@ -1084,6 +1330,7 @@ class PythonExecutionSubject:
     interpreter_configuration: tuple[PythonInterpreterConfiguration, ...]
     runtime_facts: tuple[tuple[str, str], ...]
     bytecode_cache: str
+    startup_archive: PythonStartupArchive | None = None
     residuals: tuple[str, ...] = field(init=False)
     observation_identity: str = field(init=False)
 
@@ -1107,7 +1354,7 @@ class PythonExecutionSubject:
         return False
 
     def _sections(self) -> tuple[tuple[str, object], ...]:
-        return (
+        sections = (
             ("native-images", self.native_images),
             ("startup-modules", self.startup_modules),
             ("interpreter-configuration", self.interpreter_configuration),
@@ -1119,6 +1366,11 @@ class PythonExecutionSubject:
             ("environment", self.environment_identity),
             ("toolchain", self.toolchain_identity),
         )
+        # Present only with an archive, so subjects observed without one keep
+        # their existing identity.
+        if self.startup_archive is not None:
+            sections += (("startup-archive", self.startup_archive),)
+        return sections
 
     def require_matches(self, expected: PythonExecutionSubject) -> None:
         """Fail closed unless every observed section equals ``expected``.
@@ -1128,6 +1380,12 @@ class PythonExecutionSubject:
 
         if type(expected) is not PythonExecutionSubject:
             raise TypeError("Python execution subject comparison needs a subject")
+        if (self.startup_archive is None) != (expected.startup_archive is None):
+            raise BuildError(
+                _SUBJECT_CHANGED,
+                "Python execution subject startup-archive differ from the expected "
+                "observation",
+            )
         for (name, current), (_name, original) in zip(
             self._sections(), expected._sections(), strict=True
         ):
@@ -1417,6 +1675,7 @@ def _observe_execution_subject(
     *,
     cwd: Path | None,
     timeout_seconds: float,
+    startup_archive: SealedStartupArchive | None = None,
 ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
     import subprocess
 
@@ -1434,8 +1693,24 @@ def _observe_execution_subject(
     if type(timeout_seconds) not in (int, float) or timeout_seconds <= 0:
         raise ValueError("Python execution subject timeout must be positive")
     configured = dict(environment)
+    if startup_archive is not None:
+        if type(startup_archive) is not SealedStartupArchive:
+            raise TypeError("startup archive must come from sealed_startup_archive")
+        if _STARTUP_ARCHIVE_VARIABLE in configured:
+            raise ValueError(
+                "Python execution subject environment cannot set PYTHONPATH "
+                "beside a startup archive"
+            )
     if not _process_maps_supported():
         return PythonExecutionSubjectUnsupported("process-maps-unavailable")
+    child_environment = dict(configured)
+    pass_fds: tuple[int, ...] = ()
+    if startup_archive is not None:
+        _require_startup_archive(startup_archive)
+        child_environment[_STARTUP_ARCHIVE_VARIABLE] = startup_archive.path
+        # The recorded environment names the archive, never its descriptor number.
+        configured[_STARTUP_ARCHIVE_VARIABLE] = _STARTUP_ARCHIVE_PLACEHOLDER
+        pass_fds = (startup_archive.descriptor,)
     prefix = _pycache_prefix(selected)
     if prefix is not None:
         _require_empty_directory(prefix, _SUBJECT_UNKNOWN)
@@ -1447,12 +1722,13 @@ def _observe_execution_subject(
     try:
         process = subprocess.Popen(
             [*toolchain.command, *selected, "-c", _EXECUTION_SUBJECT_PROBE],
-            env=configured,
+            env=child_environment,
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            pass_fds=pass_fds,
             **ownership.popen_options,
         )
     except OSError as exc:
@@ -1486,11 +1762,17 @@ def _observe_execution_subject(
                 runtime_image = images[-1]
         startup = []
         import_system = []
+        archived = []
         for name, origin, loader, cached in report["modules"]:
             if loader in _IMPORT_SYSTEM_LOADERS:
                 import_system.append((name, loader))
                 continue
             if name == "__main__" and origin is None:
+                continue
+            if startup_archive is not None:
+                archived.append(
+                    _archived_startup_module(startup_archive, name, origin, loader)
+                )
                 continue
             observed = report["stat"].get(name)
             if (
@@ -1509,6 +1791,8 @@ def _observe_execution_subject(
                 )
             startup.append(PythonStartupModule(name, origin, loader, cached, identity))
         configuration = _interpreter_configuration(held, report["executable"])
+        if startup_archive is not None:
+            _require_startup_archive(startup_archive, process.pid)
         # Everything is held: the maps must not have moved, nor any held inode.
         if _classify_maps(_read_process_maps(process.pid)) != maps:
             raise BuildError(_SUBJECT_CHANGED, "Probe child mappings changed")
@@ -1524,6 +1808,8 @@ def _observe_execution_subject(
         if prefix is not None:
             _require_empty_directory(prefix, _SUBJECT_CHANGED)
         held.require_unchanged()
+        if startup_archive is not None:
+            _require_startup_archive(startup_archive)
     except BuildError as exc:
         if exc.code in {_SUBJECT_CHANGED, _SUBJECT_UNKNOWN}:
             raise
@@ -1577,9 +1863,50 @@ def _observe_execution_subject(
         startup_modules=tuple(startup),
         import_system_modules=tuple(import_system),
         interpreter_configuration=configuration,
-        runtime_facts=tuple(sorted(report["facts"].items())),
+        runtime_facts=_runtime_facts(report["facts"], startup_archive),
         bytecode_cache="unobserved" if prefix is None else "empty-prefix",
+        startup_archive=(
+            None
+            if startup_archive is None
+            else PythonStartupArchive(
+                digest=startup_archive.digest,
+                size=startup_archive.size,
+                members=startup_archive.members,
+                modules=tuple(archived),
+            )
+        ),
     )
+
+
+def _archived_startup_module(
+    archive: SealedStartupArchive, name: str, origin: object, loader: str
+) -> tuple[str, str]:
+    """Classify, never stat, a startup module that must come from the archive."""
+
+    inside = archive.path + "/"
+    member = (
+        origin.removeprefix(inside)
+        if isinstance(origin, str) and origin.startswith(inside)
+        else None
+    )
+    if loader != _STARTUP_ARCHIVE_LOADER or member not in dict(archive.members):
+        raise BuildError(
+            _SUBJECT_UNKNOWN,
+            f"Startup module {name} is not from the sealed startup archive",
+        )
+    return name, member
+
+
+def _runtime_facts(
+    facts: Mapping[str, str], archive: SealedStartupArchive | None
+) -> tuple[tuple[str, str], ...]:
+    values = dict(facts)
+    if archive is not None:
+        inside = repr(archive.path)
+        values["path"] = values.get("path", "").replace(
+            inside, repr(_STARTUP_ARCHIVE_PLACEHOLDER)
+        )
+    return tuple(sorted(values.items()))
 
 
 def require_unsandboxed_host_build_authorization(
