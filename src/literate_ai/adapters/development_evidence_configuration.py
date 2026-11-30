@@ -39,6 +39,12 @@ from literate_ai.security.evidence.ed25519 import Ed25519EvidenceSigner
 from literate_ai.security.evidence.records import DerivationRun, EvidenceLocator
 from literate_ai.security.evidence.trust import EvidenceRevocations, EvidenceTrustPolicy
 
+from .development_evidence_key import (
+    DEVELOPMENT_EVIDENCE_PURPOSE,
+    MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES,
+    DevelopmentEvidenceKeyError,
+    parse_development_evidence_key,
+)
 from .private_inputs import PrivateInputUnsafeError, private_input_guard
 from .release_evidence import capture_release_signer_isolation
 from .user_paths import _project_directory, resolve_user_paths
@@ -46,7 +52,6 @@ from .user_paths import _project_directory, resolve_user_paths
 DEVELOPMENT_EVIDENCE_CONFIGURATION_SCHEMA = (
     "literate-ai/development-evidence-configuration@1"
 )
-DEVELOPMENT_EVIDENCE_PURPOSE = "roadmap-unit-development-reuse"
 DEVELOPMENT_EVIDENCE_ISSUER = "literate-ai-local-development"
 DEVELOPMENT_EVIDENCE_STORE_ID = "literate-ai-local-dev"
 DEVELOPMENT_EVIDENCE_REPOSITORY_PREFIX = "literate-ai-local-dev:"
@@ -123,6 +128,9 @@ class HeldDevelopmentEvidenceConfiguration:
     revocations: EvidenceRevocations
     configuration_identity: ContentIdentity
     signer: Ed25519EvidenceSigner | None = field(repr=False)
+    # True only when the held key file is a validated purpose document whose
+    # public key is the trusted signer's (see development_evidence_key).
+    key_purpose_validated: bool
     _inputs: PinnedInputClosure = field(repr=False)
     _guards: tuple = field(repr=False)
 
@@ -316,14 +324,19 @@ def load_development_evidence_configuration(
         # Held with every other input: the final guard re-observes the captured
         # release placement, policy and trust bytes, never a live policy read.
         inputs.include(release.closure)
-        signer = None
-        if role == "producer":
-            key = read(key_path, "private-key", 32, private=True)
-            if len(key) != 32:
-                _refuse("private_key_invalid")
-            signer = Ed25519EvidenceSigner(key)
-            if signer.public_key != rule.public_key:
-                _refuse("private_key_untrusted")
+        # Both roles validate and hold the complete purpose document; only the
+        # producer keeps a signer. A raw seed file is refused.
+        key = parse_development_evidence_key(
+            read(
+                key_path,
+                "private-key",
+                MAXIMUM_DEVELOPMENT_EVIDENCE_KEY_BYTES,
+                private=True,
+            )
+        )
+        if key.public_key != rule.public_key:
+            _refuse("private_key_untrusted")
+        signer = key.signer() if role == "producer" else None
         held = HeldDevelopmentEvidenceConfiguration(
             role,
             project_id,
@@ -338,6 +351,7 @@ def load_development_evidence_configuration(
             revocations,
             canonical_identity({"configuration": raw.hex()}),
             signer,
+            True,
             inputs,
             tuple(guards),
         )
@@ -345,6 +359,8 @@ def load_development_evidence_configuration(
         return held
     except DevelopmentEvidenceConfigurationError:
         raise
+    except DevelopmentEvidenceKeyError as exc:
+        _refuse(exc.code.removeprefix("development_evidence."))
     except PrivateInputUnsafeError:
         _refuse("private_input_unsafe")
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):

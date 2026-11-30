@@ -26,10 +26,21 @@ unit, both inactive:
   and `unmapped-native-file-reads`, which stay open until a reviewed native-input
   argument or same-execution mediation closes them. Production therefore runs
   fresh, reads no configuration and writes nothing. A second, independent gate
-  requires proven key-purpose isolation and its production form always names
-  `development-key-purpose-isolation-unproven`, so an S4d closure alone cannot
-  enable reuse. No production code passes another gate; tests inject both
-  explicitly.
+  names `development-key-purpose-isolation-unproven` unless the held key file
+  is a validated purpose-bound document, so an S4d closure alone cannot enable
+  reuse with an unvalidated key. No production code passes another native gate;
+  tests inject both gates explicitly.
+- **Key document.** The key is `literate-ai/development-evidence-key@1`: a
+  closed, bounded, canonical document with the exact purpose, a `created_by`
+  command and version declaration, and lowercase-hex public and private keys
+  whose correspondence is checked. Raw seeds are refused, and the unchanged
+  raw-key owners (`Ed25519EvidenceSigner`, the worker-telemetry 32-byte key read)
+  refuse the document. This separates key files against direct reuse under the
+  trusted same-operator model. `created_by` is a declaration, not proof of
+  disjoint origin or global uniqueness; a hand-wrapped existing seed is outside
+  the model. The held release-key exclusion and the declared telemetry-scope
+  comparisons stay as defence in depth; the scopes are not a complete
+  inventory.
 - **Configuration.** `development-evidence.json` under the user configuration
   root is opt-in and purpose-scoped. Absent, disabled or not naming the project
   means fresh. Nothing is created or activated. Inputs pass the shared

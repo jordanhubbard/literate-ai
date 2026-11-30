@@ -14,6 +14,9 @@ from literate_ai.adapters import development_evidence_configuration as configura
 from literate_ai.adapters.development_evidence_configuration import (
     DevelopmentEvidenceConfigurationError,
 )
+from literate_ai.adapters.development_evidence_key import (
+    development_evidence_key_document,
+)
 from literate_ai.contracts.identity import ContentIdentity, canonical_identity
 from literate_ai.contracts.worker_telemetry_authorization import WorkerTelemetryScope
 from literate_ai.security.evidence import Ed25519EvidenceSigner, EvidenceRevocations
@@ -99,15 +102,18 @@ class DevelopmentEvidenceConfigurationTests(unittest.TestCase):
             )
         self.assertIsNotNone(held)
 
-    def test_producer_holds_signer_and_consumer_never_reads_the_key(self):
+    def test_producer_holds_signer_and_consumer_only_validates_the_key(self):
         producer = self.inputs.load()
         self.assertEqual(producer.signer.public_key, self.inputs.signer.public_key)
+        self.assertTrue(producer.key_purpose_validated)
         self.assertEqual(producer.policy, self.inputs.policy)
         self.assertEqual(producer.revocations, self.inputs.revocations)
         self.assertEqual(producer.store_root, self.inputs.store_root)
-        self.inputs.key_path.unlink()
         consumer = self.inputs.load("consumer")
         self.assertIsNone(consumer.signer)
+        self.assertTrue(consumer.key_purpose_validated)
+        self.inputs.key_path.unlink()
+        self.assertRefused("configuration_unavailable", role="consumer")
         self.assertRefused("configuration_unavailable")
 
     def test_purpose_scope_and_storage_location_are_exact(self):
@@ -156,9 +162,14 @@ class DevelopmentEvidenceConfigurationTests(unittest.TestCase):
             development_policy(stranger.public_key, workflow=_WORKFLOW, target=_TARGET)
         )
         self.assertRefused("private_key_untrusted")
-        self.assertIsNotNone(self.inputs.load("consumer"))
+        self.assertRefused("private_key_untrusted", role="consumer")
         write_private(self.inputs.key_path, b"short")
-        self.assertRefused("private_key_invalid")
+        self.assertRefused("key_document_invalid")
+
+    def test_raw_seed_key_files_are_refused_for_both_roles(self):
+        write_private(self.inputs.key_path, bytes(range(32)))
+        self.assertRefused("key_raw_seed_refused")
+        self.assertRefused("key_raw_seed_refused", role="consumer")
 
     def test_private_input_guard_applies_to_configuration_key_and_policy(self):
         for path in (self.inputs.path, self.inputs.key_path, self.inputs.policy_path):
@@ -305,7 +316,10 @@ class DevelopmentEvidenceConfigurationTests(unittest.TestCase):
                     maximum_run_age_seconds=5,
                 )
             ),
-            lambda: write_private(self.inputs.key_path, bytes(range(3, 35))),
+            lambda: write_private(
+                self.inputs.key_path,
+                development_evidence_key_document(bytes(range(3, 35))),
+            ),
             lambda: self.inputs.key_path.chmod(0o400),
         ):
             with self.subTest(mutate=mutate):

@@ -14,6 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 from literate_ai.adapters import development_evidence_configuration as configuration
+from literate_ai.adapters.development_evidence_key import (
+    development_evidence_key_document,
+)
 from literate_ai.adapters.user_paths import UserPaths
 from literate_ai.security.evidence import (
     DerivationRun,
@@ -96,7 +99,10 @@ class DevelopmentEvidenceInputs:
         self.target = target
         self.signer = Ed25519EvidenceSigner(seed)
         directory = self.config_root / "development-evidence"
-        self.key_path = write_private(directory / "ed25519.key", seed)
+        # A purpose-bound key document from a fixed public test seed only.
+        self.key_path = write_private(
+            directory / "ed25519.key", development_evidence_key_document(seed)
+        )
         self.policy_path = directory / "trust-policy.json"
         self.revocations_path = directory / "revocations.json"
         self.path = self.config_root / "development-evidence.json"
