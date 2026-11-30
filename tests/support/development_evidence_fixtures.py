@@ -8,6 +8,7 @@ seed. ``patched_user_paths`` points the reader at that directory only.
 from __future__ import annotations
 
 import json
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -109,7 +110,8 @@ class DevelopmentEvidenceInputs:
             )
         )
         self.write_revocations(
-            revocations or EvidenceRevocations(0, 10**10, (), (), ())
+            revocations
+            or EvidenceRevocations(int(time.time()) - 60, 10**10, (), (), ())
         )
         base = self.state_root / "development-evidence" / project_id
         self.store_root = base / "cas"
@@ -166,3 +168,247 @@ class DevelopmentEvidenceInputs:
         arguments.update(changes)
         with self.patched_user_paths():
             return configuration.load_development_evidence_configuration(**arguments)
+
+
+# ---------------------------------------------------------------------------
+# S4a test doubles. S4a (observed_execution, run_bound_roadmap_unit and the
+# R/B/M/S/J builders) is built separately; these doubles produce documents with
+# the same shapes and hold real project, data and image inputs through the real
+# owners so the S4c final checks are exercised against actual mutation.
+# ---------------------------------------------------------------------------
+
+import hashlib  # noqa: E402
+import shutil  # noqa: E402
+
+from literate_ai.adapters.development_evidence import (  # noqa: E402
+    UNIT_COORDINATE,
+    UNIT_PIPELINE,
+    BoundUnitDocuments,
+    DevelopmentEvidenceUnknown,
+)
+from literate_ai.application.pinned_test_dispatch import (  # noqa: E402
+    Pin,
+    PinKind,
+    pin_closure_identity,
+    pin_plan_identity,
+)
+from literate_ai.contracts import (  # noqa: E402
+    ProjectTestEvidence,
+    ProjectTestReceipt,
+    ProjectTestSummary,
+    TestedPinBinding,
+    VersionedContentRef,
+    canonical_identity,
+)
+from literate_ai.contracts.identity import canonical_json_bytes  # noqa: E402
+from literate_ai.projects import (  # noqa: E402
+    PinnedInputClosure,
+    ProjectConfigurationStore,
+)
+
+REPOSITORY_MANIFEST = Path(__file__).resolve().parents[2] / "literate.project.json"
+CONSUMER_CONTRACT = canonical_identity({"fixture": "s4-consumer-contract"})
+RUNTIME_TARGET = canonical_identity({"fixture": "supported-runtime-entry"})
+
+
+def bound_documents(
+    *,
+    project_revision,
+    subject: bytes = b'{"runtime":"semantic-subject"}',
+    manifests: bytes = b'{"closures":"semantic-manifests"}',
+    journal: bytes | None = b'{"pid":1,"descriptor":3}',
+    residuals: frozenset[str] = frozenset(),
+    project_id: str = TEST_PROJECT_ID,
+) -> BoundUnitDocuments:
+    """Deterministic documents whose pin folds S and M, as S4a must."""
+
+    def digest(content: bytes):
+        return canonical_identity({"sha256": hashlib.sha256(content).hexdigest()})
+
+    pin = Pin(
+        pin_closure_identity(
+            kind=PinKind.DOCUMENTATION_AUTHORITY,
+            coordinate=UNIT_COORDINATE,
+            own_identity=CONSUMER_CONTRACT,
+            dependencies=(project_revision, digest(subject), digest(manifests)),
+        ),
+        PinKind.DOCUMENTATION_AUTHORITY,
+        UNIT_COORDINATE,
+        UNIT_PIPELINE,
+        UNIT_PIPELINE,
+        own_identity=CONSUMER_CONTRACT,
+    )
+    plan = pin_plan_identity(pin)
+    binding = TestedPinBinding(
+        CONSUMER_CONTRACT,
+        "pin",
+        pin.identity,
+        pin.identity,
+        "documentation-authority",
+        UNIT_COORDINATE,
+        plan,
+        project_id,
+        project_revision,
+        (),
+        None,
+        None,
+        CONSUMER_CONTRACT,
+        None,
+        None,
+        (),
+        (),
+        "unknown",
+    )
+    receipt = ProjectTestReceipt(
+        project_id,
+        project_revision,
+        pin.identity,
+        VersionedContentRef(
+            "test-suite",
+            "roadmap-dependencies-unit",
+            "1.0.0",
+            canonical_identity({"fixture": "suite"}),
+        ),
+        "passed",
+        ProjectTestSummary(total=1, passed=1, failed=0, skipped=0),
+        canonical_identity(
+            {"contract": CONSUMER_CONTRACT.uri, "pin": pin.identity.uri}
+        ),
+        tuple(
+            sorted(
+                (
+                    ProjectTestEvidence("lifecycle-plan", plan),
+                    ProjectTestEvidence("test-report", digest(subject)),
+                    ProjectTestEvidence("test-runner", CONSUMER_CONTRACT),
+                    ProjectTestEvidence("tested-pin-binding", binding.identity),
+                ),
+                key=lambda item: (item.kind, item.identity.uri),
+            )
+        ),
+    )
+    return BoundUnitDocuments(
+        pin,
+        receipt,
+        binding,
+        canonical_json_bytes(receipt.to_dict()),
+        canonical_json_bytes(binding.to_dict()),
+        manifests,
+        subject,
+        journal,
+        CONSUMER_CONTRACT,
+        RUNTIME_TARGET,
+        residuals,
+    )
+
+
+class UnitProject:
+    """A real project tree, data file and stand-in held images for the doubles."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copyfile(REPOSITORY_MANIFEST, self.root / "literate.project.json")
+        self.data = self.root / "roadmap.md"
+        self.data.write_bytes(b"# roadmap\n")
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir(mode=0o700, exist_ok=True)
+        self.stdlib = self.runtime / "os.py"
+        self.stdlib.write_bytes(b"# stdlib module bytes\n")
+        self.image = self.runtime / "libpython.so"
+        self.image.write_bytes(b"\x7fELF native image bytes")
+        self.runtime_subject = b'{"runtime":"semantic-subject"}'
+
+    def revision_identity(self):
+        return canonical_identity(
+            {
+                "manifest": hashlib.sha256(
+                    (self.root / "literate.project.json").read_bytes()
+                ).hexdigest()
+            }
+        )
+
+
+class FakeBoundObservation:
+    """S4a observation double: holds inputs through the real owners.
+
+    Inside the observation pass it records the project context and snapshot, so
+    the real pass close recheck sees manifest drift; it pins data, a stdlib
+    module and a native image through ``PinnedInputClosure`` so
+    ``require_current`` sees their drift. ``recheck_subject`` compares the
+    current runtime subject with the one the pin was derived from.
+    """
+
+    def __init__(self, project: UnitProject, documents, *, hooks=None):
+        self.project = project
+        self.documents = documents
+        self.result = "pass"
+        self.hooks = hooks or {}
+        self.rechecks = 0
+        self.current_checks = 0
+        ProjectConfigurationStore.context(project.root)
+        ProjectConfigurationStore(project.root).read()
+        self.closure = PinnedInputClosure()
+        for path, label in (
+            (project.data, "data"),
+            (project.stdlib, "stdlib"),
+            (project.image, "native-image"),
+        ):
+            self.closure.pin(path, boundary=project.root, label=label)
+        self.closure.pin_absent(
+            project.root / "litai", boundary=project.root, label="layout-absence"
+        )
+        self.subject = project.runtime_subject
+
+    def recheck_subject(self, *, deadline) -> None:
+        self.rechecks += 1
+        deadline.remaining()
+        self.hooks.get("recheck_subject", lambda: None)()
+        if self.project.runtime_subject != self.subject:
+            raise DevelopmentEvidenceUnknown("subject_changed")
+
+    def require_current(self) -> None:
+        self.current_checks += 1
+        self.closure.require_unchanged()
+
+
+class UnitDoubles:
+    """Observer and runner callables standing in for S4a entry points."""
+
+    def __init__(
+        self, project: UnitProject, *, journal=b'{"pid":1}', residuals=frozenset()
+    ):
+        self.project = project
+        self.journal = journal
+        self.residuals = residuals
+        self.runs = 0
+        self.observations = 0
+        self.hooks = {}
+        self.last = None
+
+    def documents(self, journal):
+        return bound_documents(
+            project_revision=self.project.revision_identity(),
+            subject=self.project.runtime_subject,
+            journal=journal,
+            residuals=self.residuals,
+        )
+
+    def run_unit(self, deadline):
+        """Actual fresh execution of the unit (S4a run_bound_roadmap_unit)."""
+        deadline.remaining()
+        self.runs += 1
+        self.hooks.get("run_unit", lambda: None)()
+        self.last = FakeBoundObservation(
+            self.project, self.documents(self.journal), hooks=self.hooks
+        )
+        return self.last
+
+    def observe(self, deadline):
+        """Consumer observation (S4a probe) collected before the pin is frozen."""
+        deadline.remaining()
+        self.observations += 1
+        self.hooks.get("observe", lambda: None)()
+        self.last = FakeBoundObservation(
+            self.project, self.documents(None), hooks=self.hooks
+        )
+        return self.last
