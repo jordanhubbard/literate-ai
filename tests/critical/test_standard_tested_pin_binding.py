@@ -245,6 +245,37 @@ class CombineTests(unittest.TestCase):
             _combine((alpha[0], beta[0]), (beta[1], alpha[1]))
         self.assertEqual(caught.exception.code, "standard_receipt.binding_mismatch")
 
+    def test_root_binding_naming_another_policy_refuses(self):
+        for field in ("lifecycle_policy_identity", "receipt_policy_identity"):
+            with self.subTest(field=field):
+                alpha = synthetic_root(
+                    "alpha",
+                    binding_override=lambda binding, field=field: replace(
+                        binding, **{field: canonical_identity("foreign-policy")}
+                    ),
+                )
+                beta = synthetic_root("beta")
+                with self.assertRaises(StandardTestReceiptProjectionError) as caught:
+                    _combine((alpha[0], beta[0]), (alpha[1], beta[1]))
+                self.assertEqual(
+                    caught.exception.code, "standard_receipt.binding_mismatch"
+                )
+
+    def test_duplicate_or_missing_root_refuses(self):
+        alpha, beta = self.roots("alpha", "beta")
+        with self.assertRaises(StandardTestReceiptProjectionError):
+            _combine(
+                (alpha[0], alpha[0]),
+                (alpha[1], alpha[1]),
+                locks=tuple(sorted((alpha[2], beta[2]), key=lambda i: i.uri)),
+            )
+        with self.assertRaises(StandardTestReceiptProjectionError):
+            _combine(
+                (alpha[0],),
+                (alpha[1],),
+                locks=tuple(sorted((alpha[2], beta[2]), key=lambda i: i.uri)),
+            )
+
     def test_participant_outside_its_root_lock_refuses(self):
         def foreign(binding):
             stranger = canonical_identity("stranger-lock")

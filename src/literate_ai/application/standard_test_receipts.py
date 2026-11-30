@@ -430,6 +430,15 @@ def combine_standard_project_test_receipts(
             _require_binding(
                 candidate.receipt, binding, candidate.receipt.subject_identity
             )
+            if (
+                binding.lifecycle_policy_identity != lifecycle_policy.identity
+                or binding.receipt_policy_identity != receipt_policy.identity
+                or binding.runner_identity != receipt_policy.runner_identity
+            ):
+                _error(
+                    "standard_receipt.binding_mismatch",
+                    "root binding names another policy or runner",
+                )
             if any(
                 participant.lock_identity != candidate.component_lock_identities[0]
                 for participant in binding.participants
