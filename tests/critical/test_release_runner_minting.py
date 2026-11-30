@@ -18,7 +18,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from literate_ai.adapters.release_runner_admission import admit_assigned_job
+from literate_ai.adapters.release_runner_admission import (
+    admit_assigned_job,
+    expected_job_environment,
+)
 from literate_ai.adapters.release_runner_minting import (
     JitConfig,
     MintRequest,
@@ -30,6 +33,13 @@ from literate_ai.adapters.release_runner_minting import (
 from literate_ai.application.receipt_evidence_pipeline import (
     ReceiptEvidencePipelineError,
 )
+from tests.critical.test_release_runner_admission import (
+    MINTED_PR,
+    PR_BASE,
+    PR_HEAD,
+    PR_MERGE,
+    pr_state,
+)
 from tests.support.fake_github_api import FakeGitHub
 
 TOKEN = "test-token"
@@ -40,14 +50,26 @@ REQUEST = MintRequest(
     repository="jordanhubbard/literate-ai",
     run_id="901",
     run_attempt="1",
-    head_sha=HEAD,
-    ref="refs/heads/main",
+    api_head_sha=HEAD,
+    api_head_ref="refs/heads/main",
+    execution_sha=HEAD,
+    execution_ref="refs/heads/main",
     event="push",
     workflow_path=".github/workflows/ci.yml",
     workflow_blob=BLOB,
     job_name="release-gate / linux",
     platform="linux",
 )
+PR_REQUEST = replace(
+    REQUEST,
+    api_head_sha=PR_HEAD,
+    api_head_ref="refs/heads/feature/x",
+    execution_sha=PR_MERGE,
+    execution_ref="refs/pull/497/merge",
+    event="pull_request",
+    pull_request=dict(MINTED_PR.pull_request),
+)
+DISPATCH_REQUEST = replace(REQUEST, event="workflow_dispatch")
 
 
 class _Interrupted(BaseException):
@@ -73,6 +95,8 @@ class MintingTests(unittest.TestCase):
             "jit_config",
             "jit_omit",
             "jit_drop_connection",
+            "pulls",
+            "commits",
         ):
             self.api.state.pop(key, None)
         self.api.state.update(
@@ -237,10 +261,17 @@ class MintingTests(unittest.TestCase):
 
     def test_another_run_is_refused_before_any_mint(self):
         for name, request in (
-            ("head", replace(REQUEST, head_sha="c" * 40)),
-            ("event", replace(REQUEST, event="pull_request")),
+            ("head", replace(REQUEST, api_head_sha="c" * 40, execution_sha="c" * 40)),
+            ("event", DISPATCH_REQUEST),
             ("path", replace(REQUEST, workflow_path=".github/workflows/x.yml")),
-            ("ref", replace(REQUEST, ref="refs/heads/other")),
+            (
+                "ref",
+                replace(
+                    REQUEST,
+                    api_head_ref="refs/heads/other",
+                    execution_ref="refs/heads/other",
+                ),
+            ),
         ):
             with self.subTest(name):
 
@@ -253,6 +284,238 @@ class MintingTests(unittest.TestCase):
         self.api.state["run"]["status"] = "completed"
         self.refused("runner.run_mismatch", lambda: self.mint().__enter__())
         self.assertEqual(self.api.state["jit_requests"], [])
+
+    def test_requests_split_the_api_head_from_the_execution_commit(self):
+        tag = replace(
+            DISPATCH_REQUEST,
+            api_head_ref="refs/tags/v1.4.0",
+            execution_ref="refs/tags/v1.4.0",
+        )
+        for request in (REQUEST, DISPATCH_REQUEST, tag, PR_REQUEST):
+            self.assertIsInstance(request, MintRequest)
+        for name, fields in (
+            (
+                "refs/pull on a push",
+                {
+                    "api_head_ref": "refs/pull/1/merge",
+                    "execution_ref": "refs/pull/1/merge",
+                },
+            ),
+            ("push executes another commit", {"execution_sha": "c" * 40}),
+            ("push executes another ref", {"execution_ref": "refs/heads/x"}),
+            ("push with a pull request", {"pull_request": PR_REQUEST.pull_request}),
+            (
+                "dispatch refs/pull",
+                {
+                    "event": "workflow_dispatch",
+                    "api_head_ref": "refs/pull/1/merge",
+                    "execution_ref": "refs/pull/1/merge",
+                },
+            ),
+            (
+                "dispatch executes another commit",
+                {"event": "workflow_dispatch", "execution_sha": "c" * 40},
+            ),
+            ("unsupported event", {"event": "schedule"}),
+            ("unsupported event 2", {"event": "pull_request_target"}),
+            ("a bare ref", {"api_head_ref": "main", "execution_ref": "main"}),
+        ):
+            with self.subTest(name):
+                self.refused(
+                    "runner.mint_invalid", lambda f=fields: replace(REQUEST, **f)
+                )
+        for name, fields in (
+            ("PR on refs/heads", {"execution_ref": "refs/heads/feature/x"}),
+            ("PR wrong number", {"execution_ref": "refs/pull/498/merge"}),
+            ("PR executes its head", {"execution_sha": PR_HEAD}),
+            ("PR executes its base", {"execution_sha": PR_BASE}),
+            ("PR without binding", {"pull_request": None}),
+            ("PR tag head", {"api_head_ref": "refs/tags/v1"}),
+        ):
+            with self.subTest(name):
+                self.refused(
+                    "runner.mint_invalid", lambda f=fields: replace(PR_REQUEST, **f)
+                )
+
+    def test_a_dispatch_run_is_minted_like_a_push(self):
+        self.api.state["run"]["event"] = "workflow_dispatch"
+        with self.mint(DISPATCH_REQUEST) as minted:
+            self.assertEqual(minted.event, "workflow_dispatch")
+            self.assertEqual(minted.execution_sha, minted.api_head_sha)
+            self.assertIsNone(minted.pull_request)
+            self.assertEqual(
+                expected_job_environment(minted)["LITAI_E4_EXPECTED_EVENT"],
+                "workflow_dispatch",
+            )
+        self.assert_retired()
+        # A dispatch record against a push run (event mismatch).
+        self.api.state["run"]["event"] = "push"
+        self.api.state["jit_requests"] = []
+
+        def body():
+            with self.mint(DISPATCH_REQUEST):
+                self.fail("the body must not run")
+
+        self.refused("runner.run_mismatch", body)
+        self.assertEqual(self.api.state["jit_requests"], [])
+
+    def serve_pr(self, **state):
+        self.api.state.update(pr_state(**state))
+
+    def test_a_pull_request_is_minted_admitted_and_confirmed_on_its_head(self):
+        self.serve_pr()
+        with self.mint(PR_REQUEST) as minted:
+            self.assertEqual(json.loads(self.record.read_text()), minted.to_dict())
+            self.assertEqual(
+                (minted.api_head_sha, minted.execution_sha, minted.pull_request),
+                (PR_HEAD, PR_MERGE, PR_REQUEST.pull_request),
+            )
+            # The API job head is A, never the merge commit.
+            self.api.state["jobs"] = [self.job(minted, head_sha=PR_HEAD)]
+            admit_assigned_job(
+                minted, api=self.api.origin, tls_context=self.api.client_context
+            )
+            self.api.state["jobs"] = [
+                self.job(
+                    minted, head_sha=PR_MERGE, status="completed", conclusion="success"
+                )
+            ]
+            self.refused(
+                "runner.confirm_failed",
+                lambda m=minted: confirm_minted_job(self.client(), m),
+            )
+            self.api.state["jobs"] = [
+                self.job(
+                    minted, head_sha=PR_HEAD, status="completed", conclusion="success"
+                )
+            ]
+            self.assertEqual(confirm_minted_job(self.client(), minted)["id"], 77)
+        self.assert_retired()
+
+    def test_a_pull_request_that_is_not_the_bound_one_is_never_minted(self):
+        stale, fork = "runner.pull_request_stale", "runner.fork_refused"
+        repo = {"full_name": REQUEST.repository}
+        entry = {
+            "number": 497,
+            "head": {"ref": "feature/x", "sha": PR_HEAD},
+            "base": {"ref": "release/1.4", "sha": PR_BASE},
+        }
+        for name, code, state, request in (
+            (
+                "fork head_repository",
+                fork,
+                {"run": {"head_repository": {"full_name": "fork/r"}}},
+                PR_REQUEST,
+            ),
+            (
+                "fork pull head",
+                fork,
+                {
+                    "pull": {
+                        "head": {
+                            "ref": "feature/x",
+                            "sha": PR_HEAD,
+                            "repo": {"full_name": "f/r"},
+                        }
+                    }
+                },
+                PR_REQUEST,
+            ),
+            ("zero pull_requests", stale, {"run": {"pull_requests": []}}, PR_REQUEST),
+            (
+                "two pull_requests",
+                stale,
+                {"run": {"pull_requests": [entry, {**entry, "number": 498}]}},
+                PR_REQUEST,
+            ),
+            (
+                "wrong N",
+                stale,
+                {},
+                replace(
+                    PR_REQUEST,
+                    execution_ref="refs/pull/498/merge",
+                    pull_request={**PR_REQUEST.pull_request, "number": "498"},
+                ),
+            ),
+            (
+                "head.sha is not A",
+                stale,
+                {"pull": {"head": {"ref": "feature/x", "sha": "4" * 40, "repo": repo}}},
+                PR_REQUEST,
+            ),
+            (
+                "merge_commit_sha is not M",
+                stale,
+                {"pull": {"merge_commit_sha": "5" * 40}},
+                PR_REQUEST,
+            ),
+            (
+                "no merge commit",
+                stale,
+                {"pull": {"merge_commit_sha": None}},
+                PR_REQUEST,
+            ),
+            (
+                "parents [A, B]",
+                stale,
+                {"commit": {"parents": [{"sha": PR_HEAD}, {"sha": PR_BASE}]}},
+                PR_REQUEST,
+            ),
+            (
+                "single parent",
+                stale,
+                {"commit": {"parents": [{"sha": PR_BASE}]}},
+                PR_REQUEST,
+            ),
+            (
+                "three parents",
+                stale,
+                {
+                    "commit": {
+                        "parents": [
+                            {"sha": PR_BASE},
+                            {"sha": PR_HEAD},
+                            {"sha": "7" * 40},
+                        ]
+                    }
+                },
+                PR_REQUEST,
+            ),
+            (
+                "base.ref is not the reviewed base",
+                stale,
+                {"pull": {"base": {"ref": "main", "sha": PR_BASE, "repo": repo}}},
+                PR_REQUEST,
+            ),
+            (
+                "base moved",
+                stale,
+                {
+                    "pull": {
+                        "base": {"ref": "release/1.4", "sha": "6" * 40, "repo": repo}
+                    }
+                },
+                PR_REQUEST,
+            ),
+            ("closed", stale, {"pull": {"state": "closed"}}, PR_REQUEST),
+            (
+                "a push request for the PR run",
+                "runner.run_mismatch",
+                {},
+                replace(REQUEST, api_head_sha=PR_HEAD, execution_sha=PR_HEAD),
+            ),
+        ):
+            with self.subTest(name):
+                self.serve_pr(**state)
+
+                def body(r=request):
+                    with self.mint(r):
+                        self.fail("the body must not run")
+
+                self.refused(code, body)
+                self.assertEqual(self.api.state["jit_requests"], [])
+                self.assertFalse(self.record.exists())
 
     def test_a_misnamed_minted_runner_is_still_retired(self):
         self.api.state["jit_runner_name"] = "someone-else"

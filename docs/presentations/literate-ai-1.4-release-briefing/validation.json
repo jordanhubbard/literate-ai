@@ -20,7 +20,12 @@
     "builder": "build_deck.py",
     "builder_sha256": "8965f9aafef659283e5d787fe060c6d15c58b0a3454913b67c9e03232dadf74a",
     "candidate": "cb9073b2c",
-    "toolchain": "python-pptx 1.0.2 from make doc-toolchain-bootstrap (Python 3.12)"
+    "toolchain": "python-pptx 1.0.2 from make doc-toolchain-bootstrap (Python 3.12)",
+    "default_rebuild": {
+      "builder_sha256": "f1212fd6764409e97930f25f84f96efec42ef94f08a97411aa658c60a04433f5",
+      "inputs": "defaults (no --candidate/--readiness): the dated cb9073b2c snapshot",
+      "result": "slide text, table cells and speaker notes identical to this package, slide for slide; the package bytes are kept (python-pptx ZIP timestamps differ on rebuild)"
+    }
   },
   "rendered_review": {
     "renderer": "LibreOffice headless PDF export with FONTCONFIG_FILE mapping Helvetica Neue to Liberation Sans (Aptos has no mapping and falls back to DejaVu Sans), pdftoppm 100 dpi, ImageMagick montage",

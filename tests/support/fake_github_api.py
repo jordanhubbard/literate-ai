@@ -274,6 +274,18 @@ class FakeGitHub:
                         json.dumps(batch).encode(),
                         [("Content-Type", "application/json")],
                     )
+                # repos/o/r/pulls/N and repos/o/r/git/commits/SHA (a pull
+                # request's current state and its merge commit's parents).
+                if parts[3:4] == ["pulls"] and len(parts) == 5:
+                    pull = state.get("pulls", {}).get(parts[4])
+                    if pull is None:
+                        return self._send(404, b"{}")
+                    return self._json(pull)
+                if parts[3:5] == ["git", "commits"] and len(parts) == 6:
+                    commit = state.get("commits", {}).get(parts[5])
+                    if commit is None:
+                        return self._send(404, b"{}")
+                    return self._json(commit)
                 # repos/o/r/actions/...
                 tail = parts[4:]
                 if tail[:1] == ["runners"] and len(tail) == 2:

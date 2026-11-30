@@ -2,7 +2,9 @@
 
 Every factual line in the [narrative](NARRATIVE.md) cites one of the claims below.
 The sources are in this repository at the 1.4 collateral candidate (`cb9073b2c` plus
-documentation-only collateral commits). The film makes no adoption-rate,
+documentation-only collateral commits). R17 and R18 were added, and every other
+claim rechecked unchanged, when the 1.4.0 highlights were refreshed against
+`7b7384e2b` and the release runner's head and execution binding (D82). The film makes no adoption-rate,
 market-share, benchmark or timing claim. Product claims never come from commit
 messages; performance lines cite the source that changed.
 
@@ -29,11 +31,15 @@ messages; performance lines cite the source that changed.
 - **R10** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): CI timing reports critical-path and runner time only from explicit dependency or runner records; full qualification no longer repeats platform-smoke modules that the Windows test shards and macOS qualification already run.
 - **R16** [Performance observations record](../../../verification/performance-observations-1.4.json) and [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights): the speed-up figures earlier drafts quoted from commit messages were withdrawn because none was bound to the source that ran; 1.4.0 makes no timing claim, and measured improvements will be reported from fresh qualified measurements. The record's retained logs are mixed-source, unqualified historical evidence, not a speed-up.
 
+- **R17** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Less repeated work in pull-request cycles", and the [1.4.0 detailed changes](../../../release-notes/1.4.0-changes.md): installed end-to-end checks always run in full and are never reused; generic gates and Python suites whose input coverage cannot be established are rerun instead of reused, and tested-pin bindings are authenticated when they are used.
+
 ## Gates and deferrals
 
 - **R11** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Releases and review": the human-only review default remains; an authorized-policy reviewer must be selected explicitly; operator acceptance is a separate opt-in.
 - **R12** [Release skill](https://github.com/jordanhubbard/literate-ai/blob/main/skills/agent/release-project/SKILL.md) steps 3 and 4: `litai release check` runs on the exact clean prepared commit; every release refreshes its user-facing documentation and collateral through a reviewed inventory before preparation. [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) states this for every minor or major release.
 - **R13** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Deferred to 1.5.0": with recorded user approval, existing-repository delivery as the primary adoption path (SDLC-001), declared execution-worker routing and the lab authority refresh, among others, move to 1.5.0.
+
+- **R18** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Releases and review", the [1.4.0 detailed changes](../../../release-notes/1.4.0-changes.md) (D56, D82) and the [CI profile selection draft](../../architecture/ci-profile-selection-component.md): the coordinator mints, confirms and retires one just-in-time release runner per job and alone holds the repository-admin credential; hosts set up with the release-runner custodian only run it. A same-repository pull request run binds its API head and the merge commit it executes, whose parents are exactly `[base, head]`; any later move is refused, as are fork pull requests and events other than `push`, `workflow_dispatch` and `pull_request`. The film does not narrate signed release evidence, which applies only to projects that enable the optional `authenticated_receipt` policy.
 
 ## Upgrade
 
@@ -42,6 +48,9 @@ messages; performance lines cite the source that changed.
 
 ## Reconciliation before release
 
-The 1.4.0 highlights must be reconciled with `docs/roadmap/release-goals.json`
-before `litai release prepare`. If that changes any claim above, change the
-narrative and re-record only the affected turns.
+The 1.4.0 highlights were refreshed against `7b7384e2b` and D82 in the final source
+batch. That refresh added turns 04.09, 04.10, 05.05 and 05.06 (R17, R18) and
+renumbered the former 05.05 and 05.06 as 05.07 and 05.08; no other claim above
+changed. No turn has been recorded with the approved cast, so nothing is
+re-recorded. If the highlights change again before `litai release prepare`, change
+the narrative and re-record only the affected turns.

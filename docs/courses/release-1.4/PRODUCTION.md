@@ -5,7 +5,8 @@ release recording with the approved cast, the release render and the human
 listening, viewing, factual and accessibility approval are all pending. No 1.4 film
 is published. The local espeak-ng scratch cut predates the 2026-11-29 correction that
 removed every timing figure (turns 01.02, 04.02–04.06 and 05.01, and the chapter 04
-panel) and is stale; rebuild it before any timing or layout review.
+panel) and the four turns added for the refreshed highlights (04.09, 04.10, 05.05
+and 05.06), and is stale; rebuild it before any timing or layout review.
 
 ## Cast and voices
 

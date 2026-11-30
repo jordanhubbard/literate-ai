@@ -35,6 +35,14 @@ Claims come from `CHANGELOG.md` (1.4.0 highlights), the named source changes (no
 commit messages), the release-goal manifest `docs/roadmap/release-goals.json`, the
 roadmap `docs/roadmap/active-work.md` and the approved deferral records. The deck
 quotes no timing: earlier figures were not bound to the source that ran. Measured
-improvements will be reported from fresh qualified measurements. Regenerate the deck when the release
-scope or readiness counts change before publication. The deck is a status
+improvements will be reported from fresh qualified measurements. The deck is a status
 artifact, not release evidence.
+
+## Final rendering
+
+The tracked deck and `validation.json` are the dated snapshot at `cb9073b2c` and
+remain unchanged history. The final readiness rendering passes the release commit
+and a readiness input computed at that commit explicitly; it produces publication
+artifacts only (deck and manifest), outside the repository, so no tracked file is
+edited after the release commit. All 12 slides, the speaker notes and a rendered
+review of the final artifact remain required.
