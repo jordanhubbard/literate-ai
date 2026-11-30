@@ -72,7 +72,10 @@ from literate_ai.adapters.cache.standard import (
     FilesystemStandardSourceAdmissionPublisher,
     FilesystemStandardSourceRestorer,
 )
-from literate_ai.adapters.project_validation import FilesystemProjectValidationAdapter
+from literate_ai.adapters.project_validation import (
+    FilesystemProjectValidationAdapter,
+    ProjectValidationError,
+)
 from literate_ai.adapters.standard_lifecycle_binding import (
     InstalledFrameworkDistribution,
     InstalledFrameworkDistributionMember,
@@ -86,11 +89,13 @@ from literate_ai.application import (
 )
 from literate_ai.application.pinned_test_dispatch import AdmissionEvent, DispatchAction
 from literate_ai.cli import main
+from literate_ai.cli.errors import CliFailure
 from literate_ai.contracts import (
     ContentIdentity,
     StandardSourceAdmissionMembership,
     canonical_identity,
 )
+from literate_ai.projects import discover_project
 from tests.e2e import test_cli_model_free_rebuild as fixture
 
 SAMPLE = "litai/samples/hello-component"
@@ -718,14 +723,28 @@ class AdmittedRebuildTests(_PublicAdmissionContinuation):
         wrong = canonical_identity({"s5c-control": "another request identity"})
         producer_return = generation_cli._AdmittedProducerReturn
         authority_inventory = FilesystemProjectValidationAdapter.authority_inventory
-        calls = []
 
-        def changed_authority(adapter, *args, **kwargs):
-            inventory, identity = authority_inventory(adapter, *args, **kwargs)
-            calls.append(identity)
-            if len(calls) > 1:
-                identity = canonical_identity({"s5c-control": "changed authority"})
-            return inventory, identity
+        def inventory_fault(refuse_call: int, refuse):
+            calls = []
+
+            def fault(adapter, *args, **kwargs):
+                calls.append(None)
+                if len(calls) == refuse_call:
+                    return refuse(adapter, *args, **kwargs)
+                return authority_inventory(adapter, *args, **kwargs)
+
+            return patch.object(
+                FilesystemProjectValidationAdapter, "authority_inventory", fault
+            )
+
+        def refused_first(_adapter, *_args, **_kwargs):
+            raise ProjectValidationError(
+                "project.control_refusal", "controlled first inventory refusal"
+            )
+
+        def changed_second(adapter, *args, **kwargs):
+            inventory, _identity = authority_inventory(adapter, *args, **kwargs)
+            return inventory, canonical_identity({"s5c-control": "changed authority"})
 
         cases = (
             (
@@ -758,22 +777,49 @@ class AdmittedRebuildTests(_PublicAdmissionContinuation):
                 "source_admission.publication_unobserved",
             ),
             (
+                "first continuation inventory read refused",
+                inventory_fault(1, refused_first),
+                "project.control_refusal",
+            ),
+            (
                 "authority changed before the continuation",
-                patch.object(
-                    FilesystemProjectValidationAdapter,
-                    "authority_inventory",
-                    changed_authority,
-                ),
+                inventory_fault(2, changed_second),
                 "admission_dispatch.catalog_changed",
             ),
         )
         for index, (label, fault, code) in enumerate(cases):
             with self.subTest(label), fault:
+                before = set(self.accepted_entries())
                 error, seen = self.continued(f"refused-{index}", refused=code)
                 self.assertEqual(len(seen.generated_nodes), 1)
                 self.assertEqual(seen.locks, ["rebuild"])
-                if code != "source_admission.publication_unobserved":
-                    self.assertIn("source admission completed", error["message"])
+                # The admission stays published, is never rolled back, and the
+                # refusal keeps its own code while naming the published member.
+                [published] = seen.publications
+                [added] = set(self.accepted_entries()) - before
+                self.assertEqual(added.membership.identity.uri, published)
+                self.assertIn("source admission completed", error["message"])
+                self.assertIn(published, error["message"])
+
+    def test_sdk_acquisition_does_not_reacquire_the_held_lifecycle_lock(self):
+        """Seam control only, not the required real repository-source SDK control.
+
+        Under --rebuild-after-admit the producer command already holds the
+        project lifecycle lock, so repository-source SDK acquisition must borrow
+        it. Until the cooperative owner provides validated borrowing, the seam
+        refuses at once rather than contending with its own lock.
+        """
+
+        project = discover_project(self.project)
+        with self.assertRaises(CliFailure) as refused:
+            rebuild_cli._sdk_acquisition_lock(project, caller_holds_lock=True)
+        self.assertEqual(
+            refused.exception.code, "admission_dispatch.lock_borrowing_unavailable"
+        )
+        with observe_owners() as seen:
+            with rebuild_cli._sdk_acquisition_lock(project, caller_holds_lock=False):
+                pass
+        self.assertEqual(seen.locks, ["sdk-acquisition"])
 
     def test_continuation_requires_admit_and_host_acknowledgement(self):
         for extra, code in (

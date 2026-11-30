@@ -87,7 +87,7 @@ from literate_ai.projects import (
 )
 from literate_ai.storage import FileSystemCAS
 
-from .errors import CliFailure
+from .errors import CLI_ERROR_MESSAGE_CHARS, CLI_ERROR_MESSAGE_MAX_CHARS, CliFailure
 
 GENERATION_RESULT_SCHEMA = "literate-ai/coding-cli-generation@11"
 LEGACY_GENERATION_RESULT_SCHEMA = "literate-ai/coding-cli-generation@10"
@@ -770,6 +770,8 @@ def _admit_generated_source(args, generated, project, directories, producer=None
             if not isinstance(entry, ContentIdentity):
                 raise CliFailure(
                     "source_admission.publication_unobserved",
+                    "source admission completed and remains published: "
+                    f"{membership.identity.uri}; the admitted rebuild did not start: "
                     "accepted-source publisher did not report its published entry",
                 )
             producer.append(
@@ -933,7 +935,36 @@ def _generate_and_admit(args, *, continue_with=None) -> dict[str, Any]:
 
 
 def _rebuild_after_admit(args, project, prepared, producer, admissions):
-    """Continue with exactly this command's producer returns, in memory."""
+    """Continue with exactly this command's producer returns, in memory.
+
+    Admission has already published its members when this runs. Any refusal on
+    the whole continuation boundary (handoff, catalog, schedule or rebuild) keeps
+    its own code and cause and also names the admissions that remain published;
+    nothing is rolled back.
+    """
+
+    if not producer:
+        raise CliFailure(
+            "admission_dispatch.nothing_admitted",
+            "--rebuild-after-admit found no member admitted by this command",
+        )
+    try:
+        return _continue_after_admit(args, project, prepared, producer)
+    except CliFailure as exc:
+        admitted = ", ".join(item["membership_identity"] for item in admissions)
+        # Lead with the published admissions so a bounded message keeps them.
+        raise CliFailure(
+            exc.code,
+            f"source admission completed and remains published: {admitted}; "
+            f"the admitted rebuild did not complete: {exc.message}",
+            message_limit=min(
+                CLI_ERROR_MESSAGE_MAX_CHARS,
+                max(exc.message_limit, CLI_ERROR_MESSAGE_CHARS + 128 * len(admissions)),
+            ),
+        ) from exc
+
+
+def _continue_after_admit(args, project, prepared, producer):
 
     from literate_ai.adapters.admitted_source_dispatch import (
         AdmittedRebuildContinuation,
@@ -946,16 +977,14 @@ def _rebuild_after_admit(args, project, prepared, producer, admissions):
         FilesystemProjectValidationAdapter,
         ProjectValidationError,
     )
-    from literate_ai.application import StandardAdmittedSourceHandoff
+    from literate_ai.application import (
+        StandardAdmittedSourceHandoff,
+        StandardSourceAdmissionError,
+    )
 
     from .dispatch import _parser
     from .rebuild import rebuild_from_args
 
-    if not producer:
-        raise CliFailure(
-            "admission_dispatch.nothing_admitted",
-            "--rebuild-after-admit found no member admitted by this command",
-        )
     lock = prepared.locked_authority_snapshot.authority.lock
     try:
         handoff = StandardAdmittedSourceHandoff(
@@ -983,7 +1012,11 @@ def _rebuild_after_admit(args, project, prepared, producer, admissions):
             schedule,
             tuple(item.published_entry_identity for item in producer),
         )
-    except (AdmittedSourceDispatchError, ProjectValidationError) as exc:
+    except (
+        AdmittedSourceDispatchError,
+        ProjectValidationError,
+        StandardSourceAdmissionError,
+    ) as exc:
         raise CliFailure(exc.code, exc.message) from exc
     arguments = [
         "rebuild",
@@ -998,17 +1031,9 @@ def _rebuild_after_admit(args, project, prepared, producer, admissions):
     ]
     for entry in continuation.entry_identities:
         arguments.extend(("--source-cache-entry", entry.uri))
-    try:
-        rebuilt = rebuild_from_args(
-            _parser().parse_args(arguments), admitted_continuation=continuation
-        )
-    except CliFailure as exc:
-        admitted = ", ".join(item["membership_identity"] for item in admissions)
-        raise CliFailure(
-            exc.code,
-            f"{exc.message} (source admission completed and remains published: "
-            f"{admitted}; the admitted rebuild did not complete)",
-        ) from exc
+    rebuilt = rebuild_from_args(
+        _parser().parse_args(arguments), admitted_continuation=continuation
+    )
     return {
         "admission_dispatch": {
             **schedule.to_dict(),

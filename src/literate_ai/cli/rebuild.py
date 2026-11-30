@@ -734,6 +734,27 @@ def _standard_rebuild_from_args(
     return aggregated
 
 
+def _sdk_acquisition_lock(project: LoadedProject, *, caller_holds_lock: bool):
+    """Return the lifecycle-lock scope for repository-source SDK acquisition.
+
+    An ordinary rebuild acquires the project lifecycle lock here. An admitted
+    continuation already runs under its producer command's lock, and a second
+    acquisition in the same process would contend with itself. Until the
+    cooperative lifecycle-lock owner provides validated borrowing of the held
+    lock, this path refuses immediately instead of timing out against itself.
+    """
+
+    if not caller_holds_lock:
+        return project_lifecycle_lock(project.root, operation="sdk-acquisition")
+    raise CliFailure(
+        "admission_dispatch.lock_borrowing_unavailable",
+        "repository-source SDK acquisition under --rebuild-after-admit needs "
+        "validated borrowing of the held project lifecycle lock, which is not "
+        "available yet; run generate --admit and rebuild --from-accepted-source "
+        "separately",
+    )
+
+
 def _admitted_continuation_invalidation(
     project: LoadedProject, prepared, continuation, revisions
 ) -> ComponentInvalidationDecision:
@@ -913,7 +934,9 @@ def _standard_rebuild_one_component_impl(
                 node.revision.repository_sources
                 for node in snapshot.authority.lock.nodes
             ):
-                with project_lifecycle_lock(project.root, operation="sdk-acquisition"):
+                with _sdk_acquisition_lock(
+                    project, caller_holds_lock=admitted_continuation is not None
+                ):
                     return acquisition(snapshot)
             return acquisition(snapshot)
 
