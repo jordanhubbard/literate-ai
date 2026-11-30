@@ -69,7 +69,7 @@ class RepositoryUpdateError(RuntimeError):
         super().__init__(message)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class PlannedRepositoryLineageUpdate:
     contract: RepositoryLineageUpdatePlan
     catalogs: InheritedCatalogPlan
@@ -741,7 +741,7 @@ class FilesystemRepositoryUpdateAdapter:
             )
             for item in files
         )
-        return PlannedRepositoryLineageUpdate(
+        planned = PlannedRepositoryLineageUpdate(
             RepositoryLineageUpdatePlan(
                 project.definition.identity,
                 previous,
@@ -750,6 +750,13 @@ class FilesystemRepositoryUpdateAdapter:
             ),
             catalogs,
         )
+        if observation is not None:
+            # S6 constraint 2: a predecessor-bound selection is prospective;
+            # every write entry refuses it (``apply`` below).
+            from .project_layout_predecessor import mark_prospective
+
+            mark_prospective(planned, observation._predecessor)
+        return planned
 
     def apply(
         self,
@@ -765,6 +772,12 @@ class FilesystemRepositoryUpdateAdapter:
     ) -> AppliedRepositoryLineageUpdate:
         """Apply safe inherited deltas and one optional final transaction stage."""
 
+        # S6 constraint 2: refuse a predecessor-bound (prospective) selection
+        # at the FIRST write entry, before any read or write, also on a native
+        # adapter after the predecessors published.
+        from .project_layout_predecessor import refuse_prospective
+
+        refuse_prospective(planned)
         if not isinstance(planned, PlannedRepositoryLineageUpdate):
             raise TypeError("repository update apply requires a typed plan")
         if not isinstance(take_upstream, frozenset) or any(

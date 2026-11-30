@@ -248,6 +248,32 @@ class ContentStepTests(_Content):
             apply_project_update(planned.private, self.root)
         self.assertEqual(raised.exception.code, "project.layout.prospective_apply")
 
+    def test_prospective_lineage_selection_never_applies(self):
+        """Codex counter: a predecessor-bound repository-lineage selection is
+        marked prospective and refused at the FIRST write entry of a NATIVE
+        adapter, even after the predecessor published, before any write."""
+        from literate_ai.adapters.repository_updates import (
+            FilesystemRepositoryUpdateAdapter,
+            PlannedRepositoryLineageUpdate,
+        )
+
+        value, _plan = self.issue()
+        planned = PlannedRepositoryLineageUpdate(None, None)
+        predecessor.mark_prospective(planned, value)
+        self.apply_metadata()
+        before = census(self.root)
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("a prospective selection reached planning")
+
+        adapter = FilesystemRepositoryUpdateAdapter(
+            lineage_resolver=forbidden, catalog_planner=forbidden
+        )
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            adapter.apply(self.root, planned)
+        self.assertEqual(raised.exception.code, "project.layout.prospective_apply")
+        self.assertEqual(census(self.root), before)
+
     def test_bound_plan_applies_natively_through_the_journal(self):
         step = self.step(validator=lambda root: None)
         planned, _ = self.planned(step)
