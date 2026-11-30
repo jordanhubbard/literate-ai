@@ -253,8 +253,12 @@ RUNTIME_MODULE_INVENTORIES: tuple[RuntimeModuleInventory, ...] = (
             ("os.path", "posixpath", "os"),
         ),
         runtime_facts=_PY315_RUNTIME_FACTS,
+        # The DIRECT-runtime toolchain (P2, row 9 front door): discovered with
+        # the reviewed runtime executable itself as the pinned command, so the
+        # launcher is the runtime and no virtual-environment launcher path is
+        # bound. It still binds the libpython path, digest, device and inode.
         toolchain_identity=(
-            "sha256:5e617b1fd0840b22638adccb045201a6b247fa83e790dc439c265c77f4f0ae69"
+            "sha256:19d8b9d4514c162e9d0432254b9ef41a9c0fb205306f764e4e8b40510eac1aca"
         ),
     ),
 )
