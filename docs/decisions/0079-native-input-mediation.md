@@ -257,6 +257,42 @@ authority, before the archive and the owned directory are released.
 - **Scope.** This closes nothing. The zero-child consumer (S4d-3b) and every
   residual decision are separate reviews.
 
+### S4d-3b: the zero-child consumer (inactive)
+
+- **Observer.** `MediatedInputObserver` is an S4c `observe` that never runs
+  the unit or starts a process.
+- **Bootstrap.** It reads the operator-named profile from the held
+  configuration (a bootstrap read that grants nothing). It then selects the
+  reviewed runtime, holds its files by descriptor at their approved digests,
+  and computes the target T, the project observation, the unit and startup
+  closures, the sealed archive, the mediated namespace, the projection P and
+  the consumer contract C.
+- **Full configuration.** It loads the configuration in full, scoped to C and
+  T, and requires its identity to equal the bootstrap read.
+- **Untrusted hints.** A selection key K computed from these facts finds an
+  untrusted, bounded hint naming a candidate pin and plan. The existing index
+  entry and its documents are hints too:
+  - every document is decoded only after a streaming shape prescan;
+  - every closure entry is checked against its owner's count and byte limits,
+    and every label against a typed coordinate table, before any read;
+  - the producer's data and stdlib coordinates are replayed exactly at their
+    recorded digests.
+- **Reconstruction.** M, R and B are rebuilt with the producer's own
+  constructions and must be byte-equal. All thirteen pin roles are rebuilt and
+  the pin must be equal.
+- **S.** S, the producer's observed outputs, must carry this consumer's exact
+  mediation section, including P. It stays untrusted until the unchanged S4c
+  graph verification.
+- **Rechecks.** `recheck_subject` is a fresh zero-child rebind that must give
+  the same P, plus a re-pin; `require_current` re-observes owned inputs only.
+- **Outcomes.** A missing or invalid hint is the existing S4c RUN path. The
+  documents carry `consumer-subject-not-observed`, so the production gate
+  always misses. The publication-side hint writer is not enabled.
+- **Proof.** A kernel filter that kills clone, clone3, execve and execveat,
+  installed before any selection import, lets the complete signed consumer
+  path finish. The same filter kills raw and library spawn controls that
+  succeed without it.
+
 ## Consequences
 
 Kernel-provided inputs stay an open, named residual. The bound and normalized
