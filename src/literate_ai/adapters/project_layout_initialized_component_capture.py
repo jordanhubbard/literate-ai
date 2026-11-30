@@ -16,6 +16,7 @@ from literate_ai.adapters import project_layout_framework_resources as resource_
 from literate_ai.adapters import project_layout_framework_source_proofs as proof_module
 from literate_ai.adapters import project_layout_initialized_items as item_module
 from literate_ai.adapters import project_layout_planning as planning
+from literate_ai.adapters import project_layout_predecessor as predecessor_module
 from literate_ai.adapters.update_merge import UpdateBases
 from literate_ai.contracts.paths import canonical_relative_posix_path
 
@@ -27,6 +28,8 @@ def _build_capture():
     resources_current = resource_module.require_current_framework_resources
     inventory = item_module.original_initialized_item_inventory
     namespace = core._require_original_source_namespace
+    issued_predecessor = core._issued_predecessor
+    planned_row = predecessor_module.require_planned_row
     classes_current, data_current = core._classes_current, proof_module._data_current
     observe = core.observe_initialized_component_layout_transition
     reader_type = core.FilesystemLockedGenerationAuthorityReader
@@ -55,6 +58,7 @@ def _build_capture():
             "item_module",
             "leaf",
             "planning",
+            "predecessor_module",
         )
     )
     original_scandir = os.scandir
@@ -66,6 +70,7 @@ def _build_capture():
                 (
                     "_classes_current",
                     "_require_original_source_namespace",
+                    "_issued_predecessor",
                     "_LOAD_CATALOG",
                     "_LOCK_SNAPSHOT",
                     "_LOCK_READ",
@@ -105,6 +110,7 @@ def _build_capture():
                 ),
             ),
             (leaf, ("read_migration_file", "_read", "_windows")),
+            (predecessor_module, ("require_planned_row", "predecessor_for")),
             (
                 planning,
                 ("_MAX_FILE_BYTES", "_MAX_ENTRIES", "_MAX_TOTAL_BYTES", "_stamp"),
@@ -318,9 +324,17 @@ def _build_capture():
             if row["kind"] == "directory"
         }
 
+        # S6 predecessor mode: the ISSUED predecessor owning this exact
+        # snapshot/context (None natively). Its created leaves have no native
+        # witness; they are admitted ONLY as its exact planned link facts and
+        # its own full input currentness, never by a live read.
+        issued = checked(issued_predecessor, snapshot, context)
+
         def original_current():
             seals()
             admit_resources(resources)
+            if issued is not None:
+                issued.require_current()
             for proof in source_proofs:
                 admit_proof(proof)
             if (
@@ -363,6 +377,11 @@ def _build_capture():
                 row = frozen_nodes.get(path)
                 if row is None or row["kind"] != "file":
                     fail("original public source leaf witness unavailable")
+                if "planned" in row:
+                    if issued is None:
+                        fail("planned source leaf without its issued predecessor")
+                    planned_row(issued, path, dict(row), frozen_contents.get(path))
+                    continue
                 native, payload, mode = file_read(
                     snapshot.root / path,
                     maximum_bytes=maximum,

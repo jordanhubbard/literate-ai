@@ -51,6 +51,31 @@ def _commit(root):
     )
 
 
+def _partition(test, observation, declared) -> tuple[set[str], set[str]]:
+    """Split journal-declared lock coordinates by the observation's ACTUAL
+    capture scope (its framework root), with an explicit root exclusion.
+
+    Since F3 the journal custody also declares the owner's ROOT lock
+    coordinates. ``observe_project_layout`` of the contained project captures
+    only its framework root, so those are outside its scope: they must be
+    absent from the inventory (never silently admitted), and every one of
+    them must be a root coordinate that still exists natively (the
+    framework owner admits them through its own decoder, F3).
+    """
+    root = observation.snapshot.root
+    scope = observation.context.framework_root.relative_to(root).as_posix()
+    test.assertEqual(scope, "litai")
+    inside = {p for p in declared if p == scope or p.startswith(scope + "/")}
+    outside = set(declared) - inside
+    test.assertTrue(outside)  # F3: the root coordinates ARE declared
+    members = {row["path"] for row in observation.inventory["members"]}
+    test.assertFalse(outside & members)
+    for path in outside:
+        test.assertNotEqual(path.split("/", 1)[0], scope)
+        test.assertTrue(os.path.lexists(root / path), path)
+    return inside, outside
+
+
 def _without(inventory: dict, excluded: set[str]) -> dict:
     """The inventory without the owner's custody-declared lock coordinates."""
     result = dict(inventory)
@@ -112,7 +137,11 @@ class PredecessorObservationTests(_LegacyFixture):
         journal, _intent = _load_journal(
             layout_coordination(self.root), plan["plan_identity"]
         )
-        locks = set(predecessor.metadata_lock_declarations(self.root, journal))
+        declared = set(predecessor.metadata_lock_declarations(self.root, journal))
+        locks, outside = _partition(self, live, declared)
+        self.assertFalse(
+            outside & {row["path"] for row in prospective.inventory["members"]}
+        )
         self.assertTrue(locks)
         self.assertEqual(
             _without(prospective.inventory, locks), _without(live.inventory, locks)
@@ -244,9 +273,13 @@ class OwnerLockCustodyObservationTests(_LegacyFixture):
         )
         live = observe_project_layout(self.root, lock_custody=journal)
         inventory = live.inventory
+        locks, _outside = _partition(self, live, locks)
+        directories, _outside = _partition(
+            self, live, self.lock_paths(journal, "directory")
+        )
         self.assertEqual(
             sorted(inventory["owner_lock_custody"]),
-            sorted(locks | self.lock_paths(journal, "directory")),
+            sorted(locks | directories),
         )
         rows = {row["path"]: row for row in inventory["members"]}
         for path in locks:

@@ -655,20 +655,19 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class ConvertedPredecessorStepSevenTests(unittest.TestCase):
-    """Step-7 sites on a CURRENT-source converted legacy-root fixture.
+    """Step 7 on a CURRENT-source converted legacy-root fixture.
 
     Fixture: the CURRENT e2e ``_LegacyMigrationInitializationAdapter`` with a
-    placeholder origin modelled as the running origin. NOT published 1.3.1,
-    NOT native-platform qualification.
+    placeholder origin modelled as the running origin (Git). NOT published
+    1.3.1, NOT native-platform qualification.
 
-    PARTIAL (logged OPEN): retained source and the recorded wrapper now plan
-    in predecessor mode (P's bound root node, planned producer reads, only
-    live rows close), and the Component namespace witness comes from the
-    ISSUED predecessor owning the exact snapshot/context. The Component
-    transition then still refuses, typed, before any write: its catalog is
-    loaded from the LIVE legacy project, whose definition differs from the
-    planned one (``framework_directory``, ``test_receipt``). Pinned so the
-    open join cannot silently pass or change.
+    The recorded-wrapper Component transition plans against P_meta: its
+    catalog is loaded by the generic owner from the LIVE legacy manifest,
+    which must be exactly the source P_meta removes (bytes bound by its plan
+    identity), with every catalog input identical under P's planned project.
+    The converted project is then APPLICABLE and its whole public plan equals
+    the fresh native plan after the real metadata apply under the ONLY
+    declared normalization (framework directory node -> planned token).
     """
 
     def setUp(self):
@@ -687,7 +686,72 @@ class ConvertedPredecessorStepSevenTests(unittest.TestCase):
         commit(self.root)
         self.origin = converted._origin()
 
-    def test_component_transition_refuses_typed_in_predecessor_mode(self):
+    def planned(self):
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            observe_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+        from tests.critical.test_update_layout_composer import census
+
+        value, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        self.assertTrue(plan["applicable"])
+        before = census(self.root)
+        with patch.object(resources, "_read_current_origin", return_value=self.origin):
+            public, selection = observe_existing_framework_authority(
+                observe_project_layout(self.root, predecessor=value)
+            )
+        self.addCleanup(close_observed_framework_selection, selection)
+        self.assertEqual(census(self.root), before)  # planning wrote nothing
+        return value, plan, public, selection
+
+    def test_converted_project_plans_and_equals_the_native_plan(self):
+        from literate_ai.adapters.project_layout_migration import (
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+        from literate_ai.contracts import canonical_identity
+
+        value, plan, planned, planned_selection = self.planned()
+        self.assertTrue(planned["applicable"])
+        # The converted wrapper Component really is planned (not skipped).
+        self.assertEqual(
+            [row.source_kind for row in planned_selection.component_endpoints],
+            ["recorded-wrapper"],
+        )
+        apply_legacy_layout_migration(
+            self.root,
+            plan["plan_identity"],
+            acknowledge=True,
+            references=(_REFERENCE,),
+            place_forward_skills=False,
+        )
+        journal, intent = _load_journal(
+            layout_coordination(self.root), plan["plan_identity"]
+        )
+        with patch.object(resources, "_read_current_origin", return_value=self.origin):
+            live, live_selection = read_existing_framework_authority(
+                self.root, lock_custody=journal
+            )
+        self.addCleanup(close_observed_framework_selection, live_selection)
+        self.assertTrue(live["applicable"])
+        token = planned["framework_node"]
+        self.assertEqual(token["planned"], value.identity)
+        self.assertEqual(list(live["framework_node"][:2]), intent["future_node"][:2])
+        normalized = {**live, "framework_node": token}
+        del normalized["plan_identity"]
+        normalized["plan_identity"] = canonical_identity(normalized).uri
+        self.assertEqual(normalized, planned)
+        self.assertEqual(
+            dict(live_selection.coordinate_map), dict(planned_selection.coordinate_map)
+        )
+
+    def test_changed_live_manifest_never_joins_the_planned_catalog(self):
+        # An edit of the live legacy manifest after P_meta is issued:
+        # the catalog owner would load it, but it is no longer the source P
+        # removes; the issuing owner's currentness refuses before any join.
         from literate_ai.adapters.project_layout_framework_ingress import (
             observe_existing_framework_authority,
         )
@@ -695,17 +759,90 @@ class ConvertedPredecessorStepSevenTests(unittest.TestCase):
             observe_project_layout,
         )
 
-        value, plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
-        self.assertTrue(plan["applicable"])
+        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        manifest = self.root / "literate.project.json"
+        data = manifest.read_bytes()
+        manifest.write_bytes(data + b"\n")
         with patch.object(resources, "_read_current_origin", return_value=self.origin):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 observe_existing_framework_authority(
                     observe_project_layout(self.root, predecessor=value)
                 )
-        self.assertEqual(
-            (raised.exception.code, raised.exception.message),
-            (
-                "project.layout.component_transition_unavailable",
-                "original Component/project/physical namespace differs",
+        self.assertEqual(raised.exception.code, "project.layout.plan_stale")
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class InitializedComponentPredecessorParityTests(unittest.TestCase):
+    """Initialized-Component capture in predecessor mode (step 7).
+
+    Fixture: CURRENT-source ``LEGACY_ROOT_FIXTURE`` starter (``empty=False``)
+    with the initialized ``samples/hello-component``. The capture now admits
+    P's planned leaves (``litai/.literate/update-bases.json``) ONLY as exact
+    link facts under the issuing owner's currentness, and the typed census is
+    no fake coordinate. On this fixture the NATIVE owner refuses typed (the
+    initialization baseline names the starter's producer lock/audit, which
+    no item proof covers); the prospective plan must refuse identically.
+    """
+
+    def test_prospective_refusal_equals_native(self):
+        from literate_ai.adapters.project_initialization import (
+            FilesystemProjectInitializationAdapter,
+        )
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            observe_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_migration import (
+            _load_journal,
+            apply_legacy_layout_migration,
+            layout_coordination,
+        )
+        from literate_ai.adapters.project_layout_planning import (
+            observe_project_layout,
+        )
+        from tests.support import fixtures_test_repository_initialization_e2e as fx
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve() / "starter"
+        FilesystemProjectInitializationAdapter(
+            standard_binding_provider=lambda: None,
+            initialization_origin_provider=fx.origin,
+            repository_lineage_resolver=lambda selection: fx.RepositoryLineage(
+                selection, (), ()
             ),
+        ).initialize(
+            root,
+            flavor_selectors=("+python", "+macos"),
+            source_intelligence_provider="none",
+            empty=False,
+            parent_selection=fx.RepositoryParentSelection.root(),
+            _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE,
+        )
+        self.assertTrue((root / "samples/hello-component/component.md").is_file())
+        commit(root)
+        value, plan = predecessor.metadata_predecessor(root, (_REFERENCE,))
+        with modeled_origin():
+            with self.assertRaises(ProjectLayoutPlanError) as planned:
+                observe_existing_framework_authority(
+                    observe_project_layout(root, predecessor=value)
+                )
+            apply_legacy_layout_migration(
+                root,
+                plan["plan_identity"],
+                acknowledge=True,
+                references=(_REFERENCE,),
+                place_forward_skills=False,
+            )
+            journal, _intent = _load_journal(
+                layout_coordination(root), plan["plan_identity"]
+            )
+            with self.assertRaises(ProjectLayoutPlanError) as native:
+                read_existing_framework_authority(root, lock_custody=journal)
+        self.assertEqual(
+            (planned.exception.code, planned.exception.message),
+            (native.exception.code, native.exception.message),
+        )
+        self.assertEqual(
+            planned.exception.code,
+            "project.layout.initialized_component_capture_unavailable",
         )

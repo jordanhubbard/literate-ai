@@ -287,6 +287,84 @@ def _producer_names(contents):
     }
 
 
+def _issued_predecessor(snapshot, context):
+    """The ISSUED predecessor owning this exact snapshot/context, else None.
+
+    Only predecessor mode has no live framework binding; any other unbound
+    pairing refuses (never a fabricated live context).
+    """
+    if snapshot.directory_binding is not None or context.directory_binding is not None:
+        return None
+    from literate_ai.adapters.project_layout_predecessor import predecessor_for
+
+    try:
+        return predecessor_for(snapshot, context)
+    except ProjectLayoutPlanError as exc:
+        raise ProjectLayoutPlanError(
+            "component_transition_unavailable",
+            "original project directory witnesses unavailable",
+        ) from exc
+
+
+def _source_project_current(snapshot, context):
+    """Source currentness: the live project, or the issuing owner's inputs."""
+    predecessor = _issued_predecessor(snapshot, context)
+    if predecessor is None:
+        _project_current(snapshot)
+        return
+    # The metadata owner's own input check binds the LIVE legacy manifest
+    # (its plan identity covers the bytes it rewrites into P's snapshot).
+    predecessor.require_current()
+
+
+def _catalog_project_joins(catalog, snapshot, context):
+    """Whether the catalog was loaded against this observation's project.
+
+    Native: the catalog's project IS the snapshot's definition. Predecessor
+    mode: the generic catalog owner discovers the LIVE legacy manifest, which
+    must be exactly the source the issuing predecessor removes (bytes bound
+    by its plan identity), and every catalog input that owner derives from a
+    project (boundary, Component authoring roots, Flavor roots, scale limits)
+    must be identical under P's planned project, so the catalog loaded now is
+    the catalog the fresh native successor loads after the predecessor.
+    """
+    project = catalog.project
+    predecessor = _issued_predecessor(snapshot, context)
+    if predecessor is None:
+        return project.definition == snapshot.definition
+    import hashlib
+
+    from literate_ai.adapters.project_layout_migration import PROJECT_FILENAME
+
+    live = object.__getattribute__(project, "_snapshot")
+    source = predecessor.removed.get(PROJECT_FILENAME)
+    if (
+        type(live) is not ProjectConfigurationSnapshot
+        or source is None
+        or live.root != snapshot.root
+        # The legacy project's framework root IS the project root, whose
+        # node the predecessor bound.
+        or type(live.directory_binding) is not tuple
+        or len(live.directory_binding) != 2
+        or tuple(live.directory_binding[0][:3]) != tuple(predecessor.root_node[:3])
+        or live.directory_binding[1] != live.directory_binding[0]
+        or live.manifest_path != snapshot.root / PROJECT_FILENAME
+        or live.definition != project.definition
+        or "sha256:" + hashlib.sha256(live.content).hexdigest() != source["identity"]
+        or snapshot.manifest_path != snapshot.root / "litai" / PROJECT_FILENAME
+    ):
+        return False
+    planned = LoadedProject(snapshot.root, snapshot.definition)
+    return (
+        catalog.boundary == snapshot.root
+        and catalog.authoring_roots
+        == (tuple(planned.roots("component")) or (catalog.root,))
+        and catalog.flavor_roots == tuple(planned.roots("flavor"))
+        and project.definition.scale_limits == snapshot.definition.scale_limits
+        and project.definition.project_id == snapshot.definition.project_id
+    )
+
+
 def _project_current(snapshot):
     current = _PROJECT_READ(ProjectConfigurationStore(snapshot.root))
     if (
@@ -696,7 +774,7 @@ def _observe_component_layout_transition(
         or original_lock_store.storage_root != source
         or type(original_catalog.project) is not LoadedProject
         or original_catalog.project.root != snapshot.root
-        or original_catalog.project.definition != snapshot.definition
+        or not _catalog_project_joins(original_catalog, snapshot, context)
     ):
         _fail("original Component/project/physical namespace differs")
     owner_seals = []
@@ -898,7 +976,7 @@ def _observe_component_layout_transition(
     def source_current():
         source_owners_current()
         _require_original_source_namespace(snapshot, context, source_root, observations)
-        _project_current(snapshot)
+        _source_project_current(snapshot, context)
         value = source.lstat()
         if (value.st_dev, value.st_ino, value.st_mode) != source_node:
             _fail("original source Component directory replaced")

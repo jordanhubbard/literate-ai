@@ -885,7 +885,7 @@ def _bind_original_ingress(imported_originals):
                     },
                 )
                 if predecessor is None:
-                    root_nodes, root_contents, held = _invoke(
+                    root_nodes, root_contents, held, census = _invoke(
                         capture_framework_source_scope,
                         snapshot,
                         context,
@@ -903,7 +903,7 @@ def _bind_original_ingress(imported_originals):
                         owner_scope=owner_scope,
                     )
                     root_nodes = live[0]
-                    view_nodes, view_contents, held = _invoke(
+                    view_nodes, view_contents, held, census = _invoke(
                         prospective_framework_source_scope,
                         predecessor,
                         snapshot,
@@ -985,9 +985,18 @@ def _bind_original_ingress(imported_originals):
                     frozenset(protected),
                     root_nodes,
                     meta_nodes,
+                    census,
                 )
 
-            nodes, contents, held, protected, source_nodes, meta_nodes = capture()
+            (
+                nodes,
+                contents,
+                held,
+                protected,
+                source_nodes,
+                meta_nodes,
+                census,
+            ) = capture()
             _origin, baseline, _origin_bytes, _baseline_bytes = _invoke(
                 original_framework_initialization, resources
             )
@@ -1321,6 +1330,7 @@ def _bind_original_ingress(imported_originals):
                     fresh_protected,
                     fresh_source,
                     fresh_meta,
+                    fresh_census,
                 ) = capture()
                 if (
                     _invoke(_producer_namespace, fresh_nodes)
@@ -1329,6 +1339,8 @@ def _bind_original_ingress(imported_originals):
                     or tuple(row for row in fresh_held if row["source"])
                     != tuple(row for row in held if row["source"])
                     or (fresh_protected != protected)
+                    # The typed literal-consumer census (non-path closure fact).
+                    or fresh_census != census
                 ):
                     _fail("original framework/app/source/producer observation changed")
                 # Only LIVE native facts close; planned rows have no node

@@ -920,10 +920,7 @@ def select_existing_framework_authority(
     for row in source_held:
         if type(row) is not dict or type(row.get("path")) is not str:
             _fail("plain held source observations required")
-        if row.get("source") is not False and row.get("kind") not in {
-            "unscoped-source",
-            "literal-scan-census",
-        }:
+        if row.get("source") is not False and row.get("kind") != "unscoped-source":
             blockers.append(
                 {
                     "path": row["path"],

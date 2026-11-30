@@ -13,6 +13,7 @@ import re
 import stat
 import unicodedata
 from contextlib import contextmanager
+from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
@@ -48,6 +49,32 @@ _PRIVATE = frozenset(
 )
 _MARKDOWN = (".md", ".mdc")
 _OUTPUT_POLICY = "original source output policy; no disposal permission"
+
+
+@dataclass(frozen=True, slots=True)
+class LiteralConsumerCensus:
+    """The scoped walk's literal-consumer census: a typed NON-PATH closure fact.
+
+    ``digest`` binds every streamed literal candidate (canonical coordinate
+    plus full native stamp, in walk order); ``candidates`` counts them. It is
+    returned beside (never inside) the held coordinate rows, and a closing
+    capture must reproduce it exactly.
+    """
+
+    digest: str
+    candidates: int
+
+    def __post_init__(self):
+        if (
+            type(self.digest) is not str
+            or not self.digest.startswith("sha256:")
+            or len(self.digest) != 71
+            or type(self.candidates) is not int
+            or self.candidates < 0
+        ):
+            _fail("typed literal consumer census required")
+
+
 _PRIVATE_SUFFIXES = (".sqlite", ".sqlite3", ".db", ".sock")
 
 
@@ -230,7 +257,9 @@ def capture_framework_source_scope(
     currentness. A candidate beyond the owner's byte bounds is held
     ``unresolved-consumer`` (a typed blocker), never skipped. A boundary name
     is held ``unscoped-source`` (opaque to completeness decisions, never
-    labelled application).
+    labelled application). The scoped form returns
+    ``(nodes, contents, held, LiteralConsumerCensus)``: the census is a typed
+    non-path fact, never a held coordinate row.
     No bound changes and nothing is truncated: an in-scope census that
     exceeds a bound still refuses.
     """
@@ -396,7 +425,7 @@ def _reference_frontier(captured, subtrees, exact):
     """
     from literate_ai.documentation import extract_markdown_links
 
-    _nodes, contents, _held = captured
+    contents = captured[1]
     frontier = set()
     for path, content in contents.items():
         if not path.endswith((".md", ".mdc")) or not _scoped(path, subtrees, exact):
@@ -438,7 +467,9 @@ def _scoped(path, subtrees, exact):
 def prospective_framework_source_scope(predecessor, snapshot, context, live):
     """The source walk's view once the predecessor's declared effects exist.
 
-    ``live`` is ``capture_framework_source_scope(..., predecessor=)``. The
+    ``live`` is the scoped ``capture_framework_source_scope(...,
+    predecessor=, owner_scope=)`` result; its typed census passes through
+    unchanged. The
     predecessor's prospective view re-proves the issuing owners' FULL
     currentness at this boundary and requires removed and rewritten sources
     to be their exact bound native rows (``prospective_view``). The created
@@ -448,7 +479,13 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     """
     from literate_ai.adapters.project_layout_predecessor import prospective_view
 
-    nodes, contents, held = live
+    if (
+        type(live) is not tuple
+        or len(live) != 4
+        or type(live[3]) is not LiteralConsumerCensus
+    ):
+        _fail("scoped live source capture with its typed census required")
+    nodes, contents, held, census = live
     nodes, contents = dict(nodes), dict(contents)
     prospective_view(predecessor, snapshot.root, nodes, contents, None)
     framework = context.framework_root.relative_to(snapshot.root).as_posix()
@@ -477,6 +514,7 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
         nodes,
         contents,
         tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+        census,
     )
 
 
@@ -529,7 +567,7 @@ def _capture_bound_source_scope(
         _fail("bounded consumer literal set required")
     require_safe_directory(root)
     nodes, contents, held = {}, {}, []
-    total = entries = scanned = 0
+    total = entries = scanned = candidates = 0
     census = hashlib.sha256()
     pattern = (
         re.compile(
@@ -552,7 +590,7 @@ def _capture_bound_source_scope(
         # never charged (the documentation reference owner's rule), skipped
         # in pass 1, and in pass 2 stat'ed and stream-scanned (``_scan``)
         # for the moved-path bytes only when non-empty.
-        nonlocal total, entries, scanned
+        nonlocal total, entries, scanned, candidates
         before = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
         with os.scandir(cursor) as directory:
             names, directories = [], set()
@@ -688,6 +726,7 @@ def _capture_bound_source_scope(
                 if named.st_dev != expected[0]:
                     hold(path, "mount", "foreign device not entered")
                     continue
+                candidates += 1
                 census.update(
                     canonical_relative_posix_path(path, label="consumer")
                     .as_posix()
@@ -781,14 +820,18 @@ def _capture_bound_source_scope(
             closing = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
             if (*_identity(closing), closing.st_uid, closing.st_gid) != expected:
                 _fail("original source-root ownership changed while captured")
-    if consumer_literals is not None:
-        # Currentness of every streamed literal candidate (path + full native
-        # stamp), compared by the caller's closing capture; not a blocker.
-        hold(".", "literal-scan-census", "sha256:" + census.hexdigest())
-    return (
+    result = (
         nodes,
         contents,
         tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+    )
+    if consumer_literals is None:
+        return result
+    # Currentness of every streamed literal candidate (path + full native
+    # stamp): a typed non-path fact the caller's closing capture compares.
+    return (
+        *result,
+        LiteralConsumerCensus("sha256:" + census.hexdigest(), candidates),
     )
 
 
