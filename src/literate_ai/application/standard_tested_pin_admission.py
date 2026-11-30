@@ -16,27 +16,27 @@ import json
 from collections.abc import Iterable
 
 from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
+from literate_ai.contracts.rebuild_cache import rebuild_project_authority_identity
 from literate_ai.contracts.testing import (
     PROJECT_TEST_RECEIPT_FINALIZED_CANDIDATE_SCHEMA,
     PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND,
     TESTED_PIN_BINDING_SCHEMA,
     TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
     ProjectTestReceiptFinalizedCandidate,
+    ProjectTestReceiptPolicy,
     TestedPinBinding,
     require_tested_pin_binding,
 )
 from literate_ai.security.evidence.retention import CheckedRetainedEvidenceGraph
 
-from .current_evidence import PreparedCurrentEvidence
+from .current_evidence import PreparedCurrentEvidence, is_issued_current_evidence
 from .standard_project_lifecycle import StandardProjectLifecycleResult
 from .standard_test_receipts import standard_accepted_roots_identity
 from .standard_tested_pin_binding import (
     STANDARD_TESTED_PIN_BINDING_CONSUMER,
     StandardTestedPinBindingError,
     combined_standard_tested_pin_binding,
-    standard_lifecycle_artifact_identities,
-    standard_lifecycle_resolved_sbom_identities,
-    standard_participant_pin_identity,
+    standard_root_tested_pin_binding,
 )
 
 _BINDING = PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND
@@ -48,16 +48,29 @@ def _error(code: str, message: str) -> None:
 
 
 def _objects(prepared: PreparedCurrentEvidence) -> dict[str, bytes]:
-    if type(prepared) is not PreparedCurrentEvidence or (
+    if not is_issued_current_evidence(prepared) or (
         type(prepared.verification) is not CheckedRetainedEvidenceGraph
     ):
         _error(
             "standard_admission.unverified",
-            "admission requires the current-evidence verification owner's result",
+            "admission requires the object the current-evidence owner issued",
         )
     graph = prepared.verification.graph
     if graph.root != prepared.current.matrix:
         _error("standard_admission.unverified", "checked graph is another root")
+    retained = {item.claim.reference for item in prepared.verification.retention}
+    if (
+        not retained
+        or set(prepared.current.retention_roots) != retained
+        or any(
+            ref not in {reference for reference, _ in prepared.objects}
+            for ref in retained
+        )
+    ):
+        _error(
+            "standard_admission.unverified",
+            "issued evidence lacks its complete retention roots",
+        )
     return {item.reference.identity: item.content for item in graph.objects}
 
 
@@ -129,6 +142,8 @@ def require_standard_tested_pin_membership(
     prepared: PreparedCurrentEvidence,
     *,
     project_id: str,
+    receipt_policy: ProjectTestReceiptPolicy,
+    lifecycle_policy_identity: ContentIdentity,
     lifecycle: StandardProjectLifecycleResult,
     component_lock_identity: ContentIdentity,
     artifact_identities: Iterable[ContentIdentity],
@@ -136,11 +151,20 @@ def require_standard_tested_pin_membership(
 ) -> TestedPinBinding:
     """Admit one accepted Component only if the signed receipt binds it exactly.
 
-    Returns the authenticated root binding that covers this Component. Any missing,
-    extra, substituted or foreign member, root, binding or project refuses.
+    The expected root binding is recomputed in full from independent owners: the
+    accepted lifecycle and lock in hand, the verified plan's project authority, the
+    project's configured receipt policy and runner, and the project's Standard
+    lifecycle policy. Only the per-invocation request and command come from the
+    signed receipt itself. The authenticated binding must equal that recomputation
+    field for field, including its pin closure, kind and coordinate.
     """
 
     objects = _objects(prepared)
+    if not isinstance(receipt_policy, ProjectTestReceiptPolicy) or not isinstance(
+        lifecycle_policy_identity, ContentIdentity
+    ):
+        raise TypeError("independent receipt and lifecycle policies are required")
+    authority = prepared.current.project_authority
     if not isinstance(lifecycle, StandardProjectLifecycleResult):
         raise TypeError("lifecycle must be a StandardProjectLifecycleResult")
     if not lifecycle.successful or lifecycle.aggregate_receipt is None:
@@ -220,10 +244,17 @@ def require_standard_tested_pin_membership(
             plan_identity=evidence["lifecycle-plan"],
             lifecycle_request_identity=evidence["lifecycle-request"],
             lifecycle_command_identity=evidence["lifecycle-command"],
-            runner_identity=binding.runner_identity,
-            lifecycle_policy_identity=binding.lifecycle_policy_identity,
-            receipt_policy_identity=binding.receipt_policy_identity,
+            runner_identity=receipt_policy.runner_identity,
+            lifecycle_policy_identity=lifecycle_policy_identity,
+            receipt_policy_identity=receipt_policy.identity,
         )
+        if receipt.project_revision_identity != rebuild_project_authority_identity(
+            authority, locks
+        ):
+            _error(
+                "standard_admission.revision_mismatch",
+                "signed receipt does not bind the verified project authority",
+            )
         if recomputed != binding:
             _error(
                 "standard_admission.binding_mismatch",
@@ -242,28 +273,30 @@ def require_standard_tested_pin_membership(
                 "standard_admission.aggregate_mismatch",
                 "root receipt does not test this accepted lifecycle",
             )
-    expected_participants = {
-        (
-            standard_participant_pin_identity(
-                node.component_revision, component_lock_identity
+        receipt = root.receipt
+    root_evidence = {item.kind: item.identity for item in receipt.evidence}
+    try:
+        expected = standard_root_tested_pin_binding(
+            lifecycle,
+            project_id=project_id,
+            project_revision_identity=rebuild_project_authority_identity(
+                authority, (component_lock_identity,)
             ),
-            component_lock_identity,
+            component_lock_identity=component_lock_identity,
+            lifecycle_policy_identity=lifecycle_policy_identity,
+            receipt_policy_identity=receipt_policy.identity,
+            lifecycle_request_identity=root_evidence["lifecycle-request"],
+            lifecycle_command_identity=root_evidence["lifecycle-command"],
+            runner_identity=receipt_policy.runner_identity,
         )
-        for node in lifecycle.node_results
-    }
-    if (
-        root_binding.tested_subject_identity != expected_aggregate
-        or root_binding.plan_identity != lifecycle.execution_plan_identity
-        or {(p.pin_identity, p.lock_identity) for p in root_binding.participants}
-        != expected_participants
-        or root_binding.artifact_identities
-        != standard_lifecycle_artifact_identities(lifecycle)
-        or root_binding.resolved_sbom_identities
-        != standard_lifecycle_resolved_sbom_identities(lifecycle)
-    ):
+    except KeyError as exc:
+        raise StandardTestedPinBindingError(
+            "standard_admission.binding_mismatch", "root receipt lacks its request"
+        ) from exc
+    if root_binding != expected:
         _error(
             "standard_admission.not_member",
-            "signed binding does not cover exactly this accepted lifecycle",
+            "signed binding is not the full binding recomputed for this lifecycle",
         )
     artifacts = set(artifact_identities)
     sboms = set(resolved_sbom_identities)

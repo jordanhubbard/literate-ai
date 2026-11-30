@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import weakref
 from dataclasses import dataclass, field, replace
 
 from literate_ai.contracts import (
@@ -35,13 +36,31 @@ _DEFAULT_GRAPH_LIMITS = EvidenceGraphLimits()
 _DEFAULT_READ_LIMITS = EvidenceReadLimits()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class PreparedCurrentEvidence:
     """Verified bytes ready for immutable storage, not permission to replace current."""
 
     current: CurrentEvidenceMap
     objects: tuple[tuple[BlobRef, bytes], ...] = field(repr=False)
     verification: CheckedRetainedEvidenceGraph = field(repr=False)
+
+
+# Exact objects this module issued, by identity. An equal copy, a ``replace`` or a
+# value constructed elsewhere is never an issued verification result.
+_ISSUED: weakref.WeakValueDictionary[int, PreparedCurrentEvidence] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _issue(prepared: PreparedCurrentEvidence) -> PreparedCurrentEvidence:
+    _ISSUED[id(prepared)] = prepared
+    return prepared
+
+
+def is_issued_current_evidence(value: object) -> bool:
+    """Whether ``value`` is the very object ``prepare_current_evidence`` returned."""
+
+    return type(value) is PreparedCurrentEvidence and _ISSUED.get(id(value)) is value
 
 
 def prepare_current_evidence(
@@ -145,8 +164,10 @@ def prepare_current_evidence(
         plan.root,
         tuple(sorted(roots, key=lambda r: r.identity)),
     )
-    return PreparedCurrentEvidence(
-        current, tuple(objects[key] for key in sorted(objects)), checked
+    return _issue(
+        PreparedCurrentEvidence(
+            current, tuple(objects[key] for key in sorted(objects)), checked
+        )
     )
 
 

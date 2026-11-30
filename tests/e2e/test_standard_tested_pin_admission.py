@@ -7,6 +7,7 @@ key. Nothing here configures a real release policy or trust root.
 
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 import unittest
@@ -32,6 +33,7 @@ from literate_ai.application.release_artifacts import (
     standard_release_evidence_manifest_bytes,
 )
 from literate_ai.application.standard_test_receipts import (
+    combine_standard_project_test_receipts,
     project_standard_project_test_receipt,
     standard_project_test_receipt_binding,
 )
@@ -40,6 +42,7 @@ from literate_ai.application.standard_tested_pin_admission import (
 )
 from literate_ai.application.standard_tested_pin_binding import (
     StandardTestedPinBindingError,
+    combined_standard_tested_pin_binding,
     standard_lifecycle_artifact_identities,
     standard_lifecycle_resolved_sbom_identities,
 )
@@ -59,6 +62,7 @@ from literate_ai.publication import (
 )
 from literate_ai.publication.standard_project import StandardProjectReleaseError
 from literate_ai.security import SecurityProfile
+from literate_ai.security.evidence.retention import CheckedRetainedEvidenceGraph
 from literate_ai.storage import AppendOnlyEventStore, FileSystemCAS
 from tests.support.fixtures_test_package_release_contracts import (
     _blob,
@@ -71,6 +75,8 @@ from tests.support.fixtures_test_project_cli import (
 from tests.support.fixtures_test_project_test_receipt_cli import invoke
 from tests.support.standard_tested_pin_fixtures import (
     NOW,
+    POLICY,
+    PROJECT_ID,
     RECEIPT_POLICY,
     STORE_ID,
     accepted,
@@ -78,6 +84,7 @@ from tests.support.standard_tested_pin_fixtures import (
     private_signer,
     receipt_arguments,
     signed_chain,
+    synthetic_root,
     trust_policy,
     verification_state,
 )
@@ -88,6 +95,29 @@ EVIDENCE = "_build/g-evidence"
 def _write(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(canonical_json_bytes(value.to_dict()) + b"\n")
+
+
+def _combined(combined, members):
+    from literate_ai.application.standard_test_receipts import (
+        standard_accepted_roots_identity,
+    )
+
+    receipt = combined.receipt
+    evidence = {item.kind: item.identity for item in receipt.evidence}
+    return combined_standard_tested_pin_binding(
+        tuple(item[1] for item in members),
+        tested_subject_identity=standard_accepted_roots_identity(
+            item[0] for item in members
+        ),
+        project_id=receipt.project_id,
+        project_revision_identity=receipt.project_revision_identity,
+        plan_identity=evidence["lifecycle-plan"],
+        lifecycle_request_identity=evidence["lifecycle-request"],
+        lifecycle_command_identity=evidence["lifecycle-command"],
+        runner_identity=RECEIPT_POLICY.runner_identity,
+        lifecycle_policy_identity=POLICY.identity,
+        receipt_policy_identity=RECEIPT_POLICY.identity,
+    )
 
 
 class _Staging:
@@ -112,9 +142,35 @@ class _SignedStandardProject(unittest.TestCase):
         manifest_path = ProjectConfigurationStore.manifest_path(cls.root)
         manifest = json.loads(manifest_path.read_text())
         manifest["test_receipt_policy"] = RECEIPT_POLICY.to_dict()
+        manifest["project_id"] = PROJECT_ID
+        manifest["lifecycle_driver"] = {
+            "schema": "urn:literate-ai:schema:v2:project-lifecycle-driver",
+            "binding": "standard",
+            "framework_distribution_identity": canonical_identity(
+                {"fixture": "g-installed-framework"}
+            ).to_dict(),
+            "policy_identity": POLICY.identity.to_dict(),
+        }
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         refresh_authority_review(cls.root)
-        cls.project_id = manifest["project_id"]
+        cls.project_id = PROJECT_ID
+        cls.write_release_policy(
+            {
+                "plan_path": f"{EVIDENCE}/plan.json",
+                "plan_identity": "sha256:" + "a" * 64,
+                "policy_path": f"{EVIDENCE}/policy.json",
+                "policy_identity": "sha256:" + "a" * 64,
+                "revocations_path": f"{EVIDENCE}/revocations.json",
+                "bundle_store": f"{EVIDENCE}/bundle",
+                "stores": [
+                    {
+                        "id": STORE_ID,
+                        "kind": "filesystem",
+                        "location": f"{EVIDENCE}/store",
+                    }
+                ],
+            }
+        )
         cls.fixture = accepted()
         cls.authority = validated_project_authority_identity(
             cls.root, synchronize_source_intelligence=False
@@ -180,7 +236,7 @@ class _SignedStandardProject(unittest.TestCase):
             project_authority=lambda: cls.authority,
             current_policy=lambda: cls.policy,
         )
-        cls.release_binding = {
+        cls.release_binding = binding = {
             "plan_path": f"{EVIDENCE}/plan.json",
             "plan_identity": prepared.plan.identity.uri,
             "policy_path": f"{EVIDENCE}/policy.json",
@@ -191,15 +247,84 @@ class _SignedStandardProject(unittest.TestCase):
                 {"id": STORE_ID, "kind": "filesystem", "location": f"{EVIDENCE}/store"}
             ],
         }
+        cls.write_release_policy(binding)
+
+    @classmethod
+    def write_release_policy(cls, binding):
+        policy = {
+            "schema": "literate-ai/release-policy@2",
+            "version_scheme": "semver",
+            "version_authority": {
+                "path": "litai/literate.project.json",
+                "format": "json-pointer",
+                "selectors": ["/version"],
+            },
+            "version_mirrors": [],
+            "allowed_transitions": ["patch", "minor", "major", "explicit"],
+            "gate": {"argv": ["true"], "timeout_seconds": 30},
+            "changelog": {
+                "path": "CHANGELOG.md",
+                "unreleased_heading": "## Unreleased",
+            },
+            "tag": {"prefix": "v", "signed": False},
+            "remote": "origin",
+            "provider": None,
+        }
+        if binding is not None:
+            policy["authenticated_receipt"] = binding
+        path = cls.release_policy_path()
+        path.write_text(json.dumps(policy, indent=2) + "\n")
+
+    @classmethod
+    def release_policy_path(cls):
+        from literate_ai.project_releases import _release_policy_path
+
+        return _release_policy_path(cls.root)
+
+    def release_authority(self):
+        return ReleaseSignedReceiptAuthority.from_release_policy(self.root)
 
     def authority_now(self, now=NOW):
-        authority = ReleaseSignedReceiptAuthority(self.root, self.release_binding)
+        authority = self.release_authority()
         with patch.object(release_evidence.time, "time", return_value=now):
             return authority.require_current()
+
+    def issued(self, chain):
+        """The original owner's issued result for a chain staged in memory."""
+
+        return prepare_current_evidence(
+            load_project(self.root),
+            plan=chain.plan,
+            policy=self.policy,
+            resolver=ConfiguredEvidenceResolver({STORE_ID: _Staging(chain.objects)}),
+            retention=chain.retention,
+            current_state=lambda: verification_state(),
+            project_authority=lambda: self.authority,
+        )
+
+    def variant(self, **changes):
+        """A validly signed and issued chain whose binding has ``changes``."""
+
+        binding = replace(self.binding, **changes)
+        receipt = replace(
+            self.candidate.receipt,
+            evidence=tuple(
+                ProjectTestEvidence(item.kind, binding.identity)
+                if item.kind == "tested-pin-binding"
+                else item
+                for item in self.candidate.receipt.evidence
+            ),
+        )
+        candidate = finalize(receipt, self.fixture.lock.identity)
+        return self.issued(
+            signed_chain(candidate, binding, project_authority=self.authority)
+        )
 
     def admit(self, prepared, **overrides):
         arguments = dict(
             project_id=self.project_id,
+            receipt_policy=RECEIPT_POLICY,
+            lifecycle_policy_identity=POLICY.identity,
             lifecycle=self.fixture.lifecycle,
             component_lock_identity=self.fixture.lock.identity,
             artifact_identities=tuple(
@@ -222,8 +347,8 @@ class _SignedStandardProject(unittest.TestCase):
 
 class SignedStandardAdmissionTests(_SignedStandardProject):
     def test_signed_receipt_admits_exactly_this_component(self):
-        project_id, prepared = self.authority_now()
-        self.assertEqual(project_id, self.project_id)
+        project, prepared = self.authority_now()
+        self.assertEqual(project.definition.project_id, self.project_id)
         self.assertIs(type(prepared), PreparedCurrentEvidence)
         self.assertEqual(self.admit(prepared), self.binding)
         self.admit(
@@ -254,8 +379,75 @@ class SignedStandardAdmissionTests(_SignedStandardProject):
             class _Lookalike(ReleaseSignedReceiptAuthority):
                 pass
 
+    def test_copied_or_retention_free_evidence_is_not_issued(self):
+        """Codex probe 65537 shapes: a same-class copy and a zero-retention value."""
+
+        _, prepared = self.authority_now()
+        self.admit(prepared)
+        self.refuse("standard_admission.unverified", copy.copy(prepared))
+        self.refuse("standard_admission.unverified", replace(prepared))
+        self.refuse(
+            "standard_admission.unverified",
+            PreparedCurrentEvidence(
+                prepared.current,
+                (),
+                CheckedRetainedEvidenceGraph(prepared.verification.graph, ()),
+            ),
+        )
+
+    def test_authority_comes_only_from_the_configured_release_policy(self):
+        with self.assertRaises(TypeError):
+            ReleaseSignedReceiptAuthority(self.root, self.release_binding)
+        with self.assertRaises(TypeError):
+            ReleaseSignedReceiptAuthority(self.root, "sha256:" + "0" * 64)
+        path = self.release_policy_path()
+        before = path.read_bytes()
+        self.addCleanup(path.write_bytes, before)
+        self.write_release_policy(None)
         with self.assertRaisesRegex(ValueError, "not configured"):
             ReleaseSignedReceiptAuthority.from_release_policy(self.root)
+        path.write_bytes(before)
+        authority = self.release_authority()
+        changed = dict(self.release_binding, bundle_store=f"{EVIDENCE}/other")
+        self.write_release_policy(changed)
+        with patch.object(release_evidence.time, "time", return_value=NOW):
+            with self.assertRaisesRegex(ValueError, "policy changed"):
+                authority.require_current()
+
+    def test_validly_signed_wrong_root_pin_or_context_refuses(self):
+        """Codex probe 48590 shape, plus every policy and context field."""
+
+        cases = {
+            "pin": {"pin_identity": canonical_identity("a-foreign-root-pin")},
+            "coordinate": {"pin_coordinate": "a-foreign-root-coordinate"},
+            "pin-and-coordinate": {
+                "pin_identity": canonical_identity("a-foreign-root-pin"),
+                "pin_coordinate": "a-foreign-root-coordinate",
+            },
+            "kind": {"pin_kind": "composition"},
+            "lifecycle-policy": {
+                "lifecycle_policy_identity": canonical_identity("foreign-policy")
+            },
+            "receipt-policy": {
+                "receipt_policy_identity": canonical_identity("foreign-policy")
+            },
+        }
+        for name, changes in cases.items():
+            with self.subTest(field=name):
+                self.refuse("standard_admission.not_member", self.variant(**changes))
+        # Context fields the receipt itself names refuse as a correspondence break.
+        for field in (
+            "runner_identity",
+            "lifecycle_request_identity",
+            "lifecycle_command_identity",
+            "project_revision_identity",
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises((StandardTestedPinBindingError, ValueError)):
+                    self.admit(
+                        self.variant(**{field: canonical_identity(("foreign", field))})
+                    )
+        self.assertEqual(self.admit(self.variant()), self.binding)
 
     def test_cross_project_and_non_member_component_refuse(self):
         _, prepared = self.authority_now()
@@ -276,6 +468,71 @@ class SignedStandardAdmissionTests(_SignedStandardProject):
             "standard_admission.not_member",
             prepared,
             resolved_sbom_identities=(canonical_identity("foreign-sbom"),),
+        )
+
+    def test_multi_root_admits_only_the_complete_authenticated_root_set(self):
+        real = (self.candidate, self.binding)
+        other = synthetic_root("beta", base=self.authority)[:2]
+        stranger = synthetic_root("gamma", base=self.authority)[:2]
+
+        def chain(roots, members=(real, other)):
+            combined = combine_standard_project_test_receipts(
+                tuple(item[0] for item in members),
+                project_id=PROJECT_ID,
+                validated_project_identity=self.authority,
+                component_lock_identities=tuple(
+                    sorted(
+                        (item[0].component_lock_identities[0] for item in members),
+                        key=lambda i: i.uri,
+                    )
+                ),
+                lifecycle_policy=POLICY,
+                receipt_policy=RECEIPT_POLICY,
+                root_bindings=tuple(item[1] for item in members),
+            )
+            binding = _combined(combined, members)
+            return self.issued(
+                signed_chain(
+                    combined,
+                    binding,
+                    project_authority=self.authority,
+                    root_candidates=tuple(item[0] for item in roots),
+                    root_bindings=tuple(item[1] for item in roots),
+                )
+            )
+
+        self.assertEqual(self.admit(chain((real, other))), self.binding)
+        for roots in ((real,), (other,), (real, other, stranger), (real, stranger)):
+            with self.subTest(count=len(roots)):
+                with self.assertRaises(StandardTestedPinBindingError) as caught:
+                    self.admit(chain(roots))
+                self.assertIn(
+                    caught.exception.code,
+                    {
+                        "standard_admission.roots_mismatch",
+                        "standard_admission.binding_mismatch",
+                    },
+                )
+        # A validly signed wrong root pin for the selected member also refuses.
+        wrong = replace(self.binding, pin_identity=canonical_identity("foreign-pin"))
+        wrong_root = (
+            finalize(
+                replace(
+                    self.candidate.receipt,
+                    evidence=tuple(
+                        ProjectTestEvidence(item.kind, wrong.identity)
+                        if item.kind == "tested-pin-binding"
+                        else item
+                        for item in self.candidate.receipt.evidence
+                    ),
+                ),
+                self.fixture.lock.identity,
+            ),
+            wrong,
+        )
+        self.refuse(
+            "standard_admission.not_member",
+            chain((wrong_root, other), members=(wrong_root, other)),
         )
 
     def test_replayed_chain_for_another_project_authority_refuses(self):
@@ -406,9 +663,7 @@ class PublishAcceptedAdmissionTests(_SignedStandardProject):
                 reason="admit through the signed receipt",
                 now=datetime(2026, 8, 7, 12, 0, tzinfo=UTC),
                 tested_pin_authority=(
-                    ReleaseSignedReceiptAuthority(self.root, self.release_binding)
-                    if authority is True
-                    else authority
+                    self.release_authority() if authority is True else authority
                 ),
             )
         return result, calls, target

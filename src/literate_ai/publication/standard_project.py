@@ -323,7 +323,7 @@ def _tested_pin_admission(authority, lifecycle, component_lock, execution_plan):
     if authority is None:
         return lambda artifacts: None
     from literate_ai.adapters.release_evidence import ReleaseSignedReceiptAuthority
-    from literate_ai.application.current_evidence import PreparedCurrentEvidence
+    from literate_ai.application.current_evidence import is_issued_current_evidence
     from literate_ai.application.standard_tested_pin_admission import (
         require_standard_tested_pin_membership,
     )
@@ -332,6 +332,7 @@ def _tested_pin_admission(authority, lifecycle, component_lock, execution_plan):
         standard_lifecycle_artifact_identities,
         standard_lifecycle_resolved_sbom_identities,
     )
+    from literate_ai.contracts.projects import StandardProjectLifecycleDriver
 
     if type(authority) is not ReleaseSignedReceiptAuthority:
         raise StandardProjectReleaseError(
@@ -350,14 +351,25 @@ def _tested_pin_admission(authority, lifecycle, component_lock, execution_plan):
 
     def admit(artifacts):
         try:
-            project_id, prepared = authority.require_current()
-            if type(prepared) is not PreparedCurrentEvidence:
+            project, prepared = authority.require_current()
+            if not is_issued_current_evidence(prepared):
                 raise StandardProjectReleaseError(
                     "signed receipt authority returned an unverified value"
                 )
+            driver = project.definition.lifecycle_driver
+            receipt_policy = project.definition.test_receipt_policy
+            if type(driver) is not StandardProjectLifecycleDriver or (
+                receipt_policy is None
+            ):
+                raise StandardProjectReleaseError(
+                    "signed tested-pin admission requires the project's Standard "
+                    "lifecycle and receipt policies"
+                )
             require_standard_tested_pin_membership(
                 prepared,
-                project_id=project_id,
+                project_id=project.definition.project_id,
+                receipt_policy=receipt_policy,
+                lifecycle_policy_identity=driver.policy_identity,
                 lifecycle=lifecycle,
                 component_lock_identity=component_lock.identity,
                 artifact_identities=(
@@ -373,7 +385,13 @@ def _tested_pin_admission(authority, lifecycle, component_lock, execution_plan):
             )
         except StandardProjectReleaseError:
             raise
-        except (StandardTestedPinBindingError, ValueError, TypeError, OSError) as exc:
+        except (
+            StandardTestedPinBindingError,
+            ValueError,
+            TypeError,
+            OSError,
+            RuntimeError,
+        ) as exc:
             raise StandardProjectReleaseError(
                 "signed tested-pin admission failed"
             ) from exc
