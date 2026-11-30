@@ -8,6 +8,7 @@ trees covering every Git state the capture can observe.
 
 from __future__ import annotations
 
+import errno
 import os
 import random
 import shutil
@@ -63,6 +64,23 @@ def _commit(root: Path, message: str = "fixture") -> None:
 
 def _blob(root: Path, content: bytes) -> str:
     return _git(root, "hash-object", "-w", "--stdin", stdin=content).decode().strip()
+
+
+def _non_utf8_name_constructible(parent: Path) -> bool:
+    """Probe, in a private directory, whether this filesystem stores byte names.
+
+    APFS refuses a non-UTF-8 name with EILSEQ; any other failure is a real error.
+    """
+    probe = Path(tempfile.mkdtemp(prefix="name-probe-", dir=parent))
+    try:
+        Path(os.fsdecode(bytes(probe) + b"/probe-\xff.txt")).write_bytes(b"x")
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        return False
+    finally:
+        shutil.rmtree(probe)
+    return True
 
 
 def _outcome(function, root: Path):
@@ -341,11 +359,17 @@ class GitVisibleScopeEquivalenceTests(unittest.TestCase):
                 _outcome(harness_tree._git_visible_scope, root)[0], "error"
             )
             (root / "untracked\\slash.txt").unlink()
-            Path(os.fsdecode(bytes(root) + b"/bad-\xff.txt")).write_bytes(b"x")
-            self.assert_equivalent(root)
-            self.assertEqual(
-                _outcome(harness_tree._git_visible_scope, root)[0], "error"
-            )
+            # Malformed Git path bytes are refused unconditionally by
+            # test_malformed_reported_paths_match; only a real non-UTF-8 file
+            # needs a filesystem that can store it.
+            with self.subTest(fixture="non-UTF-8 file name"):
+                if not _non_utf8_name_constructible(self.parent):
+                    self.skipTest("filesystem refuses non-UTF-8 file names")
+                Path(os.fsdecode(bytes(root) + b"/bad-\xff.txt")).write_bytes(b"x")
+                self.assert_equivalent(root)
+                self.assertEqual(
+                    _outcome(harness_tree._git_visible_scope, root)[0], "error"
+                )
 
     def plain_repository(self) -> Path:
         root = self.parent / "plain"
