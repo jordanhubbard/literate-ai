@@ -8,6 +8,28 @@ from literate_ai.projects import PinnedInputClosure
 from literate_ai.security import AuthorizationRevocationSet
 
 
+class SdkRevocationError(ValueError):
+    """A typed SDK revocation outcome; callers classify by ``code``, never text.
+
+    Codes:
+    - ``sdk.authorization_revoked``: the SDK build authorization is revoked;
+    - ``sdk.revocation_lost``: the current host lost a revocation recorded at
+      preparation;
+    - ``sdk.revocation_changed``: a previously observed revocation disappeared or
+      changed between observations.
+    """
+
+    CODES = frozenset(
+        {"sdk.authorization_revoked", "sdk.revocation_lost", "sdk.revocation_changed"}
+    )
+
+    def __init__(self, code: str, message: str) -> None:
+        if code not in self.CODES:
+            raise ValueError("unknown SDK revocation code")
+        super().__init__(message)
+        self.code = code
+
+
 def _unique_fields(items):
     result = {}
     for key, value in items:
@@ -41,8 +63,9 @@ class SdkRevocationFile:
             )
             current = {entry.authorization_id: entry for entry in state.entries}
             if any(current.get(key) != value for key, value in self._seen.items()):
-                raise ValueError(
-                    "Previously observed SDK revocation disappeared or changed"
+                raise SdkRevocationError(
+                    "sdk.revocation_changed",
+                    "Previously observed SDK revocation disappeared or changed",
                 )
             pins.require_unchanged()
             self._seen = current

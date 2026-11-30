@@ -12,6 +12,7 @@ from literate_ai.adapters.native_sdk_completion_producer import (
 )
 from literate_ai.adapters.native_sdk_completion_security import require_security_records
 from literate_ai.adapters.native_sdk_recipes import select_native_sdk_recipes
+from literate_ai.adapters.native_sdk_revocation_file import SdkRevocationError
 from literate_ai.adapters.standard_lifecycle_binding import (
     resolve_standard_project_lifecycle_driver,
 )
@@ -101,7 +102,10 @@ def read_completion_packet(
     if not isinstance(current, AuthorizationRevocationSet) or not set(
         baseline.entries
     ).issubset(current.entries):
-        raise ValueError("Current host lost an SDK revocation recorded at preparation")
+        raise SdkRevocationError(
+            "sdk.revocation_lost",
+            "Current host lost an SDK revocation recorded at preparation",
+        )
     rows = packet.get("builds")
     if not isinstance(rows, list) or packet != {
         **completion_header(authority, standard, policy),
