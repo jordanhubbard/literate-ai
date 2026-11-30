@@ -570,19 +570,15 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         terminate_process_tree,
     )
 
+    # One custody scope from the sealed allocation to the final release: any
+    # handle may still be unset when a step fails, and every one is retired.
+    sealed = pidfd = listener = -1
+    ownership = process = None
+    body_failed = False
     try:
         sealed = _sealed_memfd("litai-canary", b"canary", deadline)
-    except MediationUnknown as exc:
-        return exc.reason
-    try:
         _require_deadline(deadline, "canary")
-    except MediationUnknown as exc:
-        os.close(sealed)
-        return exc.reason
-    ownership = create_process_tree_ownership()
-    process = None
-    pidfd = listener = -1
-    try:
+        ownership = create_process_tree_ownership()
         _require_deadline(deadline, "canary")
         process = subprocess.Popen(
             [
@@ -634,19 +630,58 @@ def _run_canary(stage_python: str, deadline: float) -> str | None:
         return exc.reason
     except (OSError, subprocess.TimeoutExpired):
         return "canary-failed"
+    except BaseException:
+        body_failed = True
+        raise
     finally:
-        if process is not None:
-            terminate_process_tree(process, ownership=ownership)
-            _reap(process)
-            for stream in (process.stdin, process.stdout):
-                if stream is not None:
-                    with contextlib.suppress(OSError):
-                        stream.close()
-        ownership.release()
-        for descriptor in (pidfd, listener, sealed):
-            if descriptor >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
+        _retire_launch(
+            process,
+            ownership,
+            (pidfd, listener, sealed),
+            terminate_process_tree,
+            preserve=body_failed,
+        )
+
+
+def _retire_launch(
+    process, ownership, descriptors, terminate, *, preserve: bool
+) -> None:
+    """Retire one launch: every step runs even when an earlier one fails.
+
+    Termination, reaping, stream closes, ``ownership.release`` and descriptor
+    closes are each attempted. The first cleanup failure is re-raised after
+    all of them, unless ``preserve`` says a primary error is already in flight,
+    which then stays the error the caller sees.
+    """
+
+    first: BaseException | None = None
+
+    def attempt(step) -> None:
+        nonlocal first
+        try:
+            step()
+        except BaseException as exc:
+            if first is None:
+                first = exc
+
+    if process is not None:
+        attempt(lambda: terminate(process, ownership=ownership))
+        attempt(lambda: _reap(process))
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                attempt(stream.close)
+    if ownership is not None:
+        attempt(ownership.release)
+    for descriptor in descriptors:
+        if descriptor >= 0:
+            attempt(lambda descriptor=descriptor: _close_quietly(descriptor))
+    if first is not None and not preserve:
+        raise first
+
+
+def _close_quietly(descriptor: int) -> None:
+    with contextlib.suppress(OSError):
+        os.close(descriptor)
 
 
 def _read_line(process, deadline: float) -> bytes:
@@ -2035,15 +2070,16 @@ def run_mediated(
             "flags": _FILTER_FLAGS,
         }
     )
-    ownership = create_process_tree_ownership()
-    process = None
+    ownership = process = supervisor = None
     pidfd = listener = -1
-    supervisor = None
     stdout = bytearray()
     stderr = bytearray()
     refusals: list[str] = []
     returncode = None
+    body_failed = False
     try:
+        ownership = create_process_tree_ownership()
+        _require_deadline(deadline, "launch")
         process = subprocess.Popen(
             [stage_python, "-I", "-S", "-c", _STAGE, spec],
             stdin=subprocess.PIPE,
@@ -2096,22 +2132,23 @@ def run_mediated(
             refusals.append(f"exit:{returncode}")
     except OSError as exc:
         refusals.append(f"launch-error:{exc.errno}")
+    except MediationUnknown as exc:
+        refusals.append(exc.reason)
+    except BaseException:
+        body_failed = True
+        raise
     finally:
-        if process is not None:
-            terminate_process_tree(process, ownership=ownership)
-            _reap(process)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None:
-                    with contextlib.suppress(OSError):
-                        stream.close()
-        ownership.release()
-        for description in supervisor.directories if supervisor else ():
-            with contextlib.suppress(OSError):
-                os.close(description.source)
-        for descriptor in (pidfd, listener):
-            if descriptor >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
+        sources = tuple(
+            description.source
+            for description in (supervisor.directories if supervisor else ())
+        )
+        _retire_launch(
+            process,
+            ownership,
+            (pidfd, listener, *sources),
+            terminate_process_tree,
+            preserve=body_failed,
+        )
     if time.monotonic() >= deadline and "deadline:child" not in refusals:
         refusals.append("deadline:exit")
     counts = (

@@ -631,6 +631,73 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(namespace.total_bytes, total)
         self.assertEqual(self._fd_targets(), baseline)
 
+    # -- canary custody across ownership faults -----------------------------
+
+    def _ownership(self, release_error: BaseException | None = None):
+        class _Ownership:
+            popen_options: dict = {}
+            released = 0
+
+            def bind(self, pid: int) -> None:
+                return None
+
+            def release(self) -> None:
+                type(self).released += 1
+                if release_error is not None:
+                    raise release_error
+
+        return _Ownership()
+
+    def _canary_targets(self) -> list[str]:
+        return [t for t in self._fd_targets().values() if "litai-canary" in t]
+
+    def test_canary_ownership_allocation_fault_leaks_nothing(self) -> None:
+        baseline = self._fd_targets()
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                side_effect=OSError(errno.EMFILE, "injected"),
+            ),
+            patch.object(m.subprocess, "Popen", side_effect=AssertionError("spawned")),
+        ):
+            reason = m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(reason, "canary-failed")
+        self.assertEqual(self._canary_targets(), [])
+        self.assertEqual(self._fd_targets(), baseline)
+
+    def test_canary_release_fault_still_closes_every_handle(self) -> None:
+        baseline = self._fd_targets()
+        ownership = self._ownership(RuntimeError("release"))
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                return_value=ownership,
+            ),
+            patch.object(
+                m.subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "injected")
+            ),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(str(raised.exception), "release")
+        self.assertEqual(type(ownership).released, 1)
+        self.assertEqual(self._fd_targets(), baseline)
+
+    def test_canary_primary_error_survives_a_release_fault(self) -> None:
+        baseline = self._fd_targets()
+        ownership = self._ownership(RuntimeError("release"))
+        with (
+            patch(
+                "literate_ai.adapters._processes.create_process_tree_ownership",
+                return_value=ownership,
+            ),
+            patch.object(m.subprocess, "Popen", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            m._run_canary(sys.executable, self.deadline)
+        self.assertEqual(type(ownership).released, 1)
+        self.assertEqual(self._fd_targets(), baseline)
+
     # -- closed namespace custody ------------------------------------------
 
     def test_close_retires_handles_and_refuses_use(self) -> None:
@@ -1103,6 +1170,65 @@ class MediatedRunTests(_Mediated):
         self.assertLess(time.monotonic() - started, 3 + 12)
         self.assertIn("bootstrap-exec-missing", run.refusals)
         self.assertTrue(any(item.startswith("deadline") for item in run.refusals))
+
+    def test_launch_ownership_faults_leak_nothing(self) -> None:
+        def targets() -> dict[str, str]:
+            found = {}
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    found[name] = os.readlink(f"/proc/self/fd/{name}")
+                except OSError:
+                    continue
+            return found
+
+        supported = m.MediationSupport(True, "injected")
+        specs = [m.NamespaceSpec(path, kind) for kind, path in self.seed]
+        deadline = time.monotonic() + 60
+        with m.bind_namespace(specs, cwd=self.cwd, deadline=deadline) as namespace:
+            baseline = targets()
+            arguments = {
+                "executable": self.runtime,
+                "arguments": ["-S", "-c", "pass"],
+                "environment": _ENVIRONMENT,
+                "deadline": deadline,
+                "stage_python": sys.executable,
+            }
+            with (
+                patch.object(m, "mediation_support", return_value=supported),
+                patch(
+                    "literate_ai.adapters._processes.create_process_tree_ownership",
+                    side_effect=OSError(errno.EMFILE, "injected"),
+                ),
+                patch.object(
+                    m.subprocess, "Popen", side_effect=AssertionError("spawned")
+                ),
+            ):
+                run = m.run_mediated(namespace, **arguments)
+            self.assertEqual(run.refusals, (f"launch-error:{errno.EMFILE}",))
+            self.assertEqual(targets(), baseline)
+
+            class _Ownership:
+                popen_options: dict = {}
+
+                def bind(self, pid: int) -> None:
+                    return None
+
+                def release(self) -> None:
+                    raise RuntimeError("release")
+
+            with (
+                patch.object(m, "mediation_support", return_value=supported),
+                patch(
+                    "literate_ai.adapters._processes.create_process_tree_ownership",
+                    return_value=_Ownership(),
+                ),
+                patch.object(
+                    m.subprocess, "Popen", side_effect=OSError(errno.EAGAIN, "injected")
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                m.run_mediated(namespace, **arguments)
+            self.assertEqual(targets(), baseline)
 
     def test_unsupported_is_unknown_without_a_child(self) -> None:
         unsupported = m.MediationSupport(False, "injected")
