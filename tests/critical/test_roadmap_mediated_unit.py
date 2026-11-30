@@ -236,6 +236,66 @@ class MediatedContractTests(unittest.TestCase):
             run_bound_roadmap_unit(REPOSITORY, mediation="yes")
 
 
+@unittest.skipUnless(sys.platform == "linux", "the namespace owner is Linux-only")
+class AncestorAnswerTests(unittest.TestCase):
+    """A path below a bound non-directory is answered from bound facts only."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="litai-s4d2b-anc-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "f.zip").write_bytes(b"zip")
+        os.symlink("f.zip", self.root / "link")
+        self.namespace = mediation.bind_namespace(
+            [
+                mediation.NamespaceSpec(str(self.root), "directory"),
+                mediation.NamespaceSpec(str(self.root / "f.zip"), "file"),
+                mediation.NamespaceSpec(str(self.root / "gone"), "absent"),
+                mediation.NamespaceSpec(str(self.root / "link"), "link"),
+            ],
+            cwd=str(self.root),
+            deadline=time.monotonic() + 30,
+        )
+        self.addCleanup(self.namespace.close)
+
+        class _Process:
+            pid = os.getpid()
+
+        self.supervisor = mediation._Supervisor(
+            namespace=self.namespace,
+            process=_Process(),
+            pidfd=-1,
+            listener=-1,
+            exec_memfd=-1,
+            deadline=time.monotonic() + 30,
+            discover=False,
+            pipes={},
+        )
+
+    def answer(self, key: str):
+        try:
+            return ("entry", self.supervisor.lookup(key).path)
+        except mediation._Emulated as emulated:
+            return ("errno", -emulated.value)
+        except mediation._Refusal as refusal:
+            return ("refused", refusal.reason)
+
+    def test_kernel_answers_below_bound_non_directories(self) -> None:
+        import errno
+
+        root = str(self.root)
+        self.assertEqual(self.answer(root + "/f.zip"), ("entry", root + "/f.zip"))
+        self.assertEqual(
+            self.answer(root + "/f.zip/encodings/__init__.py"),
+            ("errno", errno.ENOTDIR),
+        )
+        self.assertEqual(self.answer(root + "/gone/a/b"), ("errno", errno.ENOENT))
+        # Below a link nothing is followed; below an unbound key nothing is
+        # inferred; below a bound directory an unlisted key stays refused.
+        self.assertEqual(self.answer(root + "/link/x"), ("refused", "unlisted-path"))
+        self.assertEqual(self.answer(root + "/missing/x"), ("refused", "unlisted-path"))
+        self.assertEqual(self.answer("/nowhere/at/all"), ("refused", "unlisted-path"))
+
+
 class _MediatedHost(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
