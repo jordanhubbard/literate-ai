@@ -1049,15 +1049,16 @@ jobs:
       fail-fast: false
       matrix:
         # Preserve the four 3.11 base partitions and the 3.14 base smoke set.
-        # Authored serial native families have dedicated whole-module partitions
-        # on both versions: their aggregate no longer fits the base 120m step.
-        # Only each version's base shard runs repository gates and the wheel.
-        # The policy test proves exact previous per-version module coverage.
+        # Authored serial native families and the whole test_c*/test_p* prefixes
+        # (catalog and project_layout families) have dedicated whole-module
+        # partitions on both versions: their aggregate no longer fits the base
+        # 120m step. Only each version's base shard runs repository gates and the
+        # wheel. The policy test proves exact previous per-version module coverage.
         include:
           - name: "macos-latest / Python 3.11 (1 of 4)"
             python: "3.11"
             group: 1
-            test_patterns: "test_[!anr]*.py test_a[!u]*.py test_authorized_*.py test_r[!e]*.py"
+            test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py test_r[!e]*.py"
           - name: "macos-latest / Python 3.11 (2 of 4)"
             python: "3.11"
             group: 2
@@ -1076,7 +1077,7 @@ jobs:
           - name: "macos-latest / Python 3.14 (smoke)"
             python: "3.14"
             group: 0
-            test_patterns: "test_[!anr]*.py test_a[!u]*.py test_authorized_*.py"
+            test_patterns: "test_[!acnpr]*.py test_a[!u]*.py test_authorized_*.py"
           - name: "macos-latest / Python 3.11 (authored 1 of 4)"
             python: "3.11"
             group: 5
@@ -1121,6 +1122,26 @@ jobs:
             group: 8
             gates: "tests"
             test_patterns: "test_authored_retained_cargo_n*.py"
+          - name: "macos-latest / Python 3.11 (families 1 of 2)"
+            python: "3.11"
+            group: 9
+            gates: "tests"
+            test_patterns: "test_c*.py"
+          - name: "macos-latest / Python 3.11 (families 2 of 2)"
+            python: "3.11"
+            group: 10
+            gates: "tests"
+            test_patterns: "test_p*.py"
+          - name: "macos-latest / Python 3.14 (families 1 of 2)"
+            python: "3.14"
+            group: 9
+            gates: "tests"
+            test_patterns: "test_c*.py"
+          - name: "macos-latest / Python 3.14 (families 2 of 2)"
+            python: "3.14"
+            group: 10
+            gates: "tests"
+            test_patterns: "test_p*.py"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
