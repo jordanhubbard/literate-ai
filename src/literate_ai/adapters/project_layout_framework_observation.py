@@ -542,9 +542,19 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     nodes, contents = dict(nodes), dict(contents)
     prospective_view(predecessor, snapshot.root, nodes, contents, None)
     framework = context.framework_root.relative_to(snapshot.root).as_posix()
-    if framework not in predecessor.created or any(
-        row["path"] == framework or row["path"].startswith(framework + "/")
-        for row in held
+    # The issued CHAIN creates the framework directory (P_meta), also when a
+    # later link (P_cat) extends it: the latest link creating it wins.
+    link, created = predecessor, None
+    while link is not None and created is None:
+        created = link.created.get(framework)
+        link = link.previous
+    if (
+        created is None
+        or created["kind"] != "directory"
+        or any(
+            row["path"] == framework or row["path"].startswith(framework + "/")
+            for row in held
+        )
     ):
         _fail("planned framework directory is not the predecessor's creation")
     for path in [

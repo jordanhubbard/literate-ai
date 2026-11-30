@@ -42,6 +42,17 @@ def decode_catalog_continuation_result(value):
         "journal",
         "retained_scaffolding",
         flag,
+    } and set(value) != {
+        "schema",
+        "operation",
+        "plan",
+        "writes",
+        "full_containment",
+        "qualification",
+        "journal",
+        "retained_scaffolding",
+        flag,
+        "bound",
     }:
         _fail("unknown or missing public catalog result field")
     if (
@@ -56,7 +67,25 @@ def decode_catalog_continuation_result(value):
     if not plan["applicable"]:
         _fail("placement result requires the original applicable plan")
     journal = value["journal"]
-    suffix = canonical_identity({"layout_plan": plan["plan_identity"]}).digest
+    # A composer-bound (v3) journal is NAMED by the bound step identity, which
+    # must be EXACTLY this native plan under the one declared normalization.
+    named = plan["plan_identity"]
+    if "bound" in value:
+        from literate_ai.adapters.project_layout_catalog_continuation import (
+            bound_catalog_plan_identity,
+        )
+
+        bound = value["bound"]
+        if (
+            type(bound) is not dict
+            or set(bound) != {"plan_identity", "framework_node"}
+            or type(bound["plan_identity"]) is not str
+            or bound_catalog_plan_identity(plan, bound["framework_node"])
+            != bound["plan_identity"]
+        ):
+            _fail("catalog result bound step is not this plan's")
+        named = bound["plan_identity"]
+    suffix = canonical_identity({"layout_plan": named}).digest
     path_type = (
         PureWindowsPath if PureWindowsPath(plan["project"]).drive else PurePosixPath
     )

@@ -434,6 +434,14 @@ class OwnerStep:
     def compensate(self, root: Path, plan_identity: str) -> dict:
         raise NotImplementedError
 
+    def compensate_after(
+        self, root: Path, plan_identity: str, successors: tuple
+    ) -> dict:
+        """Compensate knowing the LATER steps ``(owner, plan identity)``,
+        already compensated in reverse order (their retained residue may lie
+        inside this owner's effects). Default: the plain owner recovery."""
+        return self.compensate(root, plan_identity)
+
     def archive(self, root: Path, plan_identity: str) -> dict:
         raise NotImplementedError
 
@@ -542,6 +550,19 @@ class MetadataStep(OwnerStep):
 
         return recover_legacy_layout_migration(root, plan_identity, acknowledge=True)
 
+    def compensate_after(
+        self, root: Path, plan_identity: str, successors: tuple
+    ) -> dict:
+        from literate_ai.adapters.project_layout_migration import (
+            recover_legacy_layout_migration,
+        )
+
+        # G8 / design §7.2: the successors' retained residue in litai/ is
+        # admitted only by their own canonical decoders (recorded nodes).
+        return recover_legacy_layout_migration(
+            root, plan_identity, acknowledge=True, successor_journals=successors
+        )
+
     def archive(self, root: Path, plan_identity: str) -> dict:
         from literate_ai.adapters.project_layout_migration import (
             archive_completed_migration,
@@ -555,7 +576,7 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-PENDING_OWNERS = ("catalog", "renewal", "finalization")
+PENDING_OWNERS = ("renewal", "finalization")
 
 
 def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
@@ -626,7 +647,7 @@ def default_steps() -> tuple[OwnerStep, ...]:
     from literate_ai.adapters.project_layout_output_owner import output_config_step
 
     # S6 (approved order, design §5.2): the catalog owner plans against P_meta
-    # (no-op when it continues nothing; typed blocker until it issues P_cat),
+    # (the canonical no-op when it continues nothing, else it issues P_cat),
     # the framework owner against the latest issued predecessor; both apply
     # natively after the metadata step (renewal successor once registered).
     # S8: the output/config owner after them; its plan is closure-equal across
@@ -1110,15 +1131,20 @@ def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
     rows, retained = [], []
     complete = True
     identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
-    for step in reversed(tuple(selected)):
+    ordered = tuple(selected)
+    for index in reversed(range(len(ordered))):
+        step = ordered[index]
         identity = identities[step.name]
+        successors = tuple(
+            (later.name, identities[later.name]) for later in ordered[index + 1 :]
+        )
         try:
             if not step.applied(root, identity):
                 rows.append({"owner": step.name, "status": "refused_before_write"})
                 continue
             if step.contained_after() and release is not None:
                 release()
-            step.compensate(root, identity)
+            step.compensate_after(root, identity, successors)
             rows.append({"owner": step.name, "status": "compensated"})
         except (ProjectLayoutPlanError, ProjectError, OSError, ValueError) as exc:
             complete = False

@@ -73,8 +73,21 @@ class PlannedPredecessor:
         ).uri
 
     def require_current(self) -> None:
+        from literate_ai.adapters.retained_layout import RetainedLayoutError
+
         require_original_predecessor(self)
-        self._current()
+        try:
+            self._current()
+        except RetainedLayoutError as exc:
+            # The issuing owner's input (its recorded retained layout) was
+            # invalidated after issue: a typed, public layout refusal at the
+            # predecessor currentness boundary (cause preserved), never a raw
+            # owner-internal error.
+            raise ProjectLayoutPlanError(
+                "plan_stale",
+                f"the {self.owner} predecessor's recorded inputs are no longer "
+                f"valid: {exc}",
+            ) from exc
         if self.previous is not None:
             self.previous.require_current()
 
@@ -989,3 +1002,59 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     nodes += ((record.st_dev, record.st_ino, record.st_mode, record.st_size),)
     prefixes = tuple(path.relative_to(root).as_posix() for path in directories[1:])
     return prefixes, nodes
+
+
+_OWNER_LOCK_DECISION = "recorded owner lock custody"
+
+
+def normalize_owner_lock_inventory(inventory: dict, observations, contents) -> tuple:
+    """The ONE declared lock normalization of a native contained inventory.
+
+    A native observation taken with ``lock_custody`` admits the metadata
+    owner's decoder-validated, live-checked lock coordinates as custody rows
+    (``owner_lock_custody``); the predecessor's prospective view never has
+    them (they are created on demand). Remove EXACTLY those coordinates: each
+    member row must carry the custody decision, each listed path must be such
+    a member or a topology directory, nothing else changes, and the canonical
+    inventory identity is RECOMPUTED (never waived). Returns
+    ``(inventory, observations, contents)``; without custody all are returned
+    as is.
+    """
+    locks = inventory.get("owner_lock_custody")
+    if locks is None:
+        return inventory, observations, contents
+    if type(locks) is not list or any(type(path) is not str for path in locks):
+        _fail("owner lock custody record is malformed")
+    declared = set(locks)
+    members, removed = [], set()
+    for row in inventory["members"]:
+        if row["path"] in declared:
+            if row.get("decision") != _OWNER_LOCK_DECISION:
+                _fail(f"owner lock coordinate is not a custody row: {row['path']}")
+            removed.add(row["path"])
+            continue
+        members.append(row)
+    topology = []
+    for row in inventory.get("topology", ()):
+        if row["path"] in declared:
+            if row.get("kind") != "directory":
+                _fail(f"owner lock parent is not a directory: {row['path']}")
+            removed.add(row["path"])
+            continue
+        topology.append(row)
+    if removed != declared:
+        _fail("owner lock custody names coordinates the inventory lacks")
+    result = {
+        key: value
+        for key, value in inventory.items()
+        if key not in {"owner_lock_custody", "plan_identity"}
+    }
+    result["members"] = members
+    if "topology" in inventory:
+        result["topology"] = topology
+    result["plan_identity"] = canonical_identity(result).uri
+    return (
+        result,
+        {path: row for path, row in observations.items() if path not in declared},
+        {path: data for path, data in contents.items() if path not in declared},
+    )

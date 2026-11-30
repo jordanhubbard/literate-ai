@@ -127,6 +127,55 @@ def write_witnessed_file(path: Path, build, mode: int = 0o600):
     return write_migration_file(path, build, mode)
 
 
+def write_secured_copy(path: Path, content: bytes, mode: int, wanted=None):
+    """Create a fresh staged payload and return its ORIGINAL creating-descriptor
+    witness ``(node, security)``.
+
+    ``wanted``: the required complete security policy (a COPY keeps its
+    source's owner/group/ACL at the planned mode). POSIX applies owner/group
+    and every POSIX ACL extended attribute THROUGH the creating descriptor
+    (never by path), then the witness is read from that descriptor with the
+    path bound to it before and after; the policy must equal ``wanted``, else
+    the payload is refused before publication (it is only in the owner's
+    unpublished staging). Windows: the policy is not applied; a differing
+    witness refuses. The witness is never a later path re-capture.
+    """
+    path = Path(path)
+    if _windows():
+        witness = write_migration_file(path, lambda _node, _security: content, mode)
+    else:
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        with path.open("xb") as stream:
+            descriptor = stream.fileno()
+            os.fchmod(descriptor, mode)
+            if wanted is not None and wanted.get("kind") == "posix":
+                current = native_security_identity(path)
+                if os.fstat(descriptor).st_ino != path.lstat().st_ino:
+                    raise ValueError("staged payload native file changed")
+                if (current["uid"], current["gid"]) != (wanted["uid"], wanted["gid"]):
+                    os.fchown(descriptor, wanted["uid"], wanted["gid"])
+                    os.fchmod(descriptor, mode)
+                for name, value in sorted(wanted["acl"].items()):
+                    present = current["acl"].get(name)
+                    if value is None and present is not None:
+                        os.removexattr(descriptor, name)
+                    elif value is not None and value != present:
+                        os.setxattr(descriptor, name, bytes.fromhex(value))
+            stream.write(content)
+            stream.flush()
+            os.fsync(descriptor)
+            witness = _creation_witness(path, descriptor)
+        live = path.lstat()
+        if [live.st_dev, live.st_ino] != witness[0][:2]:
+            raise ValueError("staged payload native file changed")
+    if wanted is not None and witness[1] != wanted:
+        raise ValueError("staged payload would change its source's access control")
+    return witness
+
+
 def write_migration_file(path: Path, content, mode: int = 0o600):
     """Create only a fresh owned journal leaf; keep failed originals for recovery.
 

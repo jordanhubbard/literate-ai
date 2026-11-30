@@ -1461,12 +1461,29 @@ def plan_contained_catalog_continuation(
     )
 
     transitions = capture_component_layout_transitions(observation, imports, lineage)
+    inventory, observations, contents = (
+        observation.inventory,
+        observation.observations,
+        observation.contents,
+    )
+    if lock_custody is not None:
+        # The metadata owner's custody-admitted lock coordinates are NOT
+        # catalog inputs (a predecessor's prospective view never has them):
+        # the ONE declared normalization removes exactly them and recomputes
+        # the inventory identity, so the native plan equals the bound one.
+        from literate_ai.adapters.project_layout_predecessor import (
+            normalize_owner_lock_inventory,
+        )
+
+        inventory, observations, contents = normalize_owner_lock_inventory(
+            dict(inventory), dict(observations), dict(contents)
+        )
     selection = select_contained_catalog_continuation(
         snapshot,
         context,
-        observation.inventory,
-        contents=observation.contents,
-        observations=observation.observations,
+        inventory,
+        contents=contents,
+        observations=observations,
         imports=imports,
         lineage=lineage,
         baseline=baseline,

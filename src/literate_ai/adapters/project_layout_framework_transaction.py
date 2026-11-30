@@ -537,6 +537,65 @@ def _preserve_copy_security(source, staged, mode):
         )
 
 
+def _stage_payload(path, content, mode, wanted):
+    from literate_ai.adapters.project_layout_filesystem import write_secured_copy
+
+    try:
+        node, security = write_secured_copy(path, content, mode, wanted)
+    except (OSError, ValueError, AttributeError) as exc:
+        _fail(
+            "framework copy cannot be created with its required access control "
+            f"({type(exc).__name__}: {exc}); refused before publication"
+        )
+    return node, security
+
+
+def _creation_witnesses(incoming, payload_security, created, coordination):
+    # ``after``: the creating-descriptor witnesses recorded by ``_stage``.
+    # Directories and fresh coordination are witnessed right after creation
+    # in the unpublished 0700 staging (path capture; see the log's OPEN item).
+    return {
+        "after": dict(payload_security),
+        "directories": {
+            row["slot"]: native_security_identity(
+                incoming / "directories" / row["slot"]
+            )
+            for row in created.values()
+        },
+        "coordination": {
+            row["slot"]: native_security_identity(
+                incoming / "coordination" / row["slot"]
+            )
+            for row in coordination.values()
+            if not row["preexisting"]
+        },
+    }
+
+
+def _validate_witnesses(intent):
+    value = intent["witnesses"]
+    expected = {
+        "after": {row["slot"] for row in intent["entries"].values()},
+        "directories": {row["slot"] for row in intent["new_directories"].values()},
+        "coordination": {
+            row["slot"]
+            for row in intent["coordination"].values()
+            if not row["preexisting"]
+        },
+    }
+    if (
+        type(value) is not dict
+        or set(value) != set(expected)
+        or any(
+            type(value[name]) is not dict
+            or set(value[name]) != slots
+            or not all(map(_security_shape, value[name].values()))
+            for name, slots in expected.items()
+        )
+    ):
+        _fail("framework creation security witnesses are malformed")
+
+
 def _stage(selection, expected, components, lease, namespace, bound=None):
     root, plan = selection.context.root, selection.public_plan
     entries = _entries(plan)
@@ -554,6 +613,7 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
     for name in _DIRECTORIES:
         with native._parent_scope(namespace, incoming):
             (incoming / name).mkdir(mode=0o700)
+    payload_security = {}
     for index, (source, row) in enumerate(entries.items()):
         row["slot"] = f"{index:05d}"
         if row["from"] is None:
@@ -575,13 +635,20 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
         replacement = selection.rewritten_contents[row["destination"]]
         if filesystem._identity(replacement) != row["to"]:
             _fail("original selected replacement changed")
-        filesystem._write(incoming / "after" / row["slot"], replacement, row["mode"])
-        if row["from"] is not None:
-            # A fresh COPY keeps the original's complete access-control policy.
-            _preserve_copy_security(
-                root / source, incoming / "after" / row["slot"], row["mode"]
-            )
-        row["after_node"] = filesystem._file(incoming / "after" / row["slot"])[0]
+        # A fresh COPY keeps the original's complete access-control policy,
+        # applied and witnessed through the CREATING descriptor (never a
+        # later path re-capture); a substitute or differing policy refuses
+        # before publication.
+        row["after_node"], payload_security[row["slot"]] = _stage_payload(
+            incoming / "after" / row["slot"],
+            replacement,
+            row["mode"],
+            None
+            if row["from"] is None
+            else _expected_copy_security(
+                native_security_identity(root / source), row["mode"]
+            ),
+        )
     for row in created.values():
         staged = incoming / "directories" / row["slot"]
         with native._parent_scope(namespace, staged.parent):
@@ -612,6 +679,13 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
                 name: native_security_identity(incoming / name) for name in _DIRECTORIES
             },
         },
+        # v4: the creation-time security witness of every node the owner
+        # creates in its private staging (payload copies, created directories,
+        # fresh coordination), taken in that unpublished 0700 staging right
+        # after creation; retained residue is admitted only against these.
+        "witnesses": _creation_witnesses(
+            incoming, payload_security, created, coordination
+        ),
     }
     _guard(root, plan, lease, namespace)
     require_current_observed_framework_selection(selection)
@@ -792,8 +866,13 @@ def apply_framework_authority(
     )
 
 
-def _decode(root, expected):
-    journal = journal_path(root, expected)
+def _decode(root, expected, journal=None):
+    """``journal``: the SAME owner journal at another base (the metadata
+    rollback's ``future``); named exactly as ``journal_path`` names it."""
+    if journal is None:
+        journal = journal_path(root, expected)
+    elif journal.name != journal_path(root, expected).name:
+        _fail("framework journal name binds another plan")
     try:
         intent = json.loads(
             filesystem._file(journal / "intent.json")[1],
@@ -815,7 +894,7 @@ def _decode(root, expected):
                 "journal_directories",
                 *(("journal_security",) if intent.get("schema") in _WITNESSED else ()),
                 *(
-                    ("bound", "intent_node", "intent_security")
+                    ("bound", "intent_node", "intent_security", "witnesses")
                     if intent.get("schema") == _JOURNAL_V4
                     else ()
                 ),
@@ -830,6 +909,7 @@ def _decode(root, expected):
         bound = _bound(intent.get("bound"), plan)
         if intent["schema"] == _JOURNAL_V4:
             _native_witness((intent["intent_node"], intent["intent_security"]))
+            _validate_witnesses(intent)
         if (
             plan["project"] != str(root)
             or (plan["plan_identity"] if bound is None else bound["plan_identity"])
@@ -1192,3 +1272,122 @@ def _move_directory(root, journal, intent, source, target, node, namespace):
         )
         filesystem._flush(source.parent)
         filesystem._flush(target.parent)
+
+
+def admit_framework_residue(root, base, expected):
+    """Names (relative to ``base``: the placed ``litai`` or the metadata
+    journal's ``future``) the metadata rollback may carry as THIS owner's
+    retained residue after it ROLLED BACK (G8, design §7.2).
+
+    Only the composer's bound (v4) journal named by ``expected``, decoded by
+    the owner's ONE canonical decoder, with the ``rolled-back`` marker. Every
+    admitted name is a VALIDATED recorded row (never a walk): the journal and
+    its areas (node + recorded ``journal_security``), ``intent.json`` and the
+    markers (owner creation witnesses), ``after`` payload slots and emptied
+    ``directories`` slots and staged ``coordination`` (recorded node and the
+    recorded creation-security ``witnesses``), destination coordination the
+    owner published and never unlinks, and created directories retained as
+    its scaffolding (recorded node + creation security). Closing membership is
+    re-proved after validation: any member not admitted refuses. No journal
+    admits nothing.
+    """
+    root, base = Path(root), Path(base)
+    journal = base / ".literate" / journal_path(root, expected).name
+    if not os.path.lexists(journal):
+        return set()
+    journal, intent = _decode(root, expected, journal)
+    if intent["schema"] != _JOURNAL_V4 or intent["bound"] is None:
+        _fail("only a bound v4 framework journal is successor residue")
+    witnesses, security = intent["witnesses"], intent["journal_security"]
+
+    def same(path, node, recorded, *, directory):
+        if (
+            directory and list(directory_node(path)) != node
+        ) or native_security_identity(path) != recorded:
+            _fail(f"framework residue is not its recorded node: {path.name}")
+
+    same(journal, intent["journal_node"], security["."], directory=True)
+    if [intent["intent_node"], intent["intent_security"]] != list(
+        _live_witness(journal / "intent.json")
+    ) or filesystem._file(journal / "intent.json")[1] != canonical_json_bytes(
+        {**intent, "identity": canonical_identity(intent).uri}
+    ) + b"\n":
+        _fail("framework residue intent is not its owner-issued node")
+    if not os.path.lexists(journal / "rolled-back"):
+        _fail("framework residue requires the owner's rolled-back journal")
+    markers = {name for name in _MARKERS if os.path.lexists(journal / name)}
+    for marker in markers:
+        marker_witness(journal, intent, marker)
+    areas = intent["journal_directories"]
+    for name, node in areas.items():
+        same(journal / name, node, security[name], directory=True)
+    # After rollback every preimage is restored and every retired source
+    # namespace handed back: those areas are empty.
+    if native._names(journal / "before") or native._names(journal / "retired-source"):
+        _fail("framework residue still holds restored inputs")
+    admitted = {"intent.json", *markers, *areas}
+    for row in intent["entries"].values():
+        path = journal / "after" / row["slot"]
+        if not os.path.lexists(path):
+            continue
+        node, content, mode = filesystem._file(path)
+        if (node, filesystem._identity(content), mode) != (
+            row["after_node"],
+            row["to"],
+            row["mode"],
+        ) or native_security_identity(path) != witnesses["after"][row["slot"]]:
+            _fail("framework residue payload is not its recorded node")
+        admitted.add("after/" + row["slot"])
+    for row in intent["new_directories"].values():
+        path = journal / "directories" / row["slot"]
+        if not os.path.lexists(path):
+            continue
+        same(path, row["node"], witnesses["directories"][row["slot"]], directory=True)
+        if native._names(path):
+            _fail("framework residue directory slot holds data")
+        admitted.add("directories/" + row["slot"])
+    for row in intent["coordination"].values():
+        path = journal / "coordination" / row["slot"]
+        if row["preexisting"] or not os.path.lexists(path):
+            continue
+        if not native._coord_matches(native._coordination_view(path), row):
+            _fail("framework residue coordination slot is not its recorded inode")
+        same(path, None, witnesses["coordination"][row["slot"]], directory=False)
+        admitted.add("coordination/" + row["slot"])
+
+    def local(path):
+        if not path.startswith("litai/"):
+            _fail("framework residue outside the contained directory")
+        return path.removeprefix("litai/")
+
+    retained = set()
+    for path, row in intent["coordination"].items():
+        live = base / local(path)
+        if row["preexisting"] or not os.path.lexists(live):
+            continue
+        if not native._coord_matches(native._coordination_view(live), row):
+            _fail("framework residue coordination is not its recorded inode")
+        same(live, None, witnesses["coordination"][row["slot"]], directory=False)
+        retained.add(local(path))
+    for path, row in sorted(
+        intent["new_directories"].items(),
+        key=lambda item: len(Path(item[0]).parts),
+        reverse=True,
+    ):
+        live = base / local(path)
+        if not os.path.lexists(live):
+            continue
+        same(live, row["node"], witnesses["directories"][row["slot"]], directory=True)
+        if not {f"{local(path)}/{name}" for name in native._names(live)} <= retained:
+            _fail("framework residue scaffold contains unrecorded data")
+        retained.add(local(path))
+    # CLOSING membership: the journal holds exactly the validated names.
+    # Actual membership ONLY (no expected name is unioned in), so a validated
+    # member that disappears before this boundary is detected.
+    present = set(native._names(journal)) | {
+        f"{area}/{name}" for area in areas for name in native._names(journal / area)
+    }
+    if present != admitted:
+        _fail("framework residue journal holds an unrecorded member")
+    prefix = journal.relative_to(base).as_posix()
+    return {prefix} | {f"{prefix}/{name}" for name in admitted} | retained

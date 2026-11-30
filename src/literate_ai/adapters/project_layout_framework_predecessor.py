@@ -84,6 +84,7 @@ def framework_predecessor(public, selection):
     from literate_ai.adapters.project_layout_framework_plan import ACTION_GROUPS
     from literate_ai.adapters.project_layout_predecessor import (
         issue_predecessor,
+        planned_directory_token,
         require_original_predecessor,
     )
 
@@ -97,7 +98,9 @@ def framework_predecessor(public, selection):
         public != plan
         or not plan["applicable"]
         or type(plan["framework_node"]) is not dict
-        or plan["framework_node"].get("planned") != previous.identity
+        # The token names the chain link that CREATES ``litai`` (P_meta,
+        # also when a later link such as P_cat extends the chain).
+        or plan["framework_node"] != planned_directory_token(previous, "litai")
     ):
         _fail("P_fw requires the applicable prospective public plan it issues")
     root = Path(selection.context.root)
