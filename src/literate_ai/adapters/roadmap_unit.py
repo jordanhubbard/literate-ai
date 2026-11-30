@@ -1290,10 +1290,15 @@ class OuterObservationPass:
 
     def _on_retire(self, cleanup: Callable[[], None]) -> None:
         reason = self._custody_reason()
-        if reason is not None or self._state != "open":
-            # Never adopt state into a token that cannot release it here.
+        if reason is not None:
+            # A foreign process or thread (a fork without exec, for example)
+            # neither adopts nor releases: the resources are the original
+            # owner's, and its own unwinding releases them.
+            raise _BoundUnknown(reason)
+        if self._state != "open":
+            # Never adopt state into a token that cannot release it later.
             cleanup()
-            raise _BoundUnknown(reason or f"outer_pass_{self._state}")
+            raise _BoundUnknown(f"outer_pass_{self._state}")
         self._cleanups.append(cleanup)
 
     def retire(self) -> None:
@@ -1534,6 +1539,8 @@ class _BoundState:
     # An outer operation's deadline object (S4c): its CURRENT ``monotonic``
     # expiry is read at every check, so the outer owner's tightening applies.
     outer_deadline: object = None
+    # The process that created this state; only it may release the state.
+    owner_pid: int = field(default_factory=os.getpid)
     owned: Path | None = None
     archive: object = None
     toolchain: object = None
@@ -1564,6 +1571,14 @@ class _BoundState:
         return remaining
 
     def close(self) -> None:
+        """Release the archive and owned directory, only in the owning process.
+
+        The final custody guard for every unwind path: in a child forked
+        without exec this does nothing at all, so a child can never remove the
+        parent's working directory or retire the parent's state.
+        """
+        if os.getpid() != self.owner_pid:
+            return
         archive, self.archive = self.archive, None
         owned, self.owned = self.owned, None
         try:
@@ -1622,10 +1637,7 @@ def _run_bound(
             child_runs=state.runs,
         )
     finally:
-        if state.archive is not None:
-            state.archive.close()
-        if state.owned is not None:
-            shutil.rmtree(state.owned, ignore_errors=True)
+        state.close()
 
 
 def _bound_values(values: Mapping[str, object]) -> dict[str, object]:

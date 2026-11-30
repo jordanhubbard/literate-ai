@@ -373,6 +373,16 @@ class RoundTripBridgeTests(BridgeTestCase):
                 getattr(first.documents, name), getattr(second.documents, name), name
             )
         self.assertNotIn(b"/proc/self/fd/", first.documents.subject_bytes)
+        # J is diagnostic and never folded: the consumer derives the SAME pin
+        # with no journal at all (journal None; the SKIP below). The actual
+        # bound journal carries no PID, descriptor number or map address, so
+        # on the same runtime it is byte-identical across executions, as the
+        # S4a bound tests also assert; it cannot be made to differ honestly.
+        self.assertIsNotNone(first.documents.journal_bytes)
+        journal = json.loads(first.documents.journal_bytes)
+        self.assertEqual(sorted(journal), ["ready", "result", "schema"])
+        self.assertNotIn("/proc/self/fd/", journal["ready"])
+        self.assertEqual(first.documents.journal_bytes, second.documents.journal_bytes)
         # The live objects, never parsed: the receipt bytes serialize them.
         self.assertIs(type(first.documents.receipt), ProjectTestReceipt)
         self.assertIs(type(first.documents.binding), TestedPinBinding)
@@ -493,6 +503,65 @@ class OwnershipBridgeTests(BridgeTestCase):
                 "development_evidence.reentrant",
             ],
         )
+
+    def test_nested_producer_and_consumer_in_all_four_combinations(self):
+        # Real outer operations; the inner entry happens inside a real callback
+        # of the outer one (the producer's signer, the consumer's runtime
+        # recheck), together with a release-policy mutation. The inner is
+        # always refused and the outer never publishes or skips.
+        from literate_ai.security.evidence import Ed25519EvidenceSigner
+        from tests.support.development_evidence_fixtures import (
+            write_release_policy,
+        )
+
+        real_sign = Ed25519EvidenceSigner.sign
+        real_recheck = BridgedBoundUnitObservation.recheck_subject
+        for outer, inner in (
+            ("producer", "producer"),
+            ("producer", "consumer"),
+            ("consumer", "producer"),
+            ("consumer", "consumer"),
+        ):
+            with self.subTest(outer=outer, inner=inner):
+                self.setUp()
+                nested = []
+
+                def hook(inner=inner, nested=nested):
+                    if nested:
+                        return
+                    nested.append(
+                        self.produce() if inner == "producer" else self.decide()
+                    )
+                    write_release_policy(self.root, (self.inputs.signer.public_key,))
+
+                if outer == "producer":
+
+                    def sign(signer, *args, hook=hook, **kwargs):
+                        hook()
+                        return real_sign(signer, *args, **kwargs)
+
+                    with mock.patch.object(Ed25519EvidenceSigner, "sign", sign):
+                        production = self.produce()
+                    self.assertFalse(production.published, production.reason)
+                    self.assertEqual(self.index_files(), [])
+                else:
+                    published = self.produce()
+                    self.assertTrue(published.published, published.reason)
+
+                    def recheck(observation, *, deadline, hook=hook):
+                        hook()
+                        return real_recheck(observation, deadline=deadline)
+
+                    with mock.patch.object(
+                        BridgedBoundUnitObservation, "recheck_subject", recheck
+                    ):
+                        self.assertRuns(self.decide())
+                (result,) = nested
+                self.assertEqual(result.reason, "development_evidence.reentrant")
+                if inner == "producer":
+                    self.assertFalse(result.published)
+                else:
+                    self.assertRuns(result)
 
     def test_fork_without_exec_refuses_and_never_touches_the_parent(self):
         deadline = self.deadline()
@@ -778,6 +847,192 @@ class DeadlineAndDocumentBridgeTests(BridgeTestCase):
             production.reason, "development_evidence.bound_unit:documents_not_issued"
         )
         self.assertEqual(self.index_files(), [])
+
+
+def _in_child(work):
+    """Fork WITHOUT exec; the child runs ``work`` and must never return.
+
+    Returns ``(pid, read_descriptor)`` in the parent. In the child ``work``'s
+    JSON result is written to the pipe and the child exits at once.
+    """
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - child
+        os.close(read)
+        try:
+            result = work()
+        except BaseException as exc:  # noqa: BLE001 - reported to the parent
+            result = {"raised": getattr(exc, "code", type(exc).__name__)}
+        os.write(write, json.dumps(result).encode())
+        os._exit(0)
+    os.close(write)
+    return pid, read
+
+
+def _child_result(pid, read):
+    with os.fdopen(read, "rb") as stream:
+        result = json.loads(stream.read() or b"null")
+    os.waitpid(pid, 0)
+    return result
+
+
+class CustodyBridgeTests(BridgeTestCase):
+    """Fork custody on every unwind path, and the primary error kept."""
+
+    def test_fork_before_registration_never_removes_the_parent_state(self):
+        # Codex counterexample (codex-fork-registration-d326e7e86.json): a fork
+        # between document construction and cleanup registration let the
+        # refusing child remove the parent's owned working directory.
+        parent = os.getpid()
+        real = s4a._bound_document_set
+        seen = {}
+
+        def documents(state):
+            built = real(state)
+            if seen:
+                return built
+            seen["owned"] = state.owned
+            seen["before"] = state.owned.is_dir()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - child continues the real path
+                seen["child"] = True
+                return built
+            seen["pid"] = pid
+            return built
+
+        read, write = os.pipe()
+        with outer_observation_pass() as handoff:
+            with mock.patch.object(s4a, "_bound_document_set", documents):
+                try:
+                    observation = self.unit.bridge.observe(
+                        DevelopmentEvidenceDeadline(120), handoff
+                    )
+                    outcome = "returned_observation"
+                except DevelopmentEvidenceUnknown as exc:
+                    observation, outcome = None, exc.code
+            if os.getpid() != parent:  # pragma: no cover - child
+                os.close(read)
+                report = {"outcome": outcome, "owned": seen["owned"].is_dir()}
+                os.write(write, json.dumps(report).encode())
+                os._exit(0)
+            os.close(write)
+            child = _child_result(seen["pid"], read)
+            self.assertEqual(
+                child,
+                {
+                    "outcome": "development_evidence.bound_unit:"
+                    "outer_pass_foreign_process",
+                    "owned": True,
+                },
+            )
+            self.assertTrue(seen["before"])
+            self.assertTrue(seen["owned"].is_dir(), "the parent state survives")
+            self.assertEqual(outcome, "returned_observation")
+            observation.require_current()
+        handoff.retire()
+        self.assertFalse(seen["owned"].exists())
+
+    def test_fork_inside_the_unwinding_close_never_removes_the_parent_state(self):
+        # The Unknown path after the archive and working directory exist:
+        # a child forked inside the unwinding close must release nothing.
+        real_close = s4a._BoundState.close
+        seen = {}
+
+        def close(state):
+            if not seen and state.owned is not None:
+                seen["owned"] = state.owned
+                pid, read = _in_child(
+                    lambda: (real_close(state), {"owned": state.owned is not None})[1]
+                )
+                seen["child"] = _child_result(pid, read)
+                seen["parent_owned_after_child"] = seen["owned"].is_dir()
+            return real_close(state)
+
+        def unknown(state):
+            raise s4a._BoundUnknown("forced_unknown")
+
+        with outer_observation_pass() as handoff:
+            with (
+                mock.patch.object(s4a._BoundState, "close", close),
+                mock.patch.object(s4a, "_bound_document_set", unknown),
+            ):
+                with self.assertRaises(DevelopmentEvidenceUnknown) as raised:
+                    self.unit.bridge.observe(DevelopmentEvidenceDeadline(120), handoff)
+        handoff.retire()
+        self.assertEqual(
+            raised.exception.code, "development_evidence.bound_unit:forced_unknown"
+        )
+        # The child's close was a no-op: it kept its (copied) reference and
+        # removed nothing; the parent's directory survived until the parent
+        # released it.
+        self.assertEqual(seen["child"], {"owned": True})
+        self.assertTrue(seen["parent_owned_after_child"])
+        self.assertFalse(seen["owned"].exists())
+
+    def failing_archive_close(self, events):
+        real = python_builder_module.SealedStartupArchive.close
+
+        def close(archive):
+            was_open = not archive.closed
+            real(archive)
+            if was_open:
+                events.append("archive_closed")
+                raise OSError("controlled cleanup failure")
+
+        return mock.patch.object(
+            python_builder_module.SealedStartupArchive, "close", close
+        )
+
+    def test_a_cleanup_failure_never_masks_the_primary_error(self):
+        # Codex counterexample (codex-primary-error-cleanup-d326e7e86-v2.json):
+        # the real archive closes, then its injected failure replaced the
+        # primary error. No signing or publication is involved.
+        events = []
+        fds, owned = _fds(), _owned_directories()
+
+        def revision(root, deadline):
+            events.append("primary")
+            raise RuntimeError("primary body error")
+
+        with self.failing_archive_close(events):
+            with self.assertRaises(RuntimeError) as raised:
+                self.produce(revision=revision)
+        self.assertEqual(str(raised.exception), "primary body error")
+        self.assertEqual(events, ["primary", "archive_closed"])
+        self.assertTrue(
+            any(
+                "cleanup also failed: OSError" in note
+                for note in raised.exception.__notes__
+            )
+        )
+        self.assertEqual(self.unit.runs, 1)
+        self.assertEqual(self.index_files(), [])
+        self.assertEqual(_fds(), fds)
+        self.assertEqual(_owned_directories(), owned)
+
+    def test_cleanup_failures_are_reported_truthfully_on_every_outcome(self):
+        events = []
+        # An expected refusal keeps its reason (production gates: not published).
+        with self.failing_archive_close(events):
+            refused = self.produce(
+                residual_gate=production_residual_gate,
+                revision=mock.Mock(side_effect=AssertionError("revision read")),
+            )
+        self.assertFalse(refused.published)
+        self.assertEqual(refused.reason, "development_evidence.residual_open")
+        self.assertEqual(refused.cleanup, "OSError")
+        # A publication stays reported as published (explicit test gates).
+        with self.failing_archive_close(events):
+            published = self.produce()
+        self.assertTrue(published.published, published.reason)
+        self.assertEqual(published.cleanup, "OSError")
+        self.assertEqual(len(self.index_files()), 1)
+        # A decision keeps its action and reports the failed release.
+        with self.failing_archive_close(events):
+            decision = self.decide()
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        self.assertEqual(decision.cleanup, "OSError")
+        self.assertEqual(events, ["archive_closed"] * 3)
 
 
 class ParityBridgeTests(BridgeTestCase):
