@@ -637,6 +637,10 @@ class PendingQualificationChannelTests(unittest.TestCase):
                 self.assertNotIn("pending_qualification_unrecorded", result)
 
     def test_legacy_envelope_recovery_reports_unrecorded_typed_never_empty(self):
+        """BRANCH-MODEL evidence only: a decoded @2 value with the field
+        removed stands in for a decoded @1 envelope (no real canonical @1
+        envelope is created or decoded here; the strict decoder test covers
+        @1 decoding separately). A real @1 fixture remains to be added."""
         def legacy(value):
             value = dict(value)
             value.pop("pending_qualification")
