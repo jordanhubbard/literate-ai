@@ -21,7 +21,9 @@ from literate_ai.application.pinned_test_dispatch import (
     pin_from_composition,
     pin_plan_identity,
     sbom_properties_for_tested_pin,
-    tested_pin_binding_identity,
+)
+from literate_ai.application.pinned_test_dispatch import (
+    tested_pin_binding_identity as _tested_pin_binding_identity,
 )
 from literate_ai.contracts import (
     ContentIdentity,
@@ -100,7 +102,7 @@ def _trusted_service(*pins: Pin, **options) -> PinDispatchService:
     window = (_NOW - timedelta(days=1), _NOW + timedelta(days=1))
     trust = ExplicitTestedEvidenceTrust(
         {
-            tested_pin_binding_identity(
+            _tested_pin_binding_identity(
                 _receipt(pin.identity), pin_plan_identity(pin)
             ).uri: window
             for pin in pins
@@ -303,7 +305,7 @@ class CompositionAndAdmissionTests(unittest.TestCase):
             "sbom_identity": _identity("sbom-bytes"),
             "trust": ExplicitTestedEvidenceTrust(
                 {
-                    tested_pin_binding_identity(
+                    _tested_pin_binding_identity(
                         receipt, pin_plan_identity(pin)
                     ).uri: window
                 }
@@ -336,7 +338,7 @@ class CompositionAndAdmissionTests(unittest.TestCase):
                     options["trust"],
                     revoked=frozenset(
                         {
-                            tested_pin_binding_identity(
+                            _tested_pin_binding_identity(
                                 receipt, pin_plan_identity(pin)
                             ).uri
                         }
@@ -456,7 +458,7 @@ class ConsumptionTimeTrustTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.pin = _component_pin("component://trust/a", own=_identity("trust-a"))
-        self.binding = tested_pin_binding_identity(
+        self.binding = _tested_pin_binding_identity(
             _receipt(self.pin.identity), pin_plan_identity(self.pin)
         )
         self.now = [_NOW]
