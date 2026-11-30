@@ -1,6 +1,7 @@
 """Fresh release receipt authentication from independently pinned policy inputs."""
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -181,3 +182,30 @@ def verify_release_current_evidence(root: Path, binding):
     ):
         raise ValueError("release evidence current map changed")
     return checked.current.identity.uri
+
+
+def release_evidence_signer_public_keys(root: Path) -> frozenset[bytes]:
+    """Public keys the project's release receipt policy trusts, for key isolation.
+
+    A project without a release policy, or whose policy names no authenticated
+    receipt, trusts no release key. The configured policy is read through the
+    same pinned path and identity check as release verification; any failure
+    raises so a caller refusing key reuse fails closed.
+    """
+
+    from literate_ai.project_releases import _release_policy_path, load_release_policy
+
+    root = Path(root)
+    if not os.path.lexists(_release_policy_path(root)):
+        return frozenset()
+    _, policy = load_release_policy(root)
+    binding = policy.authenticated_receipt
+    if binding is None:
+        return frozenset()
+    binding = validate_release_evidence_policy(binding)
+    trust = EvidenceTrustPolicy.from_dict(
+        _document(_path(root, binding["policy_path"]))
+    )
+    if trust.identity.uri != binding["policy_identity"]:
+        raise ValueError("release evidence pinned input changed")
+    return frozenset(rule.public_key for rule in trust.signers)
