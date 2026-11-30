@@ -295,6 +295,8 @@
       "required": [
         "schema",
         "consumer_contract",
+        "subject_correspondence",
+        "tested_subject",
         "pin",
         "plan",
         "project",
@@ -312,6 +314,14 @@
       "properties": {
         "schema": {"const": "urn:literate-ai:schema:v2:tested-pin-binding"},
         "consumer_contract": {"$ref": "urn:literate-ai:schema:v1:testing-contracts#/$defs/identityUri"},
+        "subject_correspondence": {
+          "description": "How the receipt subject relates to the pin for this consumer contract: the pin itself, or the Standard aggregate receipt identity. There is no global rule.",
+          "enum": ["pin", "standard-aggregate-receipt"]
+        },
+        "tested_subject": {
+          "description": "The exact receipt subject this binding covers.",
+          "$ref": "urn:literate-ai:schema:v1:testing-contracts#/$defs/identityUri"
+        },
         "pin": {
           "type": "object",
           "additionalProperties": false,

@@ -87,6 +87,17 @@ TESTED_PIN_BINDING_COVERAGE_UNKNOWN = "unknown"
 # Unknown is the only native-step coverage state any producer can record today.
 TESTED_PIN_BINDING_COVERAGE_STATES = frozenset({TESTED_PIN_BINDING_COVERAGE_UNKNOWN})
 MAX_TESTED_PIN_BINDING_MEMBERS = 4096
+# How a binding's tested receipt subject relates to its pin. Each consumer contract
+# selects exactly one; there is no global subject rule.
+# ``pin``: the receipt subject is the tested pin itself (the roadmap unit contract).
+TESTED_PIN_BINDING_SUBJECT_PIN = "pin"
+# ``standard-aggregate-receipt``: the receipt subject is the Standard lifecycle's
+# aggregate receipt identity, never the pin; the consumer supplies the recomputed
+# aggregate identity.
+TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE = "standard-aggregate-receipt"
+TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES = frozenset(
+    {TESTED_PIN_BINDING_SUBJECT_PIN, TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE}
+)
 
 
 def _content_identity(value: Any, path: str) -> ContentIdentity:
@@ -836,8 +847,9 @@ class TestedPinBindingParticipant:
 class TestedPinBinding:
     """Typed correspondence a receipt names as ``tested-pin-binding`` evidence.
 
-    The canonical identity covers every field: the consumer contract, the tested
-    pin and its ordered plan, the project revision, every participant pin with its
+    The canonical identity covers every field: the consumer contract, its subject
+    correspondence and the exact tested receipt subject, the tested pin and its
+    ordered plan, the project revision, every participant pin with its
     lock, the policy, runner, request and command identities, and the exact
     artifact and resolved-SBOM sets. Native-step coverage is ``unknown``, the only
     state producible today, so a binding records provenance and never authorizes
@@ -850,6 +862,8 @@ class TestedPinBinding:
     """
 
     consumer_contract_identity: ContentIdentity
+    subject_correspondence: str
+    tested_subject_identity: ContentIdentity
     pin_identity: ContentIdentity
     pin_kind: str
     pin_coordinate: str
@@ -872,6 +886,7 @@ class TestedPinBinding:
         path = "TestedPinBinding"
         for name in (
             "consumer_contract_identity",
+            "tested_subject_identity",
             "pin_identity",
             "plan_identity",
             "project_revision_identity",
@@ -885,6 +900,27 @@ class TestedPinBinding:
             "lifecycle_command_identity",
         ):
             _optional_content_identity(getattr(self, name), f"{path}.{name}")
+        correspondence = string_value(
+            self.subject_correspondence, f"{path}.subject_correspondence"
+        )
+        if correspondence not in TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES:
+            allowed = ", ".join(sorted(TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES))
+            fail(f"{path}.subject_correspondence", f"must be one of: {allowed}")
+        subject_is_pin = self.tested_subject_identity == self.pin_identity
+        if correspondence == TESTED_PIN_BINDING_SUBJECT_PIN and not subject_is_pin:
+            fail(
+                f"{path}.tested_subject_identity",
+                "must be the tested pin under the pin subject correspondence",
+            )
+        if (
+            correspondence == TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE
+            and subject_is_pin
+        ):
+            fail(
+                f"{path}.tested_subject_identity",
+                "must be the aggregate receipt, not the pin, under the Standard "
+                "aggregate subject correspondence",
+            )
         kind = string_value(self.pin_kind, f"{path}.pin_kind")
         if kind not in TESTED_PIN_BINDING_PIN_KINDS:
             allowed = ", ".join(sorted(TESTED_PIN_BINDING_PIN_KINDS))
@@ -934,6 +970,8 @@ class TestedPinBinding:
         return {
             "schema": self.SCHEMA,
             "consumer_contract": self.consumer_contract_identity.uri,
+            "subject_correspondence": self.subject_correspondence,
+            "tested_subject": self.tested_subject_identity.uri,
             "pin": {
                 "identity": self.pin_identity.uri,
                 "kind": self.pin_kind,
@@ -966,6 +1004,8 @@ class TestedPinBinding:
             required=frozenset(
                 {
                     "consumer_contract",
+                    "subject_correspondence",
+                    "tested_subject",
                     "pin",
                     "plan",
                     "project",
@@ -999,6 +1039,12 @@ class TestedPinBinding:
         return cls(
             consumer_contract_identity=_content_identity_uri(
                 data["consumer_contract"], f"{path}.consumer_contract"
+            ),
+            subject_correspondence=string_value(
+                data["subject_correspondence"], f"{path}.subject_correspondence"
+            ),
+            tested_subject_identity=_content_identity_uri(
+                data["tested_subject"], f"{path}.tested_subject"
             ),
             pin_identity=_content_identity_uri(pin["identity"], f"{path}.pin.identity"),
             pin_kind=string_value(pin["kind"], f"{path}.pin.kind"),
@@ -1038,14 +1084,24 @@ class TestedPinBinding:
 
 
 def require_tested_pin_binding(
-    receipt: ProjectTestReceipt, binding: TestedPinBinding
+    receipt: ProjectTestReceipt,
+    binding: TestedPinBinding,
+    *,
+    subject_correspondence: str,
+    aggregate_receipt_identity: ContentIdentity | None = None,
 ) -> TestedPinBinding:
     """Require ``binding`` on the explicitly qualified tested-pin-binding path.
 
     Ordinary receipt reading, policy admission and promotion never call this, so
     receipts without the evidence stay valid. Here the receipt must name exactly
-    this binding's recomputed identity, and the binding must agree with the
-    receipt's project, revision, runner, plan, request and command. This is a
+    this binding's recomputed identity, its subject must be the binding's tested
+    subject, and the binding must agree with the receipt's project, revision,
+    runner, plan, request and command.
+
+    The caller states the subject correspondence its consumer contract uses; it is
+    never inferred from the binding. Under ``pin`` the subject is the tested pin.
+    Under ``standard-aggregate-receipt`` the caller must also supply the aggregate
+    receipt identity it recomputed, and the subject must equal it. This is a
     structural correspondence check; it is not signature or trust verification.
     """
 
@@ -1053,6 +1109,12 @@ def require_tested_pin_binding(
         fail("require_tested_pin_binding.receipt", "must be a ProjectTestReceipt")
     if not isinstance(binding, TestedPinBinding):
         fail("require_tested_pin_binding.binding", "must be a TestedPinBinding")
+    if subject_correspondence not in TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES:
+        allowed = ", ".join(sorted(TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES))
+        fail(
+            "require_tested_pin_binding.subject_correspondence",
+            f"must be one of: {allowed}",
+        )
     evidence = {item.kind: item.identity for item in receipt.evidence}
     path = (
         f"ProjectTestReceipt.evidence.{PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND}"
@@ -1062,6 +1124,31 @@ def require_tested_pin_binding(
         fail(path, "is required on the tested-pin-binding path")
     if named != binding.identity:
         fail(path, "does not identify the recomputed tested-pin binding")
+    if binding.subject_correspondence != subject_correspondence:
+        fail(
+            "TestedPinBinding.subject_correspondence",
+            "does not match the consumer contract's subject correspondence",
+        )
+    if subject_correspondence == TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE:
+        _content_identity(
+            aggregate_receipt_identity,
+            "require_tested_pin_binding.aggregate_receipt_identity",
+        )
+        if binding.tested_subject_identity != aggregate_receipt_identity:
+            fail(
+                "TestedPinBinding.tested_subject_identity",
+                "does not match the recomputed Standard aggregate receipt",
+            )
+    elif aggregate_receipt_identity is not None:
+        fail(
+            "require_tested_pin_binding.aggregate_receipt_identity",
+            "applies only to the Standard aggregate subject correspondence",
+        )
+    if receipt.subject_identity != binding.tested_subject_identity:
+        fail(
+            "ProjectTestReceipt.subject_identity",
+            "does not match the binding's tested subject",
+        )
     if binding.project_id != receipt.project_id:
         fail("TestedPinBinding.project_id", "does not match the receipt project")
     if binding.project_revision_identity != receipt.project_revision_identity:
@@ -1102,6 +1189,9 @@ __all__ = [
     "TESTED_PIN_BINDING_COVERAGE_UNKNOWN",
     "TESTED_PIN_BINDING_PIN_KINDS",
     "TESTED_PIN_BINDING_SCHEMA",
+    "TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES",
+    "TESTED_PIN_BINDING_SUBJECT_PIN",
+    "TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE",
     "ProjectTestEvidence",
     "ProjectTestReceipt",
     "ProjectTestReceiptFinalizedCandidate",

@@ -26,6 +26,7 @@ from literate_ai.contracts import (
     TESTED_PIN_BINDING_COVERAGE_STATES,
     TESTED_PIN_BINDING_PIN_KINDS,
     TESTED_PIN_BINDING_SCHEMA,
+    TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES,
     ContentIdentity,
     ContractValidationError,
     ProjectTestEvidence,
@@ -104,7 +105,9 @@ def _roadmap_pin() -> Pin:
 def _binding(**changes: object) -> TestedPinBinding:
     pin = _roadmap_pin()
     value = TestedPinBinding(
-        consumer_contract_identity=_identity("consumer-contract"),
+        consumer_contract_identity=_identity("roadmap-unit-contract"),
+        subject_correspondence="pin",
+        tested_subject_identity=pin.identity,
         pin_identity=pin.identity,
         pin_kind=pin.kind.value,
         pin_coordinate=pin.coordinate,
@@ -120,6 +123,20 @@ def _binding(**changes: object) -> TestedPinBinding:
         artifact_identities=_sorted("artifact-a", "artifact-b"),
         resolved_sbom_identities=_sorted("sbom-a", "sbom-b"),
         native_step_coverage="unknown",
+    )
+    return replace(value, **changes) if changes else value
+
+
+def _standard_binding(**changes: object) -> TestedPinBinding:
+    """A Standard-shaped binding whose receipt subject is the aggregate receipt."""
+
+    value = _binding(
+        consumer_contract_identity=_identity("standard-lifecycle-contract"),
+        subject_correspondence="standard-aggregate-receipt",
+        tested_subject_identity=_identity("standard-aggregate-receipt"),
+        pin_identity=_identity("standard-root-pin"),
+        pin_kind="composition",
+        pin_coordinate="standard-root",
     )
     return replace(value, **changes) if changes else value
 
@@ -146,7 +163,11 @@ def _receipt(binding: TestedPinBinding | None, **evidence: ContentIdentity):
     return ProjectTestReceipt(
         project_id=project,
         project_revision_identity=revision,
-        subject_identity=_identity("roadmap-pin"),
+        subject_identity=(
+            binding.tested_subject_identity
+            if binding is not None
+            else _identity("roadmap-pin")
+        ),
         suite=VersionedContentRef("test-suite", "suite", "1.0.0", _identity("suite")),
         outcome="passed",
         summary=ProjectTestSummary(1, 1, 0, 0),
@@ -162,6 +183,7 @@ class TestedPinBindingContractTests(unittest.TestCase):
     def test_canonical_round_trip_is_exact(self) -> None:
         for binding in (
             _binding(),
+            _standard_binding(),
             _binding(
                 participants=(),
                 artifact_identities=(),
@@ -186,32 +208,50 @@ class TestedPinBindingContractTests(unittest.TestCase):
                 )
 
     def test_identity_changes_when_any_field_changes(self) -> None:
-        base = _binding()
+        # The Standard shape lets the pin and the subject vary independently.
+        base = _standard_binding()
         variants = {
-            "consumer_contract_identity": _identity("other-contract"),
-            "pin_identity": _identity("other-pin"),
-            "pin_kind": "composition",
-            "pin_coordinate": "other-coordinate",
-            "plan_identity": _identity("other-plan"),
-            "project_id": "other-project",
-            "project_revision_identity": _identity("other-revision"),
-            "participants": _participants("participant-a"),
-            "lifecycle_policy_identity": None,
-            "receipt_policy_identity": _identity("other-receipt-policy"),
-            "runner_identity": _identity("other-runner"),
-            "lifecycle_request_identity": None,
-            "lifecycle_command_identity": _identity("other-command"),
-            "artifact_identities": _sorted("artifact-a"),
-            "resolved_sbom_identities": _sorted("sbom-a", "sbom-c"),
+            "consumer_contract_identity": {
+                "consumer_contract_identity": _identity("other-contract")
+            },
+            "subject_correspondence": {
+                "subject_correspondence": "pin",
+                "tested_subject_identity": base.pin_identity,
+            },
+            "tested_subject_identity": {
+                "tested_subject_identity": _identity("other-aggregate")
+            },
+            "pin_identity": {"pin_identity": _identity("other-pin")},
+            "pin_kind": {"pin_kind": "component"},
+            "pin_coordinate": {"pin_coordinate": "other-coordinate"},
+            "plan_identity": {"plan_identity": _identity("other-plan")},
+            "project_id": {"project_id": "other-project"},
+            "project_revision_identity": {
+                "project_revision_identity": _identity("other-revision")
+            },
+            "participants": {"participants": _participants("participant-a")},
+            "lifecycle_policy_identity": {"lifecycle_policy_identity": None},
+            "receipt_policy_identity": {
+                "receipt_policy_identity": _identity("other-receipt-policy")
+            },
+            "runner_identity": {"runner_identity": _identity("other-runner")},
+            "lifecycle_request_identity": {"lifecycle_request_identity": None},
+            "lifecycle_command_identity": {
+                "lifecycle_command_identity": _identity("other-command")
+            },
+            "artifact_identities": {"artifact_identities": _sorted("artifact-a")},
+            "resolved_sbom_identities": {
+                "resolved_sbom_identities": _sorted("sbom-a", "sbom-c")
+            },
         }
         names = {item.name for item in dataclass_fields(TestedPinBinding)} - {
             "native_step_coverage"
         }
         self.assertEqual(set(variants), names)
         seen = {base.identity}
-        for name, value in variants.items():
+        for name, change in variants.items():
             with self.subTest(field=name):
-                changed = replace(base, **{name: value})
+                changed = replace(base, **change)
                 self.assertNotEqual(changed.identity, base.identity)
                 self.assertNotIn(changed.identity, seen)
                 seen.add(changed.identity)
@@ -304,6 +344,8 @@ class TestedPinBindingContractTests(unittest.TestCase):
         mistyped = {
             "schema": "literate-ai/tested-pin-binding@1",
             "consumer_contract": None,
+            "subject_correspondence": 3,
+            "tested_subject": None,
             "pin": "sha256:" + "0" * 64,
             "plan": 7,
             "project": ["example-project"],
@@ -391,7 +433,9 @@ class TestedPinBindingReceiptTests(unittest.TestCase):
         self.assertEqual(ProjectTestReceipt.from_dict(legacy.to_dict()), legacy)
         # Only the explicit qualified path requires the binding.
         with self.assertRaisesRegex(ContractValidationError, "is required"):
-            require_tested_pin_binding(candidate.receipt, _binding())
+            require_tested_pin_binding(
+                candidate.receipt, _binding(), subject_correspondence="pin"
+            )
 
     def test_no_policy_can_require_the_binding_in_this_slice(self) -> None:
         self.assertNotIn(
@@ -430,7 +474,10 @@ class TestedPinBindingReceiptTests(unittest.TestCase):
     def test_qualified_path_requires_exact_correspondence(self) -> None:
         binding = _binding()
         receipt = _receipt(binding)
-        self.assertIs(require_tested_pin_binding(receipt, binding), binding)
+        self.assertIs(
+            require_tested_pin_binding(receipt, binding, subject_correspondence="pin"),
+            binding,
+        )
         refusals = {
             "binding changed": replace(binding, artifact_identities=()),
             "participant changed": replace(binding, participants=()),
@@ -441,7 +488,9 @@ class TestedPinBindingReceiptTests(unittest.TestCase):
         for label, other in refusals.items():
             with self.subTest(case=label):
                 with self.assertRaisesRegex(ContractValidationError, "recomputed"):
-                    require_tested_pin_binding(receipt, other)
+                    require_tested_pin_binding(
+                        receipt, other, subject_correspondence="pin"
+                    )
         mismatches = {
             "project": {"project_id": "other-project"},
             "revision": {"project_revision_identity": _identity("other-revision")},
@@ -462,11 +511,112 @@ class TestedPinBindingReceiptTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ContractValidationError, "match"):
                     require_tested_pin_binding(
-                        replace(receipt, evidence=evidence), other
+                        replace(receipt, evidence=evidence),
+                        other,
+                        subject_correspondence="pin",
                     )
         for argument in ((receipt.to_dict(), binding), (receipt, binding.to_dict())):
             with self.assertRaises(ContractValidationError):
-                require_tested_pin_binding(*argument)
+                require_tested_pin_binding(*argument, subject_correspondence="pin")
+
+    def test_receipt_subject_is_bound_by_a_scoped_correspondence(self) -> None:
+        self.assertEqual(
+            TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES,
+            frozenset({"pin", "standard-aggregate-receipt"}),
+        )
+        roadmap = _binding()
+        roadmap_receipt = _receipt(roadmap)
+        standard = _standard_binding()
+        standard_receipt = _receipt(standard)
+        aggregate = standard.tested_subject_identity
+        self.assertEqual(roadmap_receipt.subject_identity, roadmap.pin_identity)
+        self.assertNotEqual(standard_receipt.subject_identity, standard.pin_identity)
+        require_tested_pin_binding(
+            standard_receipt,
+            standard,
+            subject_correspondence="standard-aggregate-receipt",
+            aggregate_receipt_identity=aggregate,
+        )
+        # Changing only the receipt subject fails, under either contract.
+        for receipt, binding, kwargs in (
+            (roadmap_receipt, roadmap, {"subject_correspondence": "pin"}),
+            (
+                standard_receipt,
+                standard,
+                {
+                    "subject_correspondence": "standard-aggregate-receipt",
+                    "aggregate_receipt_identity": aggregate,
+                },
+            ),
+        ):
+            with self.subTest(only="receipt.subject", contract=kwargs):
+                moved = replace(receipt, subject_identity=_identity("other-subject"))
+                with self.assertRaisesRegex(ContractValidationError, "subject"):
+                    require_tested_pin_binding(moved, binding, **kwargs)
+        # Changing only the binding's tested subject fails: the pin correspondence
+        # refuses it outright, and the Standard one no longer names the receipt.
+        with self.assertRaisesRegex(ContractValidationError, "tested pin"):
+            replace(roadmap, tested_subject_identity=_identity("other-subject"))
+        moved = replace(standard, tested_subject_identity=_identity("other-aggregate"))
+        evidence = tuple(
+            ProjectTestEvidence(item.kind, moved.identity)
+            if item.kind == PROJECT_TEST_TESTED_PIN_BINDING_EVIDENCE_KIND
+            else item
+            for item in standard_receipt.evidence
+        )
+        with self.assertRaisesRegex(ContractValidationError, "aggregate"):
+            require_tested_pin_binding(
+                replace(standard_receipt, evidence=evidence),
+                moved,
+                subject_correspondence="standard-aggregate-receipt",
+                aggregate_receipt_identity=aggregate,
+            )
+        with self.assertRaisesRegex(ContractValidationError, "recomputed"):
+            require_tested_pin_binding(
+                standard_receipt,
+                moved,
+                subject_correspondence="standard-aggregate-receipt",
+                aggregate_receipt_identity=moved.tested_subject_identity,
+            )
+        # A subject correct for one consumer contract fails under the other.
+        with self.assertRaisesRegex(ContractValidationError, "correspondence"):
+            require_tested_pin_binding(
+                roadmap_receipt,
+                roadmap,
+                subject_correspondence="standard-aggregate-receipt",
+                aggregate_receipt_identity=roadmap.pin_identity,
+            )
+        with self.assertRaisesRegex(ContractValidationError, "correspondence"):
+            require_tested_pin_binding(
+                standard_receipt, standard, subject_correspondence="pin"
+            )
+        with self.assertRaisesRegex(ContractValidationError, "tested pin"):
+            replace(standard, subject_correspondence="pin")
+        with self.assertRaisesRegex(ContractValidationError, "not the pin"):
+            replace(roadmap, subject_correspondence="standard-aggregate-receipt")
+        # The Standard consumer must supply the recomputed aggregate identity, and
+        # the pin consumer must not.
+        with self.assertRaises(ContractValidationError):
+            require_tested_pin_binding(
+                standard_receipt,
+                standard,
+                subject_correspondence="standard-aggregate-receipt",
+            )
+        with self.assertRaisesRegex(ContractValidationError, "applies only"):
+            require_tested_pin_binding(
+                roadmap_receipt,
+                roadmap,
+                subject_correspondence="pin",
+                aggregate_receipt_identity=roadmap.pin_identity,
+            )
+        for unknown in ("subject", "aggregate", "", "Pin"):
+            with self.subTest(correspondence=unknown):
+                with self.assertRaises(ContractValidationError):
+                    require_tested_pin_binding(
+                        roadmap_receipt, roadmap, subject_correspondence=unknown
+                    )
+                with self.assertRaises(ContractValidationError):
+                    replace(roadmap, subject_correspondence=unknown)
 
 
 class TestedPinBindingSchemaTests(unittest.TestCase):
@@ -485,6 +635,7 @@ class TestedPinBindingSchemaTests(unittest.TestCase):
         self.assertIn(TESTED_PIN_BINDING_SCHEMA, self.public_ids)
         for binding in (
             _binding(),
+            _standard_binding(),
             _binding(
                 participants=(),
                 artifact_identities=(),
@@ -509,6 +660,8 @@ class TestedPinBindingSchemaTests(unittest.TestCase):
         for key, replacement in (
             ("native_step_coverage", "bound"),
             ("native_step_coverage", "skip"),
+            ("subject_correspondence", "subject"),
+            ("tested_subject", "not-an-identity"),
             ("pin", {**wire["pin"], "kind": "roadmap"}),
             ("pin", {**wire["pin"], "identity": 7}),
             ("runner", None),
