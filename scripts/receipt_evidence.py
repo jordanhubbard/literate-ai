@@ -74,7 +74,14 @@ def _row(text: str) -> dict:
 
 
 def _coordinates(environ: Mapping[str, str]):
-    """The run coordinates a collector binds, from the runner's own environment."""
+    """The run coordinates a collector binds, from the runner's own environment.
+
+    ``head_sha`` is the commit this job executed (``GITHUB_SHA``): for a
+    ``pull_request`` run that is the merge commit M, and the collector's subject
+    stays M; it is never relabelled as the pull request's API head. Collection
+    compares nothing with the API head. Only ``sign`` reads the API run and job
+    heads, and it signs the push matrix alone.
+    """
 
     return types.SimpleNamespace(
         repository=f"{environ['GITHUB_SERVER_URL']}/{environ['GITHUB_REPOSITORY']}",

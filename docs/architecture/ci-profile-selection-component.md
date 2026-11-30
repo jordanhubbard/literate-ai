@@ -60,6 +60,16 @@ true). A push that is not a scoped `main` push also takes the full matrix.
 - Elixir-only pull requests may add `elixir-native` rows. Product paths that
   fail `_scope` stay on the ordinary or full matrix, not a narrow scope.
 - The selector does not execute the tests it selects.
+- On a pull request the selector judges the head A
+  (`github.event.pull_request.head.sha`), while every job, including the
+  release gate, executes the merge commit M (`github.sha`). The release-gate
+  runner binds both commits separately: the API head A and the execution commit
+  M with parents exactly `[B, A]`. Any later move of the head, the base or the
+  merge commit refuses the run. Nothing asserts that GitHub's merge commit stays
+  the same while the base is held.
+- The release-gate runner serves `push` and `workflow_dispatch` (a branch or tag
+  whose head is the executed commit) and same-repository `pull_request` runs.
+  It refuses fork pull requests and every other event.
 
 ## Observable behavior
 

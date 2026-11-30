@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
 from literate_ai.adapters.release_runner_admission import (
+    MINTED_SCHEMA,
     MintedRunner,
     admit_assigned_job,
+    expected_job_environment,
     main,
+    read_minted_record,
 )
 from literate_ai.application.receipt_evidence_pipeline import (
     ReceiptEvidencePipelineError,
@@ -20,19 +24,84 @@ from tests.support.fake_github_api import FakeGitHub
 
 HEAD = "a" * 40
 BLOB = "b" * 40
+REPOSITORY = "jordanhubbard/literate-ai"
 MINTED = MintedRunner(
-    repository="jordanhubbard/literate-ai",
+    repository=REPOSITORY,
     runner_id="4242",
     runner_name="litai-e4-901-linux-jit",
     run_id="901",
     run_attempt="1",
-    head_sha=HEAD,
-    ref="refs/heads/main",
+    api_head_sha=HEAD,
+    api_head_ref="refs/heads/main",
+    execution_sha=HEAD,
+    execution_ref="refs/heads/main",
     event="push",
     workflow_path=".github/workflows/ci.yml",
     workflow_blob=BLOB,
     job_name="release-gate / linux",
 )
+# A pull_request run: the API reports the PR head A; the job executes the merge
+# commit M (parents [B, A]) on refs/pull/N/merge.
+PR_HEAD, PR_BASE, PR_MERGE = "1" * 40, "2" * 40, "3" * 40
+MINTED_PR = replace(
+    MINTED,
+    api_head_sha=PR_HEAD,
+    api_head_ref="refs/heads/feature/x",
+    execution_sha=PR_MERGE,
+    execution_ref="refs/pull/497/merge",
+    event="pull_request",
+    pull_request={
+        "number": "497",
+        "base_ref": "refs/heads/release/1.4",
+        "base_sha": PR_BASE,
+    },
+)
+
+
+def pr_state(*, run=None, pull=None, commit=None, blob=BLOB):
+    """The fake API state of the PR run MINTED_PR was minted for."""
+
+    repository = {"full_name": REPOSITORY}
+    return {
+        "run": {
+            "id": 901,
+            "run_attempt": 1,
+            "head_sha": PR_HEAD,
+            "event": "pull_request",
+            "path": ".github/workflows/ci.yml",
+            "head_branch": "feature/x",
+            "status": "queued",
+            "repository": repository,
+            "head_repository": repository,
+            "pull_requests": [
+                {
+                    "number": 497,
+                    "head": {"ref": "feature/x", "sha": PR_HEAD},
+                    "base": {"ref": "release/1.4", "sha": PR_BASE},
+                }
+            ],
+            **(run or {}),
+        },
+        "pulls": {
+            "497": {
+                "number": 497,
+                "state": "open",
+                "head": {"ref": "feature/x", "sha": PR_HEAD, "repo": repository},
+                "base": {"ref": "release/1.4", "sha": PR_BASE, "repo": repository},
+                "merge_commit_sha": PR_MERGE,
+                **(pull or {}),
+            }
+        },
+        "commits": {
+            PR_MERGE: {
+                "sha": PR_MERGE,
+                "parents": [{"sha": PR_BASE}, {"sha": PR_HEAD}],
+                **(commit or {}),
+            }
+        },
+        # Only the merge commit's workflow blob is the reviewed one.
+        "contents": {(".github/workflows/ci.yml", PR_MERGE): {"sha": blob}},
+    }
 
 
 class RunnerAdmissionTests(unittest.TestCase):
@@ -79,6 +148,147 @@ class RunnerAdmissionTests(unittest.TestCase):
             self.admit()
         self.assertEqual(caught.exception.code, code)
 
+    def serve_pr(self, *, job=None, **state):
+        self.serve()
+        self.api.state.update(pr_state(**state))
+        self.api.state["jobs"] = [
+            {**self.api.state["jobs"][0], "head_sha": PR_HEAD, **(job or {})}
+        ]
+
+    def refuse_pr(self, code, minted=MINTED_PR, **state):
+        self.serve_pr(**state)
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            self.admit(minted)
+        self.assertEqual(caught.exception.code, code, caught.exception.message)
+
+    def test_a_pull_request_job_is_admitted_on_the_merge_commit_workflow(self):
+        self.serve_pr()
+        before = len(self.api.state["requests"])
+        self.assertEqual(self.admit(MINTED_PR)["id"], 77)
+        paths = [r[1] for r in self.api.state["requests"][before:]]
+        # Everything is re-read: the PR, M's parents and the blob AT M.
+        self.assertTrue(any(p.endswith("/pulls/497") for p in paths))
+        self.assertTrue(any(p.endswith(f"/git/commits/{PR_MERGE}") for p in paths))
+        self.assertTrue(any(p.endswith(f"?ref={PR_MERGE}") for p in paths))
+        self.assertFalse(any(p.endswith(f"?ref={PR_HEAD}") for p in paths))
+
+    def test_a_pull_request_that_moved_after_the_mint_is_refused(self):
+        stale = "runner.pull_request_stale"
+        # The reviewed blob only at A (the workflow M executes differs).
+        self.serve_pr()
+        self.api.state["contents"] = {
+            (".github/workflows/ci.yml", PR_HEAD): {"sha": BLOB},
+            (".github/workflows/ci.yml", PR_MERGE): {"sha": "d" * 40},
+        }
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            self.admit(MINTED_PR)
+        self.assertEqual(caught.exception.code, "runner.workflow_mismatch")
+        for name, code, state in (
+            (
+                "head pushed",
+                stale,
+                {
+                    "pull": {
+                        "head": {
+                            "ref": "feature/x",
+                            "sha": "4" * 40,
+                            "repo": {"full_name": REPOSITORY},
+                        }
+                    }
+                },
+            ),
+            ("merge recomputed", stale, {"pull": {"merge_commit_sha": "5" * 40}}),
+            (
+                "base moved",
+                stale,
+                {
+                    "pull": {
+                        "base": {
+                            "ref": "release/1.4",
+                            "sha": "6" * 40,
+                            "repo": {"full_name": REPOSITORY},
+                        }
+                    }
+                },
+            ),
+            (
+                "retargeted",
+                stale,
+                {
+                    "pull": {
+                        "base": {
+                            "ref": "main",
+                            "sha": PR_BASE,
+                            "repo": {"full_name": REPOSITORY},
+                        }
+                    }
+                },
+            ),
+            ("closed", stale, {"pull": {"state": "closed"}}),
+            (
+                "parents swapped",
+                stale,
+                {"commit": {"parents": [{"sha": PR_HEAD}, {"sha": PR_BASE}]}},
+            ),
+            ("one parent", stale, {"commit": {"parents": [{"sha": PR_BASE}]}}),
+            (
+                "three parents",
+                stale,
+                {
+                    "commit": {
+                        "parents": [
+                            {"sha": PR_BASE},
+                            {"sha": PR_HEAD},
+                            {"sha": "7" * 40},
+                        ]
+                    }
+                },
+            ),
+            (
+                "snapshot head",
+                stale,
+                {
+                    "run": {
+                        "pull_requests": [
+                            {
+                                "number": 497,
+                                "head": {"ref": "feature/x", "sha": "4" * 40},
+                                "base": {"ref": "release/1.4", "sha": PR_BASE},
+                            }
+                        ]
+                    }
+                },
+            ),
+            ("no snapshot", stale, {"run": {"pull_requests": []}}),
+            (
+                "fork head",
+                "runner.fork_refused",
+                {"run": {"head_repository": {"full_name": "fork/literate-ai"}}},
+            ),
+            (
+                "fork pull",
+                "runner.fork_refused",
+                {
+                    "pull": {
+                        "head": {
+                            "ref": "feature/x",
+                            "sha": PR_HEAD,
+                            "repo": {"full_name": "fork/literate-ai"},
+                        }
+                    }
+                },
+            ),
+            ("run head", "runner.run_mismatch", {"run": {"head_sha": PR_MERGE}}),
+            ("job on M", "runner.job_mismatch", {"job": {"head_sha": PR_MERGE}}),
+        ):
+            with self.subTest(name):
+                self.refuse_pr(code, **state)
+        # A push record presented for the pull_request run.
+        self.serve_pr()
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            self.admit(replace(MINTED, api_head_sha=PR_HEAD, execution_sha=PR_HEAD))
+        self.assertEqual(caught.exception.code, "runner.run_mismatch")
+
     def test_the_minted_job_is_admitted(self):
         self.serve()
         before = len(self.api.state["requests"])
@@ -98,6 +308,8 @@ class RunnerAdmissionTests(unittest.TestCase):
         self.refuse("runner.run_mismatch", run={"path": ".github/workflows/evil.yml"})
         self.refuse("runner.run_mismatch", run={"head_sha": "c" * 40})
         self.refuse("runner.run_mismatch", run={"event": "pull_request"})
+        self.refuse("runner.run_mismatch", run={"event": "workflow_dispatch"})
+        self.refuse("runner.run_mismatch", run={"head_branch": "other"})
         self.refuse("runner.workflow_mismatch", blob="d" * 40)
         self.refuse(
             "runner.job_mismatch",
@@ -309,6 +521,195 @@ class RunnerAdmissionTests(unittest.TestCase):
                     )
             self.assertEqual(caught.exception.code, 1)
             self.assertTrue((requests / "stop-request.json").is_file())
+
+
+class MintedRecordTests(unittest.TestCase):
+    """The v2 record: the API head and the execution commit, never one name."""
+
+    def test_push_dispatch_and_pull_request_records_round_trip(self):
+        dispatch = replace(
+            MINTED,
+            event="workflow_dispatch",
+            api_head_ref="refs/tags/v1.4.0",
+            execution_ref="refs/tags/v1.4.0",
+        )
+        for minted in (MINTED, dispatch, MINTED_PR):
+            with self.subTest(minted.event):
+                value = json.loads(json.dumps(minted.to_dict()))
+                self.assertEqual(value["schema"], MINTED_SCHEMA)
+                self.assertEqual(MintedRunner.from_dict(value), minted)
+        self.assertIsNone(MINTED.to_dict()["pull_request"])
+
+    def test_a_v1_or_inconsistent_record_is_refused(self):
+        v1 = {
+            k: v
+            for k, v in MINTED.to_dict().items()
+            if k
+            not in (
+                "api_head_sha",
+                "api_head_ref",
+                "execution_sha",
+                "execution_ref",
+                "pull_request",
+            )
+        }
+        v1 |= {
+            "schema": "literate-ai/release-runner-minted@1",
+            "head_sha": HEAD,
+            "ref": "refs/heads/main",
+        }
+        pull = MINTED_PR.to_dict()
+        cases = {
+            "v1": v1,
+            "v1 fields under v2": {**v1, "schema": MINTED_SCHEMA},
+            "pr executes its head": {**pull, "execution_sha": PR_HEAD},
+            "pr wrong number": {**pull, "execution_ref": "refs/pull/498/merge"},
+            "pr head ref": {**pull, "execution_ref": "refs/heads/feature/x"},
+            "pr tag head": {**pull, "api_head_ref": "refs/tags/v1"},
+            "pr without pull_request": {**pull, "pull_request": None},
+            "pr base not a branch": {
+                **pull,
+                "pull_request": {**pull["pull_request"], "base_ref": "main"},
+            },
+            "pr extra key": {
+                **pull,
+                "pull_request": {**pull["pull_request"], "head_sha": PR_HEAD},
+            },
+            "push with pull_request": {
+                **MINTED.to_dict(),
+                "pull_request": pull["pull_request"],
+            },
+            "push executes another": {**MINTED.to_dict(), "execution_sha": "c" * 40},
+            "push refs/pull": {
+                **MINTED.to_dict(),
+                "execution_ref": "refs/pull/1/merge",
+                "api_head_ref": "refs/pull/1/merge",
+            },
+            "bad charset": {
+                **MINTED.to_dict(),
+                "api_head_ref": "refs/heads/a b",
+                "execution_ref": "refs/heads/a b",
+            },
+            "newline": {**MINTED.to_dict(), "job_name": "gate\nX=1"},
+            "newline ref": {
+                **MINTED.to_dict(),
+                "api_head_ref": "refs/heads/m\n",
+                "execution_ref": "refs/heads/m\n",
+            },
+            "equals ref": {
+                **MINTED.to_dict(),
+                "api_head_ref": "refs/heads/a=b",
+                "execution_ref": "refs/heads/a=b",
+            },
+            "other event": {**MINTED.to_dict(), "event": "schedule"},
+            "uppercase sha": {
+                **MINTED.to_dict(),
+                "api_head_sha": "A" * 40,
+                "execution_sha": "A" * 40,
+            },
+            "missing field": {
+                k: v for k, v in MINTED.to_dict().items() if k != "execution_ref"
+            },
+        }
+        for name, value in cases.items():
+            with (
+                self.subTest(name),
+                self.assertRaises(ReceiptEvidencePipelineError) as caught,
+            ):
+                MintedRunner.from_dict(value)
+            self.assertEqual(caught.exception.code, "runner.minted_invalid")
+
+
+class ExpectedJobEnvironmentTests(unittest.TestCase):
+    """The single defence projection every host launcher delivers."""
+
+    def test_push_dispatch_and_pull_request_sets_are_exact(self):
+        common = {
+            "LITAI_E4_EXPECTED_RUN_ID": "901",
+            "LITAI_E4_EXPECTED_RUN_ATTEMPT": "1",
+        }
+        self.assertEqual(
+            expected_job_environment(MINTED),
+            common
+            | {
+                "LITAI_E4_EXPECTED_EVENT": "push",
+                "LITAI_E4_EXPECTED_EXECUTION_SHA": HEAD,
+                "LITAI_E4_EXPECTED_EXECUTION_REF": "refs/heads/main",
+                "LITAI_E4_EXPECTED_HEAD_SHA": HEAD,
+            },
+        )
+        dispatch = replace(MINTED, event="workflow_dispatch")
+        self.assertEqual(
+            expected_job_environment(dispatch)["LITAI_E4_EXPECTED_EVENT"],
+            "workflow_dispatch",
+        )
+        self.assertNotIn(
+            "LITAI_E4_EXPECTED_BASE_SHA", expected_job_environment(dispatch)
+        )
+        self.assertEqual(
+            expected_job_environment(MINTED_PR),
+            common
+            | {
+                "LITAI_E4_EXPECTED_EVENT": "pull_request",
+                "LITAI_E4_EXPECTED_EXECUTION_SHA": PR_MERGE,
+                "LITAI_E4_EXPECTED_EXECUTION_REF": "refs/pull/497/merge",
+                "LITAI_E4_EXPECTED_HEAD_SHA": PR_HEAD,
+                "LITAI_E4_EXPECTED_BASE_SHA": PR_BASE,
+            },
+        )
+        for minted in (MINTED, MINTED_PR):
+            for name, value in expected_job_environment(minted).items():
+                self.assertRegex(name, r"\ALITAI_E4_EXPECTED_[A-Z_]+\Z")
+                self.assertRegex(value, r"\A[A-Za-z0-9._/-]+\Z")
+
+    def test_an_injected_value_is_refused(self):
+        forged = replace(MINTED)
+        object.__setattr__(forged, "execution_ref", "refs/heads/main\nPATH=/tmp")
+        with self.assertRaises(ReceiptEvidencePipelineError) as caught:
+            expected_job_environment(forged)
+        self.assertEqual(caught.exception.code, "runner.minted_invalid")
+        with self.assertRaises(ReceiptEvidencePipelineError):
+            expected_job_environment(MINTED.to_dict())
+
+    def test_the_launcher_reads_only_this_runners_private_record(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            record = directory / "current.json"
+            record.write_text(json.dumps(MINTED_PR.to_dict()))
+            os.chmod(record, 0o600)
+            minted = read_minted_record(record, runner_name=MINTED_PR.runner_name)
+            self.assertEqual(minted, MINTED_PR)
+            refusals = {"foreign": (record, "litai-e4-901-linux-other")}
+            link = directory / "link.json"
+            link.symlink_to(record)
+            refusals["symlink"] = (link, MINTED_PR.runner_name)
+            refusals["missing"] = (directory / "absent.json", MINTED_PR.runner_name)
+            v1 = directory / "v1.json"
+            v1.write_text(
+                json.dumps(
+                    {
+                        **MINTED.to_dict(),
+                        "schema": "literate-ai/release-runner-minted@1",
+                    }
+                )
+            )
+            os.chmod(v1, 0o600)
+            refusals["v1"] = (v1, MINTED.runner_name)
+            shared = directory / "shared.json"
+            shared.write_text(json.dumps(MINTED.to_dict()))
+            os.chmod(shared, 0o644)
+            refusals["shared"] = (shared, MINTED.runner_name)
+            big = directory / "big.json"
+            big.write_text(" " * 9000 + json.dumps(MINTED.to_dict()))
+            os.chmod(big, 0o600)
+            refusals["oversized"] = (big, MINTED.runner_name)
+            for name, (path, runner) in refusals.items():
+                with (
+                    self.subTest(name),
+                    self.assertRaises(ReceiptEvidencePipelineError) as caught,
+                ):
+                    read_minted_record(path, runner_name=runner)
+                self.assertEqual(caught.exception.code, "runner.minted_invalid")
 
 
 if __name__ == "__main__":

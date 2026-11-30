@@ -4,8 +4,11 @@ The coordinator half of the trusted runner path; the worker half is
 :mod:`literate_ai.adapters.release_runner_admission` (the job-started hook).
 For one exact release-gate job of one exact run attempt, the coordinator:
 
-1. reads the run attempt from the API and requires the reviewed head, event and
-   workflow path;
+1. reads the run attempt from the API and requires the reviewed API head, event
+   and workflow path; for a ``pull_request`` run also the same unchanged pull
+   request (number, head A, base B, same repository), GitHub's current merge
+   commit equal to the pinned execution commit M, and M's parents exactly
+   ``[B, A]`` (``release_runner_admission.require_run_binding``);
 2. mints one single-use runner through the repository JIT endpoint
    (``POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig``) under a
    unique name, with the public per-run routing label;
@@ -51,7 +54,11 @@ from literate_ai.application.receipt_evidence_pipeline import (
 )
 
 from .github_run_provenance import API, MAX_API_BYTES, GitHubRunProvenance
-from .release_runner_admission import MintedRunner
+from .release_runner_admission import (
+    MintedRunner,
+    require_run_binding,
+    require_run_identity,
+)
 
 PLATFORMS = ("linux", "macos", "windows")
 DEFAULT_RUNNER_GROUP_ID = 1
@@ -84,33 +91,61 @@ class JitConfig:
 
 @dataclass(frozen=True, slots=True)
 class MintRequest:
-    """The one release-gate job a runner is minted for (reviewed inputs)."""
+    """The one release-gate job a runner is minted for (reviewed inputs).
+
+    ``api_head_sha``/``api_head_ref`` are what the run and job objects report;
+    ``execution_sha``/``execution_ref`` are what the job checks out and runs.
+    ``push`` and ``workflow_dispatch`` (a ``refs/heads`` or ``refs/tags`` ref)
+    execute exactly their API head. A ``pull_request`` executes the merge commit
+    M pinned here, on ``refs/pull/<N>/merge``, and binds ``pull_request``
+    (``number``, ``base_ref``, ``base_sha``). Every other event is refused.
+    """
 
     repository: str
     run_id: str
     run_attempt: str
-    head_sha: str
-    ref: str
+    api_head_sha: str
+    api_head_ref: str
+    execution_sha: str
+    execution_ref: str
     event: str
     workflow_path: str
     workflow_blob: str
     job_name: str
     platform: str
+    pull_request: dict | None = None
 
     def __post_init__(self) -> None:
         if (
-            not _RUN_ID.fullmatch(self.run_id)
+            not isinstance(self.run_id, str)
+            or not _RUN_ID.fullmatch(self.run_id)
+            or not isinstance(self.run_attempt, str)
             or not _RUN_ID.fullmatch(self.run_attempt)
-            or not _SHA.fullmatch(self.head_sha)
+            or not isinstance(self.workflow_blob, str)
             or not _SHA.fullmatch(self.workflow_blob)
             or self.platform not in PLATFORMS
-            or not self.ref.startswith(("refs/heads/", "refs/tags/"))
             or not all(
                 isinstance(value, str) and value
-                for value in (self.event, self.workflow_path, self.job_name)
+                for value in (
+                    self.repository,
+                    self.event,
+                    self.workflow_path,
+                    self.job_name,
+                )
             )
         ):
             _error("runner.mint_invalid", "the mint request is not well formed")
+        require_run_identity(
+            event=self.event,
+            api_head_sha=self.api_head_sha,
+            api_head_ref=self.api_head_ref,
+            execution_sha=self.execution_sha,
+            execution_ref=self.execution_ref,
+            pull_request=self.pull_request,
+            code="runner.mint_invalid",
+        )
+        if self.pull_request is not None:
+            object.__setattr__(self, "pull_request", dict(self.pull_request))
 
     @property
     def label(self) -> str:
@@ -325,17 +360,7 @@ class LocalRecordSink:
 
 
 def _require_run(api: GitHubRunnerApi, request: MintRequest) -> None:
-    run = api._json(f"/actions/runs/{request.run_id}/attempts/{request.run_attempt}")
-    branch = run.get("head_branch")
-    if (
-        str(run.get("id")) != request.run_id
-        or str(run.get("run_attempt")) != request.run_attempt
-        or run.get("head_sha") != request.head_sha
-        or run.get("event") != request.event
-        or run.get("path") != request.workflow_path
-        or request.ref not in (f"refs/heads/{branch}", f"refs/tags/{branch}")
-    ):
-        _error("runner.run_mismatch", "the run is not the reviewed run")
+    run = require_run_binding(api, request, code="runner.run_mismatch")
     if run.get("status") not in ("queued", "in_progress", "waiting", "pending"):
         _error("runner.run_mismatch", "the run is not waiting for a runner")
 
@@ -359,7 +384,8 @@ def confirm_minted_job(api: GitHubRunnerApi, minted: MintedRunner) -> dict:
         str(job.get("runner_id")) != minted.runner_id
         or job.get("runner_name") != minted.runner_name
         or job.get("name") != minted.job_name
-        or job.get("head_sha") != minted.head_sha
+        # The API job head: a pull request's head A, never the merge commit.
+        or job.get("head_sha") != minted.api_head_sha
         or str(job.get("run_id")) != minted.run_id
         or job.get("status") != "completed"
         or job.get("conclusion") is None
@@ -427,12 +453,15 @@ def minted_runner(
             runner_name=name,
             run_id=request.run_id,
             run_attempt=request.run_attempt,
-            head_sha=request.head_sha,
-            ref=request.ref,
+            api_head_sha=request.api_head_sha,
+            api_head_ref=request.api_head_ref,
+            execution_sha=request.execution_sha,
+            execution_ref=request.execution_ref,
             event=request.event,
             workflow_path=request.workflow_path,
             workflow_blob=request.workflow_blob,
             job_name=request.job_name,
+            pull_request=request.pull_request,
         )
         record_attempted = True
         try:

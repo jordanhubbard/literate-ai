@@ -1601,14 +1601,48 @@ class ReleaseGateInputTests(unittest.TestCase):
         )
         names = [step.get("name") for step in job["steps"]]
         self.assertEqual(names[0], "Require the run this runner was minted for")
-        self.assertEqual(names[2], "Require the checkout to be the minted head")
-        for variable in (
-            "LITAI_E4_EXPECTED_RUN_ID",
-            "LITAI_E4_EXPECTED_RUN_ATTEMPT",
-            "LITAI_E4_EXPECTED_SHA",
-            "LITAI_E4_EXPECTED_REF",
+        self.assertEqual(names[1], None)  # the checkout
+        self.assertEqual(
+            names[2], "Require the checkout to be the minted execution commit"
+        )
+        run_check, checkout_check = job["steps"][0]["run"], job["steps"][2]["run"]
+        # D82: the execution commit/ref (github.sha / github.ref: a pull
+        # request's merge commit) and the API head are separate names.
+        for line in (
+            'test "${LITAI_E4_EXPECTED_RUN_ID:-}" = "${{ github.run_id }}"',
+            'test "${LITAI_E4_EXPECTED_RUN_ATTEMPT:-}" = "${{ github.run_attempt }}"',
+            'test "${LITAI_E4_EXPECTED_EVENT:-}" = "${{ github.event_name }}"',
+            'test "${LITAI_E4_EXPECTED_EXECUTION_SHA:-}" = "${{ github.sha }}"',
+            'test "${LITAI_E4_EXPECTED_EXECUTION_REF:-}" = "${{ github.ref }}"',
+            'test "${LITAI_E4_EXPECTED_HEAD_SHA:-}" = '
+            '"${{ github.event.pull_request.head.sha }}"',
+            'test "${LITAI_E4_EXPECTED_BASE_SHA:-}" = '
+            '"${{ github.event.pull_request.base.sha }}"',
+            'test "${LITAI_E4_EXPECTED_HEAD_SHA:-}" = "${{ github.sha }}"',
+            'test -z "${LITAI_E4_EXPECTED_BASE_SHA:-}"',
         ):
-            self.assertIn(variable, job["steps"][0]["run"])
+            self.assertIn(line, run_check)
+        for line in (
+            'test "$(git rev-parse HEAD)" = "${LITAI_E4_EXPECTED_EXECUTION_SHA}"',
+            'test "$(git rev-list --parents -n1 HEAD | wc -w)" -eq 3',
+            'test "$(git rev-parse HEAD^1)" = "${LITAI_E4_EXPECTED_BASE_SHA}"',
+            'test "$(git rev-parse HEAD^2)" = "${LITAI_E4_EXPECTED_HEAD_SHA}"',
+            'test -z "$(git status --porcelain --untracked-files=all)"',
+        ):
+            self.assertIn(line, checkout_check)
+        # The overloaded @1 names (one value for two commits) are gone.
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        for removed in ("LITAI_E4_EXPECTED_SHA", "LITAI_E4_EXPECTED_REF"):
+            self.assertIsNone(re.search(rf"{removed}(?![A-Z_])", text))
+        # Every variable the job reads is one the single producer sets.
+        from literate_ai.adapters.release_runner_admission import (
+            expected_job_environment,
+        )
+        from tests.critical.test_release_runner_admission import MINTED_PR
+
+        produced = set(expected_job_environment(MINTED_PR))
+        read = set(re.findall(r"LITAI_E4_EXPECTED_[A-Z_]+", run_check + checkout_check))
+        self.assertEqual(read, produced)
         assertion = (
             "Require the committed current test assertion before the release gate"
         )
