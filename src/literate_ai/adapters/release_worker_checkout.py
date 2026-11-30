@@ -407,9 +407,82 @@ git rev-parse HEAD
 """,
         )
 
+    def discard(self, relative: str) -> str:
+        """Remove ONE token-named handoff archive from this checkout, by exact name.
+
+        Only for a verified archive; refused ones stay for triage.
+        """
+        if not re.fullmatch(r"\.git/litai-evidence-[0-9a-f]{32}\.tar\.gz", relative):
+            raise ValueError("only a token-named handoff archive can be discarded")
+        if self.windows:
+            target = powershell_home_path(f"{self.directory}/{relative}")
+            return _windows_command(
+                f"Remove-Item -LiteralPath {target} -Force -ErrorAction Stop"
+            )
+        return f"rm -f -- {_posix_path(self.directory)}/{shlex.quote(relative)}"
+
+    def _posix_seal(self, handoff: str | None) -> str:
+        if handoff is None:
+            return ""
+        path = shlex.quote(handoff)
+        error = shlex.quote(handoff + ".error")
+        return (
+            f"if [ -f {path} ] && [ ! -L {path} ]; then "
+            "printf '\\n%s %s sha256:%s %s\\n' litai-worker-evidence \"$token\" "
+            f'"$( (sha256sum {path} 2>/dev/null || shasum -a 256 {path}) '
+            f"| cut -d' ' -f1)\" \"$(wc -c < {path} | tr -d ' ')\" >&2; "
+            f"elif [ -f {error} ] && [ ! -L {error} ] && "
+            f"seal_code=$(head -c 32 {error}) && "
+            "printf '%s' \"$seal_code\" | grep -Eq '^[a-z-]{1,32}$'; then "
+            "printf '\\n%s %s absent %s\\n' litai-worker-evidence \"$token\" "
+            '"$seal_code" >&2; '
+            "else printf '\\n%s %s absent\\n' litai-worker-evidence \"$token\" >&2; "
+            "fi\n"
+        )
+
+    def _windows_seal(self, handoff: str | None) -> str:
+        if handoff is None:
+            return ""
+        path = powershell_literal(handoff)
+        error = powershell_literal(handoff + ".error")
+        return (
+            f"$handoff = {path}\n"
+            f"$handoffError = {error}\n"
+            "if ((Test-Path -LiteralPath $handoff -PathType Leaf) -and "
+            "-not ((Get-Item -LiteralPath $handoff).Attributes -band "
+            "[IO.FileAttributes]::ReparsePoint)) {\n"
+            "  $sealHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $handoff)"
+            ".Hash.ToLowerInvariant()\n"
+            "  $sealSize = (Get-Item -LiteralPath $handoff).Length\n"
+            '  [Console]::Error.Write("`nlitai-worker-evidence $token '
+            'sha256:$sealHash $sealSize`n")\n'
+            "} elseif ((Test-Path -LiteralPath $handoffError -PathType Leaf) -and "
+            "([IO.File]::ReadAllText((Join-Path $d $handoffError)) -cmatch "
+            "'^[a-z-]{1,32}$')) {\n"
+            "  $sealCode = [IO.File]::ReadAllText((Join-Path $d $handoffError))\n"
+            '  [Console]::Error.Write("`nlitai-worker-evidence $token absent '
+            '$sealCode`n")\n'
+            "} else {\n"
+            '  [Console]::Error.Write("`nlitai-worker-evidence $token absent`n")\n'
+            "}\n"
+        )
+
     def gate(
-        self, revision: str, argv: tuple[str, ...], overlay: dict[str, str]
+        self,
+        revision: str,
+        argv: tuple[str, ...],
+        overlay: dict[str, str],
+        *,
+        handoff: str | None = None,
     ) -> str:
+        """The reserved gate command.
+
+        With ``handoff`` (a path relative to the checkout), the worker evidence
+        archive is SEALED while the reservation is still held: its sha256 and
+        size (or ``absent``) are written to stderr as
+        ``litai-worker-evidence <token> ...`` immediately before the terminal
+        receipt. Without it, the command is unchanged.
+        """
         ps_environment = "\n".join(
             f"$env:{name} = {powershell_literal(value)}"
             for name, value in overlay.items()
@@ -424,7 +497,7 @@ set +e
 gate_status=$?
 set -e
 reserved && [ "$(git rev-parse HEAD)" = '{revision}' ] || exit 73
-release_reservation || exit 74
+{self._posix_seal(handoff)}release_reservation || exit 74
 printf '\n%s %s\n' litai-release-reservation-released "$token" >&2
 exit "$gate_status"
 """,
@@ -437,7 +510,7 @@ $global:LASTEXITCODE = 127
 $gateStatus = $global:LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if (-not (Reserved) -or (git rev-parse HEAD) -ne '{revision}') {{ exit 73 }}
-Release-Reservation
+{self._windows_seal(handoff)}Release-Reservation
 [Console]::Error.Write("`nlitai-release-reservation-released $token`n")
 exit $gateStatus
 """,

@@ -98,7 +98,14 @@ class _Evidence:
 
     def close(self, passed: bool) -> None:
         if self.run is not None:
-            self.run.close("passed" if passed else "failed")
+            state = "passed" if passed else "failed"
+            self.run.close(state)
+            # worker-evidence-handoff: the ONE producer call. It acts only when
+            # the controller requested a handoff for this reserved worker gate,
+            # and never changes the exit status.
+            from literate_ai.worker_evidence_handoff import produce_for_run
+
+            produce_for_run(self.run, suite=self.suite, gates=E4_GATES, run_state=state)
 
 
 def _windows() -> bool:
