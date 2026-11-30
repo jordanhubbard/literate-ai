@@ -120,6 +120,19 @@ in this release, including containment through this shared context. This records
 delegated implementation authority, not a claim of a separate user review of this
 text. No existing release goal is deferred.
 
+## Amendment: `litai update` is the public migration entry point (2026-11-30)
+
+This note records how the existing decision is delivered; it is not a new decision.
+The user deferred PROJECT-LAYOUT-001 to 1.5.0 on 2026-11-28 and returned it to 1.4.0
+on 2026-11-30 so that the file reorganization works on update
+([approval record](../../verification/1.4.0-approved-deferrals.json),
+`user_amendments`). The read-only migration plan and acknowledged apply required
+above are delivered through `litai update` and `litai update --apply --acknowledge
+--expect-plan ID`, which bind the relocation and the three-way content update to one
+plan identity. Recovery is `litai update --recover`. The `litai project layout …`
+phase commands remain a lower-level development surface. This delivery is not yet
+implemented, and every acceptance item above still applies.
+
 ## Implementation inventory prerequisite
 
 The current update planner combines several independent exclusion signals. A

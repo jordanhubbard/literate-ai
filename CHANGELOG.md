@@ -69,6 +69,11 @@ measurements.
   record native evidence. Framework publication stays unselected by default.
 - Adopted projects resolve host tools through their selected Flavors. The bounded
   C++ toolchain discovery deadline is now five minutes.
+- Release 1.4.0 requires `litai update` to contain existing projects: one read-only
+  plan shows every move of framework-owned files into `litai/`, every reference and
+  delegate edit and every blocker, and `litai update --apply --acknowledge
+  --expect-plan ID` performs that move and the template update together. This
+  migration is still being implemented and is not yet qualified.
 
 **Libraries, languages and qualification**
 
@@ -132,11 +137,19 @@ measurements.
 **Upgrading from 1.3.1**
 
 Install the 1.4.0 wheel into a fresh Python 3.11-or-newer virtual environment
-and run `litai doctor`. Existing 1.3.1 root-layout projects keep their recorded
-paths. New projects created with `litai onboard create` use the contained `litai/`
-framework directory. After intentionally upgrading a non-editable framework wheel,
-use the reviewed `litai project lifecycle rebind-standard` plan and apply before
-rebuilding. Never hand-edit a Standard distribution pin.
+and run `litai doctor`. New projects created with `litai onboard create` use the
+contained `litai/` framework directory. For an existing 1.3.1 root-layout project,
+1.4.0 requires one reviewed `litai update`: run it without `--apply` to review the
+plan, then apply that exact plan with `litai update --apply --acknowledge
+--expect-plan ID`. Typed blockers, such as unknown files in a framework location or
+application text that references a moved path, stop the plan before any write.
+`litai update --recover` resumes an interrupted update. After migration, the test
+receipt and the documentation review are reported as pending qualification until
+they are renewed. This journey is still being implemented; see
+[project layout](https://github.com/jordanhubbard/literate-ai/blob/v1.4.0/docs/user/project-layout.md#upgrading-a-131-project-with-litai-update).
+After intentionally upgrading a non-editable framework wheel, use the reviewed
+`litai project lifecycle rebind-standard` plan and apply before rebuilding. Never
+hand-edit a Standard distribution pin.
 
 **Deferred to 1.5.0**
 

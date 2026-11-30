@@ -37,6 +37,11 @@ request in a Literate AI–managed repository:
 - Native adoption keeps retained trees out of Component discovery and planning
   telemetry out of the reviewed target. It preserves Git custody, rolls back failed
   lift-shift parity, and can install an explicit Cursor discovery rule.
+- Required before publication and still being implemented: `litai update` contains
+  an existing 1.3.1 project under `litai/` through one reviewed plan and an
+  acknowledged `--apply`, and reports renewed evidence and pending qualification
+  separately. See
+  [upgrading a 1.3.1 project](project-layout.md#upgrading-a-131-project-with-litai-update).
 
 ## Deferred to 1.5.0
 
