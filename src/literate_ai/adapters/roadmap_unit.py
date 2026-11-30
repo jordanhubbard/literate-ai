@@ -2424,7 +2424,14 @@ def roadmap_bound_unit_consumer_identity(
         "supported_runtime": None,
     }
     if mediation is not None:
+        from literate_ai.contracts.mediated_consumer_closure import (
+            mediated_consumer_policy_identity,
+        )
+
         document["mediation"] = mediation
+        # D71: the reviewed consumer-input closures and runtime records; a
+        # change to either invalidates every mediated pin (not unmediated).
+        document["consumer_policy"] = mediated_consumer_policy_identity()
     return _identity(document)
 
 
