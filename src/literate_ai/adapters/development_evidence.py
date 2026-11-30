@@ -43,7 +43,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -222,6 +222,148 @@ class BoundUnitDocuments:
     consumer_contract: ContentIdentity
     target: ContentIdentity
     open_residuals: frozenset[str]
+    # The reviewed per-subject native closure, present only when an owner
+    # issued it for THIS mediated S after its own checks (D61). None keeps
+    # every native residual open (the unmediated subject is unchanged).
+    mediated_subject: MediatedSubjectClosure | None = None
+
+
+_CLOSURE_ISSUE = object()
+MEDIATED_CLOSURE_INVALID_RESIDUAL = "mediated-subject-closure-invalid"
+MEDIATED_CLOSURE_ISSUERS = ("consumer-rebuild", "producer-witness")
+
+
+@dataclass(frozen=True, slots=True)
+class MediatedSubjectClosure:
+    """The S1 native residuals closed for ONE mediated subject (S4d item 4, D61).
+
+    Issued only by ``issue_consumer_subject_closure`` (the zero-child consumer,
+    after it rebuilt P, M, R, B and bound S) or
+    ``issue_witnessed_subject_closure`` (a mediated producer, after its
+    authority verified the child's live witness for exactly this subject).
+    It names the S bytes' identity, the projection and the current mediation
+    policy identity, and closes exactly the reviewed
+    ``MEDIATED_SUBJECT_CLOSURES`` names. The gate re-derives every fact from
+    the documents; a closure that does not match is a residual of its own.
+    """
+
+    issuer: str
+    subject: str
+    projection: str
+    policy: str
+    closed: frozenset[str]
+    issue: object = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.issue is not _CLOSURE_ISSUE:
+            raise TypeError("a mediated subject closure is issued by its owner")
+
+
+def _reviewed_mediated_closures() -> frozenset[str]:
+    from literate_ai.contracts.native_mediation import MEDIATED_SUBJECT_CLOSURES
+
+    return frozenset(name for name, _mechanism in MEDIATED_SUBJECT_CLOSURES)
+
+
+def _mediated_section(subject_bytes: bytes) -> dict | None:
+    """S's mediation section, from the canonical S bytes, or None."""
+    import json
+
+    try:
+        subject = json.loads(subject_bytes)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (
+        type(subject) is not dict
+        or canonical_json_bytes(subject) != subject_bytes
+        or type(subject.get("mediation")) is not dict
+        or type(subject["mediation"].get("projection")) is not str
+        or type(subject["mediation"].get("policy")) is not str
+        or type(subject.get("residuals")) is not list
+    ):
+        return None
+    return subject
+
+
+def _closure_reason(
+    issuer: str,
+    subject_bytes: bytes,
+    consumer_contract: ContentIdentity,
+) -> tuple[str | None, dict | None]:
+    """Why a closure cannot be issued for (or does not match) this S."""
+    from .native_mediation import mediation_policy_identity
+    from .roadmap_unit import roadmap_bound_unit_consumer_identity
+
+    if issuer not in MEDIATED_CLOSURE_ISSUERS:
+        return "issuer", None
+    subject = _mediated_section(subject_bytes)
+    if subject is None:
+        return "not_mediated", None
+    section = subject["mediation"]
+    if section["policy"] != mediation_policy_identity():
+        return "policy", None
+    if consumer_contract != roadmap_bound_unit_consumer_identity(mediation=section):
+        return "consumer", None
+    if set(subject["residuals"]) & _reviewed_mediated_closures():
+        return "residuals", None
+    return None, subject
+
+
+def _issue_closure(
+    issuer: str, documents: BoundUnitDocuments
+) -> MediatedSubjectClosure:
+    reason, subject = _closure_reason(
+        issuer, documents.subject_bytes, documents.consumer_contract
+    )
+    if reason is not None:
+        raise DevelopmentEvidenceUnknown(f"mediated_closure:{reason}")
+    return MediatedSubjectClosure(
+        issuer,
+        "sha256:" + hashlib.sha256(documents.subject_bytes).hexdigest(),
+        subject["mediation"]["projection"],
+        subject["mediation"]["policy"],
+        _reviewed_mediated_closures(),
+        _CLOSURE_ISSUE,
+    )
+
+
+def issue_consumer_subject_closure(
+    documents: BoundUnitDocuments, *, projection: str
+) -> BoundUnitDocuments:
+    """The zero-child consumer's closure, after its full rebuild and binding.
+
+    ``projection`` is the consumer's OWN P identity; S must carry exactly it.
+    The consumer never observes the producer's witness: it relies on the
+    signed S, which a mediated producer publishes only after its witness
+    closure (``issue_witnessed_subject_closure``) let its own gate pass.
+    """
+    closure = _issue_closure("consumer-rebuild", documents)
+    if closure.projection != projection:
+        raise DevelopmentEvidenceUnknown("mediated_closure:projection")
+    return replace(documents, mediated_subject=closure)
+
+
+def issue_witnessed_subject_closure(
+    documents: BoundUnitDocuments, *, authority: Any, witness: Any
+) -> BoundUnitDocuments:
+    """A mediated producer's closure: the authority verifies the LIVE witness.
+
+    For the owner of the mediated bound run (the bridge), after its final
+    checks: ``authority.verify(witness, subject_observation)`` must be true
+    for exactly the ``subject_observation`` in S, else Unknown.
+    """
+    subject = _mediated_section(documents.subject_bytes)
+    observation = None if subject is None else subject.get("subject_observation")
+    verify = getattr(authority, "verify", None)
+    if (
+        type(observation) is not str
+        or verify is None
+        or verify(witness, observation) is not True
+    ):
+        raise DevelopmentEvidenceUnknown("mediated_closure:witness")
+    return replace(
+        documents, mediated_subject=_issue_closure("producer-witness", documents)
+    )
 
 
 class BoundUnitObservation(Protocol):
@@ -278,9 +420,49 @@ def _native_policy_residuals() -> frozenset[str]:
     return NATIVE_RESIDUALS_PENDING_REVIEW
 
 
+def _mediated_native_residuals(documents: BoundUnitDocuments) -> frozenset[str]:
+    """The native residuals for THIS subject (D61).
+
+    Without a closure every native residual stays (unmediated subjects are
+    unchanged). With one, the gate re-derives it from the documents: the
+    issuer, the S bytes' identity, a mediation section with the closure's
+    projection and the CURRENT policy identity, the consumer contract rebuilt
+    from that section, S omitting every closed name, and exactly the reviewed
+    ``MEDIATED_SUBJECT_CLOSURES`` names. Then only those names leave; any
+    mismatch adds ``mediated-subject-closure-invalid``.
+    """
+    base = _native_policy_residuals()
+    closure = getattr(documents, "mediated_subject", None)
+    if closure is None:
+        return base
+    if type(closure) is not MediatedSubjectClosure:
+        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
+    try:
+        reason, subject = _closure_reason(
+            closure.issuer, documents.subject_bytes, documents.consumer_contract
+        )
+        identity = "sha256:" + hashlib.sha256(documents.subject_bytes).hexdigest()
+    except Exception:  # noqa: BLE001 - any failure keeps every residual
+        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
+    if (
+        reason is not None
+        or closure.subject != identity
+        or closure.projection != subject["mediation"]["projection"]
+        or closure.policy != subject["mediation"]["policy"]
+        or closure.closed != _reviewed_mediated_closures()
+    ):
+        return base | {MEDIATED_CLOSURE_INVALID_RESIDUAL}
+    return base - closure.closed
+
+
 def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
-    """The only production gate: observed residuals plus the unreviewed natives."""
-    return frozenset(documents.open_residuals) | _native_policy_residuals()
+    """The only production gate: observed residuals plus the open natives.
+
+    The native residuals leave only through the reviewed per-subject mediated
+    closure (D61); every other residual (``kernel-provided-inputs``,
+    ``consumer-subject-not-observed``, the key-purpose gate) is unchanged.
+    """
+    return frozenset(documents.open_residuals) | _mediated_native_residuals(documents)
 
 
 # Purpose-key isolation is its own activation gate, independent of the native
@@ -420,6 +602,10 @@ def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocumen
             )
         )
         or type(documents.open_residuals) is not frozenset
+        or (
+            documents.mediated_subject is not None
+            and type(documents.mediated_subject) is not MediatedSubjectClosure
+        )
     ):
         raise DevelopmentEvidenceUnknown("documents_invalid")
     try:
@@ -1373,6 +1559,9 @@ def run_or_reuse_roadmap_unit(
 
 __all__ = [
     "KEY_PURPOSE_RESIDUALS_PENDING_REVIEW",
+    "MEDIATED_CLOSURE_INVALID_RESIDUAL",
+    "MEDIATED_CLOSURE_ISSUERS",
+    "MediatedSubjectClosure",
     "NATIVE_POLICY_MISMATCH_RESIDUAL",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
     "UNIT_COORDINATE",
@@ -1389,6 +1578,8 @@ __all__ = [
     "ResidualGate",
     "decide_development_evidence",
     "git_revision",
+    "issue_consumer_subject_closure",
+    "issue_witnessed_subject_closure",
     "produce_development_evidence",
     "production_key_purpose_gate",
     "production_residual_gate",
