@@ -27,6 +27,9 @@ from literate_ai.adapters.development_evidence import (
     production_residual_gate,
     run_or_reuse_roadmap_unit,
 )
+from literate_ai.adapters.development_evidence_key import (
+    development_evidence_key_document,
+)
 from literate_ai.adapters.evidence_storage import FileSystemEvidenceStore
 from literate_ai.application.pinned_test_dispatch import (
     DispatchAction,
@@ -226,30 +229,80 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                     offenders.append((path, node.name))
         self.assertEqual(offenders, [])
 
+    def unvalidated(self, **kwargs):
+        """The real reader's result with an unvalidated key-purpose record."""
+        from dataclasses import replace as replace_field
+
+        held = owner.load_development_evidence_configuration(**kwargs)
+        return (
+            None if held is None else replace_field(held, key_purpose_validated=False)
+        )
+
     def test_empty_native_gate_alone_never_enables_reuse_or_publication(self):
         # A later S4d closure empties the native gate; key-purpose isolation is
         # still unproven, so nothing is signed, published or skipped.
         self.assertTrue(owner.KEY_PURPOSE_RESIDUALS_PENDING_REVIEW)
+        production_key = dict(
+            key_purpose_gate=owner.production_key_purpose_gate,
+            load_configuration=self.unvalidated,
+        )
         signer = mock.patch.object(
             Ed25519EvidenceSigner, "sign", side_effect=AssertionError("signed")
         )
         with signer:
-            production = self.produce(
-                key_purpose_gate=owner.production_key_purpose_gate
-            )
+            production = self.produce(**production_key)
         self.assertNotPublished(production, "development_evidence.key_purpose_unproven")
         self.assertEqual(self.doubles.runs, 1)
         self.assertFalse(self.inputs.store_root.exists())
         # Even with otherwise valid evidence present, the consumer runs fresh.
         self.assertPublished(self.produce())
-        decision = self.decide(key_purpose_gate=owner.production_key_purpose_gate)
+        decision = self.decide(**production_key)
         self.assertRuns(decision)
-        run = self.run_or_reuse(key_purpose_gate=owner.production_key_purpose_gate)
+        run = self.run_or_reuse(**production_key)
         self.assertIs(run.decision.action, DispatchAction.RUN)
         self.assertFalse(run.production.published)
         self.assertEqual(
             run.production.reason, "development_evidence.key_purpose_unproven"
         )
+
+    def test_only_a_validated_purpose_document_satisfies_the_key_gate(self):
+        # With the test native gate empty, the production key gate passes only
+        # for the held validated purpose document; the native gate stays shut.
+        production = self.produce(key_purpose_gate=owner.production_key_purpose_gate)
+        self.assertPublished(production)
+        decision = self.decide(key_purpose_gate=owner.production_key_purpose_gate)
+        self.assertIs(decision.action, DispatchAction.SKIP)
+        self.assertEqual(
+            owner.production_key_purpose_gate(object()),
+            owner.KEY_PURPOSE_RESIDUALS_PENDING_REVIEW,
+        )
+        native = self.decide(
+            key_purpose_gate=owner.production_key_purpose_gate,
+            residual_gate=owner.production_residual_gate,
+        )
+        self.assertRuns(native)
+
+    def test_key_material_never_reaches_published_objects_or_reports(self):
+        from tests.support.development_evidence_fixtures import TEST_SEED
+
+        production = self.produce()
+        self.assertPublished(production)
+        private_hex = TEST_SEED.hex().encode()
+        for path in [*self.inputs.store_root.rglob("*"), *self.index_files()]:
+            if path.is_file():
+                content = path.read_bytes()
+                self.assertNotIn(private_hex, content)
+                self.assertNotIn(TEST_SEED, content)
+        held = owner.load_development_evidence_configuration(
+            role="producer",
+            project_id=self.inputs.project_id,
+            project_root=self.project.root,
+            workflow=CONSUMER_CONTRACT,
+            target=RUNTIME_TARGET,
+            path=self.inputs.path,
+        )
+        for text in (repr(held), repr(production), str(production.reason)):
+            self.assertNotIn(TEST_SEED.hex(), text)
 
     def test_key_purpose_gate_is_rechecked_at_the_final_guard(self):
         calls = []
@@ -773,7 +826,9 @@ class ProducerOrderingTests(DevelopmentEvidenceTestCase):
         # policy refuses that chain and runs fresh.
         other = Ed25519EvidenceSigner(bytes(range(7, 39)))
         trusted_policy = self.inputs.policy
-        write_private(self.inputs.key_path, bytes(range(7, 39)))
+        write_private(
+            self.inputs.key_path, development_evidence_key_document(bytes(range(7, 39)))
+        )
         self.inputs.write_policy(
             development_policy(
                 other.public_key, workflow=CONSUMER_CONTRACT, target=RUNTIME_TARGET

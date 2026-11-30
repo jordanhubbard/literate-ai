@@ -6,9 +6,11 @@ built inactive. Publication and SKIP happen only when the residual gate is
 empty, and the production gate always contains the native residuals that remain
 open until a separately reviewed mechanism closes them (S4d), so in production
 every decision is a fresh RUN and nothing is signed, written or published. A
-second, independent gate requires proven key-purpose isolation; its production
-form is never empty either, so closing the native residuals alone cannot enable
-reuse. No production code passes another gate; tests inject both explicitly.
+second, independent gate requires a held, validated purpose-bound key document
+(same-operator assumption; not proof of key origin) and names
+``development-key-purpose-isolation-unproven`` otherwise, so closing the native
+residuals alone cannot enable reuse with an unvalidated key. No production code
+passes another native gate; tests inject both gates explicitly.
 See ADR 0078.
 
 Producer order: entry guard and deadline; open the project observation pass; run
@@ -239,10 +241,10 @@ def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
 
 
 # Purpose-key isolation is its own activation gate, independent of the native
-# residuals: a later S4d closure alone can never enable reuse. Isolation from
-# every worker-telemetry key is unproven because no closed inventory of those
-# keys exists (see design-s4c-key-purpose); until a reviewed mechanism proves
-# it, the production gate always names this residual.
+# residuals: a later S4d closure alone can never enable reuse. No closed
+# inventory of telemetry keys exists; separation instead comes from the closed
+# purpose-bound key document (development_evidence_key), under the trusted
+# same-operator assumption. Without a validated document this residual stays.
 KEY_PURPOSE_RESIDUALS_PENDING_REVIEW = frozenset(
     {"development-key-purpose-isolation-unproven"}
 )
@@ -252,7 +254,19 @@ KeyPurposeGate = Callable[[HeldDevelopmentEvidenceConfiguration], frozenset[str]
 def production_key_purpose_gate(
     configuration: HeldDevelopmentEvidenceConfiguration,
 ) -> frozenset[str]:
-    """The only production key-purpose gate; never empty while unproven."""
+    """The only production key-purpose gate.
+
+    It is satisfied only by a held, validated purpose-bound key document whose
+    public key is the trusted signer's, under the stated same-operator
+    assumption: the document separates key files from every raw-key owner, but
+    its ``created_by`` field is a declaration, not proof of disjoint origin, and
+    a hand-wrapped seed is outside the model. The native gate stays separate.
+    """
+    if (
+        type(configuration) is HeldDevelopmentEvidenceConfiguration
+        and configuration.key_purpose_validated is True
+    ):
+        return frozenset()
     return KEY_PURPOSE_RESIDUALS_PENDING_REVIEW
 
 
