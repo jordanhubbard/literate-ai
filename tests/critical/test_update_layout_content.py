@@ -1081,7 +1081,7 @@ def replace_lineage(plan, lineage):
         plan,
         lineage=lineage,
         items=tuple(
-            replace(item, node=lineage.nodes[-1]) for item in plan.items
+            replace(item, source=lineage.nodes[-1]) for item in plan.items
         ),
     )
 
