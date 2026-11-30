@@ -14,6 +14,11 @@ from the head's own workflow, CI profile and release policy:
     the downloaded discovery artifact (``--discovery``).
 ``collect-release-action``
     Package one release action's gate run on one platform.
+``provision``
+    Write the reviewed trust policy (one signer public key, this repository's CI
+    workflow, the release platforms' cells, one store) and initial revocations
+    into a project's release-evidence directory; print the store binding. No key
+    is created or read except the public key file.
 ``sign``
     Read the run's job and artifact membership from the GitHub API (provenance
     owner), download and digest-check every artifact, admit every planned job and
@@ -281,6 +286,47 @@ def sign(args, environ) -> int:
     return 0
 
 
+def provision(args, environ) -> int:
+    """Write the reviewed trust policy and revocations for one public key."""
+
+    _require_enabled(environ)
+    from literate_ai.adapters.release_evidence_publication import (
+        provision_release_evidence,
+        receipt_trust_policy,
+    )
+    from literate_ai.security.evidence.trust import EvidenceRevocations
+
+    public_key = Path(args.public_key_file).read_bytes()
+    if len(public_key) != 32:
+        raise ReceiptEvidenceScriptError("an Ed25519 public key is 32 raw bytes")
+    release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    policy = receipt_trust_policy(
+        public_key=public_key,
+        issuer=args.issuer,
+        repository=f"https://github.com/{args.repository}",
+        cells=tuple(release["qualification"]["ci"]["platforms"]),
+        store_id=args.store_id,
+        valid_from=args.valid_from,
+        valid_until=args.valid_until,
+        maximum_run_age_seconds=args.maximum_run_age,
+        maximum_run_duration_seconds=args.maximum_run_duration,
+        maximum_clock_skew_seconds=60,
+        maximum_revocation_age_seconds=args.maximum_revocation_age,
+        minimum_retention_seconds=args.minimum_retention,
+    )
+    binding = provision_release_evidence(
+        Path(args.project),
+        policy=policy,
+        revocations=EvidenceRevocations(
+            args.valid_from, args.valid_from + args.maximum_revocation_age, (), (), ()
+        ),
+        store_id=args.store_id,
+        store_url=args.store_url,
+    )
+    print(json.dumps({"policy_identity": policy.identity.uri, "binding": binding}))
+    return 0
+
+
 def write_prepared(prepared, out: Path, plan: bytes) -> None:
     """Write the signed objects (content-addressed) and the verification plan."""
 
@@ -332,6 +378,20 @@ def parser() -> argparse.ArgumentParser:
     item.add_argument("--retained-until", type=int, required=True)
     item.add_argument("--out", required=True)
     item.set_defaults(handler=sign)
+    item = commands.add_parser("provision")
+    item.add_argument("--project", required=True)
+    item.add_argument("--public-key-file", required=True)
+    item.add_argument("--issuer", required=True)
+    item.add_argument("--repository", required=True)
+    item.add_argument("--store-id", default="receipt-evidence")
+    item.add_argument("--store-url", required=True)
+    item.add_argument("--valid-from", type=int, required=True)
+    item.add_argument("--valid-until", type=int, required=True)
+    item.add_argument("--maximum-run-age", type=int, default=86_400)
+    item.add_argument("--maximum-run-duration", type=int, default=21_600)
+    item.add_argument("--maximum-revocation-age", type=int, default=604_800)
+    item.add_argument("--minimum-retention", type=int, default=31_536_000)
+    item.set_defaults(handler=provision)
     return root
 
 

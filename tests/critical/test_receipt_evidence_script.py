@@ -80,6 +80,58 @@ class InactiveTests(unittest.TestCase):
         self.assertIn("--key-file", err)
 
 
+class ProvisionTests(unittest.TestCase):
+    def test_provision_writes_only_the_reviewed_trust_files(self):
+        import json
+
+        from literate_ai.security.evidence import Ed25519EvidenceSigner
+        from literate_ai.security.evidence.trust import EvidenceTrustPolicy
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key = root / "public.key"
+            key.write_bytes(Ed25519EvidenceSigner(bytes(range(32))).public_key)
+            argv = [
+                "provision",
+                *("--project", str(root / "project"), "--public-key-file", str(key)),
+                *(
+                    "--issuer",
+                    "local:test",
+                    "--repository",
+                    "jordanhubbard/literate-ai",
+                ),
+                *("--store-url", "https://evidence.example.test/store"),
+                *("--valid-from", "1000", "--valid-until", "2000"),
+            ]
+            status, _, err = _run(argv, {})
+            self.assertEqual(status, 2)
+            self.assertIn("inactive", err)
+            status, out, err = _run(argv, {"LITAI_RECEIPT_EVIDENCE": "enabled"})
+            self.assertEqual(status, 0, err)
+            written = sorted(
+                path.relative_to(root / "project").as_posix()
+                for path in (root / "project").rglob("*")
+                if path.is_file()
+            )
+            self.assertEqual(
+                written,
+                [
+                    "_build/release-evidence/policy.json",
+                    "_build/release-evidence/revocations.json",
+                ],
+            )
+            policy = EvidenceTrustPolicy.from_dict(
+                json.loads(
+                    (root / "project/_build/release-evidence/policy.json").read_text()
+                )
+            )
+            self.assertEqual(json.loads(out)["policy_identity"], policy.identity.uri)
+            self.assertEqual(policy.signers[0].public_key, key.read_bytes())
+            key.write_bytes(b"short")
+            status, _, err = _run(argv, {"LITAI_RECEIPT_EVIDENCE": "enabled"})
+            self.assertEqual(status, 2)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_discovery_jobs_run_only_when_enabled_and_never_skip_checks(self):
         jobs = WORKFLOW["jobs"]
