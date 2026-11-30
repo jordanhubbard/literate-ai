@@ -46,6 +46,9 @@ DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS = 15.0
 DEFAULT_PYTHON_BUILD_TIMEOUT_SECONDS = 60.0
 DEFAULT_PYTHON_STDOUT_LIMIT_BYTES = 1024 * 1024
 DEFAULT_PYTHON_STDERR_LIMIT_BYTES = 1024 * 1024
+DEFAULT_OBSERVED_RESULT_LIMIT_BYTES = 8 * 1024 * 1024
+# An observed execution must write nothing to stderr; this only bounds the drain.
+_OBSERVED_STDERR_LIMIT_BYTES = 64 * 1024
 _PYTHON_PROBE_PREFIX = "literate-ai-python-toolchain-v1:"
 # The shared runtime library is whatever ``libpython`` image the probe child has
 # mapped executable. Hosts without ``/proc`` (macOS, Windows) report none, exactly
@@ -539,6 +542,7 @@ class PythonToolchain:
         cwd: Path | None = None,
         timeout_seconds: float = DEFAULT_PYTHON_VERSION_TIMEOUT_SECONDS,
         startup_archive: SealedStartupArchive | None = None,
+        direct_runtime: bool = False,
     ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
         """Observe what one child started with ``flags`` and ``environment`` ran.
 
@@ -556,6 +560,9 @@ class PythonToolchain:
         archive through ``zipimporter``, and at ready the child's descriptor must
         be the parent's sealed inode with its exact size and bytes. Anything else
         is ``builder.python_execution_subject_unknown``. This is observation only.
+
+        ``direct_runtime`` starts ``runtime_executable`` itself instead of the
+        invocation ``command`` (a virtual-environment launcher, for example).
         """
 
         return _observe_execution_subject(
@@ -565,7 +572,67 @@ class PythonToolchain:
             cwd=cwd,
             timeout_seconds=timeout_seconds,
             startup_archive=startup_archive,
+            direct_runtime=direct_runtime,
         )
+
+    def observed_execution(
+        self,
+        flags: Sequence[str],
+        environment: Mapping[str, str],
+        code: str,
+        payload: bytes,
+        *,
+        cwd: Path | None,
+        deadline_seconds: float,
+        result_prefix: bytes,
+        startup_archive: SealedStartupArchive | None = None,
+        direct_runtime: bool = False,
+        result_limit_bytes: int = DEFAULT_OBSERVED_RESULT_LIMIT_BYTES,
+    ) -> ObservedPythonExecution | PythonExecutionSubjectUnsupported:
+        """Run ``code`` in ONE child and observe that same child twice.
+
+        The child first writes the subject report (``ready``) and then runs
+        ``code``, which reads ``payload`` from stdin, writes one line starting
+        with ``result_prefix`` (``result``) and waits for one release line. The
+        subject is observed at ready, before the payload; at result the maps must
+        be unchanged and every held file and the startup archive unchanged
+        before the child is released. It must then exit 0 with nothing on
+        stderr and no further output, within ``deadline_seconds`` in total.
+
+        The result is an observation, never coverage: the subject stays
+        incomplete, and a host without ``/proc`` is Unsupported (Unknown).
+        """
+
+        if not isinstance(code, str) or not code:
+            raise ValueError("Observed execution code must be non-empty text")
+        if type(payload) is not bytes:
+            raise ValueError("Observed execution payload must be bytes")
+        if type(result_prefix) is not bytes or not result_prefix:
+            raise ValueError("Observed execution result prefix must be bytes")
+        if type(result_limit_bytes) is not int or result_limit_bytes <= 0:
+            raise ValueError("Observed execution result limit must be positive")
+        if type(deadline_seconds) not in (int, float):
+            raise ValueError("Observed execution deadline must be a number")
+        subject, exchanged = _observe_child(
+            self,
+            flags,
+            environment,
+            _EXECUTION_SUBJECT_REPORT + code,
+            cwd=cwd,
+            deadline_seconds=deadline_seconds,
+            startup_archive=startup_archive,
+            direct_runtime=direct_runtime,
+            exchange=(
+                payload,
+                result_prefix,
+                result_limit_bytes,
+                _OBSERVED_STDERR_LIMIT_BYTES,
+            ),
+        )
+        if not isinstance(subject, PythonExecutionSubject):
+            return subject
+        ready, result, value = exchanged
+        return ObservedPythonExecution(subject, value, (ready, result))
 
 
 @dataclass(frozen=True, slots=True)
@@ -963,8 +1030,9 @@ _ALWAYS_INCOMPLETE = (
 _BYTECODE_CACHE_UNOBSERVED = "bytecode-cache-unobserved"
 
 # Runs before any probe import. Everything it touches after the snapshot is builtin
-# or already loaded, so the probe adds no file-backed module or mapping.
-_EXECUTION_SUBJECT_PROBE = r"""
+# or already loaded, so the probe adds no file-backed module or mapping. An
+# observed execution runs its own code after this report (the ready handshake).
+_EXECUTION_SUBJECT_REPORT = r"""
 import sys as _s
 _r = []
 for _n in sorted(_s.modules):
@@ -1016,8 +1084,9 @@ _s.stdout.write('literate-ai-python-execution-subject-v1:' + repr(
     {'executable': _s.executable, 'facts': _f, 'modules': _r, 'stat': _st}
 ) + '\n')
 _s.stdout.flush()
-_s.stdin.readline()
 """
+# The probe child: the report, then it waits for the owner's release line.
+_EXECUTION_SUBJECT_PROBE = _EXECUTION_SUBJECT_REPORT + "_s.stdin.readline()\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1554,24 +1623,121 @@ def _require_empty_directory(path: Path, code: str) -> None:
         raise BuildError(code, "Bytecode cache prefix is not an empty directory")
 
 
-def _read_subject_report(process, deadline: float) -> dict[str, object]:
-    import ast
-    import selectors
+class _ChildChannel:
+    """Bounded line reads and payload writes to one observed child.
 
-    buffer = b""
-    with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
-        while b"\n" not in buffer:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
-                raise BuildError(_SUBJECT_UNKNOWN, "Probe child did not become ready")
-            chunk = os.read(process.stdout.fileno(), 65536)
-            if not chunk:
-                raise BuildError(_SUBJECT_UNKNOWN, "Probe child exited before ready")
-            buffer += chunk
-            if len(buffer) > _SUBJECT_REPORT_LIMIT_BYTES:
-                raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is too large")
-    line, _rest = buffer.split(b"\n", 1)
+    Every wait is bounded by the observation's monotonic deadline. Captured
+    stderr (observed executions only) is drained alongside, never unbounded.
+    """
+
+    def __init__(self, process, deadline: float, *, stderr_limit: int | None):
+        self._process = process
+        self._deadline = deadline
+        self._stdout = b""
+        self._stdout_open = True
+        self._stderr_open = stderr_limit is not None
+        self._stderr_limit = stderr_limit or 0
+        self.stderr = b""
+        if process.stdin is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+
+    def _step(
+        self,
+        writing: memoryview | None,
+        *,
+        timeout: str,
+        closed: str | None,
+        limit: int,
+        too_large: str = "Observed child output is too large",
+    ) -> int:
+        import selectors
+
+        sources = []
+        if self._stdout_open:
+            sources.append((self._process.stdout.fileno(), "stdout"))
+        if self._stderr_open:
+            sources.append((self._process.stderr.fileno(), "stderr"))
+        with selectors.DefaultSelector() as selector:
+            for descriptor, name in sources:
+                selector.register(descriptor, selectors.EVENT_READ, name)
+            if writing is not None:
+                selector.register(
+                    self._process.stdin.fileno(), selectors.EVENT_WRITE, "stdin"
+                )
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0 or (not sources and writing is None):
+                raise BuildError(_SUBJECT_UNKNOWN, timeout)
+            events = selector.select(remaining)
+        if not events:
+            raise BuildError(_SUBJECT_UNKNOWN, timeout)
+        written = 0
+        for key, _mask in events:
+            if key.data == "stdin":
+                try:
+                    written = os.write(key.fd, writing[:65536])
+                except BlockingIOError:
+                    written = 0
+                except OSError as exc:
+                    raise BuildError(
+                        _SUBJECT_UNKNOWN, "Observed child stopped reading its input"
+                    ) from exc
+                continue
+            chunk = os.read(key.fd, 65536)
+            if key.data == "stdout":
+                if not chunk:
+                    self._stdout_open = False
+                    if closed is not None:
+                        raise BuildError(_SUBJECT_UNKNOWN, closed)
+                self._stdout += chunk
+                if len(self._stdout) > limit:
+                    raise BuildError(_SUBJECT_UNKNOWN, too_large)
+            else:
+                if not chunk:
+                    self._stderr_open = False
+                self.stderr += chunk
+                if len(self.stderr) > self._stderr_limit:
+                    raise BuildError(_SUBJECT_UNKNOWN, "Observed child wrote to stderr")
+        return written
+
+    def read_line(
+        self, *, timeout: str, closed: str, too_large: str, limit: int
+    ) -> bytes:
+        while b"\n" not in self._stdout:
+            self._step(
+                None, timeout=timeout, closed=closed, limit=limit, too_large=too_large
+            )
+        line, self._stdout = self._stdout.split(b"\n", 1)
+        if len(line) > limit:
+            raise BuildError(_SUBJECT_UNKNOWN, too_large)
+        return line
+
+    def write(self, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            written = self._step(
+                view,
+                timeout="Observed child did not read its input in time",
+                closed="Observed child closed its output early",
+                limit=_SUBJECT_REPORT_LIMIT_BYTES,
+            )
+            view = view[written:]
+
+    def drain(self) -> bytes:
+        """Read until both streams close; return any stdout left unread."""
+
+        while self._stdout_open or self._stderr_open:
+            self._step(
+                None,
+                timeout="Observed child output did not close",
+                closed=None,
+                limit=_SUBJECT_REPORT_LIMIT_BYTES,
+            )
+        return self._stdout
+
+
+def _parse_subject_report(line: bytes) -> dict[str, object]:
+    import ast
+
     if not line.startswith(_SUBJECT_REPORT_PREFIX):
         raise BuildError(_SUBJECT_UNKNOWN, "Probe child report is not recognized")
     try:
@@ -1708,7 +1874,69 @@ def _observe_execution_subject(
     cwd: Path | None,
     timeout_seconds: float,
     startup_archive: SealedStartupArchive | None = None,
+    direct_runtime: bool = False,
 ) -> PythonExecutionSubject | PythonExecutionSubjectUnsupported:
+    """The probe: the core with no exchange; the child is released at ready."""
+
+    if type(timeout_seconds) not in (int, float) or timeout_seconds <= 0:
+        raise ValueError("Python execution subject timeout must be positive")
+    subject, _exchange = _observe_child(
+        toolchain,
+        flags,
+        environment,
+        _EXECUTION_SUBJECT_PROBE,
+        cwd=cwd,
+        deadline_seconds=timeout_seconds,
+        startup_archive=startup_archive,
+        direct_runtime=direct_runtime,
+        exchange=None,
+    )
+    return subject
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedPythonExecution:
+    """One child observed at ready and at result, with its result line.
+
+    ``subject`` was observed at ready, before the child received its payload;
+    at result the child's maps were unchanged and every held image, startup
+    archive and configuration was unchanged before it was released. ``journal``
+    holds the exact ready and result lines, with the archive descriptor number
+    replaced by a placeholder; it is diagnostic. The subject stays incomplete.
+    """
+
+    subject: PythonExecutionSubject
+    result: bytes
+    journal: tuple[bytes, bytes]
+
+
+def _observe_child(
+    toolchain: PythonToolchain,
+    flags: Sequence[str],
+    environment: Mapping[str, str],
+    code: str,
+    *,
+    cwd: Path | None,
+    deadline_seconds: float,
+    startup_archive: SealedStartupArchive | None,
+    direct_runtime: bool,
+    exchange: tuple[bytes, bytes, int, int] | None,
+) -> tuple[
+    PythonExecutionSubject | PythonExecutionSubjectUnsupported,
+    tuple[bytes, bytes, bytes] | None,
+]:
+    """The shared observation core for one child of ``toolchain``.
+
+    The child runs ``code``, which begins with the subject report: the ready
+    handshake. While it waits the owner snapshots its maps and executable, holds
+    every executable image, startup source, archive and configuration, and
+    compares the runtime with the toolchain. With ``exchange`` (payload, result
+    prefix, result limit, stderr limit) the owner then writes the payload, reads
+    one result line (the result handshake), requires the maps to be unchanged
+    and everything held to be unchanged, and only then releases the child, which
+    must exit 0 with no stderr and no further output.
+    """
+
     import subprocess
 
     from literate_ai.adapters._processes import (
@@ -1722,8 +1950,6 @@ def _observe_execution_subject(
         for key, value in environment.items()
     ):
         raise ValueError("Python execution subject environment must map strings")
-    if type(timeout_seconds) not in (int, float) or timeout_seconds <= 0:
-        raise ValueError("Python execution subject timeout must be positive")
     configured = dict(environment)
     if startup_archive is not None:
         if type(startup_archive) is not SealedStartupArchive:
@@ -1734,7 +1960,7 @@ def _observe_execution_subject(
                 "beside a startup archive"
             )
     if not _process_maps_supported():
-        return PythonExecutionSubjectUnsupported("process-maps-unavailable")
+        return PythonExecutionSubjectUnsupported("process-maps-unavailable"), None
     child_environment = dict(configured)
     pass_fds: tuple[int, ...] = ()
     if startup_archive is not None:
@@ -1746,19 +1972,22 @@ def _observe_execution_subject(
     prefix = _pycache_prefix(selected)
     if prefix is not None:
         _require_empty_directory(prefix, _SUBJECT_UNKNOWN)
-    deadline = time.monotonic() + timeout_seconds
+    if deadline_seconds <= 0:
+        raise BuildError(_SUBJECT_UNKNOWN, "Observation deadline already expired")
+    deadline = time.monotonic() + deadline_seconds
+    launcher = (toolchain.runtime_executable,) if direct_runtime else toolchain.command
     held = _HeldFiles(deadline)
     # The existing process-tree owner: a new session on POSIX (killpg reaches
     # every descendant that did not leave it) and a kill-on-close Job on Windows.
     ownership = create_process_tree_ownership()
     try:
         process = subprocess.Popen(
-            [*toolchain.command, *selected, "-c", _EXECUTION_SUBJECT_PROBE],
+            [*launcher, *selected, "-c", code],
             env=child_environment,
             cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL if exchange is None else subprocess.PIPE,
             close_fds=True,
             pass_fds=pass_fds,
             **ownership.popen_options,
@@ -1767,8 +1996,18 @@ def _observe_execution_subject(
         ownership.release()
         raise BuildError(_SUBJECT_UNKNOWN, "Probe child could not start") from exc
     ownership.bind(process.pid)
+    exchanged = None
     try:
-        report = _read_subject_report(process, deadline)
+        channel = _ChildChannel(
+            process, deadline, stderr_limit=None if exchange is None else exchange[3]
+        )
+        ready = channel.read_line(
+            timeout="Probe child did not become ready",
+            closed="Probe child exited before ready",
+            too_large="Probe child report is too large",
+            limit=_SUBJECT_REPORT_LIMIT_BYTES,
+        )
+        report = _parse_subject_report(ready)
         maps = _classify_maps(_read_process_maps(process.pid))
         executable, data = maps
         try:
@@ -1829,14 +2068,44 @@ def _observe_execution_subject(
         if _classify_maps(_read_process_maps(process.pid)) != maps:
             raise BuildError(_SUBJECT_CHANGED, "Probe child mappings changed")
         held.require_unchanged()
+        # The runtime is compared at ready, before the child receives anything.
+        _require_toolchain_runtime(toolchain, runtime_image, images)
+        if exchange is not None:
+            payload, result_prefix, result_limit, _stderr_limit = exchange
+            channel.write(payload)
+            result = channel.read_line(
+                timeout="Observed child did not report its result",
+                closed="Observed child exited before its result",
+                too_large="Observed child result is too large",
+                limit=result_limit,
+            )
+            if not result.startswith(result_prefix):
+                raise BuildError(
+                    _SUBJECT_UNKNOWN, "Observed child result is not recognized"
+                )
+            # The result handshake: the same child, still waiting, unchanged.
+            if _classify_maps(_read_process_maps(process.pid)) != maps:
+                raise BuildError(_SUBJECT_CHANGED, "Observed child mappings changed")
+            held.require_unchanged()
+            if startup_archive is not None:
+                _require_startup_archive(startup_archive, process.pid)
+            exchanged = (ready, result, result.removeprefix(result_prefix))
         try:
-            process.stdin.write(b"\n")
+            channel.write(b"\n")
             process.stdin.close()
             returncode = process.wait(max(deadline - time.monotonic(), 0.001))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BuildError(_SUBJECT_UNKNOWN, "Probe child did not finish") from exc
         if returncode != 0:
             raise BuildError(_SUBJECT_UNKNOWN, "Probe child failed")
+        if exchange is not None:
+            # End the tree first so an inherited pipe in a descendant cannot hold
+            # the drain open; then every remaining byte must be absent.
+            terminate_process_tree(
+                process, environment=child_environment, ownership=ownership
+            )
+        if exchange is not None and (channel.drain() or channel.stderr):
+            raise BuildError(_SUBJECT_UNKNOWN, "Observed child wrote unexpected output")
         if prefix is not None:
             _require_empty_directory(prefix, _SUBJECT_CHANGED)
         held.require_unchanged()
@@ -1855,33 +2124,18 @@ def _observe_execution_subject(
         try:
             # Always end the whole tree, also after a clean exit: startup code may
             # have left descendants behind. The wait afterwards is bounded.
-            terminate_process_tree(process, environment=configured, ownership=ownership)
+            terminate_process_tree(
+                process, environment=child_environment, ownership=ownership
+            )
             _reap_subject_process(process)
         finally:
             ownership.release()
-            for stream in (process.stdin, process.stdout):
+            for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None and not stream.closed:
                     with contextlib.suppress(OSError):
                         stream.close()
             held.close()
-    if runtime_image is None or (
-        runtime_image.path,
-        runtime_image.file.digest,
-    ) != (toolchain.runtime_executable, toolchain.runtime_digest):
-        raise BuildError(
-            _SUBJECT_CHANGED, "Probe child runtime differs from the toolchain"
-        )
-    shared = tuple(
-        (image.path, image.file.digest)
-        for image in images
-        if Path(image.path).name.startswith("libpython")
-    )
-    if shared != toolchain.shared_runtime_libraries:
-        raise BuildError(
-            _SUBJECT_CHANGED,
-            "Probe child shared runtime library differs from the toolchain",
-        )
-    return PythonExecutionSubject(
+    subject = PythonExecutionSubject(
         toolchain_identity=toolchain.identity,
         flags=selected,
         environment_identity=_subject_identity(
@@ -1908,6 +2162,39 @@ def _observe_execution_subject(
             )
         ),
     )
+    if exchanged is None:
+        return subject, None
+    ready, result, value = exchanged
+    if startup_archive is not None:
+        ready = ready.replace(
+            startup_archive.path.encode("ascii"),
+            _STARTUP_ARCHIVE_PLACEHOLDER.encode("ascii"),
+        )
+    return subject, (ready, result, value)
+
+
+def _require_toolchain_runtime(
+    toolchain: PythonToolchain,
+    runtime_image: PythonNativeImage | None,
+    images: Sequence[PythonNativeImage],
+) -> None:
+    if runtime_image is None or (
+        runtime_image.path,
+        runtime_image.file.digest,
+    ) != (toolchain.runtime_executable, toolchain.runtime_digest):
+        raise BuildError(
+            _SUBJECT_CHANGED, "Probe child runtime differs from the toolchain"
+        )
+    shared = tuple(
+        (image.path, image.file.digest)
+        for image in images
+        if Path(image.path).name.startswith("libpython")
+    )
+    if shared != toolchain.shared_runtime_libraries:
+        raise BuildError(
+            _SUBJECT_CHANGED,
+            "Probe child shared runtime library differs from the toolchain",
+        )
 
 
 def _archived_startup_module(

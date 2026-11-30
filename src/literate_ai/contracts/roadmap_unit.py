@@ -164,6 +164,92 @@ NOT_CLAIMED = (
 )
 
 
+# --- Bound observation (TEST-CACHE-001 S4a) ------------------------------------
+#
+# A separately identified execution of the same approved unit modules in which
+# the parent observes the SAME child at two handshakes, serves the standard
+# library from pinned bytes, loads the startup sources from a sealed memfd
+# archive and binds the project context through its existing owners. Every
+# bound result is Unknown and nothing is published: no keys, signing, trust,
+# store, index, Bound coverage or SKIP. ``CLOSED_BY_CONTRACT`` is empty, so the
+# residual gate stays open (S4d).
+
+ROADMAP_BOUND_UNIT_CONTRACT_SCHEMA = "literate-ai/roadmap-bound-unit-contract@1"
+ROADMAP_BOUND_UNIT_CONTRACT_VERSION = "1.0.0"
+
+# sha256 of the UTF-8 bytes of ``ROADMAP_BOUND_UNIT_BOOTSTRAP`` and of the
+# execution-subject report that runs before it in the same child.
+APPROVED_BOUND_BOOTSTRAP_DIGEST = (
+    "sha256:ee25bd63ebfb88faf893470876de6b7104161e5c2471ae680f2eb6eddaf8e2e4"
+)
+APPROVED_SUBJECT_REPORT_DIGEST = (
+    "sha256:2b0f82bddb000c168dbce85d2f08e2d084ee97d1afd4d9de87feacc0cbd1b8eb"
+)
+
+# The startup sources the sealed archive carries, as members of the runtime's
+# own stdlib directory, and the module each one must load as.
+STARTUP_ARCHIVE_MODULES = (
+    ("encodings", "encodings/__init__.py"),
+    ("encodings.aliases", "encodings/aliases.py"),
+    ("encodings.utf_8", "encodings/utf_8.py"),
+)
+STARTUP_ARCHIVE_PLACEHOLDER = "<startup-archive>"
+# The recorded child environment: the constructed one plus the archive path,
+# whose descriptor number is replaced by the placeholder.
+BOUND_ENVIRONMENT = tuple(
+    sorted((*CONSTRUCTED_ENVIRONMENT, ("PYTHONPATH", STARTUP_ARCHIVE_PLACEHOLDER)))
+)
+# Module kinds a bound child may report; anything else is Unknown.
+BOUND_MODULE_KINDS = (
+    "built-in",
+    "frozen",
+    "served",
+    "served-stdlib",
+    "startup-archive",
+)
+# Each missing stdlib module or roadmap coordinate costs one fresh child.
+MAXIMUM_BOUND_CHILD_RUNS = 96
+# Residuals a reviewed contract has closed. None is: S4d decides.
+CLOSED_BY_CONTRACT: tuple[str, ...] = ()
+
+BOUND_NOT_CLAIMED = (
+    "every bound result is Unknown: the residual gate is open and publication "
+    "is disabled (no keys, signing, trust, store, index, Bound or SKIP)",
+    "transient loader activity between the ready and result snapshots and "
+    "native reads of files that are never mapped are not observed",
+    "the supported-runtime entry and the loader inputs of section 2.3 are not "
+    "bound (S4b); the runtime's executable images are observed per run",
+    "stdlib modules are served from the runtime's stdlib directory only; "
+    "extension modules, sourceless modules, zip and site entries that the "
+    "canonical PathFinder would consult are not reproduced",
+    "the stdlib directory and startup sources are located by one archive-free "
+    "probe child of the same runtime",
+    "no sandbox: the child is an ordinary process of the invoking user",
+)
+
+
+def roadmap_bound_unit_contract_document() -> dict[str, object]:
+    return {
+        "schema": ROADMAP_BOUND_UNIT_CONTRACT_SCHEMA,
+        "version": ROADMAP_BOUND_UNIT_CONTRACT_VERSION,
+        "unit_contract": roadmap_unit_contract_identity(),
+        "bootstrap_digest": APPROVED_BOUND_BOOTSTRAP_DIGEST,
+        "subject_report_digest": APPROVED_SUBJECT_REPORT_DIGEST,
+        "flags": list(INTERPRETER_FLAGS),
+        "environment": [list(item) for item in BOUND_ENVIRONMENT],
+        "runtime_flags": [list(item) for item in EXPECTED_RUNTIME_FLAGS],
+        "startup_archive_modules": [list(item) for item in STARTUP_ARCHIVE_MODULES],
+        "module_kinds": list(BOUND_MODULE_KINDS),
+        "maximum_child_runs": MAXIMUM_BOUND_CHILD_RUNS,
+        "closed_by_contract": list(CLOSED_BY_CONTRACT),
+        "not_claimed": list(BOUND_NOT_CLAIMED),
+    }
+
+
+def roadmap_bound_unit_contract_identity() -> str:
+    return canonical_identity(roadmap_bound_unit_contract_document()).uri
+
+
 def roadmap_unit_contract_document() -> dict[str, object]:
     return {
         "schema": ROADMAP_UNIT_CONTRACT_SCHEMA,

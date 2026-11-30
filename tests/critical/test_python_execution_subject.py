@@ -900,5 +900,200 @@ class PrivateRuntimeStartupArchiveTests(unittest.TestCase):
         self.assertIn("not from the sealed startup archive", str(error.exception))
 
 
+_RESULT = b"literate-ai-test-result:"
+# Reads one payload line, reports it, waits for the release line, then exits.
+_ECHO = (
+    "\nimport sys as _x\n"
+    "_d = _x.stdin.buffer.readline()\n"
+    "_x.stdout.write('literate-ai-test-result:' + _d.decode() )\n"
+    "_x.stdout.flush()\n"
+    "_x.stdin.buffer.readline()\n"
+)
+
+
+def _extension_module() -> str | None:
+    """A stdlib extension module this runtime loads from a file, if any."""
+
+    import importlib.machinery
+    import importlib.util
+
+    for name in ("_json", "_bisect", "_random", "_struct", "math", "_heapq"):
+        spec = importlib.util.find_spec(name)
+        if spec is not None and isinstance(
+            spec.loader, importlib.machinery.ExtensionFileLoader
+        ):
+            return name
+    return None
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
+class ObservedExecutionTests(unittest.TestCase):
+    """Two handshakes on the SAME child: ready (subject) and result."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.toolchain = discover_python_toolchain({}, pinned_command=(sys.executable,))
+
+    def _observe(self, code=_ECHO, payload=b"payload\n", **keywords):
+        keywords.setdefault("deadline_seconds", 30)
+        return self.toolchain.observed_execution(
+            _UNIT_FLAGS,
+            _ENVIRONMENT,
+            code,
+            payload,
+            cwd=None,
+            result_prefix=_RESULT,
+            direct_runtime=True,
+            **keywords,
+        )
+
+    def _refused(self, code, payload=b"payload\n", **keywords):
+        with self.assertRaises(BuildError) as error:
+            self._observe(code, payload, **keywords)
+        return error.exception
+
+    def test_result_comes_from_the_child_observed_at_ready(self) -> None:
+        execution = self._observe(payload=b"exact bytes\n")
+        self.assertEqual(execution.result, b"exact bytes")
+        ready, result = execution.journal
+        self.assertTrue(ready.startswith(b"literate-ai-python-execution-subject-v1:"))
+        self.assertEqual(result, _RESULT + b"exact bytes")
+        self.assertFalse(execution.subject.complete)
+        # The ready observation is the same subject a separate probe observes.
+        probe = self.toolchain.execution_subject(
+            _UNIT_FLAGS, _ENVIRONMENT, direct_runtime=True
+        )
+        execution.subject.require_matches(probe)
+
+    def test_existing_probe_behaviour_is_unchanged(self) -> None:
+        self.assertEqual(
+            python_builder_module._EXECUTION_SUBJECT_PROBE,
+            python_builder_module._EXECUTION_SUBJECT_REPORT + "_s.stdin.readline()\n",
+        )
+        first = self.toolchain.execution_subject(_UNIT_FLAGS, _ENVIRONMENT)
+        self.toolchain.execution_subject(_UNIT_FLAGS, _ENVIRONMENT).require_matches(
+            first
+        )
+
+    def test_a_mapping_added_after_ready_is_detected_at_result(self) -> None:
+        name = _extension_module()
+        if name is None:
+            self.skipTest("this runtime loads no stdlib extension from a file")
+        code = (
+            "\nimport sys as _x\n"
+            "_x.stdin.buffer.readline()\n"
+            f"import {name}\n"
+            "_x.stdout.write('literate-ai-test-result:mapped\\n')\n"
+            "_x.stdout.flush()\n"
+            "_x.stdin.buffer.readline()\n"
+        )
+        error = self._refused(code)
+        self.assertEqual(error.code, "builder.python_execution_subject_changed")
+        self.assertIn("mappings changed", str(error))
+
+    def test_stderr_extra_output_exit_and_prefix_are_unknown(self) -> None:
+        cases = {
+            "stderr": _ECHO + "_x.stderr.write('noise')\n",
+            "extra stdout": _ECHO + "_x.stdout.write('more\\n')\n",
+            "exit status": _ECHO + "raise SystemExit(4)\n",
+            "prefix": _ECHO.replace("literate-ai-test-result:", "other:"),
+            "no result": "\nimport sys as _x\n_x.stdin.buffer.readline()\n",
+        }
+        for label, code in cases.items():
+            with self.subTest(case=label):
+                error = self._refused(code)
+                self.assertEqual(error.code, _SUBJECT_UNKNOWN)
+
+    def test_the_deadline_bounds_the_whole_exchange(self) -> None:
+        code = "\nimport time as _t\n_t.sleep(60)\n"
+        started = time.monotonic()
+        error = self._refused(
+            _ECHO.replace("_d = ", code + "_d = "), deadline_seconds=2
+        )
+        self.assertEqual(error.code, _SUBJECT_UNKNOWN)
+        self.assertLess(time.monotonic() - started, 2 + 2 * _REAP_BOUND_SECONDS)
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("spawned")),
+            self.assertRaises(BuildError),
+        ):
+            self._observe(deadline_seconds=0)
+
+    def test_a_descendant_is_reaped_after_the_result(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        record = Path(directory.name) / "descendant.pid"
+        code = (
+            "\nimport posix as _tree\n"
+            f"_pid = _tree.posix_spawn({self.toolchain.runtime_executable!r},"
+            " ['python', '-S', '-c', 'import time; time.sleep(120)'], {},"
+            " file_actions=[(_tree.POSIX_SPAWN_OPEN, 2, '/dev/null',"
+            " _tree.O_WRONLY, 0)])\n"
+            f"_fd = _tree.open({str(record)!r},"
+            " _tree.O_WRONLY | _tree.O_CREAT, 0o600)\n"
+            "_tree.write(_fd, str(_pid).encode())\n"
+            "_tree.close(_fd)\n"
+        ) + _ECHO
+        self._observe(code)
+        pid = int(record.read_text())
+        self.addCleanup(_kill_quietly, pid)
+        deadline = time.monotonic() + 5
+        while _alive(pid):
+            self.assertLess(time.monotonic(), deadline, f"descendant {pid} survived")
+            time.sleep(0.05)
+
+    def test_closed_archive_is_refused_before_any_child(self) -> None:
+        if not _sealing_available():
+            self.skipTest("this runtime cannot seal a memfd")
+        archive = python_builder_module.sealed_startup_archive({"x.py": b""})
+        archive.close()
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("spawned")),
+            self.assertRaises(BuildError) as error,
+        ):
+            self._observe(startup_archive=archive)
+        self.assertIn("closed", str(error.exception))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux /proc maps")
+class PrivateRuntimeObservedExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.runtime = PrivatePythonRuntime(Path(directory.name) / "runtime")
+        self.toolchain = discover_python_toolchain(
+            {"PYTHON": str(self.runtime.executable)}, minimum_version=(3, 0)
+        )
+
+    def test_libpython_flip_between_ready_and_result_is_detected(self) -> None:
+        original = python_builder_module._read_process_maps
+        calls = []
+
+        def flip_before_result_check(pid):
+            calls.append(pid)
+            if len(calls) == 3:
+                flip_last_byte(self.runtime.library)
+            return original(pid)
+
+        with (
+            patch.object(
+                python_builder_module, "_read_process_maps", flip_before_result_check
+            ),
+            self.assertRaises(BuildError) as error,
+        ):
+            self.toolchain.observed_execution(
+                _UNIT_FLAGS,
+                _ENVIRONMENT,
+                _ECHO,
+                b"payload\n",
+                cwd=None,
+                deadline_seconds=30,
+                result_prefix=_RESULT,
+            )
+        self.assertEqual(
+            error.exception.code, "builder.python_execution_subject_changed"
+        )
+        self.assertEqual(len(calls), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

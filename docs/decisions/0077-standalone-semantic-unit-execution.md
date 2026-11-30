@@ -89,3 +89,39 @@ The following are not claimed and remain open:
 
 Editing an approved unit module or the bootstrap makes the unit Unknown until
 the contract is re-reviewed and updated with the new bytes.
+
+## Addendum: bound same-child observation (TEST-CACHE-001 S4a)
+
+- Status: observation only under the independent S4 design review; grants no
+  reuse authority
+
+`run_bound_roadmap_unit` is a second, separately identified execution of the
+same approved unit modules. Its contract (`roadmap_bound_unit_contract_document`)
+approves the bound child bootstrap and the execution-subject report that runs
+before it, both by digest.
+
+- **Same child.** `PythonToolchain.observed_execution` observes ONE child twice.
+  At `ready` the child has written the subject report and waits; the parent
+  holds every executable image, verifies the sealed startup archive and compares
+  the runtime before it writes the payload. At `result` the parent requires
+  unchanged maps, held files and archive before it releases the child, which
+  must exit 0 with no stderr. `execution_subject` is the same core with no
+  exchange. Every restart's subject must match the first.
+- **Served bytes.** Startup sources load from a sealed memfd archive built from
+  pinned bytes. After startup the child replaces the path finders: standard
+  library modules are served from pinned bytes of the runtime's stdlib
+  directory, and each missing module costs one fresh observed child, as a
+  missing roadmap read does.
+- **Project binding.** Entry is refused inside an open project observation
+  pass, manifest declaration scope, atomic writer or role observation, and on
+  nested entry. Context and manifest are read through
+  `ProjectConfigurationStore` inside `project_observation_pass`, the layout shape
+  is pinned (the other authority location absent), the pass closure rechecks
+  them, and final local checks repeat them after it closes.
+- **Documents.** An observed PASS yields deterministic R/B/M/S/J documents and a
+  `documentation-authority` pin for `roadmap-dependencies`.
+- **Always Unknown.** The residual gate is open (`CLOSED_BY_CONTRACT` is
+  empty) and publication is disabled: no keys, signing, trust, store, index,
+  Bound or SKIP. Transient loader activity and unmapped native reads stay
+  unobserved; the supported-runtime entry and loader inputs are not bound here.
+  The fresh-only unit stays the parity oracle and fallback.
