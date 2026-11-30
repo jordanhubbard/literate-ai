@@ -219,8 +219,160 @@ def standard_tested_pin_binding_handoff(
     )
 
 
+SAMPLE_CONFORMANCE_HANDOFF_SCHEMA = "literate-ai/tested-pin-binding-handoff@2"
+
+
+@dataclass(frozen=True, slots=True)
+class SampleConformanceHandoff:
+    """The conformance receipt's binding and its exact authoritative report bytes.
+
+    Checked on construction and on read: the candidate names the binding, the
+    report is the candidate's result, and the binding's subject is the subject
+    recomputed from that report. Full membership is the consumer's recomputation
+    against independent sample locks.
+    """
+
+    candidate: ProjectTestReceiptFinalizedCandidate
+    binding: TestedPinBinding
+    report: bytes
+    # (sample, variant, lock URI) -> that Standard root's binding.
+    roots: tuple[tuple[tuple[str, str, str], TestedPinBinding], ...] = ()
+
+    def __post_init__(self) -> None:
+        from .sample_conformance_binding import (
+            SAMPLE_CONFORMANCE_CONSUMER,
+            authoritative_report_identity,
+            sample_test_subject_identity,
+        )
+        from .standard_tested_pin_binding import STANDARD_TESTED_PIN_BINDING_CONSUMER
+
+        if not isinstance(self.candidate, ProjectTestReceiptFinalizedCandidate):
+            raise TypeError("candidate must be a finalized candidate")
+        if not isinstance(self.binding, TestedPinBinding):
+            raise TypeError("binding must be a TestedPinBinding")
+        receipt = self.candidate.receipt
+        if (
+            not isinstance(self.report, bytes)
+            or not self.report
+            or len(self.report) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES
+        ):
+            _error("standard_handoff.invalid", "conformance report bytes are invalid")
+        if (
+            _named(self.candidate) != self.binding.identity
+            or self.binding.consumer_contract_identity != SAMPLE_CONFORMANCE_CONSUMER
+        ):
+            _error(
+                "standard_handoff.binding_mismatch",
+                "the candidate does not name this conformance binding",
+            )
+        try:
+            report = json.loads(self.report)
+        except (ValueError, UnicodeError, TypeError) as exc:
+            raise StandardTestedPinBindingError(
+                "standard_handoff.invalid", "conformance report is not JSON"
+            ) from exc
+        if (
+            not isinstance(report, dict)
+            or self.report != canonical_json_bytes(report)
+            or authoritative_report_identity(report) != receipt.result_identity
+        ):
+            _error(
+                "standard_handoff.invalid",
+                "report is not the candidate's canonical authoritative result",
+            )
+        if self.binding.tested_subject_identity != sample_test_subject_identity(
+            report, receipt.project_revision_identity
+        ):
+            _error(
+                "standard_handoff.binding_mismatch",
+                "binding subject is not the subject recomputed from the report",
+            )
+        keys = [key for key, _ in self.roots]
+        if keys != sorted(set(keys)) or any(
+            not isinstance(root, TestedPinBinding)
+            or root.consumer_contract_identity != STANDARD_TESTED_PIN_BINDING_CONSUMER
+            for _, root in self.roots
+        ):
+            _error("standard_handoff.roots_mismatch", "Standard root bindings")
+
+    @property
+    def root_bindings(self) -> dict[tuple[str, str, str], TestedPinBinding]:
+        return dict(self.roots)
+
+    def to_bytes(self) -> bytes:
+        content = (
+            canonical_json_bytes(
+                {
+                    "schema": SAMPLE_CONFORMANCE_HANDOFF_SCHEMA,
+                    "candidate": self.candidate.identity.uri,
+                    "binding": self.binding.to_dict(),
+                    "conformance_report": json.loads(self.report),
+                    "roots": [
+                        {
+                            "sample": sample,
+                            "variant": variant,
+                            "lock": lock,
+                            "binding": root.to_dict(),
+                        }
+                        for (sample, variant, lock), root in self.roots
+                    ],
+                }
+            )
+            + b"\n"
+        )
+        if len(content) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES:
+            _error("standard_handoff.too_large", "handoff exceeds its bound")
+        return content
+
+    @classmethod
+    def from_bytes(
+        cls, content: bytes, candidate: ProjectTestReceiptFinalizedCandidate
+    ) -> SampleConformanceHandoff:
+        """Read exact canonical bytes back; the size bound applies before parsing."""
+
+        if (
+            not isinstance(content, bytes)
+            or not content
+            or len(content) > MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES
+        ):
+            _error("standard_handoff.invalid", "handoff bytes are invalid")
+        try:
+            value = json.loads(content)
+            if (
+                not isinstance(value, dict)
+                or set(value)
+                != {"schema", "candidate", "binding", "conformance_report", "roots"}
+                or value["schema"] != SAMPLE_CONFORMANCE_HANDOFF_SCHEMA
+                or value["candidate"] != candidate.identity.uri
+            ):
+                _error("standard_handoff.invalid", "handoff is not for this candidate")
+            handoff = cls(
+                candidate,
+                TestedPinBinding.from_dict(value["binding"]),
+                canonical_json_bytes(value["conformance_report"]),
+                tuple(
+                    (
+                        (item["sample"], item["variant"], item["lock"]),
+                        TestedPinBinding.from_dict(item["binding"]),
+                    )
+                    for item in value["roots"]
+                ),
+            )
+        except StandardTestedPinBindingError:
+            raise
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
+            raise StandardTestedPinBindingError(
+                "standard_handoff.invalid", "handoff cannot be read"
+            ) from exc
+        if handoff.to_bytes() != content:
+            _error("standard_handoff.invalid", "handoff bytes are not canonical")
+        return handoff
+
+
 __all__ = [
     "MAXIMUM_TESTED_PIN_BINDING_HANDOFF_BYTES",
+    "SAMPLE_CONFORMANCE_HANDOFF_SCHEMA",
+    "SampleConformanceHandoff",
     "TESTED_PIN_BINDING_HANDOFF_SCHEMA",
     "TESTED_PIN_BINDING_HANDOFF_SUFFIX",
     "TestedPinBindingHandoff",

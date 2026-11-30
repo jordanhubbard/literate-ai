@@ -95,8 +95,23 @@ TESTED_PIN_BINDING_SUBJECT_PIN = "pin"
 # aggregate receipt identity, never the pin; the consumer supplies the recomputed
 # aggregate identity.
 TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE = "standard-aggregate-receipt"
+# ``sample-conformance-subject``: the receipt subject is the framework conformance
+# subject over every sample execution member (Standard and native); the consumer
+# supplies the subject it recomputed from the authenticated report.
+TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE = "sample-conformance-subject"
 TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES = frozenset(
-    {TESTED_PIN_BINDING_SUBJECT_PIN, TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE}
+    {
+        TESTED_PIN_BINDING_SUBJECT_PIN,
+        TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+        TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE,
+    }
+)
+# Correspondences whose subject is a recomputed aggregate, never the pin.
+_RECOMPUTED_SUBJECT_CORRESPONDENCES = frozenset(
+    {
+        TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE,
+        TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE,
+    }
 )
 
 
@@ -912,10 +927,7 @@ class TestedPinBinding:
                 f"{path}.tested_subject_identity",
                 "must be the tested pin under the pin subject correspondence",
             )
-        if (
-            correspondence == TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE
-            and subject_is_pin
-        ):
+        if correspondence in _RECOMPUTED_SUBJECT_CORRESPONDENCES and subject_is_pin:
             fail(
                 f"{path}.tested_subject_identity",
                 "must be the aggregate receipt, not the pin, under the Standard "
@@ -1129,7 +1141,7 @@ def require_tested_pin_binding(
             "TestedPinBinding.subject_correspondence",
             "does not match the consumer contract's subject correspondence",
         )
-    if subject_correspondence == TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE:
+    if subject_correspondence in _RECOMPUTED_SUBJECT_CORRESPONDENCES:
         _content_identity(
             aggregate_receipt_identity,
             "require_tested_pin_binding.aggregate_receipt_identity",
@@ -1191,6 +1203,7 @@ __all__ = [
     "TESTED_PIN_BINDING_SCHEMA",
     "TESTED_PIN_BINDING_SUBJECT_CORRESPONDENCES",
     "TESTED_PIN_BINDING_SUBJECT_PIN",
+    "TESTED_PIN_BINDING_SUBJECT_SAMPLE_CONFORMANCE",
     "TESTED_PIN_BINDING_SUBJECT_STANDARD_AGGREGATE",
     "ProjectTestEvidence",
     "ProjectTestReceipt",

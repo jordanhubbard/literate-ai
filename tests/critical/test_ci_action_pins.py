@@ -845,7 +845,16 @@ class CiActionPinTests(unittest.TestCase):
         workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
         profile_steps = workflow["jobs"]["profile"]["steps"]
         profile = next(step for step in profile_steps if step.get("id") == "select")
-        self.assertEqual(workflow["jobs"]["checks"]["needs"], "profile")
+        # The inactive receipt-evidence discovery job is a need whose result is
+        # never consulted; checks still require only a successful profile.
+        self.assertEqual(
+            workflow["jobs"]["checks"]["needs"],
+            ["profile", "receipt-evidence-discovery"],
+        )
+        self.assertEqual(
+            workflow["jobs"]["checks"]["if"],
+            "${{ !cancelled() && needs.profile.result == 'success' }}",
+        )
         [schema_check] = [
             step for step in profile_steps if "make schema-check" in step.get("run", "")
         ]
@@ -868,9 +877,13 @@ class CiActionPinTests(unittest.TestCase):
         self.assertEqual(freebsd["needs"], "profile")
         self.assertEqual(freebsd["if"], "needs.profile.outputs.freebsd_acl == 'true'")
         macos = workflow["jobs"]["macos-qualification"]
-        self.assertEqual(macos["needs"], "profile")
         self.assertEqual(
-            macos["if"], "needs.profile.outputs.full_qualification == 'true'"
+            macos["needs"], ["profile", "receipt-evidence-discovery-macos"]
+        )
+        self.assertEqual(
+            macos["if"],
+            "${{ !cancelled() && needs.profile.result == 'success' && "
+            "needs.profile.outputs.full_qualification == 'true' }}",
         )
         steps = workflow["jobs"]["checks"]["steps"]
         documentation_steps = [
@@ -1058,7 +1071,8 @@ class CiActionPinTests(unittest.TestCase):
                 "test_repository_[!r]*.py",
                 "test_repository_r*.py",
             ),
-            "3.14": ("test_[!nr]*.py",),
+            # 3.14 additionally runs the retained-interpreter module (E owner F1).
+            "3.14": ("test_[!nr]*.py", "test_retained_python_interpreter.py"),
         }
         modules = []
         for path in (ROOT / "tests").rglob("test*.py"):
