@@ -593,6 +593,115 @@ class PendingQualificationChannelTests(unittest.TestCase):
             ).uri,
         )
 
+    def _crash_then_recover(self, stage, *, envelope_view=None):
+        plan = self._with((_PENDING,))
+
+        class Crash(BaseException):
+            pass
+
+        def crash(owner):
+            if owner == stage:
+                raise Crash
+
+        with self.assertRaises(Crash):
+            self.apply(plan, after_step=crash, audit=passing_audit)
+        if envelope_view is None:
+            result = composer.recover_update_layout(
+                self.root, plan["update_plan_identity"], steps=self.steps
+            )
+        else:
+            from literate_ai.adapters import project_layout_update_envelope as stored
+
+            original = stored.load_envelope
+
+            def load(*arguments):
+                value = original(*arguments)
+                return None if value is None else envelope_view(value)
+
+            with patch.object(stored, "load_envelope", load):
+                result = composer.recover_update_layout(
+                    self.root, plan["update_plan_identity"], steps=self.steps
+                )
+        return plan, result
+
+    def test_committed_crash_recovery_reports_exactly_the_reviewed_pending(self):
+        for stage in ("committed", "envelope-archived"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                plan, result = self._crash_then_recover(stage)
+                self.assertEqual(result["status"], "applied", result)
+                self.assertEqual(
+                    result["pending_qualification"], plan["pending_qualification"]
+                )
+                self.assertIn(_PENDING, result["pending_qualification"])
+                self.assertNotIn("pending_qualification_unrecorded", result)
+
+    def test_legacy_envelope_recovery_reports_unrecorded_typed_never_empty(self):
+        def legacy(value):
+            value = dict(value)
+            value.pop("pending_qualification")
+            return value
+
+        _plan, result = self._crash_then_recover("committed", envelope_view=legacy)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertIsNone(result["pending_qualification"])
+        self.assertEqual(
+            result["pending_qualification_unrecorded"]["code"],
+            "project.layout.pending_qualification_unrecorded",
+        )
+
+    def test_envelope_decoder_is_strict_about_the_pending_aggregate(self):
+        import json
+
+        from literate_ai.adapters import project_layout_update_envelope as envelope
+        from literate_ai.contracts import canonical_json_bytes
+
+        base = {
+            "project": str(self.root),
+            "update_plan_identity": "sha256:" + "2" * 64,
+            "declared_application": [],
+            "lock_directories": {},
+            "steps": [],
+            "node": [1, 2, 3],
+        }
+        cases = {
+            "v2-ok": ({"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]}, True),
+            "v1-ok": ({"schema": envelope.SCHEMA_V1}, True),
+            "v2-missing": ({"schema": envelope.SCHEMA}, False),
+            "v2-malformed": (
+                {"schema": envelope.SCHEMA, "pending_qualification": [{"path": "x"}]},
+                False,
+            ),
+            "v1-with-field": (
+                {"schema": envelope.SCHEMA_V1, "pending_qualification": []},
+                False,
+            ),
+        }
+        for name, (fields, admitted) in cases.items():
+            with self.subTest(case=name):
+                directory = self.root.parent / f"envelope-{name}"
+                directory.mkdir(mode=0o700)
+                value = {**base, **fields}
+                value["identity"] = composer.canonical_identity(value).uri
+                (directory / "envelope.json").write_bytes(
+                    canonical_json_bytes(value) + b"\n"
+                )
+                os.chmod(directory / "envelope.json", 0o600)
+                if admitted:
+                    decoded = envelope._validated(directory, self.root)
+                    self.assertEqual(
+                        decoded.get("pending_qualification"),
+                        fields.get("pending_qualification"),
+                    )
+                    self.assertEqual(
+                        "pending_qualification" in decoded,
+                        fields["schema"] == envelope.SCHEMA,
+                    )
+                else:
+                    with self.assertRaises(ProjectLayoutPlanError):
+                        envelope._validated(directory, self.root)
+                json.loads((directory / "envelope.json").read_text())
+
     def test_malformed_rows_refuse_typed_never_dropped(self):
         for rows in (
             [_PENDING],

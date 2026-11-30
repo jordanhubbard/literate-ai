@@ -50,7 +50,7 @@ def committed(root: Path, identity: str):
             envelope = publish_envelope(
                 coordination,
                 {
-                    "project": str(root),
+                    "pending_qualification": [], "project": str(root),
                     "update_plan_identity": identity,
                     "steps": [{"owner": "metadata", "plan_identity": identity}],
                 },
@@ -294,7 +294,7 @@ class ProjectScopedJournalTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 module.publish_envelope(
                     coordination,
-                    {"project": str(root), "update_plan_identity": "x", "steps": []},
+                    {"pending_qualification": [], "project": str(root), "update_plan_identity": "x", "steps": []},
                 )
         self.assertFalse(os.path.lexists(module.envelope_path(coordination)))
 

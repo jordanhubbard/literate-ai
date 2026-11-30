@@ -40,7 +40,13 @@ from literate_ai.adapters.project_layout_planning import (
 )
 from literate_ai.contracts import canonical_identity, canonical_json_bytes
 
-SCHEMA = "literate-ai/project-update-envelope@1"
+# @2 records the exact reviewed aggregate ``pending_qualification`` (Codex:
+# recovery must report what the normal apply reported, never re-derive it).
+SCHEMA = "literate-ai/project-update-envelope@2"
+# @1 has no recorded aggregate: decoded EXPLICITLY as legacy (the field is
+# absent from the decoded value), never defaulted to an empty list.
+SCHEMA_V1 = "literate-ai/project-update-envelope@1"
+_PENDING_KEYS = ("owner", "path", "reason", "renewal_command")
 _RECORD = "envelope.json"
 _MARKERS = ("committed", "compensated")
 _STAGING = "staging"
@@ -87,6 +93,8 @@ def publish_envelope(coordination, record: dict) -> dict:
     # The record's own native directory node, as its owner issued it (the
     # stage is RENAMED to the final coordinate): successors admit this
     # envelope only at that node, never a same-text copy.
+    if not _pending_rows_valid(record.get("pending_qualification")):
+        _fail("plan_invalid", "the update envelope needs its pending aggregate")
     value = {**record, "schema": SCHEMA, "node": list(directory_node(stage))}
     value["identity"] = canonical_identity(value).uri
     write_migration_file(stage / _RECORD, canonical_json_bytes(value) + b"\n")
@@ -108,6 +116,15 @@ def publish_envelope(coordination, record: dict) -> dict:
     return value
 
 
+def _pending_rows_valid(rows) -> bool:
+    return isinstance(rows, list) and all(
+        type(row) is dict
+        and tuple(sorted(row)) == _PENDING_KEYS
+        and all(type(row[key]) is str and row[key] for key in row)
+        for row in rows
+    )
+
+
 def _validated(directory: Path, root: Path) -> dict:
     """The ONE envelope decoder, for live and archived coordinates alike.
 
@@ -122,8 +139,14 @@ def _validated(directory: Path, root: Path) -> dict:
             raise ValueError("envelope must be an object")
         identity = value.pop("identity")
         steps = value["steps"]
+        schema = value.get("schema")
         if (
-            value.get("schema") != SCHEMA
+            schema not in {SCHEMA, SCHEMA_V1}
+            or (
+                schema == SCHEMA
+                and not _pending_rows_valid(value.get("pending_qualification"))
+            )
+            or (schema == SCHEMA_V1 and "pending_qualification" in value)
             or canonical_identity(value).uri != identity
             or value.get("project") != str(root)
             or not isinstance(value.get("update_plan_identity"), str)

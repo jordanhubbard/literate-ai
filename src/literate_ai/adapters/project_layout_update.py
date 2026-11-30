@@ -938,6 +938,9 @@ def apply_update_layout(
                 # while held: only these retire after release (durable, so a
                 # resumed finalization never claims a foreign replacement).
                 "lock_directories": _lock_directory_witness(root),
+                # The exact reviewed aggregate the public result reports; a
+                # recovery restores it from here, never re-derives it.
+                "pending_qualification": list(plan["pending_qualification"]),
                 "steps": [
                     {"owner": row["owner"], "plan_identity": row["plan_identity"]}
                     for row in plan["steps"]
@@ -1324,6 +1327,20 @@ def recover_update_layout(
             ],
             "update_plan_identity": expected,
         }
+        recorded = {}
+        if "pending_qualification" in envelope:
+            plan["pending_qualification"] = list(envelope["pending_qualification"])
+        else:
+            # A legacy @1 envelope recorded no aggregate: say so, typed, and
+            # never report an empty (silently qualified) list.
+            plan["pending_qualification"] = None
+            recorded["pending_qualification_unrecorded"] = {
+                "code": "project.layout.pending_qualification_unrecorded",
+                "reason": (
+                    "the retained update envelope predates the recorded "
+                    "pending aggregate; plan the update again to list them"
+                ),
+            }
         by_name = {step.name: step for step in selected}
         ordered = [by_name[row["owner"]] for row in envelope["steps"]]
         if envelope["state"] == "committed":
@@ -1336,9 +1353,12 @@ def recover_update_layout(
                     operation="update.recover",
                 )
             )
-            return _finalize_committed(
-                root, ordered, plan, envelope, coordination, locks, []
-            )
+            return {
+                **_finalize_committed(
+                    root, ordered, plan, envelope, coordination, locks, []
+                ),
+                **recorded,
+            }
         if envelope["state"] == "compensated":
             # Crash between the compensated marker and retirement.
             retire_compensated_envelope(coordination, root)
@@ -1348,6 +1368,7 @@ def recover_update_layout(
                 [],
                 status="compensated",
                 retained=_retained_artifacts(coordination),
+                **recorded,
             )
         locks.enter_context(
             hold_lifecycle_lock_coordinate(
@@ -1362,6 +1383,7 @@ def recover_update_layout(
             status="compensated" if compensation["complete"] else "recovery_required",
             retained=compensation["retained"],
             compensation=compensation["steps"],
+            **recorded,
         )
 
 
@@ -1374,7 +1396,7 @@ def _result(plan, envelope, steps, *, status, **extra) -> dict[str, Any]:
         "envelope_identity": envelope["identity"],
         "steps": steps,
         "full_containment": succeeded,
-        "pending_qualification": plan.get("pending_qualification", []),
+        "pending_qualification": plan["pending_qualification"],
         "qualification": False,
         "writes": True,
         "exit_status": 0 if succeeded else 1,
