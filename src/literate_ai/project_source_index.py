@@ -107,6 +107,127 @@ class _ProjectIndexSnapshot:
     database_identity: str
 
 
+# The CodeGraph state this owner selects in its metadata directory
+# (``.codegraph`` legacy, ``litai`` contained; ``CODEGRAPH_DIR``). The layout
+# source-intelligence owner (design §3.2 row 25) moves exactly these names; the
+# SQLite sidecars and the tool's lock exist only while a writer may be live.
+CODEGRAPH_STATE_NAMES = (
+    "codegraph.db",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+    "codegraph.lock",
+    "errors.log",
+)
+CODEGRAPH_LIVE_NAMES = ("codegraph.db-wal", "codegraph.db-shm", "codegraph.lock")
+
+
+CODEGRAPH_WRITER_LOCK = "codegraph.lock"
+
+
+@contextmanager
+def hold_codegraph_writer_gate(
+    metadata_directory: Path, *, staging: Path, retire_to, locate=None
+):
+    """Hold CodeGraph's OWN writer gate in one metadata directory.
+
+    CodeGraph (``FileLock`` in its ``utils.js``) acquires ``<dir>/codegraph.lock``
+    by exclusive create holding its pid, treats an existing file whose pid is
+    alive as held, and treats an empty, malformed or dead-pid file as stale.
+    This gate therefore never exposes a partial file: the COMPLETE pid bytes
+    are written to a private staged file in ``staging`` (a directory the
+    caller owns on the same volume), then published by the existing exclusive
+    no-replace mover. If the name exists (a live or stale CodeGraph lock), or
+    publication loses the race, ownership is NOT yielded and the staged file
+    is retained in ``staging``. Release never unlinks: the owner-issued node is
+    moved by its recorded native identity into ``retire_to()`` (a caller-owned
+    history directory) and must still hold this pid afterwards; a substituted
+    node is refused and preserved. Yields the gate's (dev, ino, mode).
+    ``locate()`` names the directory that holds the gate at release time, for
+    an owner that moves the whole metadata directory WITH the gate inside it
+    (so writer exclusion survives the cutover); default: the original one.
+    """
+    import secrets
+
+    from literate_ai._filesystem import require_safe_directory
+    from literate_ai.adapters.exclusive_directory import (
+        directory_node,
+        move_file_between_owned_parents_exclusive,
+    )
+
+    directory, staging = Path(metadata_directory), Path(staging)
+    require_safe_directory(directory)
+    require_safe_directory(staging)
+    path = directory / CODEGRAPH_WRITER_LOCK
+    content = str(os.getpid()).encode("ascii")
+    if os.path.lexists(path):
+        # A live or stale CodeGraph lock: never cleared here; nothing staged.
+        raise ProjectSourceIntelligenceError(
+            "project.source_intelligence_writer_live",
+            f"a CodeGraph writer holds {path}",
+        )
+    staged = staging / f".codegraph-gate-{os.getpid()}-{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(staged, flags | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        os.write(descriptor, content)
+        os.fsync(descriptor)
+        created = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    node = (created.st_dev, created.st_ino, created.st_mode)
+
+    def live(exc=None):
+        error = ProjectSourceIntelligenceError(
+            "project.source_intelligence_writer_live",
+            f"a CodeGraph writer holds {path}",
+        )
+        if exc is not None:
+            error.__cause__ = exc
+        return error
+
+    if os.path.lexists(path):
+        raise live()
+    try:
+        move_file_between_owned_parents_exclusive(
+            staged,
+            path,
+            expected_source=node,
+            expected_source_parent=directory_node(staging),
+            expected_destination_parent=directory_node(directory),
+        )
+    except FileExistsError as exc:
+        raise live(exc) from exc
+    except ValueError as exc:
+        raise ProjectSourceIntelligenceError(
+            "project.source_intelligence_writer_live",
+            f"the CodeGraph writer gate could not be published: {path}",
+        ) from exc
+    try:
+        yield node
+    finally:
+        archive = Path(retire_to())
+        target = archive / f"codegraph-gate-{node[1]}.lock"
+        holder = directory if locate is None else Path(locate())
+        try:
+            move_file_between_owned_parents_exclusive(
+                holder / CODEGRAPH_WRITER_LOCK,
+                target,
+                expected_source=node,
+                expected_source_parent=directory_node(holder),
+                expected_destination_parent=directory_node(archive),
+            )
+        except (OSError, ValueError) as exc:
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_writer_live",
+                f"the CodeGraph writer gate was replaced; preserved: {path}",
+            ) from exc
+        if target.read_bytes() != content:
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_writer_live",
+                f"the retired CodeGraph gate is not this owner's: {target}",
+            )
+
+
 class _ProjectIndexEngine(Protocol):
     def preflight(self, working_directory: Path) -> tuple[str, str]: ...
 
@@ -1250,5 +1371,6 @@ def _disabled_lifecycle_index(
 __all__ = [
     "CodeGraphProjectSourceIntelligence",
     "ProjectSourceIntelligenceError",
+    "hold_codegraph_writer_gate",
     "require_lifecycle_project_index",
 ]

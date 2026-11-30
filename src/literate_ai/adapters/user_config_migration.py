@@ -120,18 +120,26 @@ def plan_user_config_migration(
     home = _home(legacy_home, environment=environment)
     old_user_root = home / ".config" / "litai"
 
+    from .user_assets import repo_local_asset_coordinates
+
     candidates: list[tuple[str, Path, Path, _Validator]] = [
-        (
-            "worker-catalog",
-            root / LEGACY_WORKER_CONFIG,
-            Path(resolved_paths.worker_config),
-            _validate_worker_catalog,
+        *(
+            (
+                "worker-catalog",
+                source,
+                Path(resolved_paths.worker_config),
+                _validate_worker_catalog,
+            )
+            for source in repo_local_asset_coordinates(root, LEGACY_WORKER_CONFIG)
         ),
-        (
-            "worker-observations",
-            root / LEGACY_WORKER_OBSERVATIONS,
-            Path(resolved_paths.worker_observations),
-            _validate_worker_observations,
+        *(
+            (
+                "worker-observations",
+                source,
+                Path(resolved_paths.worker_observations),
+                _validate_worker_observations,
+            )
+            for source in repo_local_asset_coordinates(root, LEGACY_WORKER_OBSERVATIONS)
         ),
         (
             "mcp-catalog",
@@ -140,8 +148,9 @@ def plan_user_config_migration(
             _validate_mcp_catalog,
         ),
     ]
-    legacy_test = root / LEGACY_TEST_CONFIG
-    if _lexists(legacy_test):
+    for legacy_test in repo_local_asset_coordinates(root, LEGACY_TEST_CONFIG):
+        if not _lexists(legacy_test):
+            continue
         try:
             project_id = ProjectConfigurationStore(root).read().definition.project_id
             test_destination = Path(resolved_paths.project_test_config(project_id))
@@ -441,6 +450,73 @@ def _validate_contract(
         ) from exc
 
 
+REPO_LOCAL_CONFIG_PROOF_SCHEMA = "literate-ai/repo-local-config-proof@1"
+_REPO_LOCAL_CONFIGS: dict[str, tuple[str, _Validator]] = {
+    LEGACY_WORKER_CONFIG: ("worker-catalog", _validate_worker_catalog),
+    LEGACY_WORKER_OBSERVATIONS: ("worker-observations", _validate_worker_observations),
+    LEGACY_TEST_CONFIG: ("test-matrix", _validate_test_matrix),
+}
+
+
+def issue_repo_local_config_proof(
+    project_root: str | Path, name: str, coordinate: str | Path
+) -> dict[str, object]:
+    """P8: this loader owner's typed proof for one repo-local operator config.
+
+    Issued only for a name this owner loads, at one of THIS owner's
+    coordinates for the canonical project discovered at ``project_root``
+    (``repo_local_asset_coordinates``), parsed by the owner's own contract
+    validator, and bound to that project's identity from its manifest (the
+    same binding the test matrix's user destination uses). Filename or
+    schema alone never issues it. The proof names bytes, not authority: the
+    caller still binds native node and access-control identity.
+    """
+    from .user_assets import repo_local_asset_coordinates
+
+    root = _project_root(project_root)
+    selected = _REPO_LOCAL_CONFIGS.get(name)
+    if selected is None:
+        raise UserConfigMigrationError(
+            "user_config.repo_local_config_unknown",
+            "not a repo-local operator config of this owner",
+        )
+    kind, validator = selected
+    try:
+        snapshot = ProjectConfigurationStore.discover(root)
+    except ProjectError as exc:
+        raise UserConfigMigrationError(
+            "user_config.migration_project_invalid",
+            "a repo-local config proof requires a valid canonical project",
+        ) from exc
+    if snapshot is None or snapshot.root != root:
+        raise UserConfigMigrationError(
+            "user_config.migration_project_invalid",
+            "a repo-local config proof requires the canonical project at this root",
+        )
+    source = Path(coordinate)
+    if source not in repo_local_asset_coordinates(root, name):
+        raise UserConfigMigrationError(
+            "user_config.repo_local_config_coordinate",
+            "the config is not at a coordinate this owner loads for the project",
+        )
+    content = _read_regular_file(source)
+    validator(content)
+    import hashlib
+
+    return {
+        "schema": REPO_LOCAL_CONFIG_PROOF_SCHEMA,
+        "kind": kind,
+        "name": name,
+        "project_id": snapshot.definition.project_id,
+        "identity": "sha256:" + hashlib.sha256(content).hexdigest(),
+        "size": len(content),
+        # Path fields in these contracts are absolute, home-relative or
+        # project-relative (never relative to the config file), so moving the
+        # file within the project keeps their meaning.
+        "path_semantics": "project-anchored",
+    }
+
+
 def _custody_boundary(destination: Path, config_root: Path, state_root: Path) -> Path:
     for root in (config_root, state_root):
         try:
@@ -552,6 +628,8 @@ def _lexists(path: Path) -> bool:
 
 
 __all__ = [
+    "REPO_LOCAL_CONFIG_PROOF_SCHEMA",
+    "issue_repo_local_config_proof",
     "LEGACY_TEST_CONFIG",
     "LEGACY_WORKER_CONFIG",
     "LEGACY_WORKER_OBSERVATIONS",
