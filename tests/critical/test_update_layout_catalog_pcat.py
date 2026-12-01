@@ -784,18 +784,104 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
             (catalog_journal.lstat().st_ino, framework_journal.lstat().st_ino), nodes
         )
 
-    def _refuses(self, tamper):
+    def _renewal_steps(self):
+        """The default order through the renewal owner (metadata, catalog,
+        framework, renewal): the renewal step must NOT re-plan an applied
+        catalog prospectively (int9 catalog-only prefix)."""
+        from literate_ai.adapters.project_layout_renewal_step import renewal_step
+
+        return (*self.steps, renewal_step())
+
+    def test_completed_catalog_only_prefix_under_default_steps(self):
+        """int9: catalog-ONLY completed prefix (framework NOT applied) under
+        the default step order. The renewal owner takes the applied catalog's
+        rows natively from its placed journal (``native_renewal_rows`` catalog
+        branch) and plans only the framework prospectively; the bound apply
+        re-derives the same rows and completes. The catalog journal keeps its
+        node and nothing is re-applied."""
+        from literate_ai.adapters import project_layout_renewal_step as renewal
+
+        _meta, public, journal = self._catalog_prefix()
+        node = journal.lstat().st_ino
+        steps = self._renewal_steps()
+        with modeled_origin():
+            plan = composer.plan_update_layout(self.root, {}, steps=steps)
+        self.assertEqual(plan["state"], composer.PARTIAL)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        owners = [step["owner"] for step in plan["steps"]]
+        self.assertEqual(owners, ["metadata", "catalog", "framework", "renewal"])
+        self.assertEqual(
+            [row["kind"] for row in plan["steps"][1]["effects"]], ["already-applied"]
+        )
+        self.assertNotEqual(
+            [row["kind"] for row in plan["steps"][2]["effects"]], ["already-applied"]
+        )
+        native, _prepared = renewal.native_renewal_rows(
+            self.root, None, public["plan_identity"]
+        )
+        catalog_rows = [
+            row
+            for row in plan["steps"][3]["effects"]
+            if row.get("placed_by") == "catalog"
+        ]
+        self.assertEqual(catalog_rows, native)
+        with modeled_origin():
+            result = composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                {},
+                steps=steps,
+                audit=_no_findings,
+            )
+        self.assertEqual(result["status"], "applied", result)
+        self.assertIn({"owner": "catalog", "status": "already-applied"}, result["steps"])
+        self.assertEqual(journal.lstat().st_ino, node)
+
+    def test_catalog_only_prefix_renewal_refuses_changed_catalog_journal(self):
+        """Negative: the native catalog rows are read ONLY through the catalog
+        owner's decoder; a same-bytes foreign copy of its journal (new node)
+        refuses typed at plan and apply under the default order, with the
+        census unchanged."""
+        import shutil
+
+        def tamper(journal):
+            aside = self.root / ".foreign-aside"
+            os.rename(journal, aside)
+            shutil.copytree(aside, journal, symlinks=True)
+
+        self._refuses(tamper, steps=self._renewal_steps())
+
+    def test_catalog_only_native_rows_refuse_unissued_identity(self):
+        """Negative (owner level): native catalog renewal rows are decoded only
+        for the catalog owner's OWN completed journal identity; an identity no
+        catalog journal binds refuses typed."""
+        from literate_ai.adapters import project_layout_continuation as continuation
+        from literate_ai.adapters import project_layout_renewal_step as renewal
+
+        _meta, public, journal = self._catalog_prefix()
+        parent, intent = continuation._decode_intent(
+            self.root, public["plan_identity"]
+        )
+        self.assertTrue(continuation.marker_present(parent, intent, "completed"))
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            renewal.native_renewal_rows(self.root, None, "sha256:" + "0" * 64)
+        self.assertTrue(raised.exception.code.startswith("project.layout."))
+
+    def _refuses(self, tamper, steps=None):
         from tests.critical.test_update_layout_compensation_census import (
             secure_census,
         )
 
+        steps = self.steps if steps is None else steps
         _meta, _public, journal = self._catalog_prefix()
-        plan = self.prefix_plan()
+        with modeled_origin():
+            plan = composer.plan_update_layout(self.root, {}, steps=steps)
         self.assertTrue(plan["applicable"], plan["blockers"])
         tamper(journal)
         after = secure_census(self.root)
         with self.assertRaises(ProjectLayoutPlanError) as raised:
-            self.prefix_plan()
+            with modeled_origin():
+                composer.plan_update_layout(self.root, {}, steps=steps)
         self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             with modeled_origin():
@@ -803,7 +889,7 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
                     self.root,
                     plan["update_plan_identity"],
                     {},
-                    steps=self.steps,
+                    steps=steps,
                     audit=_no_findings,
                 )
         self.assertIn(
@@ -860,6 +946,106 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
 for _name in list(vars(CatalogPredecessorTests)):
     if _name.startswith("test_"):
         setattr(CompletedCatalogPrefixTests, _name, None)
+
+
+class SuccessorOverlayChainTests(unittest.TestCase):
+    """int9 (Codex source condition): the metadata guard's ordered overlay
+    merge (``merge_successor_overlays``, the code completed_metadata_placement
+    runs) chains provenance by SOURCE coordinate: catalog writes X, framework
+    then MOVES X to Y -> X leaves the overlay, Y carries the earliest original,
+    X is retired; a broken continuation or a double claim refuses typed.
+    Modeled decoded custody rows (the decoders are exercised elsewhere)."""
+
+    def row(self, source, node, frm, to, after_node, mode=0o644):
+        return {
+            "source": source,
+            "node": node,
+            "from": frm,
+            "to": to,
+            "after_node": after_node,
+            "mode": mode,
+        }
+
+    def custody(self, rows, names=()):
+        return {"journal_names": list(names), "replaced": rows}
+
+    def test_catalog_writes_then_framework_moves_retires_intermediate(self):
+        from literate_ai.adapters.project_layout_migration import (
+            merge_successor_overlays,
+        )
+
+        catalog = self.custody(
+            {"litai/x.md": self.row("litai/x.md", [1, 1], "h0", "h1", [1, 2])},
+            ("catalog-placement-a",),
+        )
+        framework = self.custody(
+            {"litai/y.md": self.row("litai/x.md", [1, 2], "h1", "h2", [1, 3])},
+            ("framework-placement-b",),
+        )
+        replaced, overlay, admitted, moved = merge_successor_overlays(
+            {"catalog": catalog, "framework": framework}
+        )
+        self.assertNotIn("litai/x.md", replaced)
+        self.assertNotIn("x.md", overlay)
+        self.assertEqual(overlay["y.md"], (0o644, "h2"))
+        chained = replaced["litai/y.md"]
+        self.assertEqual(
+            (chained["source"], chained["node"], chained["from"]),
+            ("litai/x.md", [1, 1], "h0"),
+        )
+        self.assertIs(moved["litai/x.md"], chained)
+        self.assertEqual(
+            admitted, {"catalog-placement-a", "framework-placement-b"}
+        )
+
+    def test_moved_then_moved_again_keys_by_earliest_source(self):
+        from literate_ai.adapters.project_layout_migration import (
+            merge_successor_overlays,
+        )
+
+        catalog = self.custody(
+            {"litai/x.md": self.row("s.md", [1, 1], "h0", "h1", [1, 2])}
+        )
+        framework = self.custody(
+            {"litai/y.md": self.row("litai/x.md", [1, 2], "h1", "h2", [1, 3])}
+        )
+        replaced, overlay, _admitted, moved = merge_successor_overlays(
+            {"catalog": catalog, "framework": framework}
+        )
+        self.assertEqual(sorted(moved), ["s.md"])
+        self.assertEqual(moved["s.md"]["to"], "h2")
+        self.assertEqual(sorted(replaced), ["litai/y.md"])
+        self.assertEqual(sorted(overlay), ["y.md"])
+
+    def test_broken_or_double_continuation_refuses(self):
+        from literate_ai.adapters.project_layout_migration import (
+            merge_successor_overlays,
+        )
+
+        catalog = self.custody(
+            {"litai/x.md": self.row("litai/x.md", [1, 1], "h0", "h1", [1, 2])}
+        )
+        for framework in (
+            # recorded original is NOT the catalog's after-image
+            self.custody(
+                {"litai/y.md": self.row("litai/x.md", [1, 9], "h1", "h2", [1, 3])}
+            ),
+            self.custody(
+                {"litai/y.md": self.row("litai/x.md", [1, 2], "hX", "h2", [1, 3])}
+            ),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                merge_successor_overlays({"catalog": catalog, "framework": framework})
+            self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        both = self.custody(
+            {
+                "litai/x.md": self.row("litai/x.md", [1, 2], "h1", "h3", [1, 4]),
+                "litai/y.md": self.row("litai/x.md", [1, 2], "h1", "h2", [1, 3]),
+            }
+        )
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            merge_successor_overlays({"catalog": catalog, "framework": both})
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
 
 
 class OwnerLockNormalizationTests(unittest.TestCase):

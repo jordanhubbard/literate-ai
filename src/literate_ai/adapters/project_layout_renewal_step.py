@@ -386,6 +386,19 @@ def plan_renewal(root: Path, planned, decisions=None):
         )
     value = framework.predecessor
     value.require_current()
+    native_catalog = []
+    if catalogs and _already_applied(catalogs[0]):
+        # int9 completed CATALOG-ONLY PREFIX under the default steps: the
+        # catalog owner's placed journal already exists natively (its APPLIED
+        # link), so its renewal rows are the SAME native producer rows the
+        # bound apply re-derives from that journal (``native_renewal_rows``
+        # catalog branch); the applied catalog is never re-planned
+        # prospectively. Only the framework owner plans prospectively.
+        catalogs[0].predecessor.require_current()
+        native_catalog, _prepared = native_renewal_rows(
+            root, None, catalogs[0].plan_identity
+        )
+        catalog = None
     owners = []
     if catalog is not None:
         catalog.predecessor.require_current()
@@ -408,7 +421,7 @@ def plan_renewal(root: Path, planned, decisions=None):
             "closure_changed",
             "the planned project context differs from the producer's live context",
         )
-    effects = []
+    effects = list(native_catalog)
     for owner, issued, public, endpoints in owners:
         for source, destination, targets in endpoints:
             producer = _placed_rows(owner, public, source)
@@ -463,11 +476,11 @@ def plan_renewal(root: Path, planned, decisions=None):
                         "placed_by": owner,
                     }
                 )
-    identity = _identity(
-        framework.plan_identity,
-        None if catalog is None else catalog.plan_identity,
-        effects,
-    )
+    if catalogs and _already_applied(catalogs[0]):
+        catalog_identity = catalogs[0].plan_identity
+    else:
+        catalog_identity = None if catalog is None else catalog.plan_identity
+    identity = _identity(framework.plan_identity, catalog_identity, effects)
     return identity, tuple(effects), ()
 
 
@@ -507,6 +520,10 @@ def _native_pairs(root: Path, framework_identity: str, catalog_identity):
 
     pairs = []
     if catalog_identity is not None:
+        if not os.path.lexists(continuation.journal_path(root, catalog_identity)):
+            # No catalog journal binds this identity: typed, before the
+            # owner's decoder walks a coordinate that does not exist.
+            _fail("closure_changed", "renewal needs the catalog owner's placement")
         parent, intent = continuation._decode_intent(root, catalog_identity)
         if not continuation.marker_present(
             parent, intent, "completed"
@@ -517,6 +534,10 @@ def _native_pairs(root: Path, framework_identity: str, catalog_identity):
             for row in intent["components"]
             for target in row["target_names"]
         )
+    if framework_identity is None:
+        # Catalog-only native rows (a completed catalog prefix before a
+        # prospective framework step); the framework rows follow P_fw.
+        return pairs
     journal, frame = tx._decode(root, framework_identity)
     if not _framework_marker(journal, frame, "placed") or _framework_marker(
         journal, frame, "rolled-back"

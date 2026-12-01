@@ -2777,41 +2777,7 @@ def completed_metadata_placement(root: Path) -> dict | None:
     # recorded after-image (node and bytes, so it now sits in that owner's
     # journal), and its published after-image is what the guard expects.
     successors = _completed_successor_prefix(root)
-    replaced, overlay, admitted, moved = {}, {}, set(), {}
-    for custody in successors.values():
-        admitted.update(custody["journal_names"])
-        admitted.update(
-            name.removeprefix("litai/") for name in custody.get("coordination", ())
-        )
-        for destination, row in custody["replaced"].items():
-            earlier = replaced.get(destination)
-            if earlier is not None:
-                # Ordered continuation (catalog, then framework): the later
-                # owner's recorded original IS the earlier owner's recorded
-                # after-image (node and bytes); else refused.
-                if (row["node"], row["from"]) != (
-                    earlier["after_node"],
-                    earlier["to"],
-                ):
-                    _fail(
-                        "recovery_conflict",
-                        f"completed prefixes do not continue: {destination}",
-                    )
-                row = {
-                    **row,
-                    "source": earlier["source"],
-                    "node": earlier["node"],
-                    "from": earlier["from"],
-                }
-            replaced[destination] = row
-            if row["source"] != destination:
-                # The later owner MOVED this coordinate away (its original
-                # retired into its journal, its after-image at destination).
-                if row["source"] in moved:
-                    _fail("recovery_conflict", f"completed prefixes overlap: {row['source']}")
-                moved[row["source"]] = row
-            if destination.startswith("litai/"):
-                overlay[destination.removeprefix("litai/")] = (row["mode"], row["to"])
+    replaced, overlay, admitted, moved = merge_successor_overlays(successors)
     def later_owner(path):
         return replaced.get(path) or moved.get(path)
 
@@ -2909,6 +2875,76 @@ def completed_metadata_placement(root: Path) -> dict | None:
         }
     return value
 
+
+
+def merge_successor_overlays(successors: dict):
+    """Merge the later owners' decoded COMPLETED custody in step order
+    (catalog, then framework) into ``(replaced, overlay, admitted, moved)``.
+
+    Provenance is chained by SOURCE coordinate as well as destination:
+
+    - an in-place replacement of an earlier overlaid destination must continue
+      it exactly (the later recorded original IS the earlier after-image);
+    - a later MOVE whose SOURCE is an earlier owner's overlaid destination
+      (earlier writes X, later moves X to Y) must likewise continue it, and
+      RETIRES the intermediate entry: X leaves ``replaced`` and ``overlay``
+      (nothing is expected at X any more) and the merged row keeps the
+      earliest original (source, node, bytes) so the metadata owner's
+      continuation check still sees its own after-image as the original.
+
+    Anything else that overlaps refuses typed."""
+    replaced, overlay, admitted, moved = {}, {}, set(), {}
+    for custody in successors.values():
+        admitted.update(custody["journal_names"])
+        admitted.update(
+            name.removeprefix("litai/") for name in custody.get("coordination", ())
+        )
+        for destination, row in custody["replaced"].items():
+            source = row["source"]
+            earlier = replaced.get(destination)
+            if source != destination and source in replaced:
+                if earlier is not None:
+                    _fail(
+                        "recovery_conflict",
+                        f"completed prefixes overlap: {destination}",
+                    )
+                # earlier owner wrote ``source``; this owner moved it on.
+                earlier = replaced.pop(source)
+                overlay.pop(source.removeprefix("litai/"), None)
+                if earlier["source"] != source:
+                    # the earlier owner had itself moved it here: its retired
+                    # original stays keyed by ITS source; re-key to the chain.
+                    moved.pop(earlier["source"], None)
+            if earlier is not None:
+                # Ordered continuation: the later owner's recorded original IS
+                # the earlier owner's recorded after-image (node and bytes).
+                if (row["node"], row["from"]) != (
+                    earlier["after_node"],
+                    earlier["to"],
+                ):
+                    _fail(
+                        "recovery_conflict",
+                        f"completed prefixes do not continue: {destination}",
+                    )
+                row = {
+                    **row,
+                    "source": earlier["source"],
+                    "node": earlier["node"],
+                    "from": earlier["from"],
+                }
+            replaced[destination] = row
+            if row["source"] != destination:
+                # The chain MOVED its original coordinate away (retired into
+                # a journal, its after-image at destination).
+                if row["source"] in moved:
+                    _fail(
+                        "recovery_conflict",
+                        f"completed prefixes overlap: {row['source']}",
+                    )
+                moved[row["source"]] = row
+            if destination.startswith("litai/"):
+                overlay[destination.removeprefix("litai/")] = (row["mode"], row["to"])
+    return replaced, overlay, admitted, moved
 
 def _completed_successor_prefix(root: Path) -> dict:
     """``{owner: custody}`` of the later owners' COMPLETED journals (int8
