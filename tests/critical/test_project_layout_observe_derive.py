@@ -356,25 +356,47 @@ class CatalogObserveDeriveTests(unittest.TestCase):
         CatalogPredecessorTests.setUp(self)
 
     def guarded_derive(self):
-        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
-        with recording() as record:
-            recorded = _catalog_plan(self.root, (_REFERENCE,), value)
-        outcomes = record._recorder.outcomes
-        served = [o.name for o in outcomes if o.encoded is not None]
-        fallback = [o.name for o in outcomes if o.encoded is None]
-        print(f"\ncatalog owners served={served} fallback={fallback}")
-        observation = record.observation(recorded)
-        self.assertIsNotNone(observation, f"unencodable owners: {fallback}")
-        attempts = []
-        with ExitStack() as stack:
-            stack.enter_context(serving(observation.outcomes, live=False))
-            _guard(stack, attempts)
-            try:
-                derived = _catalog_plan(self.root, (_REFERENCE,), value)
-            except IoAttempt:
-                derived = None
-        self.assertEqual(attempts, [], "catalog reads outside a read owner")
-        self.assertEqual(canonical(derived), canonical(recorded))
+        """Strict catalog DERIVE under ONE modeled origin scope (issuance,
+        recording, serving). Equality: the exact PUBLIC plan (canonical JSON)
+        and the selection contract (``selection_equivalence_data``: every
+        field by DATA; each component endpoint's producer transition by DATA
+        plus ISSUANCE AUTHORITY of its callbacks). No callback is
+        canonicalized or ignored."""
+        from literate_ai.adapters.project_layout_catalog_continuation import (
+            selection_equivalence_data,
+        )
+        from tests.critical.test_update_layout_catalog_pcat import modeled_origin
+
+        with modeled_origin():
+            value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+            with recording() as record:
+                recorded = _catalog_plan(self.root, (_REFERENCE,), value)
+            outcomes = record._recorder.outcomes
+            served = [o.name for o in outcomes if o.encoded is not None]
+            fallback = [o.name for o in outcomes if o.encoded is None]
+            print(f"\ncatalog owners served={served} fallback={fallback}")
+            observation = record.observation(recorded[0]["plan_identity"])
+            self.assertIsNotNone(observation, f"unencodable owners: {fallback}")
+            attempts = []
+            with ExitStack() as stack:
+                server = stack.enter_context(serving(observation.outcomes, live=False))
+                _guard(stack, attempts)
+                try:
+                    derived = _catalog_plan(self.root, (_REFERENCE,), value)
+                except IoAttempt:
+                    derived = None
+            self.assertEqual(attempts, [], "catalog reads outside a read owner")
+            self.assertEqual(server.position, len(observation.outcomes))
+            self.assertEqual(
+                json.dumps(derived[0], sort_keys=True),
+                json.dumps(recorded[0], sort_keys=True),
+            )
+            self.assertEqual(
+                canonical(selection_equivalence_data(derived[1])),
+                canonical(selection_equivalence_data(recorded[1])),
+            )
+            # The fresh OBSERVE in the SAME origin scope is equal.
+            self.assertTrue(observe_again(observation)[0])
 
     def test_guard_passes_on_the_imports_absent_fixture(self):
         self.imports_absent()
@@ -414,8 +436,16 @@ class CatalogObserveDeriveTests(unittest.TestCase):
         self.imports_bearing()
         original = self.target.read_bytes()
         results = {}
+        from tests.critical.test_update_layout_catalog_pcat import modeled_origin
+
         for proven in (False, True):
-            with patch.object(cat, "CATALOG_OBSERVATION_PROVEN", proven):
+            # ONE modeled origin scope around issuance, every currentness
+            # check (each fresh OBSERVE included), the negative case and
+            # both gate settings; the production origin read is unchanged.
+            with (
+                modeled_origin(),
+                patch.object(cat, "CATALOG_OBSERVATION_PROVEN", proven),
+            ):
                 calls = []
                 value = self.issue_catalog(calls)
                 unchanged = [self.reprove(value) for _ in range(3)]

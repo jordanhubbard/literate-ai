@@ -753,6 +753,94 @@ class _Q(_P):
         return str(self) in M.nodes and M.nodes[str(self)][0].st_mode == _DIR
 
 
+class SelectionEquivalenceContractTests(unittest.TestCase):
+    """Codex finding: the strict catalog DERIVE's selection is not canonical
+    (component_endpoints carry the producer transition's callbacks). The
+    contract compares every field by DATA, and the two transition callbacks
+    by ISSUANCE AUTHORITY (factory admission + the factory's own code)."""
+
+    def test_contract_names_every_field(self):
+        from literate_ai.adapters import project_layout_catalog_continuation as c
+
+        self.assertEqual(
+            {f.name for f in dataclasses.fields(c.CatalogContinuationSelection)},
+            {*c.SELECTION_DATA_FIELDS, "component_endpoints"},
+        )
+        self.assertEqual(
+            {f.name for f in dataclasses.fields(c.CatalogComponentEndpoint)},
+            {*c.ENDPOINT_DATA_FIELDS, "producer_transition"},
+        )
+        self.assertEqual(
+            {f.name for f in dataclasses.fields(t.ComponentLayoutProducerTransition)},
+            {*t.TRANSITION_DATA_FIELDS, *(f for f, _ in t.TRANSITION_AUTHORITY_FIELDS)},
+        )
+        for name in ("source_current", "destination_current"):
+            code = t._ISSUED_CALLBACK_CODES[name]
+            self.assertEqual(
+                code.co_qualname,
+                f"_observe_component_layout_transition.<locals>.{name}",
+            )
+
+    def _transition(self, source_guard, destination_guard):
+        values = dict.fromkeys(t.TRANSITION_DATA_FIELDS)
+        values.update(source_root="c/a", destination_root="litai/c/a")
+        return t.ComponentLayoutProducerTransition(
+            **{
+                name: values.get(name)
+                for name in (
+                    f.name
+                    for f in dataclasses.fields(t.ComponentLayoutProducerTransition)
+                )
+                if name not in ("_source_guard", "_destination_guard")
+            },
+            _source_guard=source_guard,
+            _destination_guard=destination_guard,
+        )
+
+    @staticmethod
+    def _issued(name):
+        code = t._ISSUED_CALLBACK_CODES[name]
+        cells = tuple(types.CellType(None) for _ in code.co_freevars)
+        return types.FunctionType(code, vars(t), name, None, cells)
+
+    def test_unadmitted_transition_refuses(self):
+        value = self._transition(
+            self._issued("source_current"), self._issued("destination_current")
+        )
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)
+
+    def test_callback_authority_is_the_issued_code(self):
+        admitted = mock.patch.object(t, "_require_factory_transition", lambda o: None)
+        with admitted:
+            value = self._transition(
+                self._issued("source_current"), self._issued("destination_current")
+            )
+            data = t.transition_equivalence_data(value)
+            self.assertEqual(set(data), set(t.TRANSITION_DATA_FIELDS))
+            for forged in (
+                self._transition(lambda: None, self._issued("destination_current")),
+                self._transition(
+                    self._issued("source_current"), self._issued("source_current")
+                ),
+                self._transition(self._issued("source_current"), print),
+            ):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    t.transition_equivalence_data(forged)
+
+    def test_selection_data_without_endpoints(self):
+        from literate_ai.adapters import project_layout_catalog_continuation as c
+
+        selection = c.CatalogContinuationSelection(
+            *(f"v{i}" for i in range(len(c.SELECTION_DATA_FIELDS)))
+        )
+        data = c.selection_equivalence_data(selection)
+        self.assertEqual(list(data["selection"]), list(c.SELECTION_DATA_FIELDS))
+        self.assertEqual(data["component_endpoints"], [])
+        with self.assertRaises(ProjectLayoutPlanError):
+            c.selection_equivalence_data(types.SimpleNamespace())
+
+
 class GateTests(unittest.TestCase):
     def test_catalog_gate_stays_closed(self):
         self.assertIs(catalog_predecessor.CATALOG_OBSERVATION_PROVEN, False)

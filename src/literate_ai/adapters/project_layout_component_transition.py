@@ -1290,3 +1290,76 @@ def capture_component_layout_transitions(observation, imports, lineage):
         )
     original_observation_current()
     return tuple(result)
+
+
+# Equivalence contract (OBSERVE/DERIVE harness): a transition is compared by
+# its DATA fields and, separately, by the ISSUANCE AUTHORITY of its two
+# callback fields. Callbacks are never canonicalized or ignored.
+TRANSITION_DATA_FIELDS = (
+    "source_root",
+    "destination_root",
+    "manifest_identity",
+    "imported_source",
+    "target_names",
+    "records",
+    "original_contents",
+    "coordination_paths",
+    "original_catalog",
+    "original_lock_store",
+    "original_audit_store",
+    "source_kind",
+    "initialized_source",
+    "recorded_source",
+)
+TRANSITION_AUTHORITY_FIELDS = (
+    ("_source_guard", "source_current"),
+    ("_destination_guard", "destination_current"),
+)
+
+
+def _issued_callback_codes():
+    """The factory's own nested callback code objects, by name (exactly one
+    each), read from ``_observe_component_layout_transition``'s code."""
+    codes = {}
+    for const in _observe_component_layout_transition.__code__.co_consts:
+        if type(const) is type(_issued_callback_codes.__code__):
+            codes.setdefault(const.co_name, []).append(const)
+    return {
+        name: codes[name][0]
+        for _field, name in TRANSITION_AUTHORITY_FIELDS
+        if len(codes.get(name, ())) == 1
+    }
+
+
+_ISSUED_CALLBACK_CODES = _issued_callback_codes()
+
+
+def transition_equivalence_data(transition):
+    """The transition's DATA (for canonical comparison) after proving its
+    callbacks are the ORIGINALLY ISSUED authority.
+
+    Authority: the original factory admission (every field, callbacks
+    included, ``is`` the value registered at issuance; class descriptors
+    unchanged), and each callback is a plain function whose ``__code__`` IS
+    the factory's own nested ``source_current`` / ``destination_current``
+    code (so its free-variable bindings are that factory call's). Any other
+    callback refuses; nothing is skipped."""
+    names = {field.name for field in fields(ComponentLayoutProducerTransition)}
+    authority = {field for field, _name in TRANSITION_AUTHORITY_FIELDS}
+    if names != set(TRANSITION_DATA_FIELDS) | authority:
+        _fail("transition equivalence contract does not name every field")
+    require_original_component_transition(transition)
+    for field, name in TRANSITION_AUTHORITY_FIELDS:
+        callback = object.__getattribute__(transition, field)
+        code = _ISSUED_CALLBACK_CODES.get(name)
+        if (
+            code is None
+            or type(callback) is not type(_issued_callback_codes)
+            or callback.__code__ is not code
+            or callback.__closure__ is None
+        ):
+            _fail(f"transition callback is not the original issued {name}")
+    return {
+        name: object.__getattribute__(transition, name)
+        for name in TRANSITION_DATA_FIELDS
+    }

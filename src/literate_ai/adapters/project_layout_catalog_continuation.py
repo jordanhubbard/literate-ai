@@ -15,7 +15,7 @@ import json
 import posixpath
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -1196,3 +1196,59 @@ globals().update(
     )
 )
 del _bind_native_identity_boundaries
+
+
+# Equivalence contract (OBSERVE/DERIVE harness): every selection field is
+# compared by DATA except component_endpoints, whose endpoint fields are DATA
+# and whose producer_transition is DATA plus ISSUANCE AUTHORITY
+# (project_layout_component_transition.transition_equivalence_data).
+SELECTION_DATA_FIELDS = (
+    "public_plan",
+    "placements",
+    "resident_edits",
+    "reference_edits",
+    "original_contents",
+    "rewritten_contents",
+    "observations",
+    "snapshot",
+    "context",
+)
+ENDPOINT_DATA_FIELDS = (
+    "source_root",
+    "destination_root",
+    "manifest_identity",
+    "imported_source",
+    "target_names",
+)
+
+
+def selection_equivalence_data(selection):
+    """Complete comparison data of one selection; refuses an unnamed field
+    or a transition whose callbacks are not the original issued authority."""
+    from literate_ai.adapters.project_layout_component_transition import (
+        transition_equivalence_data,
+    )
+
+    if type(selection) is not CatalogContinuationSelection or {
+        field.name for field in fields(CatalogContinuationSelection)
+    } != {*SELECTION_DATA_FIELDS, "component_endpoints"}:
+        _fail("catalog_continuation_profile", "selection contract incomplete")
+    if {field.name for field in fields(CatalogComponentEndpoint)} != {
+        *ENDPOINT_DATA_FIELDS,
+        "producer_transition",
+    }:
+        _fail("catalog_continuation_profile", "endpoint contract incomplete")
+    endpoints = []
+    for endpoint in selection.component_endpoints:
+        if type(endpoint) is not CatalogComponentEndpoint:
+            _fail("catalog_continuation_profile", "unknown component endpoint")
+        row = {name: getattr(endpoint, name) for name in ENDPOINT_DATA_FIELDS}
+        transition = endpoint.producer_transition
+        row["producer_transition"] = (
+            None if transition is None else transition_equivalence_data(transition)
+        )
+        endpoints.append(row)
+    return {
+        "selection": {name: getattr(selection, name) for name in SELECTION_DATA_FIELDS},
+        "component_endpoints": endpoints,
+    }
