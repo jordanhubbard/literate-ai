@@ -514,6 +514,81 @@ _SOURCE_GUARD = _TRANSITION_FIELDS.index("_source_guard")
 _DESTINATION_GUARD = _TRANSITION_FIELDS.index("_destination_guard")
 
 
+_MUTABLE_CELL_TYPES = (dict, list, set, bytearray)
+
+
+def _factory_codes():
+    """Code objects of the factory's own nested functions (never a guess)."""
+    return {
+        const
+        for const in _observe_component_layout_transition.__code__.co_consts
+        if type(const) is type(_factory_codes.__code__)
+    }
+
+
+def _seal_callback(callback, codes, memo):
+    """Seal one issued callback AT ISSUANCE: identity, code, defaults,
+    kwdefaults, each closure cell's identity and its contents' identity,
+    recursively for every factory-local closure it binds; mutable cell
+    contents also get a value snapshot (identity alone would miss an
+    in-place change)."""
+    from literate_ai.adapters.project_layout_observation import _strict, canonical
+
+    if id(callback) in memo:
+        return memo[id(callback)]
+    kwdefaults = callback.__kwdefaults__
+    seal = [
+        callback,
+        callback.__code__,
+        callback.__defaults__,
+        kwdefaults,
+        None if kwdefaults is None else tuple(kwdefaults.items()),
+        [],
+    ]
+    memo[id(callback)] = seal
+    for cell in callback.__closure__ or ():
+        contents = cell.cell_contents
+        nested = None
+        if type(contents) is type(_seal_callback) and contents.__code__ in codes:
+            nested = _seal_callback(contents, codes, memo)
+        snapshot = (
+            _strict(lambda value=contents: canonical(value))
+            if type(contents) in _MUTABLE_CELL_TYPES
+            else None
+        )
+        seal[5].append((cell, contents, nested, snapshot))
+    return seal
+
+
+def _verify_seal(seal, values, seen):
+    """Identity checks; ``values=True`` also re-checks mutable cell values
+    (an unencodable mutable value is never accepted as unchanged)."""
+    from literate_ai.adapters.project_layout_observation import _strict, canonical
+
+    callback, code, defaults, kwdefaults, kwitems, cells = seal
+    if id(callback) in seen:
+        return
+    seen.add(id(callback))
+    closure = callback.__closure__ or ()
+    if (
+        callback.__code__ is not code
+        or callback.__defaults__ is not defaults
+        or callback.__kwdefaults__ is not kwdefaults
+        or (kwdefaults is not None and tuple(kwdefaults.items()) != kwitems)
+        or len(closure) != len(cells)
+    ):
+        _fail("issued transition callback code/defaults changed")
+    for current, (cell, contents, nested, snapshot) in zip(closure, cells, strict=True):
+        if current is not cell or cell.cell_contents is not contents:
+            _fail("issued transition callback binding changed")
+        if nested is not None:
+            _verify_seal(nested, values, seen)
+        if values and type(contents) in _MUTABLE_CELL_TYPES:
+            now = _strict(lambda value=contents: canonical(value))
+            if snapshot is None or now is None or now != snapshot:
+                _fail("issued transition callback bound value changed")
+
+
 def _transition_admissions():
     # Integer keys + un-hashed weakrefs never dispatch owner hash/equality. No
     # strong reference to the returned owner, arbitrary exception or traceback.
@@ -533,7 +608,17 @@ def _transition_admissions():
                 for name, value in values
             ):
                 _fail("original factory producer/member field changed")
+        seen = set()
+        for seal in record[3]:
+            _verify_seal(seal, False, seen)
         return record[1]
+
+    def sealed(owner):
+        """The full issuance-seal proof (identities AND mutable values)."""
+        require(owner)
+        seen = set()
+        for seal in admissions[id(owner)][3]:
+            _verify_seal(seal, True, seen)
 
     def register(owner, original_values, original_members):
         _classes_current()
@@ -549,10 +634,26 @@ def _transition_admissions():
             if current is not None and current[0] is dead:
                 admissions.pop(owner_id, None)
 
+        # Seal every callback field AT ISSUANCE (never at first comparison).
+        codes, memo = _factory_codes(), {}
+        if any(
+            type(value) is not type(_seal_callback)
+            for name, value in zip(_TRANSITION_FIELDS, original_values, strict=True)
+            if name in ("_source_guard", "_destination_guard")
+        ):
+            _fail("transition callbacks are not the factory's own functions")
+        seals = tuple(
+            _seal_callback(value, codes, memo)
+            for name, value in zip(_TRANSITION_FIELDS, original_values, strict=True)
+            if name in ("_source_guard", "_destination_guard")
+        )
+        if any(seal[1] not in codes for seal in seals):
+            _fail("transition callbacks are not the factory's own functions")
         admissions[owner_id] = (
             weakref.ref(owner, released),
             original_values,
             original_members,
+            seals,
         )
         require(owner)
 
@@ -561,13 +662,14 @@ def _transition_admissions():
         if record is not None and record[0]() is owner:
             admissions.pop(id(owner), None)
 
-    return register, require, retire
+    return register, require, retire, sealed
 
 
 (
     _register_factory_transition,
     _require_factory_transition,
     _retire_factory_transition,
+    _require_sealed_transition,
 ) = _transition_admissions()
 
 
@@ -1340,15 +1442,21 @@ def transition_equivalence_data(transition):
 
     Authority: the original factory admission (every field, callbacks
     included, ``is`` the value registered at issuance; class descriptors
-    unchanged), and each callback is a plain function whose ``__code__`` IS
-    the factory's own nested ``source_current`` / ``destination_current``
-    code (so its free-variable bindings are that factory call's). Any other
-    callback refuses; nothing is skipped."""
+    unchanged); the ISSUANCE SEAL taken inside that admission (each
+    callback's ``__defaults__``/``__kwdefaults__``, every closure cell and
+    the identity of its bound contents, recursively over the factory-local
+    closures it binds, plus a value snapshot of mutable bound containers);
+    and each callback's ``__code__`` IS the factory's own nested
+    ``source_current`` / ``destination_current`` code. Any other callback
+    refuses; nothing is skipped."""
     names = {field.name for field in fields(ComponentLayoutProducerTransition)}
     authority = {field for field, _name in TRANSITION_AUTHORITY_FIELDS}
     if names != set(TRANSITION_DATA_FIELDS) | authority:
         _fail("transition equivalence contract does not name every field")
     require_original_component_transition(transition)
+    # Issuance seal: defaults, kwdefaults, every closure cell and its bound
+    # contents (recursively over factory-local closures), mutable values.
+    _require_sealed_transition(transition)
     for field, name in TRANSITION_AUTHORITY_FIELDS:
         callback = object.__getattribute__(transition, field)
         code = _ISSUED_CALLBACK_CODES.get(name)

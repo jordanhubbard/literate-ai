@@ -798,68 +798,170 @@ class SelectionEquivalenceContractTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _issued(name):
-        code = t._ISSUED_CALLBACK_CODES[name]
-        cells = tuple(types.CellType(None) for _ in code.co_freevars)
-        return types.FunctionType(code, vars(t), name, None, cells)
+    def _code(name):
+        (code,) = [c for c in t._factory_codes() if c.co_name == name]
+        return code
 
-    def test_unadmitted_transition_refuses(self):
+    def _issued(self, name, contents=None):
+        """A function of the factory's OWN nested code, with real cells."""
+        code = self._code(name)
+        cells = tuple(
+            types.CellType(None if contents is None else contents.get(var))
+            for var in code.co_freevars
+        )
+        defaults = (True,) if name == "destination_current" else None
+        return types.FunctionType(code, vars(t), name, defaults, cells)
+
+    def _admitted(self, source=None, destination=None, **data):
+        """A genuinely ADMITTED in-memory transition (the private factory
+        admission seals its callbacks at issuance)."""
+        value = self._transition(
+            source or self._issued("source_current"),
+            destination or self._issued("destination_current"),
+        )
+        for name, item in data.items():
+            object.__setattr__(value, name, item)
+        t._register_factory_transition(
+            value,
+            tuple(
+                object.__getattribute__(value, name) for name in t._TRANSITION_FIELDS
+            ),
+            (),
+        )
+        self.addCleanup(t._retire_factory_transition, value)
+        return value
+
+    def test_callback_authority_is_the_issued_code(self):
+        data = t.transition_equivalence_data(self._admitted())
+        self.assertEqual(set(data), set(t.TRANSITION_DATA_FIELDS))
+        for source, destination in (
+            (lambda: None, None),
+            (None, print),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError):
+                self._admitted(source, destination)  # issuance refuses
+        # The other slot's issued code is admitted as a factory function but
+        # is not that slot's authority.
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(
+                self._admitted(None, self._issued("source_current"))
+            )
+
+    def test_replaced_code_object_refuses(self):
+        """Control: a same-free-vars code.replace(co_name='forged') (or an
+        equal copy) installed after issuance is refused."""
+        for replace in ({"co_name": "forged"}, {}):
+            value = self._admitted()
+            callback = value._source_guard
+            callback.__code__ = callback.__code__.replace(**replace)
+            with self.assertRaises(ProjectLayoutPlanError):
+                t.transition_equivalence_data(value)
+
+    def test_changed_destination_defaults_refuse(self):
+        """Codex counter (1): destination_guard.__defaults__ (True,) ->
+        (False,) changes the default producer_current behaviour."""
+        value = self._admitted()
+        self.assertEqual(value._destination_guard.__defaults__, (True,))
+        t.transition_equivalence_data(value)
+        value._destination_guard.__defaults__ = (False,)
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.require_original_component_transition(value)  # admission too
+
+    def test_kwdefaults_change_refuses(self):
+        value = self._admitted()
+        value._source_guard.__kwdefaults__ = {"x": 1}
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)
+
+    def test_replaced_closure_cell_contents_refuse(self):
+        """Codex counter (2): the source guard's bound source_owners_current
+        replaced by ``lambda: None``; also a nested factory closure's own
+        cell, and an in-place change of a bound mutable value."""
+        owners = self._issued("source_owners_current")
+        source = self._issued(
+            "source_current",
+            {"source_owners_current": owners, "expected_nodes": {"a": 1}},
+        )
+        value = self._admitted(source)
+        t.transition_equivalence_data(value)
+        index = source.__code__.co_freevars.index("source_owners_current")
+        original = source.__closure__[index].cell_contents
+        source.__closure__[index].cell_contents = lambda: None
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)
+        source.__closure__[index].cell_contents = original
+        t.transition_equivalence_data(value)  # restored: authority again
+        self.assertTrue(owners.__closure__)
+        inner = owners.__closure__[0]
+        kept = inner.cell_contents
+        inner.cell_contents = object()
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)
+        inner.cell_contents = kept
+        nodes = source.__closure__[
+            source.__code__.co_freevars.index("expected_nodes")
+        ].cell_contents
+        nodes.clear()  # same identity, different value
+        t.require_original_component_transition(value)  # identities only
+        with self.assertRaises(ProjectLayoutPlanError):
+            t.transition_equivalence_data(value)  # full seal proof refuses
+
+    def test_in_place_mutable_container_changes_refuse(self):
+        """Codex: mutate a CAPTURED container's contents (not the cell).
+        Admission identities still hold; the full seal proof refuses; the
+        restored value is accepted again."""
+        free = self._code("source_current").co_freevars
+        containers = {
+            name: value
+            for name, value in (
+                ("expected_nodes", {"a": {"identity": "x"}}),
+                ("local_coordination", {".component.lock.write.lock"}),
+                ("coordination", [1, 2]),
+            )
+            if name in free
+        }
+        self.assertTrue(containers, "the source guard binds mutable containers")
+        source = self._issued("source_current", containers)
+        value = self._admitted(source)
+        t.transition_equivalence_data(value)
+        for name, item in containers.items():
+            if type(item) is dict:
+                change, restore = (
+                    (lambda d=item: d.update(z=1)),
+                    (lambda d=item: d.pop("z")),
+                )
+            elif type(item) is set:
+                change, restore = (
+                    (lambda s=item: s.add("z")),
+                    (lambda s=item: s.discard("z")),
+                )
+            else:
+                change, restore = (lambda v=item: v.append(3)), (lambda v=item: v.pop())
+            change()
+            t.require_original_component_transition(value)  # identities hold
+            with self.assertRaises(ProjectLayoutPlanError, msg=name):
+                t.transition_equivalence_data(value)
+            restore()
+            t.transition_equivalence_data(value)
+
+    def test_unadmitted_transition_still_refuses(self):
         value = self._transition(
             self._issued("source_current"), self._issued("destination_current")
         )
         with self.assertRaises(ProjectLayoutPlanError):
             t.transition_equivalence_data(value)
 
-    def test_callback_authority_is_the_issued_code(self):
-        admitted = mock.patch.object(t, "_require_factory_transition", lambda o: None)
-        with admitted:
-            value = self._transition(
-                self._issued("source_current"), self._issued("destination_current")
-            )
-            data = t.transition_equivalence_data(value)
-            self.assertEqual(set(data), set(t.TRANSITION_DATA_FIELDS))
-            for forged in (
-                self._transition(lambda: None, self._issued("destination_current")),
-                self._transition(
-                    self._issued("source_current"), self._issued("source_current")
-                ),
-                self._transition(self._issued("source_current"), print),
-            ):
-                with self.assertRaises(ProjectLayoutPlanError):
-                    t.transition_equivalence_data(forged)
-
-    def test_replaced_code_object_refuses(self):
-        """An equal COPY of the issued code (or any other code) installed on
-        the callback is not the issued authority: identity, not equality."""
-        with mock.patch.object(t, "_require_factory_transition", lambda o: None):
-            source = self._issued("source_current")
-            source.__code__ = t._ISSUED_CALLBACK_CODES["source_current"].replace()
-            self.assertIsNot(
-                source.__code__, t._ISSUED_CALLBACK_CODES["source_current"]
-            )
-            with self.assertRaises(ProjectLayoutPlanError):
-                t.transition_equivalence_data(
-                    self._transition(source, self._issued("destination_current"))
-                )
-
     def test_changed_data_compares_unequal(self):
         """Same root, changed input: any DATA field difference is unequal."""
         from literate_ai.adapters import project_layout_catalog_continuation as c
 
-        with mock.patch.object(t, "_require_factory_transition", lambda o: None):
-            first = t.transition_equivalence_data(
-                self._transition(
-                    self._issued("source_current"), self._issued("destination_current")
-                )
-            )
-            changed = self._transition(
-                self._issued("source_current"), self._issued("destination_current")
-            )
-            object.__setattr__(changed, "records", {"c/a/component.lock.json": "x"})
-            self.assertNotEqual(
-                ledger.canonical(first),
-                ledger.canonical(t.transition_equivalence_data(changed)),
-            )
+        first = t.transition_equivalence_data(self._admitted())
+        changed = t.transition_equivalence_data(
+            self._admitted(records={"c/a/component.lock.json": "x"})
+        )
+        self.assertNotEqual(ledger.canonical(first), ledger.canonical(changed))
         values = [f"v{i}" for i in range(len(c.SELECTION_DATA_FIELDS))]
         base = c.selection_equivalence_data(c.CatalogContinuationSelection(*values))
         for index in range(len(values)):
