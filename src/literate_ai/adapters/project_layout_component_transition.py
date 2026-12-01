@@ -45,6 +45,7 @@ from literate_ai.adapters.project_layout_framework_source_proofs import (
 from literate_ai.adapters.project_layout_framework_source_proofs import (
     require_original_initialized_framework_file_proof as _admit_initialized_source,
 )
+from literate_ai.adapters.project_layout_observation import observed as _owner
 from literate_ai.adapters.project_layout_planning import (
     ProjectLayoutPlanError,
     _capture,
@@ -144,6 +145,89 @@ _CLOSURE = ComponentCatalogSnapshot.locked_input_closure
 _PROJECT_READ = ProjectConfigurationStore.read
 
 
+# R1 read owners (PROJECT-LAYOUT-001 C.OBSERVE). Each wraps exactly one
+# existing read, at its original position, with its own bounds, charging and
+# errors; everything between them is the pure DERIVE. Outside an observation
+# each is the plain call.
+@_owner("filesystem.require_safe_directory")
+def _safe_directory(path):
+    return require_safe_directory(path)
+
+
+@_owner("component_transition.lstat")
+def _node(path):
+    return path.lstat()
+
+
+@_owner("os.path.lexists")
+def _lexists(path):
+    return os.path.lexists(path)
+
+
+@_owner("os.environ.LITAI_MATRIX_CELL_ROOT")
+def _matrix_cell_root():
+    return os.environ.get("LITAI_MATRIX_CELL_ROOT")
+
+
+@_owner("projects.read")
+def _read_project(root):
+    """The live project manifest through its store's own bounded reader."""
+    return _PROJECT_READ(ProjectConfigurationStore(root))
+
+
+@_owner("component_catalog.load")
+def _load_catalog(component):
+    """One original catalog load (reader construction + bounded load)."""
+    reader = FilesystemLockedGenerationAuthorityReader()
+    return _LOAD_CATALOG(reader, component)
+
+
+@_owner("component_catalog.authoring_content")
+def _catalog_content(catalog, identity):
+    return _CATALOG_CONTENT(catalog, identity)
+
+
+@_owner("component_catalog.require_unchanged")
+def _catalog_current(catalog):
+    return _CATALOG_CURRENT(catalog)
+
+
+@_owner("component_catalog.locked_input_closure")
+def _closure_current(catalog, lock, lock_path, lock_boundary):
+    closure = _CLOSURE(catalog, lock, lock_path=lock_path, lock_boundary=lock_boundary)
+    closure.require_unchanged()
+
+
+@_owner("component_locks.store")
+def _lock_store(component):
+    return ComponentLockStore(component)
+
+
+@_owner("component_resolution_audits.store")
+def _audit_store(component, target_name):
+    return ComponentResolutionAuditStore(component, target_name)
+
+
+@_owner("component_transition.recorded_census")
+def _recorded_census(source, selected):
+    """Bounded census of a recorded converter Component's direct members."""
+    observed = {}
+    with os.scandir(source) as children:
+        for index, child in enumerate(children):
+            if index >= len(selected) + 1 or child.name not in selected | {
+                "implementation"
+            }:
+                _fail("recorded Component has unrelated unopened source members")
+            named = child.stat(follow_symlinks=False)
+            observed[child.name] = (
+                named.st_dev,
+                named.st_ino,
+                named.st_mode,
+                named.st_nlink,
+            )
+    return observed
+
+
 def _standard_slot_names(cls, mro):
     """Return the slot names copyreg derives (and caches) for ``cls``."""
     names = []
@@ -159,7 +243,10 @@ def _standard_slot_names(cls, mro):
     return names
 
 
+@_owner("component_transition.classes_current")
 def _classes_current():
+    """Raw descriptor/lineage check: an owner, so a fresh OBSERVE re-runs it
+    at every boundary (a reused DERIVE never skips it)."""
     for cls, expected, bases, mro in _NAMESPACES:
         current = vars(cls)
         if "__slotnames__" in current and "__slotnames__" not in dict(expected):
@@ -212,8 +299,8 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
         root_witness = tuple(predecessor.root_node[:3])
     else:
         root_witness = tuple(context.directory_binding[0][:3])
-    require_safe_directory(snapshot.root)
-    named = snapshot.root.lstat()
+    _safe_directory(snapshot.root)
+    named = _node(snapshot.root)
     if (
         stat_is_link_or_reparse(named)
         or (named.st_dev, named.st_ino, named.st_mode) != root_witness
@@ -224,7 +311,7 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
         current = current / part
         coordinate = "/".join(relative.parts[:count])
         expected = observations.get(coordinate, {})
-        named = current.lstat()
+        named = _node(current)
         if (
             expected.get("kind") != "directory"
             or stat_is_link_or_reparse(named)
@@ -236,11 +323,11 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
     # root adopted from the candidate or the contents of a replaced manifest.
     if predecessor is not None:
         # Planned: it must still be absent (its creation is the predecessor's).
-        if os.path.lexists(context.framework_root):
+        if _lexists(context.framework_root):
             _fail("planned framework root exists before Component selection")
         return
-    require_safe_directory(context.framework_root)
-    named = context.framework_root.lstat()
+    _safe_directory(context.framework_root)
+    named = _node(context.framework_root)
     if (
         stat_is_link_or_reparse(named)
         or (named.st_dev, named.st_ino, named.st_mode)
@@ -366,7 +453,7 @@ def _catalog_project_joins(catalog, snapshot, context):
 
 
 def _project_current(snapshot):
-    current = _PROJECT_READ(ProjectConfigurationStore(snapshot.root))
+    current = _read_project(snapshot.root)
     if (
         current.content != snapshot.content
         or current.definition != snapshot.definition
@@ -757,7 +844,7 @@ def _observe_component_layout_transition(
 
     else:
         _fail("original imported, initialized or recorded Component source required")
-    if os.environ.get("LITAI_MATRIX_CELL_ROOT"):
+    if _matrix_cell_root():
         _fail("matrix producer mapping requires a separately admitted original owner")
     observations = _freeze_original_observations(observations)
     contents = MappingProxyType(dict(contents))
@@ -805,7 +892,7 @@ def _observe_component_layout_transition(
     def owners_current():
         _classes_current()
         provenance_admit()
-        if os.environ.get("LITAI_MATRIX_CELL_ROOT"):
+        if _matrix_cell_root():
             _fail("producer mapping environment changed")
         for owner, values in owner_seals:
             if any(
@@ -822,7 +909,7 @@ def _observe_component_layout_transition(
     source_owners_current()
     manifest = source_root + "/component.md"
     root_authoring = _CATALOG_ROOT(original_catalog)
-    source_bytes = _CATALOG_CONTENT(original_catalog, root_authoring.identity)
+    source_bytes = _catalog_content(original_catalog, root_authoring.identity)
     source_owners_current()
     if (
         contents.get(manifest) != source_bytes
@@ -851,29 +938,10 @@ def _observe_component_layout_transition(
                 )
             )
 
-        def census():
-            observed = {}
-            with os.scandir(source) as children:
-                for index, child in enumerate(children):
-                    if index >= len(selected) + 1 or child.name not in selected | {
-                        "implementation"
-                    }:
-                        _fail(
-                            "recorded Component has unrelated unopened source members"
-                        )
-                    named = child.stat(follow_symlinks=False)
-                    observed[child.name] = (
-                        named.st_dev,
-                        named.st_ino,
-                        named.st_mode,
-                        named.st_nlink,
-                    )
-            return observed
-
-        before = census()
+        before = _recorded_census(source, frozenset(selected))
         provenance_current()
         result = _capture(source, selected_scopes=tuple(sorted(selected)))
-        if census() != before:
+        if _recorded_census(source, frozenset(selected)) != before:
             _fail("original recorded Component membership changed during capture")
         return result
 
@@ -977,10 +1045,10 @@ def _observe_component_layout_transition(
         source_owners_current()
         _require_original_source_namespace(snapshot, context, source_root, observations)
         _source_project_current(snapshot, context)
-        value = source.lstat()
+        value = _node(source)
         if (value.st_dev, value.st_ino, value.st_mode) != source_node:
             _fail("original source Component directory replaced")
-        _CATALOG_CURRENT(original_catalog)
+        _catalog_current(original_catalog)
         source_owners_current()
         nodes, _bytes = capture_source()
         if {
@@ -1004,7 +1072,7 @@ def _observe_component_layout_transition(
         if type(producer_current) is not bool:
             _fail("exact destination validation purpose required")
         _require_original_source_namespace(snapshot, context, "litai", observations)
-        if os.environ.get("LITAI_MATRIX_CELL_ROOT"):
+        if _matrix_cell_root():
             _fail("destination matrix mapping requires its original owner")
         if (
             type(expected_snapshot) is not ProjectConfigurationSnapshot
@@ -1015,17 +1083,16 @@ def _observe_component_layout_transition(
             _fail("exact independently expected destination snapshot required")
         _project_current(expected_snapshot)
         target = snapshot.root / destination_root
-        require_safe_directory(target)
-        reader = FilesystemLockedGenerationAuthorityReader()
-        catalog = _LOAD_CATALOG(reader, target)
+        _safe_directory(target)
+        catalog = _load_catalog(target)
         if (
             catalog.project is None
             or catalog.project.definition != expected_snapshot.definition
             or _CATALOG_ROOT(catalog).identity != root_authoring.identity
-            or _CATALOG_CONTENT(catalog, root_authoring.identity) != source_bytes
+            or _catalog_content(catalog, root_authoring.identity) != source_bytes
         ):
             _fail("destination original catalog does not match moved root authority")
-        store = ComponentLockStore(target)
+        store = _lock_store(target)
         target_nodes, target_bytes = _capture(target)
         if lock is None:
             if _LOCK_SNAPSHOT(store).content is not None or _producer_names(
@@ -1041,7 +1108,7 @@ def _observe_component_layout_transition(
                 # the audit already reproduces the new catalog's identity.
                 if _LOCK_SNAPSHOT(store).content != original_lock:
                     _fail("placed producer lock differs from original bytes")
-                target_audit = ComponentResolutionAuditStore(target, lock.target_name)
+                target_audit = _audit_store(target, lock.target_name)
                 expected = (
                     None
                     if audit is None
@@ -1064,14 +1131,8 @@ def _observe_component_layout_transition(
                         "remote asset measurement requires its separately authorized "
                         "original owner"
                     )
-                closure = _CLOSURE(
-                    catalog,
-                    current_lock,
-                    lock_path=store.path,
-                    lock_boundary=store.storage_root,
-                )
-                closure.require_unchanged()
-                target_audit = ComponentResolutionAuditStore(target, lock.target_name)
+                _closure_current(catalog, current_lock, store.path, store.storage_root)
+                target_audit = _audit_store(target, lock.target_name)
                 current_audit = _AUDIT_READ(target_audit)
                 if (
                     current_audit.component_lock_identity != current_lock.identity
@@ -1081,7 +1142,7 @@ def _observe_component_layout_transition(
                     != {"component.lock.json", target_audit.path.name}
                 ):
                     _fail("destination audit requires ordinary producer renewal")
-        _CATALOG_CURRENT(catalog)
+        _catalog_current(catalog)
         _project_current(expected_snapshot)
         _classes_current()
 
@@ -1182,7 +1243,7 @@ def capture_component_layout_transitions(observation, imports, lineage):
             in observation.inventory.get("protected_application_members", ())
         ):
             continue
-        if os.environ.get("LITAI_MATRIX_CELL_ROOT"):
+        if _matrix_cell_root():
             _fail("matrix mapping requires separately admitted original producer owner")
         _classes_current()
         original_observation_current()
@@ -1190,13 +1251,12 @@ def capture_component_layout_transitions(observation, imports, lineage):
             observation.snapshot, observation.context, root, original_observations
         )
         component = observation.snapshot.root / root
-        reader = FilesystemLockedGenerationAuthorityReader()
-        catalog = _LOAD_CATALOG(reader, component)
+        catalog = _load_catalog(component)
         original_observation_current()
         _require_original_source_namespace(
             observation.snapshot, observation.context, root, original_observations
         )
-        store = ComponentLockStore(component)
+        store = _lock_store(component)
         audit = None
         if _LOCK_SNAPSHOT(store).content is not None:
             original_observation_current()
@@ -1214,7 +1274,7 @@ def capture_component_layout_transitions(observation, imports, lineage):
                 root,
                 observation.observations,
             )
-            audit = ComponentResolutionAuditStore(component, lock.target_name)
+            audit = _audit_store(component, lock.target_name)
         result.append(
             observe_component_layout_transition(
                 observation.snapshot,
