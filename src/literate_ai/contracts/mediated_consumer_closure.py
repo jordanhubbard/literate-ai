@@ -173,6 +173,122 @@ def consumer_input_closure_identity(closure: ConsumerInputClosure) -> str:
     return canonical_identity(consumer_input_closure_document(closure)).uri
 
 
+# --- The documentation-graph unit (ADR 0081; FOR REVIEW; inactive) ----------
+#
+# The zero-child DOCUMENTATION consumer (the stamp-catalog P_D decision) under
+# the SAME reviewed mediated runtime profile. It is a separate table, so the
+# roadmap consumer policy identity (and every P_R pin) is unchanged. A listed
+# profile lets the production residual gate drop
+# ``consumer-subject-not-observed`` for documentation documents ONLY when the
+# per-subject native closure re-derives (D61), ``kernel-provided-inputs`` and
+# both documentation residuals are absent, and the runtime target is the
+# profile's. It grants no key, signer, configuration, registration or
+# approval: ``C_D`` stays unregistered and every review set stays empty.
+
+_DOCUMENTATION_BOUND = (
+    (
+        "profile and runtime",
+        "operator-named profile from the reviewed table; T names the profile "
+        "runtime's executable; the consumer's own projection P binds the "
+        "runtime namespace (executable and libraries) at approved digests",
+    ),
+    (
+        "projection P",
+        "zero-child: policy, bound namespace, documentation launch and "
+        "kernel-inputs identities of the consumer's own process; must equal "
+        "the mediation section of the signed S",
+    ),
+    (
+        "documentation inputs",
+        "every pinned file, held listing, the agent skill, both "
+        "project-definition candidates, every link-target and component, the "
+        "unit modules, the runtime executable and every served or absent "
+        "stdlib coordinate: the stamp catalog of the signed M, each stamp "
+        "re-observed by one no-follow lstat (no open, read or listing)",
+    ),
+    (
+        "consumer contract and pin",
+        "C_D (unit, mediated unit and consumer policy identities); P, R and B "
+        "rebuilt byte-equal from the consumer's own S and M objects",
+    ),
+    (
+        "residual derivation",
+        "open residuals re-derived from S's subject residuals, the kernel "
+        "attestation checked against the consumer's own P and S's held "
+        "link-target record",
+    ),
+    (
+        "configuration and key",
+        "held operator configuration scoped to C_D and T; purpose-bound key "
+        "document; trust policy and revocations held",
+    ),
+)
+_DOCUMENTATION_ATTESTED = (
+    (
+        "producer behaviour",
+        "which modules executed (S modules), the typed outcome and the held "
+        "link-target derivation; signed by the purpose-bound key and "
+        "authenticated by the S4c graph",
+    ),
+    (
+        "native and kernel closure",
+        "the producer's live witness closed the S1 natives and "
+        "kernel-provided-inputs; carried by the signed S",
+    ),
+)
+_DOCUMENTATION_TRUSTED_ASSUMPTIONS = (
+    _TRUSTED_ASSUMPTIONS[0],
+    (
+        "filesystem stamps",
+        "an unprivileged writer cannot set ctime and cannot reuse an inode "
+        "identity unnoticed on an eligible local block filesystem; a wall "
+        "clock reset or a raw-device write is a stated residual",
+    ),
+)
+_DOCUMENTATION_NOT_CLAIMED = (
+    "the consumer never executes the producer's child or the unit",
+    "an unmediated subject, an unheld link target, another profile or a "
+    "failed closure stays at RUN",
+    "no real operator key, trust root, configuration, registration or "
+    "approval is created or activated by this contract",
+)
+DOCUMENTATION_CONSUMER_INPUT_CLOSURES: tuple[ConsumerInputClosure, ...] = (
+    ConsumerInputClosure(
+        profile="roadmap-bound-unit-homebrew-3.15.2-linux-aarch64",
+        bound=_DOCUMENTATION_BOUND,
+        attested=_DOCUMENTATION_ATTESTED,
+        trusted_assumptions=_DOCUMENTATION_TRUSTED_ASSUMPTIONS,
+        unbound_execution_inputs=(),
+        not_claimed=_DOCUMENTATION_NOT_CLAIMED,
+    ),
+)
+
+
+def documentation_consumer_input_closure_for(
+    profile: str,
+) -> ConsumerInputClosure | None:
+    matches = [
+        item
+        for item in DOCUMENTATION_CONSUMER_INPUT_CLOSURES
+        if item.profile == profile
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def documentation_consumer_policy_identity() -> str:
+    """The documentation closures as ONE identity, folded into ``C_D``."""
+
+    return canonical_identity(
+        {
+            "schema": "literate-ai/documentation-consumer-policy@1",
+            "closures": [
+                consumer_input_closure_document(item)
+                for item in DOCUMENTATION_CONSUMER_INPUT_CLOSURES
+            ],
+        }
+    ).uri
+
+
 MEDIATED_CONSUMER_POLICY_SCHEMA = "literate-ai/mediated-consumer-policy@1"
 
 
@@ -212,6 +328,9 @@ def mediated_consumer_policy_identity() -> str:
 
 
 __all__ = [
+    "DOCUMENTATION_CONSUMER_INPUT_CLOSURES",
+    "documentation_consumer_input_closure_for",
+    "documentation_consumer_policy_identity",
     "CONSUMER_INPUT_CLOSURES",
     "CONSUMER_INPUT_CLOSURE_SCHEMA",
     "CONSUMER_SUBJECT_RESIDUAL",

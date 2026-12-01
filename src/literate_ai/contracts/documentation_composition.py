@@ -21,8 +21,12 @@ trust, SKIP, signing or release acceptance.
 
 from __future__ import annotations
 
-from .documentation_unit import documentation_unit_contract_identity
+from .documentation_unit import (
+    documentation_mediated_unit_contract_identity,
+    documentation_unit_contract_identity,
+)
 from .identity import canonical_identity
+from .mediated_consumer_closure import documentation_consumer_policy_identity
 from .roadmap_unit import SUPPORTED_PLATFORM, roadmap_bound_unit_contract_identity
 
 COMPOSITION_PROFILE = "documentation-authority@1"
@@ -116,6 +120,10 @@ def documentation_consumer_contract_document() -> dict[str, object]:
     return {
         "schema": DOCUMENTATION_CONSUMER_SCHEMA,
         "unit_contract": documentation_unit_contract_identity(),
+        # The natively mediated form and the reviewed zero-child consumer
+        # closure table (ADR 0081): a change to either invalidates every P_D.
+        "mediated_unit_contract": documentation_mediated_unit_contract_identity(),
+        "consumer_policy": documentation_consumer_policy_identity(),
         "coordinate": DOCUMENTATION_COORDINATE,
         "pipeline": [DOCUMENTATION_COORDINATE],
         "pin_kind": "documentation-authority",
@@ -144,9 +152,12 @@ def documentation_consumer_contract_document() -> dict[str, object]:
             "contract": list(STAMP_CURRENTNESS_CONTRACT),
         },
         "residuals_kept": [
-            "native residuals of the documentation unit runtime",
-            "kernel-provided-inputs",
-            "consumer-subject-not-observed",
+            "an unmediated subject keeps documentation-unit-runtime-not-mediated "
+            "and every native residual",
+            "an unheld link target keeps documentation-link-target-metadata-unheld",
+            "kernel-provided-inputs without the live-witness attestation",
+            "consumer-subject-not-observed outside a reviewed documentation "
+            "consumer-input closure profile",
             "native-residual-policy-mismatch",
             "the key-purpose gate",
         ],

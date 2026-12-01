@@ -248,6 +248,12 @@ class DocumentationUnitObservation:
     # ORIGINAL closure before its hand-off: the participant's shared-input
     # snapshot for the composition (ADR 0081). Empty when Unknown.
     inputs: tuple[tuple[tuple[str, ...], str], ...] = ()
+    # Natively mediated observations only (ADR 0081): the S document built
+    # from the LIVE witness, the mediated closures for M, and whether every
+    # link resolution was answered from held directory capabilities.
+    mediated_subject: dict | None = None
+    mediated_manifests: dict | None = None
+    link_targets_held: bool | None = None
 
     @property
     def unknown(self) -> bool:
@@ -365,6 +371,8 @@ def observe_project_documentation_unit(
     deadline_monotonic: float | None = None,
     stamp_catalog: bool = False,
     adopt: Callable[[object], None] | None = None,
+    mediation: bool = False,
+    adopt_mediation: Callable[[object], None] | None = None,
 ) -> DocumentationUnitObservation:
     """Run the documentation unit fresh over a loaded project, or Unknown.
 
@@ -382,6 +390,13 @@ def observe_project_documentation_unit(
     One capability lifetime: the closure (files, absences and held directory
     descriptors) is created here, stays open through the unit runs and the
     final recheck, and is released on every unwind path by this function.
+
+    ``mediation=True`` (ADR 0081, inactive) runs the NATIVELY MEDIATED bound
+    form (``documentation_mediated_unit``): one authority, the reviewed runtime
+    namespace, the zero-child projection and the live witness, with every
+    resolution answered from held directory listings of this same closure.
+    ``adopt_mediation`` receives the live mediated state of an observed result
+    (the scope then rechecks and releases it); otherwise it is released here.
     """
 
     from literate_ai.documentation import resolve_link_target
@@ -412,6 +427,8 @@ def observe_project_documentation_unit(
 
     root = Path(os.path.abspath(project.root))
     adopted = False
+    state = None
+    state_adopted = False
     closure = PinnedInputClosure(
         maximum_files=DEFAULT_MAXIMUM_DOCUMENTATION_FILES + 1,
         maximum_file_bytes=DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES,
@@ -470,7 +487,7 @@ def observe_project_documentation_unit(
             "requested": False,
         }
 
-        def answer(source: str, destination: str) -> list:
+        def canonical_answer(source: str, destination: str) -> list:
             target = resolve_link_target(resolved_root, source, destination)
             io.append(("resolve", f"{source} -> {destination}", "pathname-stat", 0))
             return [
@@ -480,6 +497,27 @@ def observe_project_documentation_unit(
                 target.is_markdown,
                 target.bytecode_cache,
             ]
+
+        held_targets = None
+        if mediation:
+            from literate_ai.projects import DEFAULT_MAXIMUM_DOCUMENTATION_ENTRIES
+
+            from .documentation_mediated_unit import HeldLinkTargets
+
+            held_targets = HeldLinkTargets(
+                closure,
+                resolved_root,
+                maximum_entries=DEFAULT_MAXIMUM_DOCUMENTATION_ENTRIES,
+                io=io,
+            )
+
+        def answer(source: str, destination: str) -> list:
+            served = canonical_answer(source, destination)
+            if held_targets is not None:
+                held = held_targets.answer(source, destination)
+                if held is not None and held != served:
+                    raise _Unknown("link_target_held_mismatch")
+            return served
 
         def on_need(result: dict, _answers: dict, values: dict) -> str | None:
             requests = result.get("requests")
@@ -498,12 +536,14 @@ def observe_project_documentation_unit(
                     return "child_protocol"
                 try:
                     resolutions[key] = answer(item[0], item[1])
+                except _Unknown as exc:
+                    return exc.reason
                 except Exception as exc:  # noqa: BLE001 - any port failure
                     return f"resolve_failed:{type(exc).__name__}"
             values["requested"] = True
             return None
 
-        if stamp_catalog and toolchain is None:
+        if (stamp_catalog or mediation) and toolchain is None:
             from .builders.python import BuildError
             from .roadmap_unit import _default_toolchain
 
@@ -511,20 +551,57 @@ def observe_project_documentation_unit(
                 toolchain = _default_toolchain(max(deadline - clock(), 1e-9))
             except BuildError as exc:
                 return unknown(f"runtime_unavailable:{exc.code}")
-        run = run_fresh_unit(
-            _documentation_spec(),
-            extras=extras,
-            on_need=on_need,
-            answers=answers,
-            toolchain=toolchain,
-            timeout_seconds=max(deadline - clock(), 1e-9),
-            clock=clock,
-            deadline_monotonic=deadline,
-        )
-        values = {"child_runs": run.child_runs, "loaded_modules": run.loaded_modules}
-        if run.result is None:
-            return unknown(run.reason or "child_protocol", **values)
-        result = run.result
+        if mediation:
+            from .documentation_mediated_unit import (
+                MediatedDocumentationState,
+                MediatedDocumentationUnknown,
+                run_mediated_documentation_unit,
+            )
+            from .roadmap_unit import _package_root
+
+            if deadline - clock() <= 0:
+                return unknown("deadline_expired")
+            state = MediatedDocumentationState(deadline=deadline, clock=clock)
+            state.toolchain = toolchain
+            try:
+                result = run_mediated_documentation_unit(
+                    state,
+                    package_root=_package_root(),
+                    skill_relative=skill_relative,
+                    framework_directory=project.definition.framework_directory,
+                    documents=documents,
+                    assets=sorted(assets),
+                    skill=skill_bytes,
+                    resolutions=resolutions,
+                    on_need=lambda found: on_need(found, answers, extras),
+                )
+            except MediatedDocumentationUnknown as exc:
+                return unknown(exc.reason, child_runs=state.runs)
+            except (PinnedInputClosureError, OSError) as exc:
+                return unknown(
+                    f"mediation:{getattr(exc, 'code', type(exc).__name__)}",
+                    child_runs=state.runs,
+                )
+            values = {"child_runs": state.runs, "loaded_modules": state.inventory}
+            run = None
+        else:
+            run = run_fresh_unit(
+                _documentation_spec(),
+                extras=extras,
+                on_need=on_need,
+                answers=answers,
+                toolchain=toolchain,
+                timeout_seconds=max(deadline - clock(), 1e-9),
+                clock=clock,
+                deadline_monotonic=deadline,
+            )
+            values = {
+                "child_runs": run.child_runs,
+                "loaded_modules": run.loaded_modules,
+            }
+            if run.result is None:
+                return unknown(run.reason or "child_protocol", **values)
+            result = run.result
         status = result["status"]
         if status == "pass" and isinstance(result.get("graph"), dict):
             graph = dict(result["graph"])
@@ -545,10 +622,21 @@ def observe_project_documentation_unit(
             return unknown(f"unit_{status}:{detail}", **values)
         else:
             return unknown("child_protocol", **values)
-        try:
-            run.closure.require_unchanged()
-        except PinnedInputClosureError as exc:
-            return unknown(f"unit_module_changed:{exc.code}", **values)
+        if state is not None:
+            from .documentation_mediated_unit import (
+                MediatedDocumentationUnknown,
+                final_mediation_checks,
+            )
+
+            try:
+                final_mediation_checks(state)
+            except MediatedDocumentationUnknown as exc:
+                return unknown(exc.reason, **values)
+        else:
+            try:
+                run.closure.require_unchanged()
+            except PinnedInputClosureError as exc:
+                return unknown(f"unit_module_changed:{exc.code}", **values)
         # Final recheck through the ORIGINAL held capabilities, then the
         # pathname re-observation of every resolution served.
         try:
@@ -573,6 +661,11 @@ def observe_project_documentation_unit(
                     resolutions,
                     toolchain,
                     io,
+                    runtime_files=(
+                        ()
+                        if state is None
+                        else tuple(dict.fromkeys(state.stdlib_coordinates))
+                    ),
                 )
                 # The stamps lie between two successful rechecks of the exact
                 # pinned bytes and two re-observations of every resolution.
@@ -591,6 +684,34 @@ def observe_project_documentation_unit(
         # Build the COMPLETE result (identity and runtime projection included)
         # first; the original expiry is checked LAST, immediately before the
         # return, so no late work can follow the check.
+        mediated_values: dict[str, object] = {}
+        if state is not None:
+            from literate_ai.contracts.documentation_unit import (
+                documentation_mediated_unit_contract_identity,
+            )
+
+            from .documentation_mediated_unit import (
+                MediatedDocumentationUnknown,
+                mediated_manifests_section,
+                mediated_subject_document,
+            )
+
+            held = held_targets.unheld == 0
+            try:
+                state.require_current()
+                mediated_values = {
+                    "mediated_subject": mediated_subject_document(
+                        state,
+                        unit_contract=documentation_mediated_unit_contract_identity(),
+                        outcome=outcome.to_dict(),
+                        runtime_report=dict(result.get("runtime") or {}),
+                        link_targets_held=held,
+                    ),
+                    "mediated_manifests": mediated_manifests_section(state),
+                    "link_targets_held": held,
+                }
+            except MediatedDocumentationUnknown as exc:
+                return unknown(exc.reason, **values)
         observed = DocumentationUnitObservation(
             outcome,
             None,
@@ -603,6 +724,7 @@ def observe_project_documentation_unit(
                 (tuple(item["labels"]), item["content_identity"])
                 for item in closure.to_dict()["inputs"]
             ),
+            **mediated_values,
             **values,
         )
         if adopt is not None:
@@ -610,16 +732,34 @@ def observe_project_documentation_unit(
             # rechecks exactly this capability, then releases it.
             adopt(closure)
             adopted = True
+        if state is not None and adopt_mediation is not None:
+            # The SAME live mediated state: the scope rechecks its witness,
+            # closures and namespace at the final linearization, then
+            # releases it.
+            adopt_mediation(state)
+            state_adopted = True
         if deadline - clock() <= 0:
             return unknown("deadline_expired", **values)
         return observed
     finally:
-        if not adopted:
-            closure.release()
+        try:
+            if state is not None and not state_adopted:
+                state.close()
+        finally:
+            if not adopted:
+                closure.release()
 
 
 def _capture_stamp_catalog(
-    project, root: Path, paths, skill_relative: str, resolutions, toolchain, io
+    project,
+    root: Path,
+    paths,
+    skill_relative: str,
+    resolutions,
+    toolchain,
+    io,
+    *,
+    runtime_files=(),
 ):
     """Stamp every coordinate this observation consumed (ADR 0081 P_D)."""
 
@@ -642,7 +782,14 @@ def _capture_stamp_catalog(
     builder.add("project", skill_relative, "content")
     builder.add_all(
         "project",
-        (item[1] for item in io if item[0] == "list" and item[2] == "held-descriptor"),
+        (
+            item[1]
+            for item in io
+            # Every HELD listing the observation consumed, from the SAME
+            # closure: the documentation directories and every directory a
+            # held link-target derivation walked (ADR 0081; Codex counter).
+            if item[0] == "list" and item[2] in ("held-descriptor", "held-link-target")
+        ),
         "listing",
     )
     from literate_ai.projects import PROJECT_FILENAME
@@ -663,6 +810,10 @@ def _capture_stamp_catalog(
     )
     for candidate in {executable, os.path.realpath(executable)}:
         builder.add("runtime", candidate.lstrip("/"), "runtime")
+    # A mediated observation's served and absent stdlib coordinates (full
+    # stamps; an absence upgrades its nearest existing ancestor to a listing).
+    for coordinate in runtime_files:
+        builder.add("runtime", coordinate.lstrip("/"), "unit")
 
     def record(kind: str, coordinate: str, amount: int) -> None:
         io.append((kind, coordinate, "stamp-capture", amount))

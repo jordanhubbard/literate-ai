@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -117,6 +118,18 @@ class ComposedTestCase(unittest.TestCase):
             workflow=self.roadmap_consumer,
             target=self.roadmap_target,
             mediated_profile=MEDIATED_CONSUMER_PROFILES[0].name,
+        )
+        # P_D's and P_C's configurations exist up front too (P_D names the
+        # same reviewed mediated profile for its zero-child consumer), so
+        # another process can load the SAME trust (cross-process producers).
+        self.documentation_inputs = self.trust.register(
+            workflow=run_module.documentation_consumer_identity(),
+            target=run_module.documentation_target_identity(sys.executable),
+            mediated_profile=MEDIATED_CONSUMER_PROFILES[0].name,
+        )
+        self.composition_inputs = self.trust.register(
+            workflow=run_module.composition_consumer_identity(),
+            target=run_module.composition_target_identity(),
         )
         # The zero-child observer reads ITS configuration file itself.
         self.trust.install_paths(self.stack, self.roadmap_inputs)

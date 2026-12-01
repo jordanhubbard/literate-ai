@@ -134,7 +134,71 @@ def documentation_unit_contract_identity() -> str:
     return canonical_identity(documentation_unit_contract_document()).uri
 
 
+# --- Native mediation (ADR 0081; inactive) ------------------------------------
+#
+# The MEDIATED bound form of the same unit: the same approved unit modules,
+# served with every stdlib module from pinned custody to a child run under the
+# roadmap unit's reviewed native-input mediation (ADR 0079: one
+# MediationAuthority, the reviewed runtime namespace, the zero-child input
+# projection and the live witness). The fresh contract above is unchanged.
+
+# sha256 of the UTF-8 bytes of ``DOCUMENTATION_BOUND_UNIT_BOOTSTRAP`` in
+# ``literate_ai.adapters.documentation_mediated_unit``.
+APPROVED_DOCUMENTATION_BOUND_BOOTSTRAP_DIGEST = (
+    "sha256:6b5168820e953e4fd5fe44cf20b1b29c4290e6685b3a323309f4402a4652a6d7"
+)
+# One served stdlib module per missed import, as for the bound roadmap unit,
+# plus the request run and the full run.
+MAXIMUM_DOCUMENTATION_BOUND_CHILD_RUNS = 96
+DOCUMENTATION_RUNTIME_RESIDUAL = "documentation-unit-runtime-not-mediated"
+DOCUMENTATION_LINK_TARGET_RESIDUAL = "documentation-link-target-metadata-unheld"
+DOCUMENTATION_MEDIATED_CONTRACT_SCHEMA = (
+    "literate-ai/documentation-graph-mediated-unit-contract@1"
+)
+MEDIATED_READ_PORT = (
+    "documents, asset names and the agent skill: as the fresh read port, from "
+    "the observation's held closure",
+    "stdlib: every module the child names as missed, pinned (or pinned absent) "
+    "below the selected runtime's stdlib directory and served as bytes",
+    "resolutions: one LinkTarget per (source, destination), derived from HELD "
+    "directory listings of the same closure and cross-checked with the "
+    "canonical resolve_link_target; a walk outside held custody keeps "
+    "documentation-link-target-metadata-unheld open",
+)
+MEDIATED_NOT_CLAIMED = (
+    "reuse, coverage, markers, keys, signing, trust or SKIP by itself",
+    "the canonical documentation_files enumeration, an unheld pathname walk "
+    "whose result the held listings recheck",
+    "a resolution outside held custody (its residual stays open)",
+    "any platform or runtime other than a reviewed mediated profile",
+)
+
+
+def documentation_mediated_unit_contract_document() -> dict[str, object]:
+    return {
+        "schema": DOCUMENTATION_MEDIATED_CONTRACT_SCHEMA,
+        "fresh_contract": documentation_unit_contract_identity(),
+        "bound_bootstrap_digest": APPROVED_DOCUMENTATION_BOUND_BOOTSTRAP_DIGEST,
+        "maximum_child_runs": MAXIMUM_DOCUMENTATION_BOUND_CHILD_RUNS,
+        "mediation": "roadmap-unit native-input mediation (ADR 0079), same owners",
+        "read_port": list(MEDIATED_READ_PORT),
+        "residuals_removed_when_mediated": [DOCUMENTATION_RUNTIME_RESIDUAL],
+        "residuals_removed_when_held": [DOCUMENTATION_LINK_TARGET_RESIDUAL],
+        "not_claimed": list(MEDIATED_NOT_CLAIMED),
+    }
+
+
+def documentation_mediated_unit_contract_identity() -> str:
+    return canonical_identity(documentation_mediated_unit_contract_document()).uri
+
+
 __all__ = [
+    "APPROVED_DOCUMENTATION_BOUND_BOOTSTRAP_DIGEST",
+    "DOCUMENTATION_LINK_TARGET_RESIDUAL",
+    "DOCUMENTATION_RUNTIME_RESIDUAL",
+    "MAXIMUM_DOCUMENTATION_BOUND_CHILD_RUNS",
+    "documentation_mediated_unit_contract_document",
+    "documentation_mediated_unit_contract_identity",
     "APPROVED_DOCUMENTATION_BOOTSTRAP_DIGEST",
     "APPROVED_DOCUMENTATION_UNIT_MODULES",
     "MAXIMUM_DOCUMENTATION_CHILD_RUNS",

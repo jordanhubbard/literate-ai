@@ -7,8 +7,10 @@
   operation-purpose guard is built and active. The per-contract core, the
   resource scope, the exact `C_D` and `C_C` contracts, the stamp-catalog
   `P_D` selection and the composed operation over the real mediated,
-  zero-child `P_R` are built INACTIVE (see Implementation status, including
-  its open gaps). Reuse is
+  zero-child `P_R` are built INACTIVE, and so is the documentation unit's
+  native mediation (runtime and held link-target metadata; see
+  Implementation status, including its open gaps). Nothing is activated.
+  Reuse is
   NOT approved. This ADR grants no reuse, SKIP, signing activation, key,
   trust or acceptance, and it closes no row.
 - Date: 2026-12-01
@@ -372,9 +374,12 @@ list.
 - **Inventory.** The canonical `documentation_files` walk is still the
   enumeration. The held listings must imply exactly the same inventory, or the
   run is Unknown.
-- **Residual: link-target metadata.** Link-target metadata is a pathname
-  observation, re-observed at close. It is not held. This is a stated
-  residual.
+- **Residual: link-target metadata.** In the FRESH unit, link-target
+  metadata is a pathname observation, re-observed at close and not held; that
+  unmediated subject keeps `documentation-link-target-metadata-unheld`. The
+  natively mediated unit answers every resolution from HELD listings of the
+  same closure (Implementation status, item 24); a walk outside held custody
+  keeps the residual for that observation.
 - **Fresh execution.** The runner uses the same owner as the roadmap unit.
   `run_fresh_unit` was generalized by spec, and the roadmap bootstrap bytes,
   contract and identities are unchanged. The child shape is the same: the
@@ -778,26 +783,88 @@ Built in the R2 successor batch (inactive; not complete):
     there is the distinct `deadline_expired` Unknown (the final linearization
     still checks it last).
 
+Built in the native-mediation batch (inactive; not activated; unqualified
+until the focused run and review):
+
+24. **Native `P_D` mediation.** `adapters/documentation_mediated_unit.py`
+    runs the documentation unit under the roadmap unit's canonical pattern,
+    with the SAME owners: a bound state (unit-module, startup-source and
+    served-stdlib closures, the sealed archive and the owned directory), ONE
+    `MediationAuthority` over the reviewed runtime namespace
+    (`runtime_namespace_specs`, `require_runtime_namespace`), the zero-child
+    input projection with the documentation launch inputs, and the final
+    child's LIVE witness. Its bound bootstrap is approved by digest
+    (`APPROVED_DOCUMENTATION_BOUND_BOOTSTRAP_DIGEST`, a new mediated unit
+    contract; the fresh contract is unchanged). The child reads nothing:
+    documents, skill, asset names, resolutions and every stdlib module are
+    served from pinned custody. The producer issues the native closure only
+    through `issue_witnessed_subject_closure` (the authority verifies the live
+    witness for exactly the S subject), and `kernel-provided-inputs` closes
+    only through `closed_residuals` of that witness. A mediated S drops
+    `documentation-unit-runtime-not-mediated`.
+25. **Held link-target metadata.** `HeldLinkTargets` derives each answer
+    from `pin_listing` capabilities of the observation's ONE closure (no
+    pathname answer is served without it): a `link` entry is `symlink`, an
+    absent entry or a non-directory followed by a name is `missing`. Every
+    held answer is cross-checked with the canonical `resolve_link_target`
+    (disagreement: Unknown). A walk above the root, or `..` after an absent or
+    non-directory component, is unheld and keeps
+    `documentation-link-target-metadata-unheld` open. The closure's recheck
+    relists every held listing through the SAME descriptor at close and at
+    the final linearization, and every held link-target listing is a FULL
+    `listing` stamp in the catalog (Codex held-listing stamp counter), next to
+    the component and target identity stamps.
+26. **Production residual gate.** `production_residual_gate` no longer always
+    misses `P_D`: for `C_D` documents of a mediated S it accepts the per-subject
+    native closure (D61, re-derived from S) and a new, separate, FOR REVIEW
+    documentation consumer-input closure table
+    (`DOCUMENTATION_CONSUMER_INPUT_CLOSURES`, folded into `C_D`, the roadmap
+    consumer policy unchanged) only when neither documentation residual nor
+    `kernel-provided-inputs` is open and the target is the profile runtime's.
+    The F/Unknown semantics are unchanged: a participant FAIL is the verdict;
+    support is established before execution (the reviewed `RunUnitGate` now
+    gates `P_D`'s run too); no fallback starts after execution.
+27. **Zero-child `P_D` consumer.** The stamp-catalog decision launches
+    nothing. It binds its OWN projection (runtime namespace and archive; no
+    process), re-derives the open residuals from the signed S (the kernel
+    attestation checked against that projection, the held record), and issues
+    the consumer closure only when S carries exactly that projection. The
+    served stdlib coordinates are full stamps in the catalog. A missing or
+    unlisted operator profile keeps every residual (RUN).
+28. **Production `RunUnitGate` path in the composed tests.** The production
+    runner (`production_composed_runner`, test-only overrides for the TEST
+    trust loader and revision) runs `P_R` and `P_D` through `RunUnitGate`;
+    composed tests assert both gates start on a cold run and neither is called
+    on a warm run, under the REAL residual gate for `P_R` and `P_D`.
+29. **Cross-process concurrent producers.** Two producer PROCESSES run the
+    production runner concurrently on one project and one TEST trust; a later
+    operation must reuse and accept the converged, verified chains.
+
 Still NOT met (open gaps):
 
-- **The documentation unit is not natively mediated.** Its runtime and its
-  link-target metadata stay residuals (`documentation-unit-runtime-not-mediated`,
-  `documentation-link-target-metadata-unheld`). The existing mediation
-  pattern (bound state, `MediationAuthority`, namespace binding, input
-  projection and live witness, as for the roadmap unit) was NOT built for it
-  in this batch. Until it is, the production residual gate always misses for
-  `P_D`, so no production `P_D` SKIP is possible.
-- **Meter limits.** Child-process opens and reads are not measured (only
-  launches); concurrent threads are misattributed (a stated limit, not
-  measured); three nesting levels and a missing counter are not separately
-  qualified. No universal all-I/O claim is made.
+- **Meter limits.** The operation meter charges this process's audit events
+  (open, listing, launch), a `/proc/self/io` delta and the actual Ed25519
+  calls. Child-process opens and reads are NOT measured (only launches); a
+  concurrent thread's I/O is misattributed to the enclosing segment; the
+  nesting and unavailable-counter cases are covered by Codex counters only at
+  the depths they tested. There is NO universal all-I/O claim.
+- **Activation.** Nothing is activated. `C_D` and `C_C` stay unregistered,
+  `REVIEWED_COMPOSITION_PROFILES` and `REVIEWED_TCB_APPROVALS` are empty, the
+  key-purpose gate stays closed in source (TEST-patched in tests), the
+  composition keeps `composition-participant-residual`, and no key, signer,
+  configuration or approval exists.
+- **Residual window.** Stamp currentness keeps its stated residuals (wall
+  clock reset, raw-device writes). A held link-target listing makes `P_D`
+  conservative: any entry added, removed or renamed in a linked directory is
+  RUN.
 
 Still required:
 
-- Native mediation of the documentation unit (above).
+- Exact source and counter review of items 24 to 29, including the bound
+  bootstrap, payload and inventory, and the documentation consumer-input
+  closure table.
 - Signer instances: none are created, and no key exists.
-- Exact source and counter review of everything above, and the actual
-  approval artifact after that review.
+- The actual approval artifact after that review.
 - Production evidence under a legitimate operator configuration (none exists).
 
 The work is batched: one union re-pin of the driver and documentation

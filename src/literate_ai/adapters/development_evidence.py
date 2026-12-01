@@ -330,11 +330,79 @@ def _closure_reason(
     section = subject["mediation"]
     if section["policy"] != mediation_policy_identity():
         return "policy", None
-    if consumer_contract != roadmap_bound_unit_consumer_identity(mediation=section):
+    if consumer_contract != roadmap_bound_unit_consumer_identity(
+        mediation=section
+    ) and not _documentation_mediated(subject, consumer_contract):
         return "consumer", None
     if set(subject["residuals"]) & _reviewed_mediated_closures():
         return "residuals", None
     return None, subject
+
+
+def _documentation_mediated(subject: dict, consumer_contract) -> bool:
+    """A natively mediated documentation-graph subject under ``C_D`` (ADR 0081).
+
+    ``C_D`` folds the mediated unit contract and the documentation consumer
+    policy, so it is checked as the exact current identity; the S schema must
+    be the mediated documentation subject's.
+    """
+
+    from .documentation_authority_run import documentation_consumer_identity
+    from .documentation_mediated_unit import MEDIATED_SUBJECT_SCHEMA
+
+    return (
+        subject.get("schema") == MEDIATED_SUBJECT_SCHEMA
+        and consumer_contract == documentation_consumer_identity()
+    )
+
+
+def _documentation_consumer_input_closure(documents: BoundUnitDocuments):
+    """The reviewed DOCUMENTATION consumer-input closure that applies, or None.
+
+    Only for ``C_D`` documents whose per-subject native closure re-derives
+    (D61), whose open residuals name neither ``kernel-provided-inputs`` nor a
+    documentation residual, and whose runtime target is the listed profile
+    runtime's (``documentation_profile_target_identity``).
+    """
+
+    from literate_ai.contracts.documentation_unit import (
+        DOCUMENTATION_LINK_TARGET_RESIDUAL,
+        DOCUMENTATION_RUNTIME_RESIDUAL,
+    )
+    from literate_ai.contracts.mediated_consumer_closure import (
+        DOCUMENTATION_CONSUMER_INPUT_CLOSURES,
+    )
+    from literate_ai.contracts.native_mediation import KERNEL_INPUTS_RESIDUAL
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+    )
+
+    from .documentation_authority_run import (
+        documentation_consumer_identity,
+        documentation_profile_target_identity,
+    )
+
+    if documents.consumer_contract != documentation_consumer_identity():
+        return None
+    if _closure_valid(documents) is not True:
+        return None
+    if documents.open_residuals & {
+        KERNEL_INPUTS_RESIDUAL,
+        DOCUMENTATION_LINK_TARGET_RESIDUAL,
+        DOCUMENTATION_RUNTIME_RESIDUAL,
+    }:
+        return None
+    for closure in DOCUMENTATION_CONSUMER_INPUT_CLOSURES:
+        profile = mediated_consumer_profile(closure.profile)
+        if profile is None:
+            continue
+        runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+        if len(runtimes) == 1 and documents.target == (
+            documentation_profile_target_identity(runtimes[0])
+        ):
+            return closure
+    return None
 
 
 def _issue_closure(
@@ -513,6 +581,9 @@ def _consumer_input_closure(documents: BoundUnitDocuments):
 
     from .roadmap_unit import roadmap_mediated_profile_target_identity
 
+    documentation = _documentation_consumer_input_closure(documents)
+    if documentation is not None:
+        return documentation
     if _closure_valid(documents) is not True:
         return None
     if KERNEL_INPUTS_RESIDUAL in documents.open_residuals:

@@ -52,6 +52,22 @@ def test_gate(_documents):
     return frozenset()
 
 
+def participant_gate(original):
+    """The REAL production residual gate for ``P_R`` and ``P_D`` documents;
+    a TEST gate for the composition only (``C_C``'s
+    ``composition-participant-residual`` is kept in source)."""
+    from literate_ai.adapters.documentation_authority_run import (
+        composition_consumer_identity,
+    )
+
+    def gate(documents):
+        if documents.consumer_contract == composition_consumer_identity():
+            return frozenset()
+        return original(documents)
+
+    return gate
+
+
 def test_key_gate(_configuration):
     """TEST key-purpose gate: isolation treated as proven (behaviour only)."""
     return frozenset()
@@ -120,6 +136,42 @@ class TestTrust:
         finally:
             _PATHS.reset(token)
 
+    def manifest(self) -> dict:
+        """Every registered configuration's paths, for another PROCESS that
+        loads the SAME labelled TEST trust (cross-process producers)."""
+        return {
+            "project_id": self.project_id,
+            "root": str(self.root),
+            "inputs": {
+                uri: {
+                    "path": str(inputs.path),
+                    "config_root": str(inputs.config_root),
+                    "state_root": str(inputs.state_root),
+                    "index_root": str(inputs.index_root),
+                    "target": inputs.target.uri,
+                }
+                for uri, inputs in self.inputs.items()
+            },
+        }
+
+    @classmethod
+    def from_manifest(cls, manifest: dict) -> TestTrust:
+        """The SAME registered configurations, never re-created or rewritten."""
+        from types import SimpleNamespace
+
+        from literate_ai.contracts.identity import ContentIdentity
+
+        trust = cls(Path(manifest["root"]), project_id=manifest["project_id"])
+        for uri, item in manifest["inputs"].items():
+            trust.inputs[uri] = SimpleNamespace(
+                path=Path(item["path"]),
+                config_root=Path(item["config_root"]),
+                state_root=Path(item["state_root"]),
+                index_root=Path(item["index_root"]),
+                target=ContentIdentity.parse_uri(item["target"]),
+            )
+        return trust
+
     def install_paths(self, stack: ExitStack, default: DevelopmentEvidenceInputs):
         """ONE patch for the whole test: the loading configuration's paths,
         else ``default``'s (an observer that reads its own configuration)."""
@@ -169,7 +221,9 @@ def approve_composition_for_test(stack: ExitStack) -> None:
     )
 
 
-def enter_test_trust(stack: ExitStack, *, approve: bool = True) -> None:
+def enter_test_trust(
+    stack: ExitStack, *, approve: bool = True, real_participant_gates: bool = False
+) -> None:
     stack.enter_context(
         mock.patch.object(
             owner,
@@ -181,7 +235,12 @@ def enter_test_trust(stack: ExitStack, *, approve: bool = True) -> None:
             ),
         )
     )
-    stack.enter_context(mock.patch.object(owner, "production_residual_gate", test_gate))
+    gate = (
+        participant_gate(owner.production_residual_gate)
+        if real_participant_gates
+        else test_gate
+    )
+    stack.enter_context(mock.patch.object(owner, "production_residual_gate", gate))
     stack.enter_context(
         mock.patch.object(owner, "production_key_purpose_gate", test_key_gate)
     )
@@ -265,6 +324,7 @@ def mediated_roadmap_identities():
 
 
 __all__ = [
+    "participant_gate",
     "POLICY",
     "TEST_REVISION",
     "TestTrust",

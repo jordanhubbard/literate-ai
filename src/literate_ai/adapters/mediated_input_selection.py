@@ -1220,8 +1220,13 @@ def _seal_startup(runtime):
     return closure, archive
 
 
-def _bind_projection(runtime, deadline, parent: Path):
-    """A fresh owned directory, archive and namespace, and P; no process."""
+def _bind_projection(runtime, deadline, parent: Path, *, launch_inputs=None):
+    """A fresh owned directory, archive and namespace, and P; no process.
+
+    ``launch_inputs`` is the unit's ONE launch construction (default: the
+    roadmap bound unit's, unchanged); the documentation unit (ADR 0081)
+    passes its own so its P names exactly its children's launch.
+    """
 
     from literate_ai.adapters.roadmap_runtime import (
         RuntimeInputsUnknown,
@@ -1267,7 +1272,7 @@ def _bind_projection(runtime, deadline, parent: Path):
         )
         namespace = held["namespace"]
         require_runtime_namespace(runtime, namespace)
-        arguments, environment = roadmap_mediated_launch_inputs()
+        arguments, environment = (launch_inputs or roadmap_mediated_launch_inputs)()
         projection = mediation.mediated_input_projection(
             namespace,
             executable=runtime.runtime_executable,

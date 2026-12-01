@@ -73,6 +73,10 @@ from literate_ai.contracts.documentation_composition import (
     composition_contract_document,
     documentation_consumer_contract_document,
 )
+from literate_ai.contracts.documentation_unit import (
+    DOCUMENTATION_LINK_TARGET_RESIDUAL,
+    DOCUMENTATION_RUNTIME_RESIDUAL,
+)
 from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
 
 from . import development_evidence as owner
@@ -102,13 +106,16 @@ COMPOSITION_SUBJECT_SCHEMA = "literate-ai/documentation-authority-subject@1"
 COMPOSITION_TARGET_SCHEMA = "literate-ai/documentation-authority-target@1"
 COMPOSITION_MANIFESTS_SCHEMA = "literate-ai/documentation-authority-tcb@1"
 FAIL_VERDICT_SCHEMA = "literate-ai/participant-fail-verdict@1"
-# The documentation unit's own residuals, kept in every document it signs: its
-# runtime is NOT natively mediated, and link-target metadata is observed by
-# pathname (stamped, not held). The production gate adds the S4c natives too.
+# The FRESH (unmediated) documentation unit's own residuals, kept in every
+# document of an unmediated subject: its runtime is NOT natively mediated, and
+# link-target metadata is observed by pathname. A natively mediated subject
+# (``documentation_mediated_unit``) derives its residuals from its own S
+# instead (``mediated_open_residuals``); the production gate adds the S4c
+# natives unless the reviewed per-subject closure re-derives.
 DOCUMENTATION_UNIT_RESIDUALS = frozenset(
     {
-        "documentation-unit-runtime-not-mediated",
-        "documentation-link-target-metadata-unheld",
+        DOCUMENTATION_RUNTIME_RESIDUAL,
+        DOCUMENTATION_LINK_TARGET_RESIDUAL,
     }
 )
 COMPOSITION_RESIDUALS_KEPT = frozenset({"composition-participant-residual"})
@@ -144,6 +151,21 @@ def documentation_target_identity(executable: str) -> ContentIdentity:
             "platform": sys.platform,
             "machine": platform.machine(),
             "runtime_executable": os.path.realpath(executable),
+        }
+    )
+
+
+def documentation_profile_target_identity(runtime) -> ContentIdentity:
+    """``T`` a reviewed mediated profile names for ``C_D``: the same document
+    as :func:`documentation_target_identity`, from the S4b entry's executable
+    (no observation)."""
+
+    return canonical_identity(
+        {
+            "schema": DOCUMENTATION_TARGET_SCHEMA,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "runtime_executable": runtime.runtime_executable,
         }
     )
 
@@ -338,6 +360,9 @@ def _snapshot(inputs) -> dict[str, str]:
 
 
 def documentation_subject_bytes(observation) -> bytes:
+    mediated = getattr(observation, "mediated_subject", None)
+    if mediated is not None:
+        return canonical_json_bytes(mediated)
     return canonical_json_bytes(
         {
             "schema": DOCUMENTATION_SUBJECT_SCHEMA,
@@ -361,6 +386,7 @@ def documentation_manifests_bytes(observation, project_root: Path) -> bytes:
                 ],
             },
             "stamp_catalog": None if catalog is None else catalog.to_document(),
+            "mediated": getattr(observation, "mediated_manifests", None),
         }
     )
 
@@ -372,10 +398,19 @@ def documentation_documents(
     project_id: str,
     target: ContentIdentity,
     journal_bytes: bytes | None,
+    residuals: frozenset[str] | None = None,
 ) -> tuple[Pin, owner.BoundUnitDocuments]:
-    """The ONE construction of ``P_D``'s R/B/M/S/J, run and zero-child alike."""
+    """The ONE construction of ``P_D``'s R/B/M/S/J, run and zero-child alike.
+
+    ``residuals`` is the caller's OWN derivation for a mediated S (the
+    producer's from the live witness, a consumer's against its own
+    projection); without it a mediated S keeps every residual its derivation
+    could remove, and an unmediated S keeps ``DOCUMENTATION_UNIT_RESIDUALS``.
+    """
 
     manifests = json.loads(manifests_bytes)
+    if residuals is None:
+        residuals = _default_residuals(subject_bytes)
     data = manifests["data"]["identity"]
     pin = documentation_pin(data, subject_bytes, target)
     return pin, _documents(
@@ -387,9 +422,105 @@ def documentation_documents(
         subject_bytes=subject_bytes,
         manifests_bytes=manifests_bytes,
         journal_bytes=journal_bytes,
-        residuals=DOCUMENTATION_UNIT_RESIDUALS,
+        residuals=residuals,
         suite="documentation-graph-unit",
     )
+
+
+def _default_residuals(subject_bytes: bytes) -> frozenset[str]:
+    from .documentation_mediated_unit import (
+        MEDIATED_SUBJECT_SCHEMA,
+        mediated_open_residuals,
+    )
+
+    subject = json.loads(subject_bytes)
+    if type(subject) is dict and subject.get("schema") == MEDIATED_SUBJECT_SCHEMA:
+        return frozenset(
+            mediated_open_residuals(
+                subject.get("residuals") or (),
+                kernel_closed=False,
+                link_targets_held=False,
+            )
+        )
+    return DOCUMENTATION_UNIT_RESIDUALS
+
+
+def mediated_documentation_consumer_documents(
+    documents: owner.BoundUnitDocuments,
+    *,
+    configuration,
+    target,
+    deadline,
+    hold: Callable[[object], None],
+) -> owner.BoundUnitDocuments:
+    """The zero-child consumer's residual derivation and native closure.
+
+    No process starts. The operator-named profile (the same reviewed
+    mediated profile as ``P_R``'s) selects the S4b runtime; the consumer
+    binds its OWN projection of a documentation child, re-derives the open
+    residuals from the signed S (the kernel attestation checked against that
+    projection, the held link-target record), and only then issues the
+    consumer closure (``issue_consumer_subject_closure``: S must carry
+    exactly this projection). Anything else keeps every residual (RUN).
+
+    The projection's ORIGINAL custody (runtime files by descriptor, startup
+    sources, sealed archive, bound namespace) is handed to ``hold`` at once
+    and stays held through the decision, the pre-publication boundary and the
+    final linearization; it is never re-taken.
+    """
+
+    import dataclasses
+    import tempfile
+
+    from literate_ai.contracts.mediated_consumer_closure import (
+        documentation_consumer_input_closure_for,
+    )
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+    )
+
+    from .documentation_mediated_unit import (
+        MEDIATED_SUBJECT_SCHEMA,
+        consumer_kernel_closed,
+        hold_consumer_projection,
+        mediated_open_residuals,
+    )
+
+    subject = json.loads(documents.subject_bytes)
+    if type(subject) is not dict or subject.get("schema") != MEDIATED_SUBJECT_SCHEMA:
+        return documents
+    name = getattr(configuration, "mediated_profile", None)
+    profile = None if name is None else mediated_consumer_profile(name)
+    if (
+        profile is None
+        or documentation_consumer_input_closure_for(profile.name) is None
+    ):
+        return documents
+    runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+    if len(runtimes) != 1 or documentation_profile_target_identity(runtimes[0]) != (
+        target
+    ):
+        return documents
+    custody = hold_consumer_projection(
+        runtimes[0], deadline, Path(tempfile.gettempdir())
+    )
+    hold(custody)
+    projection = custody.projection
+    derived = frozenset(
+        mediated_open_residuals(
+            subject.get("residuals") or (),
+            kernel_closed=consumer_kernel_closed(subject, projection),
+            link_targets_held=subject.get("link_targets") == "held",
+        )
+    )
+    documents = dataclasses.replace(documents, open_residuals=derived)
+    try:
+        return owner.issue_consumer_subject_closure(
+            documents, projection=projection.identity
+        )
+    except owner.DevelopmentEvidenceUnknown:
+        return documents
 
 
 def composition_pin(participants: tuple[Pin, Pin]) -> Pin:
@@ -500,12 +631,18 @@ class _Held:
 class _StampCapability:
     """``P_D``'s zero-child capability: its signed catalog, verified by lstat."""
 
-    def __init__(self, catalog: StampCatalog, anchors, ledger: IoLedger) -> None:
+    def __init__(
+        self, catalog: StampCatalog, anchors, ledger: IoLedger, custody=()
+    ) -> None:
         self.catalog = catalog
         self.anchors = dict(anchors)
         self.ledger = ledger
+        # The consumer projection's ORIGINAL custody (never re-taken).
+        self.custody = tuple(custody)
 
     def verify(self, phase: str) -> None:
+        for held in self.custody:
+            held.require_current()
         verdict = verify_stamp_catalog(
             self.catalog,
             self.anchors,
@@ -663,6 +800,7 @@ def run_composed_documentation_authority(
     roadmap_run_unit: owner.BoundUnitObserver,
     runtime_executable: str | None = None,
     documentation_toolchain=None,
+    documentation_run_gate: Callable[[Callable], Callable] | None = None,
     configuration_path: Path | None = None,
     clock: Callable[[], float] = time.time,
     revision: Callable[..., str] = owner.git_revision,
@@ -724,6 +862,7 @@ def run_composed_documentation_authority(
                 roadmap_run_unit=roadmap_run_unit,
                 runtime_executable=runtime_executable or sys.executable,
                 documentation_toolchain=documentation_toolchain,
+                documentation_run_gate=documentation_run_gate,
                 revision=revision,
                 ledger=ledger,
                 hooks=hooks,
@@ -926,7 +1065,7 @@ def _roadmap(
     return outcome, contract, pin_object, isolation
 
 
-def _documentation_candidate(project, *, common, target, anchors, ledger):
+def _documentation_candidate(project, *, common, target, anchors, ledger, hold):
     """Reach ``P_D``'s owned catalog: hint, index entry, own CAS objects."""
 
     from .development_evidence_store import (
@@ -988,6 +1127,13 @@ def _documentation_candidate(project, *, common, target, anchors, ledger):
     )
     if pin.identity != pin_identity or pin_plan_identity(pin) != plan_identity:
         return None, None
+    documents = mediated_documentation_consumer_documents(
+        documents,
+        configuration=configuration,
+        target=target,
+        deadline=common["deadline"],
+        hold=hold,
+    )
     return OwnedStampCandidate(pin.identity.uri, catalog, catalog.identity), documents
 
 
@@ -1004,6 +1150,7 @@ def _documentation(
     ledger,
     hooks,
     progress,
+    run_gate=None,
 ):
     from .documentation_unit import (
         DocumentationOutcome,
@@ -1013,6 +1160,13 @@ def _documentation(
 
     held = scope.adopt(DOCUMENTATION_COORDINATE, _Held(DOCUMENTATION_COORDINATE))
     target = documentation_target_identity(runtime_executable)
+    custody: list = []
+
+    def hold(capability) -> None:
+        # Released with the participant's other capabilities (every unwind).
+        custody.append(capability)
+        held.own(capability.close)
+
     anchors = {
         "project": Path(project.root),
         "unit": _package_root(),
@@ -1029,6 +1183,7 @@ def _documentation(
             target=target,
             anchors=anchors,
             ledger=ledger,
+            hold=hold,
         )
     except Exception as exc:
         # A missing, unsafe, corrupt or substituted pointer, entry or object is
@@ -1054,7 +1209,7 @@ def _documentation(
         # decides anything: RUN.
         selection = type(selection)("run", "candidate_pin_mismatch")
     if selection.action == "reuse_candidate":
-        capability = _StampCapability(candidate.catalog, anchors, ledger)
+        capability = _StampCapability(candidate.catalog, anchors, ledger, custody)
         subject = json.loads(candidate_documents.subject_bytes)
         outcome = DocumentationOutcome(**subject["outcome"])
         observation = _CatalogObservation(candidate_documents, outcome, capability)
@@ -1091,15 +1246,31 @@ def _documentation(
         run_stack = ExitStack()
         held.own(run_stack.close)
 
+        mediated: list = []
+        checks: list = []
+
+        def recheck() -> None:
+            for check in checks:
+                check()
+
         def adopt(closure) -> None:
             held.own(closure.release)
-            held.attach(closure.require_unchanged)
+            checks.append(closure.require_unchanged)
+            held.attach(recheck)
 
-        def run_unit(unit_deadline, _handoff):
+        def adopt_mediation(state) -> None:
+            # The SAME live mediated state (authority, witness, closures),
+            # adopted right after the closure: rechecked with it at the final
+            # linearization, released on every unwind.
+            mediated.append(state)
+            held.own(state.close)
+            checks.append(state.require_current)
+
+        def run_with(unit_toolchain, unit_deadline, _handoff):
             progress.executed = True
             observed = observe_project_documentation_unit(
                 project,
-                toolchain=toolchain,
+                toolchain=unit_toolchain,
                 timeout_seconds=max(
                     unit_deadline.monotonic - unit_deadline.clock(), 1e-9
                 ),
@@ -1107,6 +1278,8 @@ def _documentation(
                 deadline_monotonic=unit_deadline.monotonic,
                 stamp_catalog=True,
                 adopt=adopt,
+                mediation=True,
+                adopt_mediation=adopt_mediation,
             )
             ran.append(observed)
             built = None
@@ -1114,7 +1287,7 @@ def _documentation(
                 if (
                     observed.outcome.status == "pass"
                     and documentation_target_identity(
-                        getattr(toolchain, "runtime_executable", None)
+                        getattr(unit_toolchain, "runtime_executable", None)
                         or runtime_executable
                     )
                     != target
@@ -1128,8 +1301,21 @@ def _documentation(
                     journal_bytes=canonical_json_bytes(
                         {"child_runs": observed.child_runs, "io": len(observed.io)}
                     ),
+                    residuals=(
+                        None
+                        if observed.mediated_subject is None
+                        else frozenset(observed.mediated_subject["open_residuals"])
+                    ),
                 )
-            run_unit.built = built
+                if observed.mediated_subject is not None and mediated:
+                    # The producer's native closure: the authority verifies
+                    # the LIVE witness for exactly the subject in S.
+                    built = owner.issue_witnessed_subject_closure(
+                        built,
+                        authority=mediated[-1].authority,
+                        witness=mediated[-1].witness,
+                    )
+            built_box["built"] = built
             documents_for_owner = (
                 built
                 if observed.outcome is not None and observed.outcome.status == "pass"
@@ -1139,7 +1325,16 @@ def _documentation(
                 documents_for_owner, observed.outcome, held, isolation
             )
 
-        run_unit.built = None
+        built_box: dict = {"built": None}
+        if run_gate is None:
+
+            def run_unit(unit_deadline, handoff):
+                return run_with(toolchain, unit_deadline, handoff)
+
+        else:
+            # The production RUN-only pre-execution gate: platform, direct
+            # runtime and reviewed profile BEFORE any documentation child.
+            run_unit = run_gate(run_with)
         production = _charged(
             ledger,
             DOCUMENTATION_COORDINATE,
@@ -1165,7 +1360,7 @@ def _documentation(
             raise CompositionUnknown(f"participant_unknown:documentation:{reason}")
         progress.sources[DOCUMENTATION_COORDINATE] = "run"
         result = observed.outcome
-        documents = run_unit.built
+        documents = built_box["built"]
         inputs = observed.inputs
     else:
         manifests = json.loads(documents.manifests_bytes)
@@ -1207,6 +1402,7 @@ def _operate(
     ledger,
     hooks,
     progress,
+    documentation_run_gate=None,
 ) -> ComposedDocumentationResult:
     roadmap_outcome, roadmap_contract, roadmap_pin, isolation = _roadmap(
         scope,
@@ -1240,6 +1436,7 @@ def _operate(
         ledger=ledger,
         hooks=hooks,
         progress=progress,
+        run_gate=documentation_run_gate,
     )
     _hook(hooks, "after_documentation")
     deadline.remaining()
@@ -1389,11 +1586,37 @@ def configured_composition_profile() -> str | None:
     return None
 
 
-class _ProductionComposedRunner:
-    """The composed route's runner: ONE deadline, created at route entry."""
+def production_documentation_gate(run: Callable) -> Callable:
+    """``P_D``'s production RUN gate: the SAME reviewed pre-execution
+    ``RunUnitGate`` as ``P_R``'s (platform, direct runtime, reviewed
+    profile), called at most once and never on a reuse; the discovered
+    toolchain is the one the mediated documentation unit runs on."""
 
-    def __init__(self, deadline: owner.DevelopmentEvidenceDeadline) -> None:
+    from literate_ai import row9_roadmap_subgate as subgate
+
+    return subgate.RunUnitGate(
+        unit_for=lambda toolchain: functools.partial(run, toolchain)
+    )
+
+
+class _ProductionComposedRunner:
+    """The composed route's runner: ONE deadline, created at route entry.
+
+    ``overrides`` exist only for labelled TEST trust (the configuration
+    loader, the revision, hooks and the ledger); production passes none. The
+    last gates built are kept in ``gates`` so a test can observe them.
+    """
+
+    _OVERRIDES = frozenset({"load_configuration", "revision", "hooks", "ledger"})
+
+    def __init__(
+        self, deadline: owner.DevelopmentEvidenceDeadline, **overrides
+    ) -> None:
+        if set(overrides) - self._OVERRIDES:
+            raise TypeError("unsupported composed runner override")
         self.deadline = deadline
+        self.overrides = overrides
+        self.gates: dict[str, object] = {}
 
     def fallback_permitted(self) -> bool:
         try:
@@ -1422,24 +1645,34 @@ class _ProductionComposedRunner:
                 ).run_unit
             )
         )
+        self.gates = {ROADMAP_COORDINATE: gate}
+
+        def documentation_gate(run):
+            built = production_documentation_gate(run)
+            self.gates[DOCUMENTATION_COORDINATE] = built
+            return built
+
         return run_composed_documentation_authority(
             project,
             project_id=project.definition.project_id,
             deadline=self.deadline,
             roadmap_observe=MediatedInputObserver(root),
             roadmap_run_unit=gate,
+            documentation_run_gate=documentation_gate,
+            **self.overrides,
         )
 
 
 def production_composed_runner(
-    deadline: owner.DevelopmentEvidenceDeadline | None = None,
+    deadline: owner.DevelopmentEvidenceDeadline | None = None, **overrides
 ) -> _ProductionComposedRunner:
     from .roadmap_unit import DEFAULT_UNIT_TIMEOUT_SECONDS
 
     return _ProductionComposedRunner(
         owner.DevelopmentEvidenceDeadline(DEFAULT_UNIT_TIMEOUT_SECONDS)
         if deadline is None
-        else deadline
+        else deadline,
+        **overrides,
     )
 
 
@@ -1455,6 +1688,9 @@ __all__ = [
     "documentation_consumer_identity",
     "documentation_documents",
     "documentation_pin",
+    "documentation_profile_target_identity",
+    "mediated_documentation_consumer_documents",
+    "production_documentation_gate",
     "documentation_selection_hint",
     "documentation_selection_key",
     "documentation_target_identity",
