@@ -64,6 +64,46 @@ def secure_census(root: Path) -> dict:
     return result
 
 
+def own_retained_envelope(root: Path, result: dict) -> tuple[str, dict]:
+    """EXACTLY this decoded result's own retained compensated envelope.
+
+    ``result.retained`` may also list EARLIER compensated envelopes (a
+    resumed PARTIAL that compensated again); each candidate is decoded
+    (``require_retired_compensated``) and only the one whose record identity,
+    update plan identity, compensated state and recorded native node equal
+    THIS result and the live directory is selected. Earlier ones stay
+    ordinary before-census state. Exactly one must match."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    coordination = layout_coordination(root)
+    matches = []
+    for entry in result.get("retained") or ():
+        name = Path(entry).name
+        if Path(entry).parent != coordination.container or not name.startswith(
+            COMPENSATED_PREFIX
+        ):
+            continue
+        envelope = require_retired_compensated(coordination, root, name)
+        if (
+            envelope["identity"] == result.get("envelope_identity")
+            and envelope["update_plan_identity"] == result.get("update_plan_identity")
+            and envelope["state"] == "compensated"
+            and envelope.get("node")
+            == list(directory_node(coordination.container / name))
+        ):
+            matches.append((name, envelope))
+    if len(matches) != 1:
+        raise AssertionError(
+            f"exactly one retained envelope must be this update's: {matches}"
+        )
+    return matches[0]
+
+
 def require_own_retained_journal(root: Path, result: dict, relative: str) -> None:
     """Admit ONE newly retained coordination entry only as this envelope's own.
 
@@ -83,15 +123,10 @@ def require_own_retained_journal(root: Path, result: dict, relative: str) -> Non
 
     Raises AssertionError (or the owner's typed error) otherwise.
     """
-    from literate_ai.adapters.exclusive_directory import directory_node
     from literate_ai.adapters.project_layout_migration import (
         _file,
         _load_journal,
         layout_coordination,
-    )
-    from literate_ai.adapters.project_layout_update_envelope import (
-        COMPENSATED_PREFIX,
-        require_retired_compensated,
     )
 
     coordination = layout_coordination(root)
@@ -100,24 +135,8 @@ def require_own_retained_journal(root: Path, result: dict, relative: str) -> Non
     if Path(relative).parent.as_posix() != container or not path.is_dir():
         raise AssertionError(f"not inside the coordination container: {relative}")
     name = path.name
-    envelopes = [
-        Path(entry).name
-        for entry in result.get("retained") or ()
-        if Path(entry).parent == coordination.container
-        and Path(entry).name.startswith(COMPENSATED_PREFIX)
-    ]
-    if len(envelopes) != 1:
-        raise AssertionError(f"exactly one retained envelope is required: {envelopes}")
-    envelope = require_retired_compensated(coordination, root, envelopes[0])
-    envelope_directory = coordination.container / envelopes[0]
-    if (
-        envelope["identity"] != result.get("envelope_identity")
-        or envelope["update_plan_identity"] != result.get("update_plan_identity")
-        or envelope["state"] != "compensated"
-        or envelope.get("node") != list(directory_node(envelope_directory))
-    ):
-        raise AssertionError(f"retained envelope is not this update's: {envelopes[0]}")
-    if name == envelopes[0]:
+    own, envelope = own_retained_envelope(root, result)
+    if name == own:
         return
     if name != coordination.rolled_back(path.lstat().st_ino).name:
         raise AssertionError(f"not this owner's retained journal: {relative}")
@@ -142,30 +161,12 @@ def require_successor_residue(root: Path, result: dict) -> list[str]:
     (decoded by ``require_own_retained_journal`` first)."""
     from literate_ai.adapters.project_layout_migration import (
         _successor_residue,
-        layout_coordination,
     )
     from literate_ai.adapters.project_layout_output_owner import (
         admit_output_config_residue,
     )
-    from literate_ai.adapters.project_layout_update_envelope import (
-        COMPENSATED_PREFIX,
-        require_retired_compensated,
-    )
 
-    coordination = layout_coordination(root)
-    names = [
-        Path(entry).name
-        for entry in result.get("retained") or ()
-        if Path(entry).name.startswith(COMPENSATED_PREFIX)
-    ]
-    if len(names) != 1:
-        raise AssertionError("exactly one retained envelope is required")
-    require_own_retained_journal(
-        root,
-        result,
-        os.path.relpath(coordination.container / names[0], root).replace(os.sep, "/"),
-    )
-    envelope = require_retired_compensated(coordination, root, names[0])
+    _name, envelope = own_retained_envelope(root, result)
     journals = tuple(
         (step["owner"], step["plan_identity"])
         for step in envelope["steps"]
@@ -175,7 +176,16 @@ def require_successor_residue(root: Path, result: dict) -> list[str]:
     admitted = _successor_residue(root, base, journals) | set(
         admit_output_config_residue(root, base)
     )
-    return sorted("litai/" + name for name in admitted)
+    # int7: residue of EARLIER compensated attempts, bound in this envelope
+    # at creation, is pre-existing state (compared exactly), never this
+    # envelope's own.
+    prior = set(envelope.get("preserved_residue", ()))
+    # Bound to the EXACT prior paths decoded at creation: every one must still
+    # be admitted by the canonical decoders (never a waiver for anything else).
+    missing = prior - {"litai/" + name for name in admitted}
+    if missing:
+        raise AssertionError(f"prior residue no longer decodes: {sorted(missing)}")
+    return sorted("litai/" + name for name in admitted if "litai/" + name not in prior)
 
 
 def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:

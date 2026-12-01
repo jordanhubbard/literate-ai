@@ -1350,6 +1350,20 @@ def apply_update_layout(
         if container is not None:
             created[coordination.container.relative_to(root).as_posix()] = container
         declared = tuple(sorted(decisions.get("declare_application", ())))
+        # int7 (compensated PARTIAL resume): the successors' retained residue
+        # of EARLIER compensated attempts already in the preserved ``litai/``
+        # (canonical decoders), bound into this envelope so its own
+        # compensation reports only what THIS attempt left; the earlier
+        # evidence stays ordinary before-census state, never waived.
+        prior_residue = (
+            _preserved_predecessor_residue(
+                root,
+                tuple(selected),
+                {row["owner"]: row["plan_identity"] for row in plan["steps"]},
+            )
+            if already
+            else []
+        )
         envelope = publish_envelope(
             coordination,
             {
@@ -1380,6 +1394,7 @@ def apply_update_layout(
                 # this envelope); recovery restores the same decision from
                 # here. Present only when non-empty (older records unchanged).
                 **({"preserved_predecessors": ["metadata"]} if already else {}),
+                **({"preserved_residue": prior_residue} if prior_residue else {}),
             },
         )
         results: list[dict] = []
@@ -1713,6 +1728,10 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
         if complete and any(row["status"] == "preserved_predecessor" for row in rows)
         else []
     )
+    # int7: residue an EARLIER compensated attempt left (bound in this
+    # envelope at creation) is pre-existing state, never this envelope's.
+    prior = set(envelope.get("preserved_residue", ()))
+    residue = [name for name in residue if name not in prior]
     # Created coordination is reported ONLY in ``retained_coordination``:
     # exact, non-recursive rows (``retained`` lists journals and envelopes,
     # whose subtrees the owner decoders vouch for); never a directory prefix.

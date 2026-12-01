@@ -101,8 +101,15 @@ def _initializer_current():
 
 
 def _read_current_origin():
-    """Original fixed origin owner; tests may explicitly model this boundary."""
-    return _ORIGIN()
+    """Original fixed origin owner; tests may explicitly model this boundary.
+
+    An installation without an exact Git origin and revision (e.g. a source
+    tree without ``.git``) is this owner's typed resource refusal, never an
+    untyped initializer error escaping the framework read."""
+    try:
+        return _ORIGIN()
+    except initialization.ProjectInitializationError as exc:
+        _fail(f"the current framework origin is unavailable ({exc.code})")
 
 
 def _original_resource_root():

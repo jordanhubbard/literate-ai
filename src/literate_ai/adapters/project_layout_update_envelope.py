@@ -199,6 +199,21 @@ def _preserved_valid(rows, steps) -> bool:
     )
 
 
+def _prior_residue_valid(rows, preserved) -> bool:
+    """int7: absent, or (only beside a preserved predecessor) the non-empty,
+    sorted, unique ``litai/`` residue paths of earlier compensated attempts
+    this envelope found in place at creation."""
+    if rows is None:
+        return True
+    return (
+        preserved == ["metadata"]
+        and isinstance(rows, list)
+        and bool(rows)
+        and all(isinstance(row, str) and row.startswith("litai/") for row in rows)
+        and rows == sorted(set(rows))
+    )
+
+
 def _validated(directory: Path, root: Path) -> dict:
     """The ONE envelope decoder, for live and archived coordinates alike.
 
@@ -238,6 +253,9 @@ def _validated(directory: Path, root: Path) -> dict:
             )
             or not _created_rows_valid(value.get("created_coordination", {}), str(root))
             or not _preserved_valid(value.get("preserved_predecessors"), steps)
+            or not _prior_residue_valid(
+                value.get("preserved_residue"), value.get("preserved_predecessors")
+            )
             or not isinstance(steps, list)
             or any(
                 not isinstance(step, dict)

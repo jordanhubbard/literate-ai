@@ -1783,18 +1783,18 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             composer.detect_layout_state(self.root).state, composer.PARTIAL
         )
 
-    def test_compensated_partial_resumes_and_completes(self):
-        """OWED POSITIVE (int6, OPEN): after a compensated PARTIAL attempt the
-        same completed placement plans again (its own retained compensated
-        envelope and the successors' rolled-back journals are admitted by
-        their decoders) and the bound apply completes. Today the re-plan is
-        applicable but the framework owner's identity-named rolled-back
-        journal collides (``framework_transaction_conflict``)."""
+    def _compensated_partial(self, *, first=True):
+        """A real compensated PARTIAL attempt (injected content validation
+        failure after every successor wrote), census-checked EXACTLY against
+        the state before its apply; returns the compensated result."""
         from unittest.mock import patch
 
-        self.apply_metadata()
+        if first:
+            self.apply_metadata()
         code, value = self.invoke("update", str(self.root))
         self.assertEqual(code, 0, value)
+        self.assertTrue(value["result"]["layout"]["applicable"], value)
+        before = secure_census(self.root)
 
         def fail(root):
             raise ProjectUpdateError("project.validation_failed", "injected")
@@ -1809,6 +1809,67 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
                 value["result"]["update_plan_identity"],
             )
         self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assertEqual(
+            value["result"]["compensation"][-1],
+            {"owner": "metadata", "status": "preserved_predecessor"},
+        )
+        self.assert_compensated_exactly(before, value["result"])
+        return value["result"]
+
+    def _rolled_back_journals(self):
+        """The successors' identity-named rolled-back journals in the
+        preserved ``litai/.literate`` (framework, content, output/config)."""
+        literate = self.root / "litai" / ".literate"
+        found = {
+            prefix: sorted(
+                path
+                for path in literate.iterdir()
+                if path.name.startswith(prefix) and "-after-" not in path.name
+            )
+            for prefix in ("framework-placement-", "content-update-", "output-config-")
+        }
+        for prefix, paths in found.items():
+            self.assertEqual(len(paths), 1, (prefix, paths))
+            self.assertTrue((paths[0] / "rolled-back").exists(), paths[0])
+        return {prefix: paths[0] for prefix, paths in found.items()}
+
+    def test_compensated_partial_resumes_and_completes(self):
+        """COMPENSATED PARTIAL RESUME (int7): after TWO compensated PARTIAL
+        attempts in a row (each census-exact against its own before-state:
+        the second reports only its OWN residue, the first attempt's
+        evidence is unchanged before-state) the same completed placement
+        plans again and the bound apply completes. Each successor's
+        rolled-back journal is admitted ONLY as this operation's own
+        compensated predecessor (its canonical decoder plus a retained
+        compensated envelope that preserved this metadata placement); the new
+        attempt journals at the chain's successor coordinate
+        (``<name>-after-<recorded inode>``). Earlier evidence never moves."""
+        self._compensated_partial()
+        earlier = {
+            prefix: (path.name, path.lstat().st_ino)
+            for prefix, path in self._rolled_back_journals().items()
+        }
+        second = self._compensated_partial(first=False)
+        self.assertTrue(second["retained_residue"], second)
+        for prefix, (name, inode) in earlier.items():
+            self.assertEqual(
+                (self.root / "litai/.literate" / name).lstat().st_ino, inode
+            )
+            self.assertTrue(
+                any(
+                    path.startswith(f"litai/.literate/{name}-after-{inode}")
+                    for path in second["retained_residue"]
+                ),
+                (prefix, second["retained_residue"]),
+            )
+            self.assertFalse(
+                any(
+                    path == f"litai/.literate/{name}"
+                    or path.startswith(f"litai/.literate/{name}/")
+                    for path in second["retained_residue"]
+                ),
+                "earlier evidence is never this envelope's residue",
+            )
         code, value = self.invoke("update", str(self.root))
         self.assertEqual(code, 0, value)
         self.assertTrue(value["result"]["layout"]["applicable"], value)
@@ -1823,6 +1884,162 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertEqual(code, 0, value)
         self.assertEqual(value["result"]["status"], "applied", value)
         self.assert_merged_and_moved()
+        # Evidence retained in place: every earlier rolled-back journal is
+        # the SAME native directory at its original coordinate.
+        literate = self.root / "litai" / ".literate"
+        for prefix, (name, inode) in earlier.items():
+            self.assertEqual((literate / name).lstat().st_ino, inode, prefix)
+            self.assertTrue((literate / name / "rolled-back").exists(), prefix)
+
+    def _resume_refuses(self, tamper):
+        """After a compensated PARTIAL, ``tamper`` changes one successor's
+        rolled-back journal; the resumed plan or apply refuses typed and the
+        tampered evidence is neither retired nor deleted."""
+        self._compensated_partial()
+        journals = self._rolled_back_journals()
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        identity = value["result"]["update_plan_identity"]
+        tamper(journals)
+        after_tamper = secure_census(self.root)
+        code, value = self.invoke("update", str(self.root))
+        if code == 0:
+            # Plan-time refusal is not required; the bound apply must refuse.
+            identity = value["result"]["update_plan_identity"]
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+        )
+        self.assertNotEqual(code, 0, value)
+        self.assertNotEqual(value.get("result", {}).get("status"), "applied", value)
+        for path in journals.values():
+            self.assertTrue(path.is_dir(), path)
+        # Nothing new (no successor attempt) and the tampered evidence,
+        # including any foreign sibling, preserved exactly.
+        self.assertEqual(secure_census(self.root), after_tamper)
+        return after_tamper
+
+    def test_compensated_partial_resume_refuses_a_foreign_successor_sibling(self):
+        """FOREIGN SIBLING: a directory carrying the chain prefix that no
+        owner issued (not the successor of the recorded inode) refuses the
+        resume and stays preserved exactly."""
+
+        def tamper(journals):
+            original = journals["framework-placement-"]
+            foreign = original.with_name(original.name + "-after-1")
+            foreign.mkdir(mode=0o700)
+
+        self._resume_refuses(tamper)
+
+    def test_crash_after_successor_admission_recovers_exactly(self):
+        """CRASH after the successor-attempt admission, before the new
+        journal exists: the retained envelope is recovered by ``update
+        --recover`` to the EXACT census of the state before that apply (the
+        earlier evidence never moved; nothing new remains but the recovered
+        envelope)."""
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_rolled_back as chain
+        from literate_ai.adapters import project_layout_update as composer
+
+        self._compensated_partial()
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        identity = value["result"]["update_plan_identity"]
+        before = secure_census(self.root)
+
+        class Crash(BaseException):
+            pass
+
+        original = chain.next_attempt
+
+        def crash(*args, **options):
+            target = original(*args, **options)
+            raise Crash(str(target))
+
+        with patch.object(chain, "next_attempt", side_effect=crash):
+            with self.assertRaises(Crash):
+                self.invoke(
+                    "update",
+                    str(self.root),
+                    "--apply",
+                    "--acknowledge",
+                    "--expect-plan",
+                    identity,
+                )
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
+        )
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--recover",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+        )
+        self.assertIn("result", value, value)
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assert_compensated_exactly(before, value["result"])
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
+
+    def test_compensated_partial_resume_refuses_a_changed_rolled_back_journal(self):
+        """CHANGED: an unissued member inside the framework owner's own
+        rolled-back journal refuses (canonical decoder closing membership)."""
+
+        def tamper(journals):
+            (journals["framework-placement-"] / "foreign").write_bytes(b"x\n")
+
+        self._resume_refuses(tamper)
+
+    def test_compensated_partial_resume_refuses_a_same_bytes_foreign_journal(self):
+        """FOREIGN: the content owner's rolled-back journal replaced by a
+        same-bytes copy (a NEW directory node no owner issued) refuses; the
+        recorded journal node binds the original only."""
+
+        def tamper(journals):
+            original = journals["content-update-"]
+            copy = original.with_name(original.name + ".copy")
+            shutil.copytree(original, copy, symlinks=True)
+            shutil.rmtree(original)  # fixture tamper: the original node is gone
+            os.rename(copy, original)
+
+        self._resume_refuses(tamper)
+
+    def test_unissued_rolled_back_journal_is_never_retired(self):
+        """FOREIGN (no issuing envelope): a genuine rolled-back journal whose
+        (owner, identity) no retained compensated envelope binds beside the
+        live completed placement is refused by the successor-attempt
+        authority itself; nothing is written."""
+        from literate_ai.adapters.project_layout_rolled_back import next_attempt
+
+        self._compensated_partial()
+        journal = self._rolled_back_journals()["framework-placement-"]
+        node = journal.lstat()
+        before = secure_census(self.root)
+
+        class Refused(Exception):
+            pass
+
+        def refuse(message):
+            raise Refused(message)
+
+        with self.assertRaises(Refused):
+            next_attempt(
+                self.root,
+                "framework",
+                "literate-ai:sha256:" + "0" * 64,
+                journal,
+                [node.st_dev, node.st_ino, node.st_mode],
+                refuse,
+            )
+        self.assertEqual(secure_census(self.root), before)
 
     def _tamper_refuses(self, tamper):
         """A changed completed placement refuses typed with NOTHING written,
@@ -1878,7 +2095,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
 
         self._tamper_refuses(tamper)
 
-    def test_interrupted_envelope_is_recovered_by_update_recover(self):
+    def _crash_mid_move(self):
+        """A real public apply killed inside the metadata move (after two
+        files moved); returns ``(identity, before-census)``."""
         from unittest.mock import patch
 
         from literate_ai.adapters import project_layout_migration as metadata
@@ -1914,6 +2133,39 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertEqual(
             composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
         )
+        return identity, before
+
+    def _recover(self, identity):
+        return self.invoke(
+            "update",
+            str(self.root),
+            "--recover",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+        )
+
+    def _early_record(self):
+        from literate_ai.adapters.project_layout_migration import (
+            ROOT_LOCK_CUSTODY,
+            layout_coordination,
+        )
+
+        record = layout_coordination(self.root).journal / ROOT_LOCK_CUSTODY
+        self.assertTrue(record.is_file(), record)
+        self.assertFalse((record.parent / "lock-custody.json").exists())
+        return record
+
+    def test_interrupted_envelope_is_recovered_by_update_recover(self):
+        """EARLY-ONLY root lock custody positive (int7): the crash precedes
+        placement completion, so only the early ``root-lock-custody.json``
+        exists; every reported root lock row's creating witness IS that
+        record, and recovery reaches the exact census."""
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_migration import ROOT_LOCK_CUSTODY
+
+        identity, before = self._crash_mid_move()
+        self._early_record()
         code, value = self.invoke("update", str(self.root))
         self.assertIn("result", value, value)
         result = value["result"]
@@ -1922,18 +2174,81 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             result["recover"],
             "litai update --recover --acknowledge --expect-plan " + identity,
         )
-        code, value = self.invoke(
-            "update",
-            str(self.root),
-            "--recover",
-            "--acknowledge",
-            "--expect-plan",
-            identity,
-        )
+        code, value = self._recover(identity)
         self.assertIn("result", value, value)
         self.assertEqual(value["result"]["status"], "compensated", value)
+        rows = [
+            row
+            for row in value["result"]["retained_coordination"]
+            if row.get("owner") == "metadata"
+        ]
+        self.assertTrue(rows, value["result"]["retained_coordination"])
+        for row in rows:
+            self.assertEqual(Path(row["witness"]).name, ROOT_LOCK_CUSTODY, row)
+            self.assertTrue(Path(row["witness"]).is_file(), row)
         self.assert_compensated_exactly(before, value["result"])
         self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
+
+    def test_interrupted_recovery_with_a_missing_early_record_reports_nothing(self):
+        """MISSING early record: no creating witness, so no root lock row is
+        reported (never guessed); the created locks stay as census delta."""
+        identity, before = self._crash_mid_move()
+        self._early_record().unlink()
+        code, value = self._recover(identity)
+        self.assertIn("result", value, value)
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assertFalse(
+            [
+                row
+                for row in value["result"]["retained_coordination"]
+                if row.get("owner") == "metadata"
+            ]
+        )
+        from tests.critical.test_update_layout_compensation_census import (
+            census_delta,
+        )
+
+        self.assertTrue(census_delta(self, self.root, before, value["result"]))
+
+    def test_interrupted_recovery_with_a_wrong_early_record_refuses(self):
+        """WRONG early record (another plan's identity): its decoder refuses
+        typed; the record is preserved, never trusted."""
+        import json
+
+        identity, _before = self._crash_mid_move()
+        record = self._early_record()
+        value = json.loads(record.read_bytes())
+        value["plan_identity"] = "sha256:" + "0" * 64
+        mode = record.stat().st_mode
+        record.chmod(0o600)
+        record.write_bytes(json.dumps(value).encode() + b"\n")
+        record.chmod(stat.S_IMODE(mode))
+        changed = record.read_bytes()
+        code, value = self._recover(identity)
+        self.assertNotEqual(code, 0, value)
+        self.assertNotEqual(value.get("result", {}).get("status"), "compensated", value)
+        self.assertEqual(record.read_bytes(), changed)
+
+    def test_preexisting_root_lock_is_never_reported(self):
+        """PRE-EXISTING root lock control: a root lock coordinate present
+        before the apply is not created by its reservation, so it is never a
+        custody row; recovery leaves it exactly as it was."""
+        lock = self.root / ".literate.project.json.write.lock"
+        if not lock.exists():
+            lock.write_bytes(b"")
+            lock.chmod(0o600)
+        identity, before = self._crash_mid_move()
+        code, value = self._recover(identity)
+        self.assertIn("result", value, value)
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assertNotIn(
+            ".literate.project.json.write.lock",
+            [row["path"] for row in value["result"]["retained_coordination"]],
+        )
+        self.assertEqual(
+            secure_census(self.root)[".literate.project.json.write.lock"],
+            before[".literate.project.json.write.lock"],
+        )
 
 
 _PARENT_FLAVOR = "flavors/lang-python/flavor.md"

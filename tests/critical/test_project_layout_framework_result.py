@@ -181,12 +181,23 @@ class FrameworkAuthorityResultTests(unittest.TestCase):
                         decode_framework_authority_result(changed)
 
     def test_codec_never_reopens_source_or_journal(self):
+        # int7 (Codex inert-result counter): os-level tripwires too, so a
+        # ``lexists``/``listdir`` chain walk inside the decoder is caught.
+        import os
+
+        successor = {**self.value, "journal": self.value["journal"] + "-after-12345"}
         with (
             patch.object(Path, "open", side_effect=AssertionError("codec opened")),
             patch.object(Path, "stat", side_effect=AssertionError("codec statted")),
             patch.object(Path, "lstat", side_effect=AssertionError("codec lstat")),
+            patch.object(os, "lstat", side_effect=AssertionError("codec os.lstat")),
+            patch.object(os, "stat", side_effect=AssertionError("codec os.stat")),
+            patch.object(os, "scandir", side_effect=AssertionError("codec scandir")),
+            patch.object(os, "listdir", side_effect=AssertionError("codec listdir")),
+            patch.object(os, "open", side_effect=AssertionError("codec os.open")),
         ):
             self.assertEqual(decode_framework_authority_result(self.value), self.value)
+            self.assertEqual(decode_framework_authority_result(successor), successor)
 
     def test_placement_cannot_claim_renewal_containment_or_qualification(self):
         for field, replacement in (
@@ -235,6 +246,11 @@ class FrameworkAuthorityResultTests(unittest.TestCase):
     def test_journal_must_match_the_exact_acknowledged_project_and_plan(self):
         for journal in (
             self.value["journal"] + "-other",
+            self.value["journal"] + "-after-",
+            self.value["journal"] + "-after-0",
+            self.value["journal"] + "-after-12x",
+            self.value["journal"] + "-after-1/inner",
+            self.value["journal"].replace("/litai/.literate/", "/litai/other/"),
             "litai/.literate/relative",
             "",
         ):
@@ -267,6 +283,15 @@ class FrameworkAuthorityResultTests(unittest.TestCase):
                 )
             )
             self.assertEqual(decode_framework_authority_result(value), value)
+            # int7: an attempt-chain successor spelling is pure data under the
+            # AUTHORED root (never host-converted, never filesystem-checked).
+            successor = {**value, "journal": value["journal"] + "-after-42"}
+            self.assertEqual(decode_framework_authority_result(successor), successor)
+            foreign = str(
+                path_type(project) / "other" / path_type(value["journal"]).name
+            )
+            with self.assertRaises(ProjectLayoutPlanError):
+                decode_framework_authority_result({**value, "journal": foreign})
 
     def test_recovery_scaffolding_must_remain_in_original_destination_scope(self):
         value = copy.deepcopy(self.value)

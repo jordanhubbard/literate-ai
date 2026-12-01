@@ -88,7 +88,12 @@ def _metadata_directory(root: Path) -> Path:
 
 
 def journal_path(root: Path, identity: str) -> Path:
-    return _metadata_directory(root) / journal_name(identity)
+    """The ACTIVE coordinate of this identity's attempt chain (int7: the
+    canonical name unless a compensated PARTIAL resume issued a successor
+    attempt; earlier attempts are never moved)."""
+    from literate_ai.adapters.project_layout_rolled_back import active
+
+    return active(_metadata_directory(root), journal_name(identity))
 
 
 def _node(value) -> list[int]:
@@ -529,6 +534,8 @@ class ContentJournal:
         if not parent.is_dir() or parent.is_symlink():
             _fail("uncontained", "the framework metadata directory is unavailable")
         stage = parent / (_STAGE + _digest(self.identity))
+        if os.path.lexists(self.directory) and not os.path.lexists(stage):
+            self.directory = _successor_attempt(root, self.directory, self.identity)
         if os.path.lexists(self.directory) or os.path.lexists(stage):
             _fail("exists", "a content journal for this plan already exists")
         metadata_node = _directory_node(parent)
@@ -672,6 +679,30 @@ class ContentJournal:
             )
             _flush(target.parent)
             self._phase(f"placed:{index}")
+
+
+def _successor_attempt(root: Path, journal: Path, identity: str) -> Path:
+    """Compensated PARTIAL resume (int7): an occupied ACTIVE coordinate is
+    admitted ONLY as this owner's OWN rolled-back journal for exactly this
+    plan identity (the ONE canonical decoder: sealed owner-witnessed intent,
+    recorded nodes, rolled-back marker, exact issued membership) issued as a
+    successor step of a retained compensated envelope that preserved the live
+    completed metadata placement; the new journal takes the chain's successor
+    coordinate and the earlier evidence is never moved. Anything else keeps
+    the original ``exists`` refusal."""
+    from literate_ai.adapters.project_layout_rolled_back import next_attempt
+
+    def refuse(message):
+        _fail("exists", f"a content journal for this plan already exists: {message}")
+
+    if not os.path.lexists(journal / "rolled-back"):
+        refuse("not rolled back")
+    if not _admit_journal(journal.parent.parent, journal, identity):
+        refuse("not decoded as this owner's journal")
+    intent = _decode_intent(journal, identity)
+    return next_attempt(
+        root, "content", identity, journal, intent["journal_node"], refuse
+    )
 
 
 def _parent_row(root: Path, relative: str, directories: list[dict]) -> dict:
@@ -954,14 +985,25 @@ def admit_content_step_residue(root: Path, base: Path, expected: str) -> set[str
     admitted: set[str] = set()
     if type(expected) is not str or not expected:
         return admitted
-    for name in (_PREFIX + _digest(expected), _STAGE + _digest(expected)):
-        journal = literate / name
+    from literate_ai.adapters.project_layout_rolled_back import chain, unchained
+
+    canonical = _PREFIX + _digest(expected)
+    if unchained(literate, canonical):
+        return set()  # a sibling off the attempt chain: nothing is admitted
+    # int7: every attempt on this identity's chain (earlier attempts stay in
+    # place), and the crashed stage, each by the same canonical decoder.
+    for journal in (
+        *chain(literate, canonical),
+        literate / (_STAGE + _digest(expected)),
+    ):
         if os.path.lexists(journal):
             admitted |= _admit_journal(base, journal, expected)
     return admitted
 
 
 def _admit_journal(base: Path, journal: Path, expected: str | None) -> set[str]:
+    from literate_ai.adapters.project_layout_rolled_back import chain, is_chain_name
+
     name = journal.name
     try:
         raw = json.loads(_read_bounded(journal / "intent.json")[0])
@@ -971,8 +1013,12 @@ def _admit_journal(base: Path, journal: Path, expected: str | None) -> set[str]:
         canonical = (_PREFIX if name.startswith(_PREFIX) else _STAGE) + _digest(
             identity
         )
-        if name != canonical:
-            return set()
+        if name != canonical and (
+            not name.startswith(_PREFIX)
+            or not is_chain_name(name, canonical)
+            or journal not in chain(journal.parent, canonical)
+        ):
+            return set()  # off this identity's attempt chain (int7)
         intent = _decode_intent(journal, identity)
         members = _issued_members(
             journal, intent, identity, rolled=name.startswith(_PREFIX)

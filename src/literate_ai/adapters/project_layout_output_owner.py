@@ -94,6 +94,7 @@ _MAX_CUSTODY_RECORDS = 128
 _PID = re.compile(rb"[0-9]{1,20}")
 CODEGRAPH_WRITER_LOCK_NAME = "codegraph.lock"
 _JOURNAL_NAME = re.compile(re.escape(JOURNAL_PREFIX) + r"[0-9a-f]{64}")
+_CHAIN_INFIX = "-after-"  # project_layout_rolled_back.INFIX
 _RECORD_NAME = re.compile(r"([0-9]{5})\.(intent|issued)\.json")
 _JOURNAL_MEMBERS = {
     "intent.json",
@@ -779,11 +780,14 @@ def decode_output_plan(value: Any, *, root: Path, expected: str) -> dict:
 
 
 def journal_path(root: Path, expected: str) -> Path:
-    return (
-        Path(root)
-        / "litai/.literate"
-        / (JOURNAL_PREFIX + canonical_identity({"output_plan": expected}).digest)
-    )
+    """The ACTIVE coordinate of this plan's attempt chain (int7)."""
+    from literate_ai.adapters.project_layout_rolled_back import active
+
+    return active(Path(root) / "litai/.literate", _canonical_name(expected))
+
+
+def _canonical_name(expected: str) -> str:
+    return JOURNAL_PREFIX + canonical_identity({"output_plan": expected}).digest
 
 
 def history_path(root: Path, expected: str) -> Path:
@@ -1549,6 +1553,38 @@ def _retire_idle_locks(
 # Apply / recover / archive
 
 
+def _successor_attempt(root: Path, journal: Path, expected: str) -> Path:
+    """Compensated PARTIAL resume (int7): an occupied ACTIVE coordinate is
+    admitted ONLY as this owner's OWN rolled-back journal for exactly this
+    plan (the ONE canonical decoder, ``admit_output_config_residue``: name and
+    root node bound to the decoded plan, exact member closure, every issued
+    node, the exact rolled-back marker) issued as a successor step of a
+    retained compensated envelope that preserved the live completed metadata
+    placement; the new journal takes the chain's successor coordinate and the
+    earlier evidence is never moved. Anything else keeps the original
+    ``recovery_pending`` refusal."""
+    from literate_ai.adapters.project_layout_migration import _file
+    from literate_ai.adapters.project_layout_rolled_back import next_attempt
+
+    def refuse(message):
+        _fail(
+            "recovery_pending",
+            f"an output/config journal already exists: {message}",
+        )
+
+    marker = journal / "rolled-back"
+    if not _exists(marker) or _file(marker)[1] != b"output/config rolled back\n":
+        refuse("not rolled back")
+    base = journal.parent.parent
+    prefix = journal.relative_to(base).as_posix()
+    if prefix not in admit_output_config_residue(root, base):
+        refuse("not decoded as this owner's journal")
+    intent = _load_intent(journal, root, expected)
+    return next_attempt(
+        root, "output/config", expected, journal, intent["journal_node"], refuse
+    )
+
+
 def apply_output_config(
     start: Path,
     expected: str,
@@ -1582,6 +1618,8 @@ def apply_output_config(
         # stage or lock coordinate is created, so every node this update
         # creates is owner-issued in it (G8), including on preflight refusal.
         journal = journal_path(root, expected)
+        if _exists(journal):
+            journal = _successor_attempt(root, journal, expected)
         if _exists(journal):
             _fail("recovery_pending", "an output/config journal already exists")
         parent = journal.parent
@@ -1854,9 +1892,15 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
     admitted: set[str] = set()
     if not _exists(literate):
         return admitted
+    from literate_ai.adapters.project_layout_rolled_back import chain
+
     for journal in sorted(literate.iterdir()):
-        if not _JOURNAL_NAME.fullmatch(journal.name):
+        canonical = journal.name.split(_CHAIN_INFIX, 1)[0]
+        if not _JOURNAL_NAME.fullmatch(canonical):
             continue
+        if canonical != journal.name and journal not in chain(literate, canonical):
+            # int7: a sibling off its plan's attempt chain is never admitted.
+            _fail("recovery_conflict", "output/config journal is off its chain")
         try:
             raw = json.loads(_file(journal / "intent.json")[1])
             identity = raw["plan"]["plan_identity"]
@@ -1864,10 +1908,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
             raise ProjectLayoutPlanError(
                 "recovery_conflict", "output/config journal intent is invalid"
             ) from exc
-        if (
-            type(identity) is not str
-            or journal.name != journal_path(root, identity).name
-        ):
+        if type(identity) is not str or canonical != _canonical_name(identity):
             _fail("recovery_conflict", "output/config journal name binds another plan")
         intent = _load_intent(journal, root, identity)
         if _node(journal, "directory") != intent["journal_node"]:

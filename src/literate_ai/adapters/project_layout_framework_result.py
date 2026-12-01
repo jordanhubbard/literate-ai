@@ -99,13 +99,24 @@ def decode_framework_authority_result(value):
         ):
             _fail("framework bound step identity is not this native plan's")
         named = bound["plan_identity"]
-    expected = (
-        root
-        / "litai"
-        / ".literate"
-        / ("framework-placement-" + canonical_identity({"layout_plan": named}).digest)
+    from literate_ai.adapters.project_layout_rolled_back import is_chain_name
+
+    # PURE DATA (no filesystem): the journal is spelled inside the authored
+    # root's ``litai/.literate`` as this plan's canonical name or a
+    # syntactically valid attempt-chain successor (int7). Chain membership and
+    # native node custody are proved by the owner's decoder at the point of
+    # use, never here.
+    canonical = (
+        "framework-placement-" + canonical_identity({"layout_plan": named}).digest
     )
-    if type(value["journal"]) is not str or value["journal"] != str(expected):
+    directory = root / "litai" / ".literate"
+    journal = value["journal"]
+    if (
+        type(journal) is not str
+        or path_type(journal).parent != directory
+        or str(directory / path_type(journal).name) != journal
+        or not is_chain_name(path_type(journal).name, canonical)
+    ):
         _fail("framework journal differs from its acknowledged project and plan")
     if not applying:
         retained = value["retained_scaffolding"]

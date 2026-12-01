@@ -194,17 +194,17 @@ def marker_witness(journal, intent, name):
 
 
 def journal_path(root, expected):
+    from literate_ai.adapters.project_layout_rolled_back import active
     from literate_ai.contracts import ContentIdentity
 
     ContentIdentity.parse_uri(expected)
-    return (
-        root
-        / "litai/.literate"
-        / (
-            "framework-placement-"
-            + canonical_identity({"layout_plan": expected}).digest
-        )
-    )
+    # int7: the ACTIVE coordinate of this plan's attempt chain (the canonical
+    # name unless a compensated PARTIAL resume issued a successor attempt).
+    return active(Path(root) / "litai/.literate", _canonical_name(expected))
+
+
+def _canonical_name(expected):
+    return "framework-placement-" + canonical_identity({"layout_plan": expected}).digest
 
 
 def _bound(value, plan):
@@ -600,6 +600,27 @@ def _validate_witnesses(intent):
         _fail("framework creation security witnesses are malformed")
 
 
+def _successor_attempt(root, destination, bound):
+    """Compensated PARTIAL resume (int7): the occupied ACTIVE coordinate is
+    admitted ONLY as this owner's OWN rolled-back journal for exactly this
+    bound plan, proved by the ONE canonical residue decoder (recorded nodes,
+    intent, rolled-back marker, closed membership) and issued as a successor
+    step of a retained compensated envelope that preserved the live completed
+    metadata placement. The new journal then takes the chain's successor
+    coordinate; the earlier evidence is never moved. Anything else is the
+    original pending-intent refusal."""
+    from literate_ai.adapters.project_layout_rolled_back import next_attempt
+
+    if bound is None or not os.path.lexists(destination / "rolled-back"):
+        _fail("original framework intent is already pending")
+    identity = bound["plan_identity"]
+    _admit_one(root, root / "litai", identity, destination)
+    _journal, intent = _decode(root, identity, destination)
+    return next_attempt(
+        root, "framework", identity, destination, intent["journal_node"], _fail
+    )
+
+
 def _stage(selection, expected, components, lease, namespace, bound=None):
     root, plan = selection.context.root, selection.public_plan
     entries = _entries(plan)
@@ -609,7 +630,7 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
         root, expected if bound is None else bound["plan_identity"]
     )
     if os.path.lexists(destination):
-        _fail("original framework intent is already pending")
+        destination = _successor_attempt(root, destination, bound)
     from literate_ai.adapters.project_layout_filesystem import (
         create_witnessed_directory,
         hold_witnessed_staging,
@@ -918,9 +939,15 @@ def apply_framework_authority(
 def _decode(root, expected, journal=None):
     """``journal``: the SAME owner journal at another base (the metadata
     rollback's ``future``); named exactly as ``journal_path`` names it."""
+    from literate_ai.adapters.project_layout_rolled_back import (
+        is_chain_name,
+        require_link,
+    )
+
+    canonical = _canonical_name(expected)
     if journal is None:
         journal = journal_path(root, expected)
-    elif journal.name != journal_path(root, expected).name:
+    elif not is_chain_name(journal.name, canonical):
         _fail("framework journal name binds another plan")
     try:
         intent = json.loads(
@@ -1086,6 +1113,9 @@ def _decode(root, expected, journal=None):
             native._mode(row["mode"])
             if stat.S_IMODE(row["node"][2]) != row["mode"]:
                 _fail("framework created-directory native mode differs")
+        # int7: a successor-attempt coordinate is bound to its chain (the
+        # previous member's live node) and to its own recorded node.
+        require_link(journal, canonical, intent["journal_node"][1], _fail)
         return journal, intent
     except ProjectLayoutPlanError:
         raise
@@ -1340,10 +1370,34 @@ def admit_framework_residue(root, base, expected):
     re-proved after validation: any member not admitted refuses. No journal
     admits nothing.
     """
+    from literate_ai.adapters.project_layout_rolled_back import chain, unchained
+
     root, base = Path(root), Path(base)
-    journal = base / ".literate" / journal_path(root, expected).name
-    if not os.path.lexists(journal):
-        return set()
+    canonical = _canonical_name(expected)
+    if unchained(base / ".literate", canonical):
+        _fail("framework residue holds a sibling that is not on its attempt chain")
+    admitted = set()
+    # Every attempt on this plan's chain (int7: a resumed PARTIAL journals at
+    # the successor coordinate; earlier attempts stay in place), each by the
+    # same canonical decoder.
+    members = chain(base / ".literate", canonical)
+    for index, journal in enumerate(members):
+        if (
+            index
+            and index == len(members) - 1
+            and not os.path.lexists(journal / "rolled-back")
+        ):
+            # A resumed chain's ACTIVE successor attempt (never the canonical
+            # first one, whose non-rolled-back journal still refuses) is the
+            # live operation's own journal, never residue: nothing is
+            # admitted for it, so the caller's guard sees its members.
+            continue
+        admitted |= _admit_one(root, base, expected, journal)
+    return admitted
+
+
+def _admit_one(root, base, expected, journal):
+    root, base = Path(root), Path(base)
     journal, intent = _decode(root, expected, journal)
     if intent["schema"] != _JOURNAL_V4 or intent["bound"] is None:
         _fail("only a bound v4 framework journal is successor residue")

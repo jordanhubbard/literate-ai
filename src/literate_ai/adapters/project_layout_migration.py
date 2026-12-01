@@ -1823,6 +1823,10 @@ def _journal(
 
 
 LOCK_CUSTODY = "lock-custody.json"
+# int7: the ROOT-location rows the apply's reservation CREATED, recorded while
+# held and BEFORE the first move, so a crash before placement completes still
+# has the creating witness of its root lock coordinates (G8/core-16).
+ROOT_LOCK_CUSTODY = "root-lock-custody.json"
 
 
 LOCK_CUSTODY_SCHEMA = "literate-ai/layout-lock-custody@1"
@@ -1906,12 +1910,24 @@ def _lock_custody(
 
 
 def _read_lock_custody(journal: Path, root: Path, plan: dict) -> dict | None:
+    """The decoded record only (see ``_read_lock_custody_at``)."""
+    return _read_lock_custody_at(journal, root, plan)[0]
+
+
+def _read_lock_custody_at(
+    journal: Path, root: Path, plan: dict
+) -> tuple[dict | None, Path | None]:
     """This journal's own lock custody record, decoded and bound to project
     and plan; ``None`` when the journal never wrote one (a crash before
     placement completed)."""
     path = journal / LOCK_CUSTODY
+    early = False
     if not os.path.lexists(path):
-        return None
+        # Crash before completion (int7): the early root-only record, if the
+        # reservation wrote one; same decoder, root rows only.
+        path, early = journal / ROOT_LOCK_CUSTODY, True
+        if not os.path.lexists(path):
+            return None, None
     try:
         value = json.loads(_file(path)[1])
         rows = value["rows"]
@@ -1921,6 +1937,7 @@ def _read_lock_custody(journal: Path, root: Path, plan: dict) -> dict | None:
             or value["plan_identity"] != plan["plan_identity"]
             or type(rows) is not dict
             or not set(rows) <= lock_custody_coordinates(root, plan)
+            or (early and any(name.startswith("litai/") for name in rows))
             or any(
                 type(row) is not dict
                 or row.get("kind") not in {"file", "directory"}
@@ -1936,7 +1953,7 @@ def _read_lock_custody(journal: Path, root: Path, plan: dict) -> dict | None:
         raise ProjectLayoutPlanError(
             "recovery_conflict", "the lock custody record is invalid"
         ) from exc
-    return value
+    return value, path  # the SAME selected, validated coordinate
 
 
 def _require_preexisting_root_locks(root: Path, journal: Path, plan: dict) -> None:
@@ -1998,7 +2015,9 @@ def compensated_lock_coordinates(root: Path, expected: str) -> list[dict]:
                 continue
         except (ProjectLayoutPlanError, OSError, ValueError):
             continue  # another plan's (or foreign) journal: not this witness
-        custody = _read_lock_custody(journal, root, intent["plan"])
+        # The witness is the EXACT record this decode selected and validated
+        # (final or early-only), never a re-selection.
+        custody, witness = _read_lock_custody_at(journal, root, intent["plan"])
         if custody is None:
             continue
         for relative, row in sorted(custody["rows"].items()):
@@ -2023,7 +2042,7 @@ def compensated_lock_coordinates(root: Path, expected: str) -> list[dict]:
                     "node": list(row["node"]),
                     "security": row["security"],
                     "owner": "metadata",
-                    "witness": str(journal / LOCK_CUSTODY),
+                    "witness": str(witness),
                 }
             )
     return rows
@@ -2338,6 +2357,21 @@ def _apply_legacy_layout_migration(
         future = journal / "future"
         try:
             with _reserve(root, future) as reservation:
+                # While HELD and before any move: the creating witness of the
+                # ROOT lock coordinates this reservation created (int7), so a
+                # crash before completion is compensated to the exact census.
+                early = _lock_custody(
+                    root, plan, reservation.created_root, reservation.descriptors
+                )
+                early["rows"] = {
+                    name: row
+                    for name, row in early["rows"].items()
+                    if not name.startswith("litai/")
+                }
+                _write(
+                    journal / ROOT_LOCK_CUSTODY,
+                    canonical_json_bytes(early) + b"\n",
+                )
                 _guard_git(root, plan)
                 census = _guard_application(root, plan, placed=False)
                 _require_worktree_members(root, (*intent["files"], *intent["edits"]))
