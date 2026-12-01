@@ -70,6 +70,7 @@ __all__ = [
 _ACTIVE: ContextVar = ContextVar("project_layout_observation", default=None)
 _STATE: dict[type, object] = {}
 _REFERENCE: set[type] = set()
+_SHARED: set[type] = set()
 
 
 class Unobservable(Exception):
@@ -80,17 +81,27 @@ class ObservationMismatch(AssertionError):
     """DERIVE asked for an owner call the observation does not hold."""
 
 
-def observable_state(cls, state=None, *, reference: bool = False):
+def observable_state(cls, state=None, *, reference: bool = False, shared: bool = False):
     """Register a canonical encoding for one owner result class.
 
     ``state(value)`` returns the complete value state (encoded strictly);
     ``reference=True`` encodes by object identity (for issued, immutable
     owner objects such as planned predecessors, held alive by the record).
+    ``shared=True``: an identity-BOUND owner object (an original Component
+    store bound to its namespace registry) is ENCODED by its complete state
+    (``state`` must include the registry binding its reads depend on) but
+    never copied: the record holds the original object, so a fresh OBSERVE
+    re-reads through the same bound owner. Because such an object can
+    change after it was recorded, :func:`observe_again` compares every
+    re-executed call's arguments with the recorded key BEFORE the call and
+    treats any difference as a difference (no read is performed).
     """
     if reference:
         _REFERENCE.add(cls)
     else:
         _STATE[cls] = state or (lambda value: dict(vars(value)))
+        if shared:
+            _SHARED.add(cls)
     return cls
 
 
@@ -328,6 +339,7 @@ def _clone(value, memo=None):
     if (
         isinstance(value, (PurePath, enum.Enum, type))
         or kind in _REFERENCE
+        or kind in _SHARED
         or _named_function(value)
     ):
         return value
@@ -377,7 +389,13 @@ def _clone(value, memo=None):
         _canonical_exception(value, {})  # supported exception types only
         import copy as _copy
 
-        copy_ = _copy.copy(value)
+        try:
+            copy_ = _copy.copy(value)
+        except Exception:
+            # An ``__init__(code, message)`` cannot be re-run from ``args``:
+            # rebuild without ``__init__``; the complete-state check below
+            # decides whether the copy is faithful.
+            copy_ = kind.__new__(kind, *value.args)
         memo[key] = (copy_, value)
         base = _builtin_base(kind)
         names = (
@@ -387,6 +405,10 @@ def _clone(value, memo=None):
         )
         for name in (*names, *_slot_names(kind)):
             if hasattr(value, name):
+                if getattr(value, name) is None and getattr(copy_, name, None) is None:
+                    # An unset native slot (e.g. OSError.filename2) stays
+                    # unset: setting it to None changes ``str(exc)``.
+                    continue
                 try:
                     setattr(copy_, name, _clone(getattr(value, name), memo))
                 except (AttributeError, TypeError):
@@ -396,7 +418,7 @@ def _clone(value, memo=None):
         copy_.__cause__ = _clone(value.__cause__, memo)
         copy_.__context__ = _clone(value.__context__, memo)
         copy_.__suppress_context__ = value.__suppress_context__
-        if canonical(copy_) != canonical(value):
+        if canonical(copy_) != canonical(value) or str(copy_) != str(value):
             # The copy would not reproduce the exception's complete state.
             raise Unobservable(_name(kind))
     else:
@@ -443,9 +465,13 @@ def _key(name, args, kwargs):
 
 
 def _strict(compute):
+    """The encoding/copy, or None (unobservable). ANY failure to encode or
+    copy (not only Unobservable: e.g. an exception class whose ``__init__``
+    does not take its own ``args``) makes the outcome unobservable; it never
+    escapes into the owner call, so recording stays transparent."""
     try:
         return compute()
-    except Unobservable:
+    except Exception:
         return None
 
 
@@ -757,11 +783,20 @@ def observe_again(observation: Observation) -> tuple[bool, list]:
     token = _ACTIVE.set(None)
     try:
         for recorded in observation.outcomes:
+            args = tuple(_clone(a) for a in recorded.args)
+            kwargs = {k: _clone(v) for k, v in recorded.kwargs.items()}
+            if _strict(functools.partial(_key, recorded.name, args, kwargs)) != (
+                recorded.key
+            ):
+                # A shared (identity-bound) argument changed state since it
+                # was recorded: the full proof would not issue this call with
+                # these arguments. A difference, decided before any read.
+                return False, fresh
             outcome, _result = _execute(
                 recorded.name,
                 recorded.function,
-                tuple(_clone(a) for a in recorded.args),
-                {k: _clone(v) for k, v in recorded.kwargs.items()},
+                args,
+                kwargs,
                 memo,
                 clones,
             )

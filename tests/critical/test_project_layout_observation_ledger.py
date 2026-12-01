@@ -523,6 +523,80 @@ class CodexCounterTests(unittest.TestCase):
         self.assertIsNone(record.observation(None))
 
 
+class _CodedError(RuntimeError):
+    """The typed-error shape of ProjectLayoutPlanError / store errors."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class _OpaqueError(RuntimeError):
+    def __init__(self, code):
+        super().__init__()
+        self._code = code
+
+    def __str__(self):
+        return f"opaque {id(self)}"
+
+
+class ExceptionCloneTests(unittest.TestCase):
+    """perf3: recording an owner's typed error is transparent (it once raised
+    TypeError from ``copy.copy`` re-running ``__init__(code, message)``), and
+    a served error renders exactly as the live one."""
+
+    def test_coded_error_is_transparent_observable_and_served(self):
+        state = {"code": "a"}
+
+        @observed("model.coded")
+        def coded():
+            raise _CodedError(state["code"], "refused")
+
+        def derive():
+            try:
+                coded()
+            except _CodedError as exc:
+                return (exc.code, str(exc))
+
+        with recording() as record:
+            value = derive()
+        self.assertEqual(value, ("a", "refused"))
+        observation = record.observation(value)
+        self.assertIsNotNone(observation)
+        with serving(observation.outcomes, live=False):
+            self.assertEqual(derive(), value)
+        self.assertTrue(observe_again(observation)[0])
+        state["code"] = "b"
+        self.assertFalse(observe_again(observation)[0])
+
+    def test_served_oserror_renders_as_live(self):
+        @observed("model.missing")
+        def missing():
+            raise FileNotFoundError(2, "No such file or directory", "/x")
+
+        def derive():
+            try:
+                missing()
+            except FileNotFoundError as exc:
+                return str(exc)
+
+        with recording() as record:
+            value = derive()
+        with serving(record.observation(value).outcomes, live=False):
+            self.assertEqual(derive(), value)
+        self.assertNotIn("-> None", value)
+
+    def test_unfaithful_copy_is_unobservable_but_transparent(self):
+        @observed("model.opaque")
+        def opaque():
+            raise _OpaqueError("c")
+
+        with recording() as record:
+            with self.assertRaises(_OpaqueError):
+                opaque()
+        self.assertIsNone(record.observation(None))
+
+
 def _derive_plain():
     return _derive()
 
