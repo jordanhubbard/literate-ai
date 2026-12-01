@@ -562,6 +562,9 @@ def _initialize_component_catalog_project(case, *, stale=False):
     catalogs = InheritedCatalogPlan(
         lineage, (flavor_item(child, "lang-python", "lang-python"), peer)
     )
+    # Exposed for successors that model the parent snapshot source (the
+    # content owner's resolver/catalog planner; no network).
+    case.lineage, case.catalogs = lineage, catalogs
     FilesystemProjectInitializationAdapter(
         standard_binding_provider=lambda: None,
         initialization_origin_provider=origin,

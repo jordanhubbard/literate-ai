@@ -137,11 +137,28 @@ class CoreCompensationCensusTests(LegacyFixture):
         modeled = modeled_origin()
         modeled.__enter__()
         self.addCleanup(modeled.__exit__, None, None, None)
-        self.steps = composer.default_steps()
+        registered = composer.default_steps()
         self.assertEqual(
-            [step.name for step in self.steps],
-            ["metadata", "catalog", "framework", "finalization", "output/config"],
+            [step.name for step in registered],
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
         )
+        # Every REGISTERED owner, in the registered order (renewal and
+        # content included). The content owner is the registered one, bound
+        # to the fixture's initializing origin exactly as content's own
+        # journeys bind it (its default provider reads the installed origin).
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.critical.test_update_layout_content import _origin
+
+        origin = _origin(self.root)
+        self.steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
 
     def plan(self):
         plan = composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
@@ -178,9 +195,14 @@ class CoreCompensationCensusTests(LegacyFixture):
         self.assertEqual(result["status"], "compensated", result)
         self.assertEqual(
             [(row["owner"], row["status"]) for row in result["compensation"]],
+            # The REVERSE of the seven registered owners: content never
+            # applied (failure after output/config); renewal and
+            # finalization wrote nothing on this non-RENEW fixture.
             [
+                ("content", "refused_before_write"),
                 ("output/config", "compensated"),
                 ("finalization", "refused_before_write"),
+                ("renewal", "refused_before_write"),
                 ("framework", "compensated"),
                 ("catalog", "refused_before_write"),
                 ("metadata", "compensated"),
@@ -305,12 +327,17 @@ class CoreCompensationCensusTests(LegacyFixture):
         result = self.apply(plan, substitute)
         self.assertEqual(result["status"], "recovery_required", result)
         self.assertEqual(
-            result["compensation"][0],
-            {
-                "owner": "output/config",
-                "status": "recovery_required",
-                "error": "project.layout.recovery_conflict",
-            },
+            # Reverse order: content (never applied) first, then the
+            # output/config owner's typed refusal.
+            result["compensation"][:2],
+            [
+                {"owner": "content", "status": "refused_before_write"},
+                {
+                    "owner": "output/config",
+                    "status": "recovery_required",
+                    "error": "project.layout.recovery_conflict",
+                },
+            ],
         )
         self.assertEqual(lineage.read_bytes(), b"foreign")
         kept = [
@@ -396,12 +423,17 @@ class CoreCompensationCensusTests(LegacyFixture):
         result = self.apply(plan, tamper)
         self.assertEqual(result["status"], "recovery_required", result)
         self.assertEqual(
-            result["compensation"][0],
-            {
-                "owner": "output/config",
-                "status": "recovery_required",
-                "error": "project.layout.foreign_state",
-            },
+            # Reverse order: content (never applied) first, then the
+            # output/config owner's typed refusal.
+            result["compensation"][:2],
+            [
+                {"owner": "content", "status": "refused_before_write"},
+                {
+                    "owner": "output/config",
+                    "status": "recovery_required",
+                    "error": "project.layout.foreign_state",
+                },
+            ],
         )
         self.assertFalse(os.path.lexists(lineage))  # never moved back
         kept = [
@@ -604,3 +636,152 @@ class WitnessedParentBindingCounter(unittest.TestCase):
         self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
         self.assertFalse(os.path.lexists(parent / ".litai-locks"))
         self.assertTrue(made[0].path.is_dir())  # the stage is preserved
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class RenewCompensationCensusTests(unittest.TestCase):
+    """Integration-3 (Codex CENSUS GAP): the EXACT whole-root/security census
+    of a NON-EMPTY RENEW rollback. Fixture: the MANDATORY stale-Flavor
+    catalog RENEW (``StaleCatalogRenewalStepTests``: the inherited Component's
+    pair was produced against an earlier Flavor revision, so the normal
+    producer RENEWS it through a real @3 journal, taking its Component
+    operation/audit/lock store locks mid-update). EVERY registered owner in
+    the registered order; a failure injected after output/config. The
+    compensated tree must equal the original census EXACTLY apart from the
+    reported ``retained_coordination`` rows and the retained journals
+    (core-16 ``census_delta``; no prefix, name or lock-directory waiver).
+
+    Evidence: CURRENT-source fixture, modeled initialization origin; NOT
+    published 1.3.1; NOT native Windows/Darwin."""
+
+    def setUp(self):
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.critical.test_update_layout_renewal_step import (
+            _initialize_component_catalog_project,
+        )
+        from tests.support.fixtures_test_repository_updates import origin
+
+        _initialize_component_catalog_project(self, stale="flavor")
+        registered = composer.default_steps()
+        self.assertEqual(
+            [step.name for step in registered],
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
+        )
+        self.origin = origin
+        bound = origin()
+        self.steps = (*registered[:-1], content_step(origin_provider=lambda: bound))
+
+    def modeled(self):
+        """The modeled initialization origin, plus the content owner's parent
+        snapshot source answering ONLY from this fixture's own lineage and
+        inherited catalogs (as content's ``_Parent`` journeys model it; no
+        network, no upstream change), under the reviewed content inputs."""
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_framework_resources as res
+        from literate_ai.adapters.project_layout_content_step import content_inputs
+        from tests.critical.test_update_layout_content import _STAMP, replace_lineage
+
+        stack = ExitStack()
+        stack.enter_context(
+            patch.object(res, "_read_current_origin", return_value=self.origin())
+        )
+        stack.enter_context(
+            patch(
+                "literate_ai.application.repository_lineage."
+                "resolve_repository_lineage",
+                lambda selection, _provider: self.lineage,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "literate_ai.adapters.repository_catalogs.plan_inherited_catalogs",
+                lambda lineage, _provider: replace_lineage(self.catalogs, lineage),
+            )
+        )
+        provider = SimpleNamespace(
+            update_blobs=lambda *_args: {},
+            deadline_evidence={},
+            list_remote_heads=lambda _url: (),
+        )
+        stack.enter_context(
+            content_inputs(
+                composer.content_decisions(),
+                None,
+                provider=provider,
+                # ONE reviewed provenance instant for plan and apply (the
+                # apply's locked re-plan binds it, as content's journeys do).
+                provenance_time=_STAMP,
+            )
+        )
+        return stack
+
+    def test_nonempty_renew_rollback_restores_the_exact_census(self):
+        from literate_ai.adapters import project_layout_catalog_renewal as catalog
+
+        with self.modeled():
+            plan = composer.plan_update_layout(
+                self.root,
+                _DECISIONS,
+                steps=self.steps,
+                content=composer.content_decisions(),
+            )
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        rows = {row["owner"]: row for row in plan["steps"]}
+        renew = [e for e in rows["renewal"]["effects"] if e["action"] == "renew"]
+        self.assertTrue(renew, "the fixture must plan a real RENEW")
+        identity = rows["renewal"]["plan_identity"]
+        before = secure_census(self.root)
+        seen = {}
+
+        def boom(owner):
+            if owner == "renewal":
+                # The RENEW really happened: its @3 journal is terminal.
+                seen["journals"] = catalog.terminal_catalog_renewal_journals(
+                    self.root, identity
+                )
+            if owner == "output/config":
+                raise ValueError("injected after a non-empty RENEW")
+
+        with self.modeled():
+            result = composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                _DECISIONS,
+                steps=self.steps,
+                audit=lambda *_a, **_k: (),
+                after_step=boom,
+                content=composer.content_decisions(),
+            )
+        self.assertTrue(seen.get("journals"), "the RENEW journal was never terminal")
+        self.assertEqual(result["status"], "compensated", result)
+        statuses = [(row["owner"], row["status"]) for row in result["compensation"]]
+        self.assertEqual(
+            [owner for owner, _status in statuses],
+            [
+                "content",
+                "output/config",
+                "finalization",
+                "renewal",
+                "framework",
+                "catalog",
+                "metadata",
+            ],
+        )
+        self.assertIn(("renewal", "compensated"), statuses)
+        self.assertEqual(
+            census_delta(self, self.root, before, result),
+            [],
+            "census differences outside the reported retained set",
+        )
+

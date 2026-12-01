@@ -48,6 +48,7 @@ from literate_ai.adapters.project_updates import (
 )
 from literate_ai.contracts import ProjectInitializationOrigin
 from literate_ai.projects import ProjectConfigurationStore
+from tests.critical.test_update_layout_compensation_census import secure_census
 from tests.critical.test_update_layout_composer import census
 from tests.critical.test_update_layout_framework_predecessor import (
     _REFERENCE,
@@ -848,21 +849,20 @@ class _Journey(LegacyFixture):
         self.assertFalse((self.root / self.EDITED).exists())
 
     def assert_compensated_exactly(self, before, value):
-        retained = tuple(
-            os.path.relpath(r, self.root) if os.path.isabs(r) else r
-            for r in value.get("retained") or ()
+        """Core-16's canonical exact census (BATCH-PLAN "CORE->CONTENT
+        EXACT-CENSUS HELPER SPEC"): ``before`` is ``secure_census`` (mode,
+        inode, bytes, uid/gid/ACL); only the EXACT non-recursive
+        ``retained_coordination`` rows and the retained journals created
+        inside the coordination container are exempt. No prefix waiver."""
+        from tests.critical.test_update_layout_compensation_census import (
+            census_delta,
         )
 
-        def outside(rows):
-            return {
-                key: row
-                for key, row in rows.items()
-                if not any(
-                    key == r or key.startswith(r.rstrip("/") + "/") for r in retained
-                )
-            }
-
-        self.assertEqual(outside(census(self.root)), outside(before))
+        self.assertEqual(
+            census_delta(self, self.root, before, value),
+            [],
+            "census differences outside the reported retained set",
+        )
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -933,7 +933,7 @@ class LegacyRootComposerJourneyTests(_Journey):
 
         steps = self.steps(validator=fail)
         plan = self.plan(steps)
-        before = census(self.root)
+        before = secure_census(self.root)
         result = self.apply(plan, steps)
         self.assertEqual(result["status"], "compensated", result)
         self.assertEqual(
@@ -1403,7 +1403,7 @@ class LocalEditCompositeJourneyTests(_LocalEdit):
         local = (self.root / self.EDITED).read_bytes()
         plan, steps = self.plan(self.step(validator=fail))
         self.assertTrue(plan["applicable"], plan["blockers"])
-        before = census(self.root)
+        before = secure_census(self.root)
         result = self.apply(plan, steps)
         self.assertEqual(result["status"], "compensated", result)
         self.assertEqual(
@@ -1544,12 +1544,27 @@ class LocalEditPublicPlanTests(_LocalEdit):
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 @unittest.skipIf(_public_pending() is not None, str(_public_pending()))
 class LegacyRootUpdateJourneyTests(_Journey):
-    """PUBLIC ``litai update`` on a CURRENT-source legacy root (no parents)."""
+    """PUBLIC ``litai update`` on a CURRENT-source legacy root (no parents).
+    The registered content step is bound to the fixture's initializing origin
+    exactly as ``LocalEditPublicPlanTests`` binds it (its default provider
+    reads the installed origin, which this fixture does not model)."""
 
-    def plan(self):
+    def invoke(self, *arguments):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_content_step as module
         from tests.critical.test_update_layout_cli import invoke
 
-        code, value = invoke(
+        registered = module.content_step
+
+        def bound():
+            return registered(origin_provider=lambda: self.origin)
+
+        with patch.object(module, "content_step", bound):
+            return invoke(*arguments)
+
+    def plan(self):
+        code, value = self.invoke(
             "update", str(self.root), "--rewrite-reference", _REFERENCE
         )
         self.assertEqual(code, 0, value)
@@ -1559,10 +1574,8 @@ class LegacyRootUpdateJourneyTests(_Journey):
         return value["update_plan_identity"]
 
     def test_public_update_contains_and_merges_in_one_envelope(self):
-        from tests.critical.test_update_layout_cli import invoke
-
         identity = self.plan()
-        code, value = invoke(
+        code, value = self.invoke(
             "update", str(self.root), "--rewrite-reference", _REFERENCE,
             "--apply", "--acknowledge", "--expect-plan", identity,
         )
@@ -1573,10 +1586,8 @@ class LegacyRootUpdateJourneyTests(_Journey):
     def test_validation_failure_compensates_every_step_exactly(self):
         from unittest.mock import patch
 
-        from tests.critical.test_update_layout_cli import invoke
-
         identity = self.plan()
-        before = census(self.root)
+        before = secure_census(self.root)
 
         def fail(root):
             raise ProjectUpdateError("project.validation_failed", "injected")
@@ -1584,7 +1595,7 @@ class LegacyRootUpdateJourneyTests(_Journey):
         with patch(
             "literate_ai.adapters.project_layout_content_step._validator", fail
         ):
-            code, value = invoke(
+            code, value = self.invoke(
                 "update", str(self.root), "--rewrite-reference", _REFERENCE,
                 "--apply", "--acknowledge", "--expect-plan", identity,
             )
