@@ -49,6 +49,8 @@ listing accounting; native Windows custody is UNQUALIFIED.
 
 from __future__ import annotations
 
+import builtins
+import dataclasses
 import os
 import secrets
 import stat
@@ -351,6 +353,28 @@ UNSUPPORTED_IDENTITY_VALUE = "project.layout.renewal_identity_unsupported_value"
 _SCALARS = (bool, int, float, complex, str, bytes, slice)
 _INFINITE = float("inf")
 _HEAPTYPE = 1 << 9
+# Python 3.15's immutable builtin mapping (PEP 814): ``dataclasses`` uses an
+# empty one as every ``Field.metadata`` default (3.11-3.14: a mappingproxy).
+# Bound, like frozenset, by its CURRENT contents; EXACT type only.
+_FROZENDICT = getattr(builtins, "frozendict", None)
+# Module-level MARKERS whose entire meaning is their identity, reached by the
+# real producer closure. EXACTLY these, never a type or a family:
+#
+# - ``dataclasses.MISSING``: the "no default" marker ``dataclasses`` stores in
+#   ``Field.default``/``Field.default_factory`` of every field without one;
+#   reached through ``__dataclass_fields__`` of the producer's prepared classes
+#   (``publish_prepared_pair`` -> ``require`` -> ``raw_current`` ->
+#   ``PreparedComponentLock``). ``dataclasses`` compares it ONLY by ``is``; it
+#   carries no state. 3.11-3.14: a stateless ``_MISSING_TYPE()`` instance;
+#   3.15: a ``builtins.sentinel`` (PEP 661), which has no Python-visible state
+#   to bind and so refused typed (Codex ce9/bc46 replay).
+#
+# Bound as ``("marker", owning module, attribute)`` only when the value IS the
+# object captured here at import AND that module attribute still IS it; any
+# other object of the marker's type (a substituted ``sentinel('MISSING')`` or
+# ``_MISSING_TYPE()``) refuses typed, and every other ``builtins.sentinel`` /
+# unknown type still refuses typed through the general path.
+_MODULE_MARKERS = ((dataclasses, "MISSING", dataclasses.MISSING),)
 
 
 class Fingerprinter:
@@ -360,8 +384,12 @@ class Fingerprinter:
 
     - scalars (``None``, ``...``, bool/int/float/complex/str/bytes/slice) by
       exact type and ``repr`` (immutable);
-    - tuple/list ordered, frozenset/set sorted, dict sorted, recursively (the
-      CURRENT contents, so an in-place mutation changes the digest);
+    - tuple/list ordered, frozenset/set sorted, dict and (3.15) the exact
+      builtin ``frozendict`` sorted, recursively (the CURRENT contents, so an
+      in-place mutation changes the digest);
+    - the identity-only module markers in ``_MODULE_MARKERS`` (exactly
+      ``dataclasses.MISSING``) by owning module and attribute name, verified
+      to BE the live attribute; a substituted object of its type refuses;
     - code by ``_CODE_FIELDS`` + ``co_consts``; functions by qualname, code,
       ``__defaults__``, ``__kwdefaults__``, closure cells and ``__dict__``;
     - classes defined in ``literate_ai`` by bases and their whole ``__dict__``;
@@ -482,6 +510,22 @@ class Fingerprinter:
         import functools
         import types
 
+        for module, name, original in _MODULE_MARKERS:
+            if value is original:
+                if vars(module).get(name) is not original or (
+                    sys.modules.get(module.__name__) is not module
+                ):
+                    _unsupported(
+                        f"renewal identity marker {module.__name__}.{name} is no "
+                        "longer the live module attribute"
+                    )
+                return ("marker", module.__name__, name)
+            if kind is type(original):
+                _unsupported(
+                    "renewal identity cannot bind a substituted "
+                    f"{kind.__module__}.{kind.__qualname__} value (only "
+                    f"{module.__name__}.{name} itself)"
+                )
         if kind is types.CodeType:
             return ("code", self.code(value))
         if kind in (tuple, list):
@@ -493,6 +537,8 @@ class Fingerprinter:
                 if getattr(module, "__dict__", None) is value:
                     return ("namespace", module.__name__)
             return ("dict", self._mapping(value))
+        if _FROZENDICT is not None and kind is _FROZENDICT:
+            return ("frozendict", self._mapping(value))
         if kind is types.MappingProxyType:
             # A read-only VIEW: its current contents are the underlying state.
             return ("mappingproxy", self._mapping(value))
@@ -665,6 +711,8 @@ _CLOSURE_NAMES = (
             "UNSUPPORTED_IDENTITY_VALUE",
             "_SCALARS",
             "_HEAPTYPE",
+            "_FROZENDICT",
+            "_MODULE_MARKERS",
             "Fingerprinter",
             "_CODE_FIELDS",
             "code_fingerprint",
@@ -680,6 +728,8 @@ _CLOSURE_NAMES = (
             "secrets",
             "stat",
             "sys",
+            "builtins",
+            "dataclasses",
             "Path",
             "secured_filesystem",
             "native_security",

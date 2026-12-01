@@ -617,5 +617,170 @@ class InvokedClosureFingerprintCounters(unittest.TestCase):
         self.assertEqual(step_module.producer_identity(), before)
 
 
+_NORMAL_IDENTITY_SCRIPT = """
+import json
+from literate_ai.adapters import project_layout_renewal_step as step
+first = step.producer_identity()
+from literate_ai.adapters import project_layout_catalog_renewal as catalog
+from literate_ai.adapters import project_layout_framework_renewal as framework
+from literate_ai.adapters import project_layout_renewal_security as security
+framework._bindings()
+catalog._bindings()
+print(json.dumps({
+    "first": first,
+    "second": step.producer_identity(),
+    "closure_current": security.closure_current(),
+}))
+"""
+
+
+def _normal_identity_in_fresh_process():
+    """The REAL ``producer_identity()`` and both owners' ``_bindings()`` in a
+    COLD interpreter (the running one), importing exactly as normal use does:
+    the identity entry first, no test module or helper imported before it."""
+    import json
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root))),
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", _NORMAL_IDENTITY_SCRIPT],
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=str(root),
+        timeout=300,
+        check=False,
+    )
+    if completed.returncode:
+        raise AssertionError(
+            "normal producer_identity failed in a fresh process:\n"
+            + completed.stderr[-4000:]
+        )
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+class NormalProducerIdentityTests(unittest.TestCase):
+    """Normal identity entry SUCCEEDS on the running interpreter (Codex
+    ce9/bc46 replay: on 3.15.2 it raised the typed unsupported-value refusal
+    for ``dataclasses.MISSING``, a ``builtins.sentinel`` there)."""
+
+    def test_real_producer_identity_and_owner_bindings_succeed_cold(self):
+        import re
+
+        first = _normal_identity_in_fresh_process()
+        second = _normal_identity_in_fresh_process()
+        self.assertRegex(first["first"], re.compile(r"^sha256:[0-9a-f]{64}$"))
+        self.assertEqual(first["second"], first["first"])
+        self.assertTrue(first["closure_current"])
+        # Stable across fresh processes and equal to this (warm) process.
+        self.assertEqual(second["first"], first["first"])
+        self.assertEqual(step_module.producer_identity(), first["first"])
+
+
+def _substitute_missing():
+    import dataclasses
+
+    kind = type(dataclasses.MISSING)
+    try:
+        return kind()  # 3.11-3.14: ``_MISSING_TYPE()``
+    except TypeError:
+        return kind("MISSING")  # 3.15: ``sentinel("MISSING")``
+
+
+class ModuleMarkerBindingTests(unittest.TestCase):
+    """``dataclasses.MISSING`` is bound as the verified module attribute
+    ``("dataclasses", "MISSING")``; nothing else of its type, and no other
+    sentinel or opaque value, gains a binding."""
+
+    def test_missing_is_bound_by_owning_module_and_attribute(self):
+        import dataclasses
+
+        self.assertEqual(
+            security.value_fingerprint(dataclasses.MISSING),
+            ("marker", "dataclasses", "MISSING"),
+        )
+
+    def test_substituted_missing_refuses_typed(self):
+        substitute = _substitute_missing()
+        self.assertIsNot(substitute, __import__("dataclasses").MISSING)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            security.value_fingerprint(substitute)
+        self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+        self.assertIn("substituted", str(raised.exception))
+
+    def test_replaced_module_attribute_refuses_the_original_typed(self):
+        import dataclasses
+
+        original = dataclasses.MISSING
+        dataclasses.MISSING = _substitute_missing()
+        try:
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                security.value_fingerprint(original)
+            self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+        finally:
+            dataclasses.MISSING = original
+        security.value_fingerprint(original)
+
+    def test_substituted_missing_in_the_real_closure_refuses_producer_identity(self):
+        # The REAL path Codex traced: publish_prepared_pair -> require ->
+        # raw_current -> PreparedComponentLock.__dataclass_fields__ -> Field.
+        import dataclasses
+
+        from literate_ai.adapters.component_lock_operations import (
+            PreparedComponentLock,
+        )
+
+        before = step_module.producer_identity()
+        field = PreparedComponentLock.__dataclass_fields__["component_root"]
+        self.assertIs(field.default, dataclasses.MISSING)
+        field.default = _substitute_missing()
+        try:
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                step_module.producer_identity()
+            self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+        finally:
+            field.default = dataclasses.MISSING
+        self.assertEqual(step_module.producer_identity(), before)
+
+    @unittest.skipUnless(
+        "sentinel" in dir(__import__("builtins")), "builtins.sentinel (3.15+)"
+    )
+    def test_other_sentinels_still_refuse_typed(self):
+        import builtins
+        import dataclasses
+
+        for value in (dataclasses.KW_ONLY, builtins.sentinel("OTHER")):
+            with self.subTest(value=repr(value)):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    security.value_fingerprint(value)
+                self.assertEqual(
+                    raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE
+                )
+
+    @unittest.skipUnless(
+        "frozendict" in dir(__import__("builtins")), "builtins.frozendict (3.15+)"
+    )
+    def test_frozendict_is_bound_by_contents_exact_type_only(self):
+        import builtins
+
+        frozendict = builtins.frozendict
+        self.assertEqual(
+            security.value_fingerprint(frozendict(a=1)),
+            security.value_fingerprint(frozendict(a=1)),
+        )
+        self.assertNotEqual(
+            security.value_fingerprint(frozendict(a=1)),
+            security.value_fingerprint(frozendict(a=2)),
+        )
+        derived = type("Derived", (frozendict,), {})
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            security.value_fingerprint(derived(a=1))
+        self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+
+
 if __name__ == "__main__":
     unittest.main()
