@@ -742,19 +742,33 @@ def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
     ):
         for value in getattr(args, name, None) or ():
             words += [flag, str(value)]
-    for flag, name in (
-        ("--resolutions", "resolutions"),
-        ("--follow-ref", "follow_ref"),
-    ):
-        if getattr(args, name, None):
-            words += [flag, str(getattr(args, name))]
+    # The reviewed resolutions coordinate is resolved against THIS
+    # invocation's working directory, so the command reads the same file
+    # from the root, a subdirectory or another shell.
+    if getattr(args, "resolutions", None):
+        words += ["--resolutions", os.path.abspath(str(args.resolutions))]
+    if getattr(args, "follow_ref", None):
+        words += ["--follow-ref", str(args.follow_ref)]
     for flag, name in (
         ("--adopt-added", "adopt_added"),
         ("--unpin", "unpin"),
         ("--allow-major", "allow_major"),
+        ("--record-work-items", "record_work_items"),
     ):
         if getattr(args, name, False):
             words.append(flag)
+    # The queue is bound only with --record-work-items (project-relative).
+    if getattr(args, "record_work_items", False) and getattr(args, "queue", None):
+        words += ["--queue", str(args.queue)]
+    # Explicit fetch deadlines: leaving one out would select the framework
+    # default on the separate apply invocation.
+    for flag, name in (
+        ("--repository-fetch-total-seconds", "repository_fetch_total_seconds"),
+        ("--repository-fetch-no-progress-seconds", "repository_fetch_no_progress_seconds"),
+        ("--repository-fetch-connect-seconds", "repository_fetch_connect_seconds"),
+    ):
+        if getattr(args, name, None) is not None:
+            words += [flag, str(getattr(args, name))]
     words += ["--apply", "--acknowledge", "--expect-plan", identity]
     if stamp is not None:
         words += ["--provenance-time", stamp]

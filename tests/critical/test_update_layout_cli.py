@@ -322,3 +322,87 @@ class UpdateLayoutCliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LayoutApplyCommandTests(unittest.TestCase):
+    """Counter (Codex, content apply-command helper): the printed apply
+    command, parsed again by the REAL parser from ANOTHER directory, selects
+    the same explicit fetch deadlines and the same reviewed resolutions file
+    as the original plan invocation. Helper scope with the real parser; no
+    full update or network claim."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base)
+        self.root = self.base / "project"
+        (self.root / "review").mkdir(parents=True)
+        self.elsewhere = self.base / "elsewhere"
+        self.elsewhere.mkdir()
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+
+    def command(self, *arguments):
+        import shlex
+
+        from literate_ai.cli.dispatch import _parser
+        from literate_ai.cli.project import _layout_apply_command
+
+        os.chdir(self.root)
+        args = _parser().parse_args(["update", ".", *arguments])
+        words = shlex.split(_layout_apply_command(args, self.root, "sha256:" + "a" * 64, None))
+        self.assertEqual(words[:2], ["litai", "update"])
+        os.chdir(self.elsewhere)
+        return args, _parser().parse_args(words[1:])
+
+    def test_explicit_fetch_deadlines_are_repeated(self):
+        from literate_ai.cli.repository_fetch_deadlines import (
+            repository_fetch_deadlines_from_args,
+        )
+
+        original, again = self.command(
+            "--repository-fetch-total-seconds", "120",
+            "--repository-fetch-no-progress-seconds", "60",
+            "--repository-fetch-connect-seconds", "7",
+        )
+        self.assertEqual(
+            (
+                again.repository_fetch_total_seconds,
+                again.repository_fetch_no_progress_seconds,
+                again.repository_fetch_connect_seconds,
+            ),
+            (120, 60, 7),
+        )
+        selected = repository_fetch_deadlines_from_args(again)
+        self.assertEqual(selected, repository_fetch_deadlines_from_args(original))
+        self.assertNotEqual(
+            selected,
+            repository_fetch_deadlines_from_args(argparse.Namespace()),
+            "the apply invocation must not fall back to the framework default",
+        )
+
+    def test_one_explicit_deadline_keeps_the_others_default(self):
+        _original, again = self.command("--repository-fetch-connect-seconds", "7")
+        self.assertEqual(again.repository_fetch_connect_seconds, 7)
+        self.assertIsNone(again.repository_fetch_total_seconds)
+        self.assertIsNone(again.repository_fetch_no_progress_seconds)
+
+    def test_no_deadline_flags_when_none_were_given(self):
+        _original, again = self.command()
+        self.assertIsNone(again.repository_fetch_total_seconds)
+        self.assertIsNone(again.repository_fetch_no_progress_seconds)
+        self.assertIsNone(again.repository_fetch_connect_seconds)
+
+    def test_relative_resolutions_become_absolute_against_the_invocation(self):
+        reviewed = self.root / "review" / "resolutions.json"
+        reviewed.write_bytes(b"{}\n")
+        _original, again = self.command("--resolutions", "review/resolutions.json")
+        self.assertTrue(os.path.isabs(again.resolutions), again.resolutions)
+        self.assertEqual(Path(again.resolutions).resolve(), reviewed.resolve())
+        # From another directory the coordinate is still the reviewed file.
+        self.assertNotEqual(Path.cwd().resolve(), self.root.resolve())
+        self.assertEqual(Path(again.resolutions).read_bytes(), b"{}\n")
+
+    def test_bound_work_item_choices_are_repeated(self):
+        _original, again = self.command("--record-work-items", "--queue", "ops/queue.md")
+        self.assertTrue(again.record_work_items)
+        self.assertEqual(again.queue, "ops/queue.md")
