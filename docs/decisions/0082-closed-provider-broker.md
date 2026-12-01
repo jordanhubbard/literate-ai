@@ -1510,7 +1510,19 @@ unchanged; C2 stays on HOLD. No worker dispatch; `windows-11` is still MISALIGNE
    `raw/native/q5/`.
 5. **Pins.** C2 HEAD is `717e70b6d` (clean). Against Q4's HEAD pins only `source_intelligence_windows` changed
    (`edfc2cbb` → `f0ded6ac`; mock/model-only code). No native cell covers it.
-6. **The ONE union re-pin of this batch:** see the manifest line below (Q5 RE-PIN).
+6. **The ONE union re-pin of this batch** (the production pin changed: `source_intelligence_windows`).
+   - The previous raw tree (manifest `d5a16179`) is archived as `raw-archive/union10-d5a16179`, together with its
+     manifest copy; all 718 of its raw rows verify there.
+   - `raw/native/q5/` adds the postlin runs (the INVALID first run and the corrected run), the sync diagnostic, the
+     four Windows DEV unit runs and `repin.sh`.
+   - `run_all.sh` (unchanged, `8d7f1672`) returned rc 0 in 52.7 s at C2 `717e70b6d` (clean) and c2b `1577ad112`.
+   - P11 plain is 15/19 and git 18/24, at PARITY. Its source pin differs from Q4 ONLY in `source_intelligence_windows`
+     (`edfc2cbb` → `f0ded6ac`).
+   - P3–P10 summaries equal the archived pass except run-variant fields: P4 escape stdout and timeline, P8
+     publication paths and readiness, and the P9 sealed-DB digests and publications.
+   - **The manifest after this re-pin is `SHA256SUMS`
+     `1ca63513620c09fb13f219229f4440c72dd071c6292f8b1c99b29c9192e83e11` (2854 files under `raw`, `raw-archive` and
+     `scripts`, excluding `__pycache__`; `-c` OK).** No harness script changed.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
