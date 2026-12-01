@@ -16,8 +16,9 @@
     BLOCKED or OPEN. Q5 implements broker-created, broker-held bundle custody (UNQUALIFIED, model only). Q7
     adds the 2c NT mediation decision core and debug-loop protocol, 2b refusal at the mediation layer, candidate
     (c) revision 2 and the 2d protected-relaunch plan, all IMPLEMENTED-UNQUALIFIED (mock only, NOT WIRED, no Win32
-    ports for the loop). 2d "protected from birth" is INFEASIBLE without elevation, a separate account or PPL
-    signing. 2b has no kernel-enforced mechanism under existing authority. See "Batch Q7".
+    ports for the loop). On the REVIEWED launch path, 2d "protected from birth" is INFEASIBLE without elevation, a
+    separate account or Microsoft PPL signing (unrelated to the denied K0 release key). 2b has no kernel-enforced
+    mechanism under existing authority. See "Batch Q7" and its repair batch.
   - **macOS:** BLOCKED.
   - Each unqualified platform refuses typed before execution (see "Per-platform implementation status" and the Q4
     section). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release acceptance,
@@ -738,7 +739,7 @@ stays OPEN. A typed refusal is never completion.
 | Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED; the production entry refuses typed. The test-only entry executed it natively in the P8 rows (Q3b) | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
 | Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. Q4b at `487d21622`: the contained check under SQLite stage/writer custody returns on the unchanged DB natively (PASS, 1 OPEN). UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batches Q3 and Q4". Postlin: CLOSED at component scope in Q5 (DEV aarch64, dispatch consumer); Q6 ran the native x86/P8 dispatch cell on the same applied DB (separate peer process); Codex CLOSED the next-operation consumer gap NARROWLY (78 checks, 0 failures); UNQUALIFIED. |
-| Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), network confinement (loopback succeeds natively), a broker protected from birth. Input confinement is OPEN: restricting SIDs {RESTRICTED, Users, logon} + a RESTRICTED ACE per held input are implemented in Q4 (UNQUALIFIED, mock only; Q3 native showed RestrictedSids 0 before it), the set still admits Users- and logon-readable objects. Q5: a PATH-named bundle grant still refuses typed; broker-CREATED, broker-HELD bundle custody (`stage_bundle`, issued + admitted) is IMPLEMENTED, UNQUALIFIED (mock + Linux model; Win32 methods NEVER EXECUTED); input-confinement candidate (c) is DESIGN + planning, NOT WIRED. Q7 (all UNQUALIFIED, mock only, NOT WIRED): the 2c mediation core (`source_intelligence_windows_nt`), 2b mediation-layer refusal, (c) revision 2, the 2d relaunch plan; 2d protected-from-birth INFEASIBLE without elevation, a separate account or PPL. PRODUCTION refuses typed (no Windows entry has executed any Q5 or Q7 code) | See "Native qualification batch Q3". The broker never reads a by-path output. |
+| Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), network confinement (loopback succeeds natively), a broker protected from birth. Input confinement is OPEN: restricting SIDs {RESTRICTED, Users, logon} + a RESTRICTED ACE per held input are implemented in Q4 (UNQUALIFIED, mock only; Q3 native showed RestrictedSids 0 before it), the set still admits Users- and logon-readable objects. Q5: a PATH-named bundle grant still refuses typed; broker-CREATED, broker-HELD bundle custody (`stage_bundle`, issued + admitted) is IMPLEMENTED, UNQUALIFIED (mock + Linux model; Win32 methods NEVER EXECUTED); input-confinement candidate (c) is DESIGN + planning, NOT WIRED. Q7 (all UNQUALIFIED, mock only, NOT WIRED): the 2c mediation core (`source_intelligence_windows_nt`), 2b mediation-layer refusal, (c) revision 2, the 2d relaunch plan; 2d protected-from-birth INFEASIBLE on the reviewed launch path without elevation, a separate account or Microsoft PPL signing. PRODUCTION refuses typed (no Windows entry has executed any Q5 or Q7 code) | See "Native qualification batch Q3". The broker never reads a by-path output. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and no accepted or qualified unprivileged creating design has been established (`DARWIN-CUSTODY-DESIGN.md` rev 4; this is not a proof that none exists): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
 The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
@@ -1627,8 +1628,9 @@ qualified. `X86_64.qualified` and both `SUPPORTED_ARCHITECTURES` tuples are unch
 `windows-11` is still MISALIGNED: no cleanup, no hand repair and no dispatch were made, so nothing in this batch
 ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-tested on aarch64.
 
-1. **Source** (`pl-content-wt-c2` `345ae576c`, on `bb9447500`). The new module
-   `src/literate_ai/source_intelligence_windows_nt.py` (`9000c148…9696`) is imported by no production module.
+1. **Source** (`pl-content-wt-c2` `345ae576c`, on `bb9447500`; repaired at `9094fcb5e`, see item 8). The new
+   module `src/literate_ai/source_intelligence_windows_nt.py` (`9000c148…9696`, then `a4a111d4…1159`) is
+   imported by no production module.
    `require_windows_support` still refuses typed. The pinned modules are unchanged, including
    `source_intelligence_windows` `421af284`, so the union was NOT re-pinned. The new module is OUTSIDE the P11
    pin; it is recorded here by sha256, and the next native batch's re-pin adds it.
@@ -1682,8 +1684,10 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
      - ALPC/LPC other than the session's CSR `ApiPort`, process creation, and opening another process or thread
        are sticky refusals.
    - **Candidate (c) revision 2** (additive; (c) itself is unchanged).
-     - **Default DACL.** The token's default DACL is SYSTEM-only. Under (c), the provider's worker THREADS (V8,
-       libuv) got a user-GA DACL. A same-user peer could then `OpenThread(THREAD_SET_CONTEXT)` a worker by id
+     - **Default DACL.** The token's default DACL is `D:P(A;;GA;;;SY)(A;;0x100000;;;OW)`: SYSTEM, plus an
+       explicit OWNER RIGHTS ACE granting SYNCHRONIZE only. (The first form, SYSTEM-only, left the shared
+       owner's IMPLICIT `READ_CONTROL|WRITE_DAC`; Codex finding 6, repaired in item 8.) Under (c), the
+       provider's worker THREADS (V8, libuv) got a user-GA DACL. A same-user peer could then `OpenThread(THREAD_SET_CONTEXT)` a worker by id
        and write the output through P's own handle. That is a NEW gap this batch found in (c), and c2 closes it
        in design.
      - **Token object.** The provider token object gets `TOKEN_QUERY` only for OWNER RIGHTS, the user and
@@ -1730,8 +1734,9 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
    - **Exact finding:** there is no kernel-enforced network confinement under existing authority unless W14
      shows the restricted-token AFD denial. Otherwise 2b is INFEASIBLE without a new principal (AppContainer) or
      admin (WFP/firewall).
-4. **2d a broker protected from birth: INFEASIBLE without elevation, a separate account or PPL signing (release
-   blocker).**
+4. **2d a broker protected from birth: INFEASIBLE ON THE REVIEWED LAUNCH PATH (the CLI started by the user's own
+   unelevated shell) without elevation, a separate account or Microsoft PPL signing (release blocker).** It is
+   NOT proven infeasible for every conceivable launch arrangement.
    - **Rigorous reason.** Every process the user's shell starts carries the default DACL. A same-user Medium
      peer can open the CREATOR with `PROCESS_ALL_ACCESS` before it acts, because Windows has no Yama-like
      same-user restriction. The peer can then run code in the creator, or duplicate the creator's full-access
@@ -1739,9 +1744,10 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
    - **Three things remove the window, and none is within existing authority:**
      - a High-IL creator chain, where NO_WRITE_UP and NO_READ_UP deny Medium peers (this needs elevation);
      - a separate account (a new principal);
-     - PPL (Microsoft-issued protected signing; K0 signing was denied and is not retried).
+     - PPL, which needs a Microsoft-issued protected-process signature. That is UNRELATED to the denied K0
+       release-key creation; it was never requested and nothing here retries K0.
    - **Partial mitigation (IMPLEMENTED-UNQUALIFIED as a plan and witness).** `protected_relaunch_plan`:
-     - the creator protects its own DACL and default DACL;
+     - the creator protects its own DACL and default DACL (the same SYSTEM plus OWNER RIGHTS SYNCHRONIZE form);
      - it relaunches the owner as O' with protected process and thread descriptors;
      - it reduces its creator handles to SYNCHRONIZE plus limited query.
      O' then witnesses its DACL, its default DACL, no debug port and the reduction before any custody
@@ -1764,7 +1770,10 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
      - the bundle image load.
    - **W14 (2b):** AFD under the c2 token and under the 2a token, loopback, DNS ALPC, the mediated AFD.
    - **W15 (2d):** a late peer on O', a late peer through the reduced creator handle, own-thread reopen
-     compatibility, and the early-window residual.
+     compatibility, and the early-window residual. Two FULL peer-chain rows (on a P worker thread and on an O'
+     worker thread): owner readback (owner = the user, OW ACE present), then the peer's `WRITE_DAC` open,
+     `SetSecurityInfo` and `THREAD_SET_CONTEXT` open, each ATTEMPTED and FINISHED with its literal winerror, and
+     the thread DACL unchanged. A direct `SET_CONTEXT` negative alone never passes.
    - **W12 additions for c2:** desktop `WRITE_DAC` and default-DACL readback.
    - **Carried forward:** W12, the W10 corrected harness, and 2a's native run.
 6. **Windows rows after Q7:**
@@ -1780,11 +1789,33 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
 | 2b network, mediation layer | IMPLEMENTED-UNQUALIFIED (cooperative) | W14-mediated-afd |
 | 2b network, kernel layer | DESIGN-ONLY (unknown) | W14 AFD rows; otherwise INFEASIBLE without a new principal (AppContainer) or admin |
 | 2d protected relaunch | IMPLEMENTED-UNQUALIFIED (plan + witness), NOT WIRED | W15 |
-| 2d protected from birth | INFEASIBLE without elevation, a separate account or PPL signing | release blocker |
+| 2d protected from birth | INFEASIBLE on the reviewed launch path without elevation, a separate account or Microsoft PPL signing (unrelated to K0) | release blocker |
 
-7. **Pins.** C2 HEAD is `345ae576c`. The pinned modules equal the Q6 union pin. The union manifest stays
+7. **Pins.** C2 HEAD is `345ae576c` (then `9094fcb5e`, item 8). The pinned modules equal the Q6 union pin. The union manifest stays
    `162205f1` (3763 files), and there was no re-pin: no proof script or pinned production module changed. The
    new module and its test are listed in this section and in BATCH-PLAN.
+8. **Repair batch (`9094fcb5e`; Codex `B/codex-c2-q7-nt-decision-counters.json` on `9000c148`, plus policy
+   finding 6; MOCK decision and verifier defects; Codex made no Windows call and no exploit claim).**
+   1. The device-path branch now applies the drive branch's component rules: `..`, `x:stream` and `X~1.DB`
+      refuse.
+   2. A system-image open continues only with `FILE_OPEN` and read/execute access. `MAXIMUM_ALLOWED`,
+      `FILE_OPEN_IF` and write or generic-all access refuse sticky.
+   3. A disposition outside the six valid `NtCreateFile` values refuses sticky (`STATUS_INVALID_PARAMETER`) and
+      creates nothing.
+   4. `NtClose` is now mediated and removes the served entry. Every served-entry use re-checks the live
+      identity, so a closed and reused handle value never retires the database (also when the close was not
+      observed).
+   5. Negative observer rows require ATTEMPTED and FINISHED evidence plus the literal `winerror=5` result
+      (W14 loopback, W13 outside read and named event, W14 mediated AFD). Absence alone fails.
+   6. The c2 and relaunch default DACLs carry the explicit OWNER RIGHTS ACE (SYNCHRONIZE only), and the full
+      peer-chain W15 rows were added (item 5).
+   Scope wording is corrected in items 4 and 6 above. Tests: the NT module has 48 OK; with `windows_bundle` and
+   `platforms`, 146 OK with 2 platform skips (`tmp/c2-q7-raw/dev2.log` `b7a69217…`). The module sha256 is now
+   `a4a111d40612904b6002e294af1160c9f3f5dcd5ae6e42ad68d1d4619c481159` and the test sha256 is
+   `8d623baab0b68dc838c564657cbed28a9fa60b6ecf857e04a68ae064ce5652c2`. The pinned modules are unchanged
+   (`source_intelligence_windows` `421af284`), so there was no re-pin. The Win32 ports are now at
+   `source_intelligence_windows_nt.py:394` (`MediationPorts`) and `:868` (`DebugPorts`), still NOT
+   IMPLEMENTED.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
@@ -1802,7 +1833,8 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
   and debug-loop protocol IMPLEMENTED-UNQUALIFIED, mock only; Win32 ports and wiring NOT IMPLEMENTED; W13 unrun);
   network confinement (2b; loopback delivered natively in Q3; Q7 mediation-layer refusal IMPLEMENTED-UNQUALIFIED
   and cooperative; kernel layer unknown pending W14, otherwise INFEASIBLE without a new principal or admin); a
-  broker protected from birth (2d; INFEASIBLE without elevation, a separate account or PPL signing; Q7 protected
+  broker protected from birth (2d; INFEASIBLE on the reviewed launch path without elevation, a separate account or
+  Microsoft PPL signing, which is unrelated to K0; Q7 protected
   relaunch is a partial mitigation, W15 unrun); the Q5 bundle custody's creating write handles block the image
   load (Q7 finding; repair design-only); input confinement (2a insufficient; candidate (c) DESIGN only, NOT WIRED; its W12 matrix
   unrun); the native bundle custody controls (by-path open of the held stage, creator WRITE_DAC, same-user
