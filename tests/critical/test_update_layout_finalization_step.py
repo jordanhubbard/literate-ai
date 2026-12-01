@@ -547,10 +547,54 @@ class NonEmptyIssueTests(LegacyFixture):
         self.assertIn("metadata predecessor", caught.exception.message)
         self.assertEqual(foreign.read_bytes(), b"x")
 
-    def _journey(self, audit):
+    def _census(self, paths):
+        """FULL preservation census of each closed namespace (the source
+        root itself and every node below it, no-follow): native node
+        identity, type and mode, link count, exact bytes (a link's target),
+        the complete entry set, and native security (POSIX uid/gid/mode and
+        every ACL xattr; the Windows owner/group/control/DACL descriptor)."""
+        import stat
+
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        rows = {}
+
+        def record(path):
+            value = path.lstat()
+            if stat.S_ISREG(value.st_mode):
+                payload = path.read_bytes()
+            elif stat.S_ISLNK(value.st_mode):
+                payload = os.readlink(path)
+            else:
+                payload = None
+            rows[path.relative_to(self.root).as_posix()] = {
+                "node": (value.st_dev, value.st_ino),
+                "mode": value.st_mode,
+                "nlink": value.st_nlink,
+                "bytes": payload,
+                "entries": sorted(os.listdir(path))
+                if stat.S_ISDIR(value.st_mode)
+                else None,
+                "security": None
+                if stat.S_ISLNK(value.st_mode)
+                else native_security_identity(path),
+            }
+
+        for top in paths:
+            base = self.root / top
+            record(base)
+            for directory, names, files in os.walk(base, followlinks=False):
+                for name in (*names, *files):
+                    record(Path(directory) / name)
+        return rows
+
+    def _journey(self, audit, before=None):
         # REAL non-empty native close through the composer, with the renewal
         # step REGISTERED (renewal integration merge): metadata -> framework
-        # -> renewal -> finalization on the converted fixture.
+        # -> renewal -> finalization on the converted fixture. ``before`` is
+        # called with the closed roots after planning, before apply.
         from unittest.mock import patch
 
         from literate_ai.adapters import project_layout_framework_resources as res
@@ -576,6 +620,8 @@ class NonEmptyIssueTests(LegacyFixture):
             self.assertEqual(closing["owner"], "finalization")
             roots = sorted(row["path"] for row in closing["effects"][0]["effects"])
             self.assertTrue(roots, "the converted fixture must close namespaces")
+            if before is not None:
+                before(roots)
             return roots, composer.apply_update_layout(
                 self.root,
                 plan["update_plan_identity"],
@@ -591,17 +637,40 @@ class NonEmptyIssueTests(LegacyFixture):
             self.assertFalse(os.path.lexists(self.root / source), source)
 
     def test_real_nonempty_native_close_recovers_by_compensation(self):
-        manifest = (self.root / "literate.project.json").read_bytes()
-        roots, result = self._journey(lambda *a, **k: ("residue",))
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        manifest_path = self.root / "literate.project.json"
+        manifest = manifest_path.read_bytes()
+        manifest_security = native_security_identity(manifest_path)
+        censuses = {}
+
+        def before(roots):
+            censuses["before"] = self._census(roots)
+
+        roots, result = self._journey(lambda *a, **k: ("residue",), before)
         self.assertEqual(result["status"], "compensated", result)
         owners = [row["owner"] for row in result["compensation"]]
         # Exactly once per applied owner, in reverse step order.
         order = ["finalization", "renewal", "framework", "metadata"]
         self.assertEqual(owners, [o for o in order if o in owners], result)
         self.assertTrue({"finalization", "framework", "metadata"} <= set(owners))
-        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
-        for source in roots:
-            self.assertTrue((self.root / source).is_dir(), source)
+        # The manifest: exact bytes and native security (mode, uid/gid, ACL).
+        # Its node identity is NOT asserted here: the metadata owner restores
+        # it by publication, and whole-root original-node restoration is the
+        # core compensation census (core-16), not this owner's closure.
+        self.assertEqual(manifest_path.read_bytes(), manifest)
+        self.assertEqual(native_security_identity(manifest_path), manifest_security)
+        # Every closed namespace is preserved EXACTLY: same native nodes,
+        # bytes, modes, link counts, entry sets and security, nothing added
+        # or removed below it.
+        after = self._census(roots)
+        before_rows = censuses["before"]
+        self.assertTrue(before_rows)
+        self.assertEqual(sorted(after), sorted(before_rows))
+        for path, row in before_rows.items():
+            self.assertEqual(after[path], row, path)
 
 
 if __name__ == "__main__":
