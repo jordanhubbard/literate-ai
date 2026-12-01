@@ -1687,7 +1687,10 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
      - **Default DACL.** The token's default DACL is `D:P(A;;GA;;;SY)(A;;0x100000;;;OW)`: SYSTEM, plus an
        explicit OWNER RIGHTS ACE granting SYNCHRONIZE only. (The first form, SYSTEM-only, left the shared
        owner's IMPLICIT `READ_CONTROL|WRITE_DAC`; Codex finding 6, repaired in item 8.) Under (c), the
-       provider's worker THREADS (V8, libuv) got a user-GA DACL. A same-user peer could then `OpenThread(THREAD_SET_CONTEXT)` a worker by id
+       provider's worker THREADS (V8, libuv) got a user-GA DACL. **Compatibility is OPEN:** a pseudo-handle's
+       access (`GetCurrentThread`) is governed by the thread's security descriptor, so P's own pseudo-handle use
+       and own-object reopens may fail under this DACL. That is the native W15-own-thread-reopen item, and it is
+       never fixed by a peer grant. A same-user peer could then `OpenThread(THREAD_SET_CONTEXT)` a worker by id
        and write the output through P's own handle. That is a NEW gap this batch found in (c), and c2 closes it
        in design.
      - **Token object.** The provider token object gets `TOKEN_QUERY` only for OWNER RIGHTS, the user and
@@ -1699,9 +1702,9 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
      kernel, and the held share-READ object with its protected DACL refuses it (32/5; W9 natively). Input
      SELECTION and the network DO depend on it, beyond what the token enforces. Code that issues `syscall`
      directly bypasses the stubs. W13-raw-syscall-outside measures the kernel layer alone.
-   - **Tests.** `tests/critical/test_source_intelligence_windows_nt.py` (`6fe24d2c…`): 38 OK. These include a
+   - **Tests.** `tests/critical/test_source_intelligence_windows_nt.py` (`6fe24d2c…`): 38 run, OK. These include a
      replay of the exact W11 access/share/disposition/option values. With `windows_bundle` and `platforms`:
-     136 OK, 2 platform skips (`tmp/c2-q7-raw/dev1.log`, outside the union).
+     136 run, 2 skipped, OK (`tmp/c2-q7-raw/dev1.log`, outside the union).
    - **NOT implemented:**
      - the Win32 `DebugPorts` and `MediationPorts` (`source_intelligence_windows_nt.py:384`, `:828`);
      - the wiring into `WindowsBroker.run`, which still refuses at `source_intelligence_windows.py:940`;
@@ -1809,13 +1812,28 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
       (W14 loopback, W13 outside read and named event, W14 mediated AFD). Absence alone fails.
    6. The c2 and relaunch default DACLs carry the explicit OWNER RIGHTS ACE (SYNCHRONIZE only), and the full
       peer-chain W15 rows were added (item 5).
-   Scope wording is corrected in items 4 and 6 above. Tests: the NT module has 48 OK; with `windows_bundle` and
-   `platforms`, 146 OK with 2 platform skips (`tmp/c2-q7-raw/dev2.log` `b7a69217…`). The module sha256 is now
+   Scope wording is corrected in items 4 and 6 above. Tests: the NT module has 48 run, OK; with `windows_bundle`
+   and `platforms`, "146 run, 2 skipped, OK, 0.330 s, RC 0" (`tmp/c2-q7-raw/dev2.log` `b7a69217…`). The module sha256 is now
    `a4a111d40612904b6002e294af1160c9f3f5dcd5ae6e42ad68d1d4619c481159` and the test sha256 is
    `8d623baab0b68dc838c564657cbed28a9fa60b6ecf857e04a68ae064ce5652c2`. The pinned modules are unchanged
    (`source_intelligence_windows` `421af284`), so there was no re-pin. The Win32 ports are now at
    `source_intelligence_windows_nt.py:394` (`MediationPorts`) and `:868` (`DebugPorts`), still NOT
    IMPLEMENTED.
+9. **Codex replay of item 8** (`B/codex-c2-q7-repair-replay-and-status-boundary-counter.json`; 10 narrow MOCK
+   checks, 0 failures). Items 1–4 and 6 are FIXED at mock scope. Finding 5 had a remaining verifier gap: the
+   substring `WINERROR=5` also matched 50 and 500. Repaired at `eb1a24d1d`:
+   - every status is a FIELD `NAME=VALUE` that must occur EXACTLY ONCE as a whole token, so a repeated or
+     conflicting status fails;
+   - an integer expectation is a NUMERIC comparison of a strictly ASCII-decimal value: 50, 500, 10013, `5x`,
+     `-5` and empty all fail;
+   - the default-DACL readback is an exact-equality field;
+   - marker literals are whole tokens.
+   The overstated pseudo-handle sentence was removed, and compatibility is OPEN (item 2). Module
+   `23821f7c805889e15331107b4d7ef340651a5be228e6c5fc8727756eb6afe11b`, test
+   `243c4948aa0ffa68308910fe8fc9c7f240002e986a9895636b7efb633cf1a9f0`. Tests: the NT module has 51 run, OK;
+   the three suites give "149 run, 2 skipped, OK, 0.256 s, RC 0" (`tmp/c2-q7-raw/dev3.log` `675b7c9d…`). The
+   pinned modules are unchanged, so there was no re-pin. Finding 5's closure awaits Codex's replay of this
+   repair.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
