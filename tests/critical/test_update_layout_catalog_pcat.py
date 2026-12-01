@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -463,10 +464,7 @@ class CatalogPredecessorTests(unittest.TestCase):
             stage.mkdir(mode=0o700)
             for area in os.listdir(original):
                 (stage / area).mkdir(mode=0o700)
-            record["foreign"] = {
-                str(path.relative_to(stage)): path.lstat().st_ino
-                for path in [stage, *stage.iterdir()]
-            }
+            record["foreign"] = self._foreign_snapshot(stage)
             record["original_members"] = sorted(os.listdir(original))
 
         plan = self.plan()
@@ -477,23 +475,36 @@ class CatalogPredecessorTests(unittest.TestCase):
                 record["error"] = error
         return record
 
-    def _assert_stage_swap_refused(self, record, typed=True):
-        self.assertIn("stage", record, "the substitution was never injected")
+    @staticmethod
+    def _foreign_snapshot(stage):
+        """Inode, mode and complete native security of the foreign stage and
+        each foreign area: a chmod or ACL side effect is a difference."""
+        from literate_ai.adapters.project_layout_native_security import (
+            native_security_identity,
+        )
+
+        return {
+            str(path.relative_to(stage)): (
+                path.lstat().st_ino,
+                stat.S_IMODE(path.lstat().st_mode),
+                native_security_identity(path),
+            )
+            for path in [stage, *stage.iterdir()]
+        }
+
+    def _assert_stage_swap_refused(self, record):
         outcome = record.get("result")
         if outcome is not None:
             self.assertNotEqual(outcome.get("status"), "applied", outcome)
-        if typed:
-            text = repr(record.get("error")) + repr(outcome)
-            self.assertIn("project.layout.directory_creation_unproved", text)
+        text = repr(record.get("error")) + repr(outcome)
+        self.assertIn("project.layout.directory_creation_unproved", text)
+        self._assert_stage_preserved(record)
+
+    def _assert_stage_preserved(self, record):
+        self.assertIn("stage", record, "the substitution was never injected")
         stage = record["stage"]
         # The foreign stage and every foreign area are untouched (empty).
-        self.assertEqual(
-            {
-                str(path.relative_to(stage)): path.lstat().st_ino
-                for path in [stage, *stage.iterdir()]
-            },
-            record["foreign"],
-        )
+        self.assertEqual(self._foreign_snapshot(stage), record["foreign"])
         for area in stage.iterdir():
             self.assertEqual(os.listdir(area), [], area)
         # The owner's original stage is preserved with its areas.
@@ -577,7 +588,9 @@ class CatalogPredecessorTests(unittest.TestCase):
                         yield
 
                 record = self._stage_swap_counter(prefix, arm)
-                self._assert_stage_swap_refused(record, typed=False)
+                # Preservation (foreign inode/mode/security, empty areas,
+                # original kept), then the EXACT structured refusal below.
+                self._assert_stage_preserved(record)
                 # The EXACT refusal (probe c15-probe-metadata-codes): no
                 # exception escapes; the strict publication refuses the
                 # substituted stage (``retained.publication.stage-changed``),
@@ -593,17 +606,34 @@ class CatalogPredecessorTests(unittest.TestCase):
                         "message": "retained.publication.stage-changed",
                     },
                 )
-                owner = prefix.strip(".").split("-", 1)[0]
-                compensation = {row["owner"]: row for row in result["compensation"]}
-                self.assertEqual(compensation[owner]["status"], "refused_before_write")
-                self.assertEqual(
-                    compensation["metadata"],
-                    {
-                        "owner": "metadata",
-                        "status": "recovery_required",
-                        "error": "project.layout.recovery_conflict",
-                    },
-                )
+                metadata = {
+                    "owner": "metadata",
+                    "status": "recovery_required",
+                    "error": "project.layout.recovery_conflict",
+                }
+                steps, compensation = {
+                    ".catalog-placement-": (
+                        [{"owner": "metadata", "status": "applied"}],
+                        [
+                            {"owner": "framework", "status": "refused_before_write"},
+                            {"owner": "catalog", "status": "refused_before_write"},
+                            metadata,
+                        ],
+                    ),
+                    ".framework-placement-": (
+                        [
+                            {"owner": "metadata", "status": "applied"},
+                            {"owner": "catalog", "status": "applied"},
+                        ],
+                        [
+                            {"owner": "framework", "status": "refused_before_write"},
+                            {"owner": "catalog", "status": "compensated"},
+                            metadata,
+                        ],
+                    ),
+                }[prefix]
+                self.assertEqual(result["steps"], steps)
+                self.assertEqual(result["compensation"], compensation)
 
 
 class OwnerLockNormalizationTests(unittest.TestCase):
