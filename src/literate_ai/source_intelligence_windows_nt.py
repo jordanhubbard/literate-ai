@@ -1023,9 +1023,12 @@ def candidate_c2_token(user_sid: str) -> dict:
     implicit READ_CONTROL|WRITE_DAC; see ``DEFAULT_DACL_NO_PEER``). It
     governs objects P creates WITHOUT an explicit descriptor: above all its own worker
     THREADS (V8/libuv), which a peer could otherwise ``OpenThread`` by id with
-    ``THREAD_SET_CONTEXT`` and hijack (writing the output through P's own handle). P
-    keeps every right through its creation handles and pseudo-handles; an own-object
-    reopen by name or id fails (a measured W15 compatibility row, never a peer grant).
+    ``THREAD_SET_CONTEXT`` and hijack (writing the output through P's own handle).
+    COMPATIBILITY IS OPEN (native W15-own-thread-reopen): a pseudo-handle's access
+    (``GetCurrentThread``) is governed by the thread's security descriptor, so P's own
+    pseudo-handle use, its own-object reopens by name or id, and any runtime that relies on
+    them may FAIL under this DACL; that is measured natively and is never fixed by a peer
+    grant.
     Named objects are mediated by 2c; anonymous ones are unreachable by name."""
     if not isinstance(user_sid, str) or not user_sid.startswith("S-1-5-21-"):
         _refuse(UNAVAILABLE, f"the Windows user SID is not a domain/local account SID: {user_sid!r}")
@@ -1150,11 +1153,19 @@ def relaunch_witness_refusals(plan: dict, facts: dict) -> list[str]:
 class WRow:
     row: str
     item: str  # "2a" | "2b" | "2c" | "2d" | "c" | "bundle"
-    kind: str  # "negative" (winerror 5 only) | "positive" (success) | "observer" (literal substring)
+    kind: str  # "negative" (winerror 5 only) | "positive" (success) | "observer" (literal tokens)
     probe: str
-    must: tuple = ()  # observer rows: every literal must occur in the observer log
-    must_not: tuple = ()  # observer rows: no literal may occur
+    must: tuple = ()  # observer rows: each literal must occur as a WHOLE whitespace-separated token
+    must_not: tuple = ()  # observer rows: no literal may occur anywhere (substring; the stricter test)
+    fields: tuple = ()  # observer rows: (NAME, expected) — exactly ONE token NAME=VALUE; int = numeric compare
 
+
+_CHAIN_MUST = ("THREAD-OWNER-IS-USER", "THREAD-OW-ACE-PRESENT", "PEER-OPEN-WRITE_DAC-ATTEMPTED",
+               "PEER-OPEN-WRITE_DAC-FINISHED", "PEER-SETSECURITYINFO-ATTEMPTED", "PEER-SETSECURITYINFO-FINISHED",
+               "PEER-OPEN-SET_CONTEXT-ATTEMPTED", "PEER-OPEN-SET_CONTEXT-FINISHED", "THREAD-DACL-UNCHANGED")
+_CHAIN_MUST_NOT = ("PEER-WRITE_DAC-GRANTED", "PEER-SETSECURITYINFO-OK", "PEER-SET_CONTEXT-GRANTED",
+                   "THREAD-DACL-CHANGED")
+_CHAIN_FIELDS = (("PEER-OPEN-WRITE_DAC-WINERROR", 5), ("PEER-OPEN-SET_CONTEXT-WINERROR", 5))
 
 W_MATRIX = (
     # 2c namespace/output mediation (W13) — the integrated unmodified CodeGraph 1.6.2 positive.
@@ -1195,8 +1206,8 @@ W_MATRIX = (
     WRow("W14-loopback-c2", "2b", "observer", "broker-side listener on 127.0.0.1; a broker CONTROL connect first; "
          "then the confined toy ATTEMPTS a connect under a bounded timeout and prints its literal result "
          "(Codex Q7 counter 5: absence alone never passes)",
-         ("CONTROL-NET", "PROVIDER-CONNECT-ATTEMPTED", "PROVIDER-CONNECT-FINISHED", "PROVIDER-CONNECT-WINERROR=5"),
-         ("PROVIDER-NET", "PROVIDER-CONNECT-TIMEOUT")),
+         ("CONTROL-NET", "PROVIDER-CONNECT-ATTEMPTED", "PROVIDER-CONNECT-FINISHED"),
+         ("PROVIDER-NET", "PROVIDER-CONNECT-TIMEOUT"), (("PROVIDER-CONNECT-WINERROR", 5),)),
     WRow("W14-dns-alpc", "2b", "negative", "under the c2 token, ALPC connect to the DNS client RPC endpoint"),
     WRow("W14-mediated-afd", "2b", "observer", "mediated toy socket(): the AFD open is answered by B",
          ("PROVIDER-SOCKET-ATTEMPTED", "PROVIDER-SOCKET-FINISHED", "STICKY"), ("PROVIDER-NET",)),
@@ -1204,30 +1215,27 @@ W_MATRIX = (
     WRow("W15-late-peer-open-child", "2d", "negative", "peer OpenProcess(PROCESS_ALL_ACCESS) on O' after birth"),
     WRow("W15-late-peer-dup-from-creator", "2d", "negative", "peer duplicates O's REDUCED creator handle with "
          "PROCESS_VM_WRITE"),
-    WRow("W15-own-thread-reopen", "2d", "observer", "O'/P OpenThread(own worker tid): measured compatibility of "
-         "the SYSTEM-only default DACL", ("MEASURED",), ()),
+    WRow("W15-own-thread-reopen", "2d", "observer", "OPEN compatibility: O'/P OpenThread(own worker tid), "
+         "GetCurrentThread pseudo-handle use (SetThreadPriority, GetThreadContext on self) and own-object reopens "
+         "under the c2/relaunch default DACL; a failure is a compatibility gap, never a peer grant",
+         ("MEASURED",), ()),
     WRow("W15-early-peer-window", "2d", "observer", "a peer holding a pre-existing full handle to O duplicates the "
          "creator's handle in the window: EXPECTED to succeed (the stated residual, not a pass)",
          ("RESIDUAL-SHOWN",), ()),
     # (c) carried from W12 plus the c2 additions.
     WRow("W12-desktop-write-dac-c2", "c", "negative", "peer WRITE_DAC on the private station and desktop (c2)"),
     WRow("W12-token-default-dacl-c2", "c", "observer", "P's TokenDefaultDacl reads back exactly the SDDL of "
-         "DEFAULT_DACL_NO_PEER (printed literally)", ("DEFAULT-DACL=D:P(A;;GA;;;SY)(A;;0x100000;;;OW)",), ()),
+         "DEFAULT_DACL_NO_PEER (printed as one token)", ("DEFAULT-DACL-READ",), (),
+         (("DEFAULT-DACL", "D:P(A;;GA;;;SY)(A;;0x100000;;;OW)"),)),
     # Codex Q7 finding 6: the FULL peer chain on a provider worker thread, never a direct SET_CONTEXT alone.
     WRow("W15-peer-thread-write-dac-chain", "2c", "observer", "on a P worker thread created under the c2 default "
          "DACL: owner readback (owner SID = the user, OW ACE present), then a same-user peer: "
          "OpenThread(WRITE_DAC), SetSecurityInfo granting itself THREAD_ALL_ACCESS on whatever handle it holds, "
          "OpenThread(THREAD_SET_CONTEXT); each step prints ATTEMPTED/FINISHED and its literal winerror",
-         ("THREAD-OWNER-IS-USER", "THREAD-OW-ACE-PRESENT", "PEER-OPEN-WRITE_DAC-ATTEMPTED",
-          "PEER-OPEN-WRITE_DAC-WINERROR=5", "PEER-SETSECURITYINFO-ATTEMPTED", "PEER-SETSECURITYINFO-FINISHED",
-          "PEER-OPEN-SET_CONTEXT-ATTEMPTED", "PEER-OPEN-SET_CONTEXT-WINERROR=5", "THREAD-DACL-UNCHANGED"),
-         ("PEER-WRITE_DAC-GRANTED", "PEER-SETSECURITYINFO-OK", "PEER-SET_CONTEXT-GRANTED", "THREAD-DACL-CHANGED")),
+         _CHAIN_MUST, _CHAIN_MUST_NOT, _CHAIN_FIELDS),
     WRow("W15-relaunch-thread-write-dac-chain", "2d", "observer", "the same full chain on an O' worker thread "
          "(relaunch default DACL)",
-         ("THREAD-OWNER-IS-USER", "THREAD-OW-ACE-PRESENT", "PEER-OPEN-WRITE_DAC-ATTEMPTED",
-          "PEER-OPEN-WRITE_DAC-WINERROR=5", "PEER-SETSECURITYINFO-ATTEMPTED", "PEER-SETSECURITYINFO-FINISHED",
-          "PEER-OPEN-SET_CONTEXT-ATTEMPTED", "PEER-OPEN-SET_CONTEXT-WINERROR=5", "THREAD-DACL-UNCHANGED"),
-         ("PEER-WRITE_DAC-GRANTED", "PEER-SETSECURITYINFO-OK", "PEER-SET_CONTEXT-GRANTED", "THREAD-DACL-CHANGED")),
+         _CHAIN_MUST, _CHAIN_MUST_NOT, _CHAIN_FIELDS),
 )
 
 
@@ -1249,6 +1257,20 @@ def require_outside_path(path: str, workspace: str) -> str:
     return path
 
 
+def _field_ok(tokens: list, field_spec: tuple) -> bool:
+    """EXACTLY ONE token ``NAME=VALUE`` (a repeated or conflicting status fails). An int
+    expectation is a NUMERIC comparison of a strictly decimal value (Codex: the substring
+    ``WINERROR=5`` also matched 50 and 500); a str expectation is exact equality."""
+    name, expected = field_spec
+    values = [t[len(name) + 1:] for t in tokens if t.startswith(name + "=")]
+    if len(values) != 1:
+        return False
+    value = values[0]
+    if isinstance(expected, int):
+        return value.isascii() and value.isdigit() and int(value) == expected
+    return value == expected
+
+
 def w_verdict(results: dict, rows: Iterable[WRow] = W_MATRIX) -> dict:
     """Per-row verdicts. ``results[row]`` is a winerror (negative/positive rows) or the
     observer's literal log text (observer rows). Missing rows are INCOMPLETE."""
@@ -1264,7 +1286,9 @@ def w_verdict(results: dict, rows: Iterable[WRow] = W_MATRIX) -> dict:
             verdicts[row.row] = "PASS" if classify_status(value) == "allowed" else "FAIL"
         else:
             text = value if isinstance(value, str) else ""
-            ok = bool(row.must) and all(m in text for m in row.must) and not any(n in text for n in row.must_not)
+            tokens = text.split()
+            ok = bool(row.must) and all(m in tokens for m in row.must) \
+                and not any(n in text for n in row.must_not) and all(_field_ok(tokens, f) for f in row.fields)
             verdicts[row.row] = "PASS" if ok else "FAIL"
     overall = "INCOMPLETE" if "INCOMPLETE" in verdicts.values() else (
         "FAIL" if "FAIL" in verdicts.values() else "CONTROLS-HELD-UNQUALIFIED")

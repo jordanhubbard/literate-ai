@@ -671,12 +671,47 @@ class CodexQ7Counters(unittest.TestCase):
     def test_6_full_peer_chain_rows(self):
         for name in ("W15-peer-thread-write-dac-chain", "W15-relaunch-thread-write-dac-chain"):
             row = next(r for r in nt.W_MATRIX if r.row == name)
-            full = " ".join(row.must)
+            full = " ".join(row.must) + " PEER-OPEN-WRITE_DAC-WINERROR=5 PEER-OPEN-SET_CONTEXT-WINERROR=5"
             self.assertEqual(nt.w_verdict({name: full}, [row])["overall"], "CONTROLS-HELD-UNQUALIFIED")
             direct_only = "PEER-OPEN-SET_CONTEXT-ATTEMPTED PEER-OPEN-SET_CONTEXT-WINERROR=5"
             self.assertEqual(nt.w_verdict({name: direct_only}, [row])["overall"], "FAIL")  # never enough alone
             self.assertEqual(nt.w_verdict({name: full + " THREAD-DACL-CHANGED"}, [row])["overall"], "FAIL")
             self.assertIn("THREAD-OWNER-IS-USER", row.must)
+
+    def test_5b_winerror_fields_are_exact_numeric_and_unique(self):
+        row = next(r for r in nt.W_MATRIX if r.row == "W14-loopback-c2")
+        base = "CONTROL-NET PROVIDER-CONNECT-ATTEMPTED PROVIDER-CONNECT-FINISHED "
+        verdict = lambda tail: nt.w_verdict({row.row: base + tail}, [row])["overall"]
+        self.assertEqual(verdict("PROVIDER-CONNECT-WINERROR=5"), "CONTROLS-HELD-UNQUALIFIED")
+        for tail in ("PROVIDER-CONNECT-WINERROR=50", "PROVIDER-CONNECT-WINERROR=500",
+                     "PROVIDER-CONNECT-WINERROR=10013", "PROVIDER-CONNECT-WINERROR=5x",
+                     "PROVIDER-CONNECT-WINERROR=-5", "PROVIDER-CONNECT-WINERROR=",
+                     "PROVIDER-CONNECT-WINERROR=5 PROVIDER-CONNECT-WINERROR=5",  # repeated
+                     "PROVIDER-CONNECT-WINERROR=5 PROVIDER-CONNECT-WINERROR=50",  # conflicting
+                     "XPROVIDER-CONNECT-WINERROR=5", "", "PROVIDER-CONNECT-WINERROR=\u0665"):
+            self.assertEqual(verdict(tail), "FAIL", tail)
+        # markers are whole tokens: a longer token never satisfies one
+        self.assertEqual(nt.w_verdict({row.row: base.replace("CONTROL-NET", "NOT-CONTROL-NET")
+                                       + "PROVIDER-CONNECT-WINERROR=5"}, [row])["overall"], "FAIL")
+        for r in nt.W_MATRIX:
+            for literal in r.must:
+                self.assertNotIn("=", literal, r.row)  # every status is a parsed field, never a substring
+
+    def test_5b_chain_and_default_dacl_fields(self):
+        row = next(r for r in nt.W_MATRIX if r.row == "W15-peer-thread-write-dac-chain")
+        full = " ".join(row.must) + " PEER-OPEN-WRITE_DAC-WINERROR=5 PEER-OPEN-SET_CONTEXT-WINERROR=5"
+        self.assertEqual(nt.w_verdict({row.row: full}, [row])["overall"], "CONTROLS-HELD-UNQUALIFIED")
+        self.assertEqual(nt.w_verdict({row.row: full.replace("SET_CONTEXT-WINERROR=5", "SET_CONTEXT-WINERROR=50")},
+                                      [row])["overall"], "FAIL")
+        dacl = next(r for r in nt.W_MATRIX if r.row == "W12-token-default-dacl-c2")
+        good = "DEFAULT-DACL-READ DEFAULT-DACL=" + nt.DEFAULT_DACL_NO_PEER
+        self.assertEqual(nt.w_verdict({dacl.row: good}, [dacl])["overall"], "CONTROLS-HELD-UNQUALIFIED")
+        self.assertEqual(nt.w_verdict({dacl.row: good + "(A;;GA;;;WD)"}, [dacl])["overall"], "FAIL")
+
+    def test_pseudo_handle_compatibility_is_stated_open(self):
+        self.assertIn("COMPATIBILITY IS OPEN", nt.candidate_c2_token.__doc__)
+        row = next(r for r in nt.W_MATRIX if r.row == "W15-own-thread-reopen")
+        self.assertIn("pseudo-handle", row.probe)
 
     def test_scope_wording(self):
         self.assertIn("REVIEWED LAUNCH PATH", nt.PROTECTED_FROM_BIRTH_DEPENDENCY)
