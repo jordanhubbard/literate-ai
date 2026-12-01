@@ -1942,6 +1942,39 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
 
     - **Union.** The P11 re-pin stays DEFERRED until Codex closes the bridge review, and the union does not
       cover HEAD.
+12. **Codex access-mask counters, repaired at `e0c44a028`** (source and documentation review only; UNQUALIFIED).
+    - **Station handle.** `WINSTA_ALL_ACCESS` (`0x37F`) carries no READ_CONTROL, so the DACL read-back would fail
+      with 5. The handle now gets READ_CONTROL, `WINSTA_READATTRIBUTES` (for `UOI_NAME`) and
+      `WINSTA_CREATEDESKTOP` (for `CreateDesktopW`).
+    - **Desktop handle.** It gets `CreateDesktopW`'s OWN documented prerequisites: `DESKTOP_CREATEWINDOW`, plus
+      `READOBJECTS|WRITEOBJECTS` because READ_CONTROL is requested. The first repair's `0x20001` was invalid.
+    - **No security-change rights.** Neither broker handle carries WRITE_DAC or WRITE_OWNER, and the peer DACLs
+      are unchanged.
+    - **Fake boundary.** The fake now records each handle's opened rights and checks them on every security,
+      query, creation and duplication call, plus `CreateDesktopW`'s own mask prerequisites. Both Codex counters
+      reproduce there, and every missing right refuses.
+    - **Station NAME: OPEN.** The `CreateWindowStationW` documentation reserves a named station to
+      Administrators, so the named path needs native UNELEVATED qualification. Design response, NOT
+      implemented:
+      - a NULL name, so the system forms it from the logon session;
+      - `CWF_CREATE_ONLY` kept, so an existing same-session station refuses: denial of service only, never an
+        attach;
+      - the assigned name witnessed through `UOI_NAME`;
+      - `lpDesktop` bound into the plan after creation and before `CreateProcessAsUserW` (a two-phase plan
+        check);
+      - one mediated run per logon session at a time.
+      Native rows: W12-station-named-unelevated, W12-station-unnamed-unelevated, W12-desktop-broker-mask.
+    - **sha256.**
+
+      | File | sha256 |
+      |---|---|
+      | `source_intelligence_windows_nt` | `c4c5c49bacff4685fd1c160a810cff7651c459436e08357827b000d0b7dd2996` |
+      | `source_intelligence_windows` | `f0b680b598aee0749ae009f05c8bec54d117a2ceaf085820e756d09bb6ef72ed` |
+      | NT tests | `81a95216…` |
+
+    - **Tests.** The NT module gave 79 run, 1 skipped, OK, as an in-process check only. The FOCUSED SUITE RUN
+      IS OWED: its detached launch was denied by the auto-mode classifier and was not retried.
+    - **Union.** The re-pin stays deferred.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
