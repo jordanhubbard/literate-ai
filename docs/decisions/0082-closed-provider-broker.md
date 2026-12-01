@@ -1,15 +1,17 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
-- Status (current as of native batch Q4, 2026-12-01): Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux
+- Status (current as of batch Q5, 2026-12-01): Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux
   aarch64 under review.
   - **Linux x86_64:** EVERY native cell has executed through a test-only qualification entry. That includes the P5
     full table, the P4 escape and the real-core-15 P8 rows, in Q3b at `bcb70f6e6`. Q4b at `487d21622` adds the
     contained check under SQLite stage/writer custody; Codex accepted it NARROWLY, as ordinary Case A, dumpable 1.
-    The profile stays UNQUALIFIED (`X86_64.qualified` False). The postlin next-operation consumer binding is OPEN,
-    and so is review.
+    The profile stays UNQUALIFIED (`X86_64.qualified` False). Q5 (DEV, aarch64) CLOSED the postlin consumer
+    binding at COMPONENT scope only (the dispatch consumer binds the consumed snapshot; Codex); the native x86/P8
+    form on the same applied DB, the final frozen union and review stay OPEN.
   - **Windows:** the Win32 ports have executed natively, and the output-object component (W9) passes. Output
     authenticity (NT mediation), input confinement (2a is mock-only and still admits Users- and logon-readable
-    objects), network confinement and a broker protected from birth are BLOCKED or OPEN.
+    objects; Q5 adds the UNWIRED design candidate (c)), network confinement and a broker protected from birth are
+    BLOCKED or OPEN. Q5 implements broker-created, broker-held bundle custody (UNQUALIFIED, model only).
   - **macOS:** BLOCKED.
   - Each unqualified platform refuses typed before execution (see "Per-platform implementation status" and the Q4
     section). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release acceptance,
@@ -729,8 +731,8 @@ stays OPEN. A typed refusal is never completion.
 | Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED. Production entries refuse typed. The TEST-ONLY qualification entry EXECUTED this policy natively (Q1/Q2, Q3b; the strict verifier reports 0 failures and OPEN). Originally compiled and unit-tested only | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. Originally it had never executed natively (HISTORICAL; now executed through the test-only entry, see the native-cells row). In production, `require_support` and `Broker.launch` still refuse typed `confinement_unavailable` before any probe or stage. |
 | Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED; the production entry refuses typed. The test-only entry executed it natively in the P8 rows (Q3b) | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
-| Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. Q4b at `487d21622`: the contained check under SQLite stage/writer custody returns on the unchanged DB natively (PASS, 1 OPEN). UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batches Q3 and Q4". Postlin stays OPEN until a consumer rebinds on the changed identity. |
-| Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), network confinement (loopback succeeds natively), a broker protected from birth. Input confinement is OPEN: restricting SIDs {RESTRICTED, Users, logon} + a RESTRICTED ACE per held input are implemented in Q4 (UNQUALIFIED, mock only; Q3 native showed RestrictedSids 0 before it), the set still admits Users- and logon-readable objects, and the bundle grant refuses typed. Production refuses typed | See "Native qualification batch Q3". The broker never reads a by-path output. |
+| Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. Q4b at `487d21622`: the contained check under SQLite stage/writer custody returns on the unchanged DB natively (PASS, 1 OPEN). UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batches Q3 and Q4". Postlin: CLOSED at component scope in Q5 (DEV aarch64, dispatch consumer); native x86/P8 on the same applied DB OPEN. |
+| Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), network confinement (loopback succeeds natively), a broker protected from birth. Input confinement is OPEN: restricting SIDs {RESTRICTED, Users, logon} + a RESTRICTED ACE per held input are implemented in Q4 (UNQUALIFIED, mock only; Q3 native showed RestrictedSids 0 before it), the set still admits Users- and logon-readable objects. Q5: a PATH-named bundle grant still refuses typed; broker-CREATED, broker-HELD bundle custody (`stage_bundle`, issued + admitted) is IMPLEMENTED, UNQUALIFIED (mock + Linux model; Win32 methods NEVER EXECUTED); input-confinement candidate (c) is DESIGN + planning, NOT WIRED. PRODUCTION refuses typed (no Windows entry has executed any Q5 code) | See "Native qualification batch Q3". The broker never reads a by-path output. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
 The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
@@ -1404,22 +1406,128 @@ unchanged, and C2 acceptance stays on HOLD.
    - Harness sha256 (old → new): `x86q.py` `815a988b` → `26e774bb`; `verify_x86.py` `9acbb680` → `cda6d5f3`; new
      `run_q4.sh` `335eff8b`, `q4-dispatch.sh` `bc1b57dd`; new Windows `winq4.py` `38466025` (`winq3.py` unchanged).
 
+**Batch Q5 (2026-12-01): postlin consumer binding, Windows bundle custody, input-confinement candidate (c).**
+Nothing is qualified. `X86_64.qualified`, both `SUPPORTED_ARCHITECTURES` tuples and the Windows typed refusal are
+unchanged; C2 stays on HOLD. No worker dispatch; `windows-11` is still MISALIGNED and was not touched.
+
+1. **Postlin through the dispatch consumer: CLOSED at COMPONENT scope (Codex,
+   `B/codex-c2-dispatch-snapshot-component-proof-review.json`).**
+   - `tests/critical/test_source_index_dispatch_consumer_binding.py` drives the REAL
+     `create_execution_dispatch_request` (`cli/execution_workers.py:436`; `require_lifecycle_project_index` at
+     `:557` with the default `synchronize=True`; `source_index_identity` at `:640`) on a contained
+     `litai/codegraph.db` fixture, with the real CodeGraph 1.6.2 on the host (case A), in REQUIRED and PREFERRED
+     modes. A matching or stale result is judged by the real `_validated_result`
+     (`execution.dispatcher_request_mismatch`).
+   - **First run INVALID (kept):** at `c553a3a12`, 8 run / 29.5 s / 8 FAIL, all at an over-strong control that
+     required equal identities across two requests. CodeGraph 1.6.2 `sync` rewrites the `project_metadata`
+     `indexed_at_commit` / `indexed_dirty_paths` timestamps on EVERY call (separate diagnostic), so two real
+     syncs legitimately bind different snapshots. That run is neither a production failure nor a pass, and sync
+     was NOT stabilised, filtered or disabled.
+   - **Corrected proof at `10c7141fa`: 8 run / 29.153 s / OK, no skips.** In each case:
+     - the request binds EXACTLY the consumed snapshot: an observation-only wrapper on `_copy_database_snapshot`
+       (it calls the original, returns its value unchanged, then reads the staged target) shows
+       `source_index_identity` == the returned identity == an independent sha256 of the snapshot bytes. The request and
+       authority identities derive from it;
+     - the stable control is the SAME request round-tripped through `from_dict(to_dict())`, and its matching
+       result is accepted;
+     - after a MODELED peer SQLite marker (an in-process write, not a separate peer process), the consumed
+       snapshot independently carries the marker row. It binds new request and authority identities, the old
+       well-formed result is REFUSED (exact `request_mismatch`), and the matching result is accepted;
+     - the Q4b raw by-path marker (offset 200) is carried in the consumed snapshot bytes in both modes (no
+       refusal, no fallback);
+     - a legitimate source edit is NOT refused; the request forms and rebinds.
+   - **Seams (disclosed):** a fixed `plan_from_args` plan; an implicit local worker; a local handler returning a
+     prepared result; the observation-only snapshot wrapper. This is an isolated binding-contract proof, NOT
+     frozen project or release evidence, and it was not run on native x86.
+   - **Owed:**
+     - native x86/P8 on the same applied DB, and the final frozen union;
+     - narrowing the test's accepted refusal causes: generic `command_failed` must not count. The observed
+       positives took the marker-carrying branch, so the result stands. This is batched with the native harness
+       integration, with no rerun for wording;
+     - no package-provenance claim from the version-only `_pinned_codegraph` guard.
+2. **Windows bundle: broker-CREATED, broker-HELD directory custody (IMPLEMENTED, UNQUALIFIED; mock + Linux
+   dir-fd model only; the Win32 methods are written and have NEVER EXECUTED).** Commits `a4b01f8a7` and `57ea4b8fd`;
+   `source_intelligence_windows` `edfc2cbb` → `f0ded6ac` (the final hash includes item 3).
+   - **Creation.** `stage_bundle` creates the private stage itself (`NtCreateFile`, `FILE_CREATE`, reparse
+     points not followed, share READ only). It then creates every member RELATIVE to a held parent handle, from
+     the reviewed member list.
+   - **Bounds.** Members are consumed LAZILY under the type, name, entry and byte caps and the original deadline.
+     The deadline is also charged before each create, before EVERY enumeration batch (including dot-only batches)
+     and for each enumerated entry.
+   - **Inventory BY HANDLE.** No entry may carry the reparse attribute, and each must bind its created file id. No
+     foreign or unknown entry is allowed; a flood refuses at the first excess entry; a lost entry refuses; and
+     every held handle must re-report its id.
+   - **Native enumeration.** It uses a bounded 64 KiB `FILE_ID_EXTD_DIR_INFO` buffer and a typed parser. Rows
+     beyond the batch are queued per handle: never dropped, and the cursor is never restarted.
+   - **Grant and release.** The RESTRICTED read grant is made BY THE CREATING HANDLE, on owned entries only. On
+     release, each grant is revoked by handle, every handle is closed and the stage is retained.
+   - **Issued custody.** The custody is bound to the issuing ports, the ORIGINAL deadline, immutable entries and a
+     receipt. `admit_bundle` runs in `plan_launch` before any input opens. It refuses forged, stale, released,
+     substituted and foreign values. A PATH-named bundle still refuses typed.
+   - **Entry DACL.** It is `D:P(A;;RC;;;OW)(A;;FRFWFX;;;<user>)`: the user is never given `FA`, which would include
+     `WRITE_DAC` and `WRITE_OWNER`. This is a source improvement ONLY. The DACL is not claimed private, and a native
+     same-user `WRITE_DAC` / security-change negative is owed.
+   - **Model evidence.** Codex's redirection counter (`bundle/lib` replaced by a link to an outside directory after
+     creation and before inventory) REFUSES, with no grant on anything. Codex's replay
+     `B/codex-c2-win-custody-admission-bounds-parser-repair-replay.json` CLOSED the forged admission, eager input
+     and native row bound narrowly, at model scope. The model cannot represent share modes, so it is strictly
+     harder than the native case.
+   - **Owed natively:**
+     - the provider's BY-PATH open of the held stage (the volume root to stage resolution);
+     - the creator's `WRITE_DAC` on the creating handle under the supplied DACL;
+     - the same-user `WRITE_DAC` negative.
+3. **Input confinement candidate (c) (DESIGN + planning code, UNQUALIFIED, NOT WIRED; `717e70b6d`).**
+   (a) `{RESTRICTED, logon}` stays REFUTED, and 2a's `{RESTRICTED, Users, logon}` stays insufficient. (c)
+   removes BOTH broad SIDs and mediates each need explicitly:
+   - **token:** restricting EXACTLY `{RESTRICTED}`, Administrators deny-only, Low integrity, and a default DACL
+     of the user + RESTRICTED only;
+   - **desktop:** a broker-created PRIVATE window station + desktop per run, with protected DACLs; RESTRICTED gets
+     only minimal rights (measured); the logon SID and the interactive `WinSta0` are never used;
+   - **console/IPC:** `DETACHED_PROCESS | CREATE_NO_WINDOW` (no conhost); stdio are broker-created anonymous pipes
+     in the exact inheritance allowlist; no named pipe, ALPC or RPC endpoint is granted. A measured need is a gap,
+     never a broad grant;
+   - **files:** the held inputs and the bundle carry RESTRICTED read by handle. A system dependency that is not
+     RESTRICTED-readable as shipped is a typed refusal, NEVER a fallback to Users or logon;
+   - **residual (stated):** an object that explicitly grants RESTRICTED (the shipped system namespace, or a
+     same-user peer's own file) still passes the second check. Which of those the unmodified provider opens by path
+     is enforced only by 2c.
+   `candidate_c_refusals` reports every broad admission (2a, (a), an Everyone default-DACL entry, `WinSta0`, logon
+   on the desktop, an attached console). The W12 native matrix must be run on an aligned `windows-11`, and only
+   `winerror` 5 counts as a denial:
+   - NEGATIVES: user-only, Users-read, logon-read, Everyone-read and Authenticated-Users-read files, the
+     interactive desktop, and a bundle-entry `WRITE_DAC`;
+   - POSITIVES: the held input, the bundle node and addon, the system-DLL closure and the private desktop.
+   **Still release blockers, exactly:**
+   - **2b network:** a restricted token does not confine the network, and loopback was delivered natively in Q3.
+     (c) adds no network control.
+   - **2c NT-debugger mediation** of the unmodified provider's by-path opens (repeated opens, the delete
+     lifecycle, `codegraph.lock`; W11): not implemented. Without it the selection is not enforced, and the actual
+     CodeGraph positive cannot run.
+   - **2d a broker protected from birth:** not possible unprivileged. The broker's process object is created by
+     the user's shell with the default DACL before any broker code runs.
+4. **Test runs (detached, aarch64 DEV).** Windows units together with `test_source_intelligence_platforms`:
+   dev1 85 OK, dev2 90 OK, dev3 93 OK, dev4 98 OK (2 skips each; platform-gated). Raw evidence is under
+   `raw/native/q5/`.
+5. **Pins.** C2 HEAD is `717e70b6d` (clean). Against Q4's HEAD pins only `source_intelligence_windows` changed
+   (`edfc2cbb` → `f0ded6ac`; mock/model-only code). No native cell covers it.
+6. **The ONE union re-pin of this batch:** see the manifest line below (Q5 RE-PIN).
+
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64: Codex review of Q3b and Q4b; the postlin next-operation currentness (OPEN, §10 scope: the
-  contained check's unchanged-DB control now returns natively (Q4b) and the canonical identity changes on the
-  post-commit write; still to show that a real lifecycle/plan/cache CONSUMER (`require_lifecycle_project_index`,
-  the validation observation) rebinds to the new preimage or invalidates; never a refusal of legitimate
-  post-commit edits); the full source-intelligence module natively on the Q4 lock-fix candidate; then the
-  reviewed flag flip and the protected step journeys;
+- Linux x86_64: Codex review of Q3b and Q4b; the postlin currentness NATIVELY (Q5 CLOSED the consumer binding at
+  COMPONENT scope only, DEV aarch64, through the dispatch consumer; still owed: native x86/P8 on the same applied DB
+  and the final frozen union; never a refusal of legitimate post-commit edits); the full source-intelligence module
+  natively on the Q4 lock-fix candidate; then the reviewed flag flip and the protected step journeys;
 - the compensation lineage-lock defect: fixed on the C2 branch by cherry-picking core-16 `ab439129d`; the
   canonical strict census helper is still to be integrated with the final core union (no prefix waiver);
 - Windows: the NT-debugger mediation serving the unmodified provider's by-path opens (repeated opens, the
   delete lifecycle, `codegraph.lock`) with an integrated CodeGraph positive and peer denial (2c); network
   confinement (2b; loopback delivered natively in Q3); a broker protected from birth (2d; not possible
-  unprivileged); the native run of 2a restricting SIDs and the corrected W10 harness (implemented UNQUALIFIED in
-  Q4; blocked by `windows-11` MISALIGNED, cleanup needs user authorization) (all BLOCKED; the output-object
+  unprivileged); input confinement (2a insufficient; candidate (c) DESIGN only, NOT WIRED; its W12 matrix
+  unrun); the native bundle custody controls (by-path open of the held stage, creator WRITE_DAC, same-user
+  WRITE_DAC negative; Q5 custody is UNQUALIFIED, model only); the native run of 2a and the corrected W10 harness
+  (all blocked by `windows-11` MISALIGNED, cleanup needs user authorization) (all BLOCKED; the output-object
   component exists and W9 passes);
 - macOS: directory creating custody (BLOCKED: C1 and C7 refuted, C6 on hold), output authenticity, the
   Darwin bundle binding and launcher (not implemented);
