@@ -1102,7 +1102,7 @@ class _CodeGraphCommandEngine:
         into a memfd and read back; stable before/after or refused."""
         from literate_ai.source_intelligence_broker import reserve_descriptors, seal_exact
 
-        reserve_descriptors(len(paths))
+        reservation = reserve_descriptors(len(paths))
         sealed: dict = {}
         inventory: list[tuple[str, tuple[int, int, int, int], str]] = []
         total = 0
@@ -1147,6 +1147,8 @@ class _CodeGraphCommandEngine:
             for item in sealed.values():
                 os.close(item.fd)
             raise
+        finally:
+            reservation.release()  # the sealed descriptors are now counted as in use
         return sealed, tuple(inventory)
 
     def _seal_bytes(

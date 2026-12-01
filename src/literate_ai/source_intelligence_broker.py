@@ -390,6 +390,7 @@ def policy_identity(arch: ArchProfile = AARCH64) -> str:
             legacy_served=list(arch.legacy_served),
             stat_layout=arch.stat_layout,
             proc_fd_readlink_absent=arch.proc_fd_readlink_absent,
+            kernel_view_absent_extra=sorted(arch.kernel_view_absent_extra),
         )
     return _digest(rows)
 
@@ -601,28 +602,56 @@ def require_support(deadline: Deadline, *, simulate=None, qualification_grant: o
 
 
 DESCRIPTOR_HEADROOM = 256
+_DESCRIPTOR_LOCK = threading.Lock()
+_DESCRIPTOR_PENDING = [0]  # descriptors promised to reservations still sealing
 
 
-def reserve_descriptors(count: int) -> None:
-    """Every sealed input is a HELD memfd, so a bound bundle (1318 ``lib/``
-    files on x86_64) plus the snapshot can exceed a default RLIMIT_NOFILE soft
-    limit of 1024 (found natively on the x86_64 worker: EMFILE while sealing).
-    Raise only THIS process's soft limit, within its existing hard limit; a
-    hard limit that cannot hold the inputs is a typed refusal before any
-    execution. No host limit is changed and nothing falls back."""
-    import resource
+class reserve_descriptors:
+    """Reserve ``count`` descriptors for the inputs sealed INSIDE this context.
 
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    needed = len(os.listdir("/proc/self/fd")) + int(count) + DESCRIPTOR_HEADROOM
-    if soft == resource.RLIM_INFINITY or needed <= soft:
-        return
-    if hard != resource.RLIM_INFINITY and needed > hard:
-        _refuse(
-            UNAVAILABLE,
-            f"the sealed provider inputs need {needed} descriptors but the RLIMIT_NOFILE hard "
-            f"limit is {hard} (no host limit is changed; an open blocker for this host)",
-        )
-    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+    Every sealed input is a HELD memfd, so a bound bundle (1318 ``lib/`` files
+    on x86_64) plus the snapshot can exceed a default RLIMIT_NOFILE soft limit
+    of 1024 (found natively on the x86_64 worker: EMFILE while sealing). Under
+    one process lock, the limit is RE-READ and only ever RAISED, to cover the
+    descriptors in use, every overlapping reservation still pending and this
+    one, within the process's existing hard limit; a hard limit that cannot hold
+    them is a typed refusal that revokes nothing (Codex counter
+    codex-c2-descriptor-reservation-concurrency-counter: a stale read lowered a
+    completed reservation). No host limit is changed and nothing falls back."""
+
+    def __init__(self, count: int):
+        self.count = int(count)
+        self._held = False
+        import resource
+
+        with _DESCRIPTOR_LOCK:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            needed = (
+                len(os.listdir("/proc/self/fd")) + _DESCRIPTOR_PENDING[0] + self.count + DESCRIPTOR_HEADROOM
+            )
+            if soft != resource.RLIM_INFINITY and needed > soft:
+                if hard != resource.RLIM_INFINITY and needed > hard:
+                    _refuse(
+                        UNAVAILABLE,
+                        f"the sealed provider inputs need {needed} descriptors but the RLIMIT_NOFILE "
+                        f"hard limit is {hard} (no host limit is changed; an open blocker for this host)",
+                    )
+                resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))  # only ever raised
+            _DESCRIPTOR_PENDING[0] += self.count
+            self._held = True
+
+    def release(self) -> None:
+        with _DESCRIPTOR_LOCK:
+            if self._held:
+                _DESCRIPTOR_PENDING[0] -= self.count
+                self._held = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.release()
+        return False
 
 
 def _fd_open(fd: int) -> bool:
@@ -1762,6 +1791,7 @@ class Broker:
             or output
             or namespace.under_root(key)
             or key in KERNEL_VIEW_ABSENT
+            or key in self.arch.kernel_view_absent_extra
             or (name == "readlinkat" and self.arch.proc_fd_readlink_absent and _proc_self_fd(key))
         )
         if not known:

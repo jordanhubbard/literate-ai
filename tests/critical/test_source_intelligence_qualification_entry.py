@@ -278,8 +278,8 @@ class DescriptorReservationTests(unittest.TestCase):
             if hard != resource.RLIM_INFINITY and hard < 4096:
                 return 0
             resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
-            sb.reserve_descriptors(1500)
-            held = [sb.seal_exact(f"/x/{i}", b"x", 0o444) for i in range(1500)]
+            with sb.reserve_descriptors(1500):
+                held = [sb.seal_exact(f"/x/{i}", b"x", 0o444) for i in range(1500)]
             return 0 if len(held) == 1500 and resource.getrlimit(resource.RLIMIT_NOFILE)[1] == hard else 2
 
         self.assertEqual(self._child(body), 0)
@@ -348,3 +348,105 @@ class ProcSelfFdReadlinkAbsenceTests(unittest.TestCase):
         self._drive(broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0])
         self.assertEqual(broker.sticky, ["unreviewed_path"])
         self.assertFalse(arch.AARCH64.proc_fd_readlink_absent)
+
+
+@unittest.skipUnless(sb.sys.platform.startswith("linux"), "POSIX resource limits")
+class DescriptorReservationConcurrencyTests(unittest.TestCase):
+    """Codex counter codex-c2-descriptor-reservation-concurrency-counter: a small
+    reservation paused AFTER its getrlimit read, then a large one completed, then
+    the small one resumed with its stale read and LOWERED the soft limit."""
+
+    def test_two_threads_with_the_counter_interleaving_never_lower_the_limit(self):
+        import os as _os
+        import resource
+        import threading
+
+        def body():
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            if hard != resource.RLIM_INFINITY and hard < 8192:
+                return 0
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+            real = resource.getrlimit
+            small_read, large_done, observed = threading.Event(), threading.Event(), []
+
+            def paused_getrlimit(which):
+                value = real(which)
+                if threading.current_thread().name == "small" and not small_read.is_set():
+                    small_read.set()
+                    large_done.wait(2)  # the counter's pause after the real read
+                return value
+
+            resource.getrlimit = paused_getrlimit
+            try:
+                errors = []
+
+                def small():
+                    try:
+                        with sb.reserve_descriptors(1000):  # needs more than the stale 1024
+                            observed.append(("small", real(resource.RLIMIT_NOFILE)[0]))
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                def large():
+                    small_read.wait(2)
+                    try:
+                        with sb.reserve_descriptors(2000):
+                            observed.append(("large", real(resource.RLIMIT_NOFILE)[0]))
+                            large_done.set()
+                            time_limit = real(resource.RLIMIT_NOFILE)[0]
+                            for _ in range(50):  # hold the reservation while small resumes
+                                if real(resource.RLIMIT_NOFILE)[0] < time_limit:
+                                    observed.append(("lowered", real(resource.RLIMIT_NOFILE)[0]))
+                                threading.Event().wait(0.005)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(exc)
+                        large_done.set()
+
+                threads = [threading.Thread(target=small, name="small"), threading.Thread(target=large, name="large")]
+                for item in threads:
+                    item.start()
+                for item in threads:
+                    item.join(10)
+            finally:
+                resource.getrlimit = real
+            final = real(resource.RLIMIT_NOFILE)[0]
+            large_soft = max([v for k, v in observed if k == "large"] or [0])
+            if errors or any(k == "lowered" for k, _v in observed) or final < large_soft or large_soft < 2000:
+                return 5
+            return 0
+
+        pid = _os.fork()
+        if pid == 0:  # pragma: no cover - child
+            code = 1
+            try:
+                code = body()
+            finally:
+                _os._exit(code)
+        self.assertEqual(_os.waitstatus_to_exitcode(_os.waitpid(pid, 0)[1]), 0)
+
+    def test_a_refused_reservation_revokes_no_other_budget(self):
+        import os as _os
+        import resource
+
+        def body():
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, min(hard, 4096) if hard != resource.RLIM_INFINITY else 4096))
+            with sb.reserve_descriptors(2000):
+                granted = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+                try:
+                    sb.reserve_descriptors(1 << 20)
+                    return 6
+                except ProjectSourceIntelligenceError:
+                    pass
+                if resource.getrlimit(resource.RLIMIT_NOFILE)[0] != granted:
+                    return 7
+            return 0
+
+        pid = _os.fork()
+        if pid == 0:  # pragma: no cover - child
+            code = 1
+            try:
+                code = body()
+            finally:
+                _os._exit(code)
+        self.assertEqual(_os.waitstatus_to_exitcode(_os.waitpid(pid, 0)[1]), 0)

@@ -482,14 +482,14 @@ def seal_binding(binding: CaseCBinding, deadline=None):
     bound digest required). Returns ``(loader, {key: SealedObject})``."""
     from literate_ai.source_intelligence_broker import reserve_descriptors, seal_exact
 
-    reserve_descriptors(len(binding.files) + 1)
     sealed = {}
     try:
-        for item in binding.files:
-            data = read_finite(item.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
-            sealed[item.key] = seal_exact(item.key, data, item.mode, expected=item.digest)
-        data = read_finite(binding.loader.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
-        loader = seal_exact("loader", data, binding.loader.mode, expected=binding.loader.digest)
+        with reserve_descriptors(len(binding.files) + 1):
+            for item in binding.files:
+                data = read_finite(item.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
+                sealed[item.key] = seal_exact(item.key, data, item.mode, expected=item.digest)
+            data = read_finite(binding.loader.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
+            loader = seal_exact("loader", data, binding.loader.mode, expected=binding.loader.digest)
     except BaseException:
         for value in sealed.values():
             os.close(value.fd)

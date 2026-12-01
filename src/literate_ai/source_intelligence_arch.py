@@ -177,6 +177,9 @@ class ArchProfile:
     # x86_64 worker: glibc 2.43's rtld readlinks the descriptor of the main
     # program it opened; glibc 2.39 (the aarch64 host) never did.
     proc_fd_readlink_absent: bool = False
+    # Reviewed architecture-only kernel views answered ENOENT (never continued),
+    # enumerated from this profile's actual native provider runs.
+    kernel_view_absent_extra: tuple[str, ...] = ()
     ld_cache_flags: int = 0
     qualified: bool = False
     unqualified_reason: str = ""
@@ -277,6 +280,9 @@ X86_64 = ArchProfile(
     legacy_served=tuple(_LEGACY),
     stat_layout="x86_64",
     proc_fd_readlink_absent=True,
+    # Observed natively on the x86_64 worker: V8 reads the TSC frequency in
+    # ``init`` (x86 only).
+    kernel_view_absent_extra=("/sys/devices/system/cpu/cpu0/tsc_freq_khz",),
     ld_cache_flags=0x0303,  # FLAG_ELF_LIBC6 | FLAG_X8664_LIB64
     qualified=False,
     unqualified_reason=(
