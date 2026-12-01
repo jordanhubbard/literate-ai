@@ -845,5 +845,207 @@ class ModuleMarkerBindingTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
 
 
+def _validator_cell(name):
+    """The REAL closure cell ``name`` of ``raw_current`` inside the issued
+    ``require_original_prepared_component_lock`` (``require``)."""
+    from literate_ai.adapters import component_lock_operations as operations
+
+    require = operations.require_original_prepared_component_lock
+    raw_current = require.__closure__[
+        require.__code__.co_freevars.index("raw_current")
+    ].cell_contents
+    return raw_current.__closure__[raw_current.__code__.co_freevars.index(name)]
+
+
+_POPULATED_IDENTITY_SCRIPT = """
+import json, sys
+from pathlib import Path
+from literate_ai.adapters import project_layout_renewal_step as step
+empty = step.producer_identity()
+from literate_ai.adapters import component_lock_operations as operations
+from literate_ai.adapters.component_lock_planning import FilesystemComponentLockPlanner
+prepared = operations.prepare_component_lock(
+    Path(sys.argv[1]), target="macos-host", flavors=("+macos", "+python"),
+    flavor_roots=(Path(sys.argv[2]),), planner=FilesystemComponentLockPlanner())
+live = sum(1 for r in operations._PREPARED_ADMISSIONS.values() if r[0]() is not None)
+print(json.dumps({"empty": empty, "live": live, "populated": step.producer_identity()}))
+"""
+
+
+class AdmissionRegistryBindingTests(unittest.TestCase):
+    """rs3 (cdb7f7c5b): in the REAL composer journey ``producer_identity``
+    refused typed at ``publish_prepared_pair`` -> ``aliases`` -> ``require``
+    -> ``raw_current`` -> ``registry`` (``component_lock_operations.
+    _PREPARED_ADMISSIONS``) -> entry -> ``weakref.ref``: the custody table of
+    live ``PreparedComponentLock`` issuances, empty in a fresh process. It is
+    bound as the verified module attribute; its contents (which issuances are
+    alive) are custody, never producer behaviour. Weak references and
+    unknown values elsewhere still refuse."""
+
+    def setUp(self):
+        from literate_ai.adapters import component_lock_operations as operations
+        from literate_ai.adapters.component_lock_planning import (
+            FilesystemComponentLockPlanner,
+        )
+        from tests.support.fixtures_test_component_lock_planning import _fixture
+
+        self.operations = operations
+        self.registry = operations._PREPARED_ADMISSIONS
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.component, self.flavors = _fixture(Path(temporary.name) / "project")
+        self.planner_type = FilesystemComponentLockPlanner
+        self.baseline = step_module.producer_identity()
+
+    def prepare(self):
+        return self.operations.prepare_component_lock(
+            self.component,
+            target="macos-host",
+            flavors=("+macos", "+python"),
+            flavor_roots=(self.flavors,),
+            planner=self.planner_type(),
+        )
+
+    def assertRefusesTyped(self):
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            step_module.producer_identity()
+        self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+
+    def test_registry_is_bound_by_owning_module_and_attribute(self):
+        self.assertIs(_validator_cell("registry").cell_contents, self.registry)
+        self.assertEqual(
+            security.value_fingerprint(self.registry),
+            (
+                "registry",
+                "literate_ai.adapters.component_lock_operations",
+                "_PREPARED_ADMISSIONS",
+            ),
+        )
+
+    def test_populated_registry_identity_is_stable_and_lifetime_independent(self):
+        import gc
+
+        prepared = self.prepare()
+        # The real journey's state: a live issuance (weak referent) admitted.
+        self.assertIs(self.registry[id(prepared)][0](), prepared)
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+        # A second issuance, then the first referent DIES (plan -> apply).
+        other = self.prepare()
+        key = id(prepared)
+        del prepared
+        gc.collect()
+        self.assertNotIn(key, self.registry)
+        self.assertIn(id(other), self.registry)
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+        del other
+        gc.collect()
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+
+    def test_mutated_admitted_referent_is_refused_by_custody_not_identity(self):
+        prepared = self.prepare()
+        self.operations.require_original_prepared_component_lock(prepared)
+        original = prepared.component_root
+        object.__setattr__(prepared, "component_root", original.parent)
+        try:
+            # Custody (the registry's own validator) refuses the mutation ...
+            with self.assertRaises(
+                self.operations.ComponentLockPlanningError
+            ) as raised:
+                self.operations.require_original_prepared_component_lock(prepared)
+            self.assertEqual(raised.exception.code, "component_lock.preparation_origin")
+            # ... which is not producer behaviour: the identity is unchanged.
+            self.assertEqual(step_module.producer_identity(), self.baseline)
+        finally:
+            object.__setattr__(prepared, "component_root", original)
+        self.operations.require_original_prepared_component_lock(prepared)
+
+    def test_substituted_module_registry_refuses_typed(self):
+        prepared = self.prepare()
+        with patch.object(self.operations, "_PREPARED_ADMISSIONS", dict(self.registry)):
+            self.assertRefusesTyped()
+            with self.assertRaises(self.operations.ComponentLockPlanningError):
+                self.operations.require_original_prepared_component_lock(prepared)
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+
+    def test_substituted_closure_registry_changes_identity_or_refuses(self):
+        prepared = self.prepare()
+        cell = _validator_cell("registry")
+        try:
+            # A copy holding the live entry: its weak reference refuses typed.
+            cell.cell_contents = dict(self.registry)
+            self.assertRefusesTyped()
+            # An EMPTY substitute is bound by contents: a different identity.
+            cell.cell_contents = {}
+            self.assertNotEqual(step_module.producer_identity(), self.baseline)
+        finally:
+            cell.cell_contents = self.registry
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+        self.operations.require_original_prepared_component_lock(prepared)
+
+    def test_replaced_owning_module_in_sys_modules_refuses_typed(self):
+        import sys
+
+        name = self.operations.__name__
+        replacement = types.ModuleType(name)
+        replacement._PREPARED_ADMISSIONS = self.registry
+        with patch.dict(sys.modules, {name: replacement}):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                security.value_fingerprint(self.registry)
+            self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+        self.assertEqual(security.value_fingerprint(self.registry)[0], "registry")
+
+    def test_populated_registry_identity_is_stable_across_fresh_processes(self):
+        import json
+        import sys
+
+        root = Path(__file__).resolve().parents[2]
+        environment = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root))),
+        }
+        runs = []
+        for _run in range(2):
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    _POPULATED_IDENTITY_SCRIPT,
+                    str(self.component),
+                    str(self.flavors),
+                ],
+                capture_output=True,
+                text=True,
+                env=environment,
+                cwd=str(root),
+                timeout=300,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr[-4000:])
+            runs.append(json.loads(completed.stdout.strip().splitlines()[-1]))
+        for run in runs:
+            self.assertGreater(run["live"], 0)
+            self.assertEqual(run["populated"], run["empty"])
+        self.assertEqual(runs[0]["populated"], runs[1]["populated"])
+        self.assertEqual(runs[0]["populated"], self.baseline)
+
+    def test_weak_references_outside_the_registry_still_refuse(self):
+        import weakref
+
+        prepared = self.prepare()
+        for value in (
+            weakref.ref(prepared),
+            {1: weakref.ref(prepared)},
+            dict(self.registry),
+            weakref.WeakValueDictionary(),
+        ):
+            with self.subTest(value=type(value).__qualname__):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    security.value_fingerprint(value)
+                self.assertEqual(
+                    raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
