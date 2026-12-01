@@ -292,7 +292,20 @@ def charged_captures(charge):
     """Charge EVERY node the capture owner scans or stats (including nested
     captures such as chain-currentness re-plans) to ``charge(root, relative)``
     BEFORE the read, while this context is active (the operation's shared read
-    budget R). Outside it captures are unchanged."""
+    budget R). Outside it captures are unchanged.
+
+    Nested contexts COMPOSE, never replace: an inner charge chains to every
+    active outer charge, outermost first, so a nested owner's capture still
+    charges every enclosing ledger before the read, and an exhausted outer
+    ledger refuses the read before the inner one records it."""
+    outer = _CAPTURE_CHARGE.get()
+    if outer is not None:
+        inner = charge
+
+        def charge(root, path):
+            outer(root, path)
+            inner(root, path)
+
     token = _CAPTURE_CHARGE.set(charge)
     try:
         yield

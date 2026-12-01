@@ -361,6 +361,11 @@ dependencies. Exit 2 refuses unavailable or malformed required provenance,
 inconsistent observations, unsafe topology, occupied targets or exceeded limits.
 Legacy observation currently permits at most 8,192 entries, 16 MiB per file and
 64 MiB total file content, and excludes Git administration from tree traversal.
+Framework-authority placement has separate bounds for the application files it
+checks for references to moved framework paths. It stats at most 65,536 such
+files and reads at most 1 GiB of their bytes per operation (16 MiB per file).
+Its framework, directory and closing reads stay within 8,192 entries; see
+[project layout](project-layout.md).
 Already-contained native profiles report exit 0 for the narrower scope of proposing
 no legacy relocation: their framework directory is observed, while unrelated
 application outputs remain outside that scope. Every result has

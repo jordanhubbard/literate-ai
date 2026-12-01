@@ -34,6 +34,7 @@ from literate_ai.adapters.project_layout_framework_observation import (
     capture_framework_source_scope,
     framework_read_budget,
     prospective_framework_source_scope,
+    require_same_literal_census,
 )
 from literate_ai.adapters.project_layout_framework_resources import (
     _producer_namespace,
@@ -162,6 +163,7 @@ def _bind_original_ingress(imported_originals):
     require_safe_directory = imported_originals["require_safe_directory"]
     _close_bound_source_nodes = imported_originals["_close_bound_source_nodes"]
     framework_read_budget = imported_originals["framework_read_budget"]
+    require_same_literal_census = imported_originals["require_same_literal_census"]
     capture_framework_source_scope = imported_originals[
         "capture_framework_source_scope"
     ]
@@ -1386,6 +1388,9 @@ def _bind_original_ingress(imported_originals):
                         fresh_meta,
                         fresh_census,
                     ) = capture()
+                    # Every literal-consumer candidate is current; a changed,
+                    # added, removed or substituted candidate is NAMED.
+                    _invoke(require_same_literal_census, census, fresh_census)
                     if (
                         _invoke(_producer_namespace, fresh_nodes)
                         != _invoke(_producer_namespace, nodes)
@@ -1495,34 +1500,37 @@ def _bind_original_ingress(imported_originals):
             )
         ):
             _fail("original canonical policy approval tuple required")
-        root = _invoke(Path, start).absolute()
-        _invoke(require_safe_directory, root)
-        snapshot = _invoke(ProjectConfigurationStore.discover, root)
-        if snapshot is None:
-            _fail("original project authority not found")
-        context = _invoke(ProjectConfigurationStore.context, snapshot.root)
-        paths = _metadata_paths(snapshot, context)
-        nodes, contents = _invoke(_capture, snapshot.root, selected_scopes=paths)
-        inventory = _header_inventory(
-            snapshot, context, contents, _git_pair(snapshot, context)
-        )
-        observation = _invoke(
-            ProjectLayoutObservation, snapshot, context, inventory, nodes, contents
-        )
-        return observe_existing_framework_authority(
-            observation,
-            **(
-                {"approved_references": approved_references}
-                if approved_references
-                else {}
-            ),
-            **(
-                {"metadata_journal": metadata_journal}
-                if metadata_journal is not None
-                else {}
-            ),
-            **({"lock_custody": lock_custody} if lock_custody is not None else {}),
-        )
+        # ONE operation ledger (design §9) from the first header read: the
+        # capture owner's metadata read below is charged like every later one.
+        with framework_read_budget():
+            root = _invoke(Path, start).absolute()
+            _invoke(require_safe_directory, root)
+            snapshot = _invoke(ProjectConfigurationStore.discover, root)
+            if snapshot is None:
+                _fail("original project authority not found")
+            context = _invoke(ProjectConfigurationStore.context, snapshot.root)
+            paths = _metadata_paths(snapshot, context)
+            nodes, contents = _invoke(_capture, snapshot.root, selected_scopes=paths)
+            inventory = _header_inventory(
+                snapshot, context, contents, _git_pair(snapshot, context)
+            )
+            observation = _invoke(
+                ProjectLayoutObservation, snapshot, context, inventory, nodes, contents
+            )
+            return observe_existing_framework_authority(
+                observation,
+                **(
+                    {"approved_references": approved_references}
+                    if approved_references
+                    else {}
+                ),
+                **(
+                    {"metadata_journal": metadata_journal}
+                    if metadata_journal is not None
+                    else {}
+                ),
+                **({"lock_custody": lock_custody} if lock_custody is not None else {}),
+            )
 
     reference_functions = [
         capture_framework_reference_targets,
@@ -1582,6 +1590,7 @@ def _bind_original_ingress(imported_originals):
             "require_original_component_transition",
             "_close_bound_source_nodes",
             "framework_read_budget",
+            "require_same_literal_census",
             "capture_framework_source_scope",
             "capture_framework_reference_targets",
             "_reference_subjects",
@@ -1688,6 +1697,7 @@ def _bind_original_ingress(imported_originals):
                 "require_original_component_transition",
                 "_close_bound_source_nodes",
                 "framework_read_budget",
+                "require_same_literal_census",
                 "capture_framework_source_scope",
                 "capture_framework_reference_targets",
                 "_reference_subjects",
@@ -1824,6 +1834,7 @@ globals().update(
                     "require_original_component_transition",
                     "_close_bound_source_nodes",
                     "framework_read_budget",
+                    "require_same_literal_census",
                     "capture_framework_source_scope",
                     "capture_framework_reference_targets",
                     "_reference_subjects",
@@ -1884,6 +1895,7 @@ globals().update(
                     require_original_component_transition,
                     _close_bound_source_nodes,
                     framework_read_budget,
+                    require_same_literal_census,
                     capture_framework_source_scope,
                     capture_framework_reference_targets,
                     _reference_subjects,
