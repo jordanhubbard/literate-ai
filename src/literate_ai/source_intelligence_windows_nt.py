@@ -1708,34 +1708,61 @@ class MediatedWindowsBroker:
     (``census`` attribute) for qualification evidence only. The debug loop must run on the
     thread that called ``create_suspended``."""
 
-    def __init__(self, ports, plan, deadline, *, user_sid: str, make_mediator, make_debug):
+    def __init__(self, ports, plan, deadline, *, user_sid: str, run_name: str, make_mediator, make_debug):
         self.ports, self.plan, self.deadline = ports, plan, deadline
-        self.user_sid, self.make_mediator, self.make_debug = user_sid, make_mediator, make_debug
+        self.user_sid, self.run_name = user_sid, run_name
+        self.make_mediator, self.make_debug = make_mediator, make_debug
         self.events: list[str] = []
         self.census: dict | None = None
+        self.desktop = None
 
-    def _check_plan(self) -> None:
-        from literate_ai.source_intelligence_windows import (DEBUG_ONLY_THIS_PROCESS, FORBIDDEN_JOB_LIMITS,
-                                                             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-        plan = self.plan
-        if plan.job_limits & FORBIDDEN_JOB_LIMITS or not plan.job_limits & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE:
-            _refuse(UNAVAILABLE, "the Windows job plan permits breakaway or survives its owner")
-        if not plan.creation_flags & DEBUG_ONLY_THIS_PROCESS:
-            _refuse(UNAVAILABLE, "the mediated launch needs DEBUG_ONLY_THIS_PROCESS")
-        if plan.token != candidate_c2_token(self.user_sid):
-            _refuse(UNAVAILABLE, "the mediated launch needs exactly the candidate (c2) token")
-        if set(plan.inherited) != set(plan.inherited[:3]):
-            _refuse(UNAVAILABLE, "the mediated launch inherits stdio only (inputs are served by 2c)")
+    def _check_plan(self) -> dict:
+        """The FULL canonical c2 policy, checked BEFORE any desktop, job or child exists: job
+        limits, UI limits, active-process limit, the process and thread SDDL, the token (whole),
+        the desktop spec (whole, via ``candidate_c2_refusals``), lpDesktop, the creation flags
+        and stdio-only inheritance. Never a fallback to 2a or the interactive desktop."""
+        from literate_ai.source_intelligence_windows import (DEBUG_ONLY_THIS_PROCESS, JOB_LIMITS,
+                                                             JOB_OBJECT_UILIMIT_ALL, protected_object_sddl)
+        plan, user = self.plan, self.user_sid
+        desktop = candidate_c2_desktop(self.run_name, user)
+        reasons = candidate_c2_refusals(plan.token, desktop, user_sid=user, run_name=self.run_name)
+        checks = (
+            (plan.job_limits == JOB_LIMITS, "job limits"),
+            (plan.ui_limits == JOB_OBJECT_UILIMIT_ALL, "UI limits"),
+            (plan.active_process_limit == 1, "active-process limit"),
+            (plan.process_sddl == protected_object_sddl(user), "process SDDL"),
+            (plan.thread_sddl == protected_object_sddl(user, thread=True), "thread SDDL"),
+            (plan.desktop == desktop["lp_desktop"], "lpDesktop (the private c2 desktop)"),
+            (plan.creation_flags == DEBUG_ONLY_THIS_PROCESS | desktop["creation_flags"], "creation flags"),
+            (len(plan.inherited) == 3 and set(plan.inherited) == set(plan.inherited[:3]) and not plan.inputs,
+             "inheritance (stdio only; inputs are served by 2c)"),
+        )
+        reasons += [f"{what} is not the canonical c2 value" for ok, what in checks if not ok]
+        if reasons:
+            _refuse(UNAVAILABLE, "the mediated launch plan is not the canonical c2 plan: " + "; ".join(reasons))
+        return desktop
 
     def run(self):
-        self._check_plan()
+        desktop_spec = self._check_plan()
         ports, plan = self.ports, self.plan
         self.deadline.require("windows mediated launch")
+        self.desktop = ports.create_private_desktop(desktop_spec)  # created + witnessed, never opened
+        try:
+            if self.desktop.lp_desktop != plan.desktop or not self.desktop.witness \
+                    or not all(self.desktop.witness.values()):
+                _refuse(UNAVAILABLE, "the private c2 desktop was not witnessed as planned")
+            self.events.append("desktop")
+            self._launch()
+        finally:
+            ports.close_private_desktop(self.desktop)
+
+    def _launch(self):
+        ports, plan = self.ports, self.plan
         job, port = ports.create_job(plan.job_limits, plan.ui_limits, plan.active_process_limit)
         self.events.append("job")
         process = thread = token = None
         try:
-            token = ports.restricted_token(plan.token)
+            token = ports.restricted_token(plan.token)  # applies AND reads back the c2 token policy
             self.events.append("token")
             process, thread = ports.create_suspended(plan, token)
             self.events.append("suspended-debugged")

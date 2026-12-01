@@ -971,8 +971,17 @@ class Win32PortLayouts(unittest.TestCase):
 
 
 class _BrokerPorts:
-    def __init__(self, messages=(4,), fail_assign=False):
+    def __init__(self, messages=(4,), fail_assign=False, witness=None):
         self.events, self.messages, self.fail_assign, self.closed = [], list(messages), fail_assign, []
+        self.witness = witness
+
+    def create_private_desktop(self, spec):
+        self.events.append(("desktop", spec["lp_desktop"]))
+        witness = self.witness if self.witness is not None else {"station_dacl": True, "desktop_dacl": True}
+        return win.PrivateDesktop(spec["lp_desktop"], 0x501, 0x601, witness)
+
+    def close_private_desktop(self, desktop):
+        self.events.append(("close-desktop", desktop.station, desktop.desktop))
 
     def create_job(self, *a):
         self.events.append("job"); return 1, 2
@@ -1009,16 +1018,20 @@ class _BrokerPorts:
 
 class WiredBroker(unittest.TestCase):
     def plan(self, **changes):
+        """The REAL canonical c2 plan (no placeholder SDDL)."""
+        desktop = nt.candidate_c2_desktop("r1", USER)
         fields = dict(argv=("node.exe",), environment=(), job_limits=win.JOB_LIMITS, ui_limits=0xFF,
-                      active_process_limit=1, token=nt.candidate_c2_token(USER), process_sddl="", thread_sddl="",
-                      inherited=(11, 12, 13), creation_flags=win.DEBUG_ONLY_THIS_PROCESS)
+                      active_process_limit=1, token=nt.candidate_c2_token(USER),
+                      process_sddl=win.protected_object_sddl(USER), thread_sddl=win.protected_object_sddl(USER, thread=True),
+                      inherited=(11, 12, 13), creation_flags=win.DEBUG_ONLY_THIS_PROCESS | desktop["creation_flags"],
+                      desktop=desktop["lp_desktop"])
         fields.update(changes)
         return win.WindowsLaunchPlan(**fields)
 
     def run_broker(self, ports, events, plan=None):
         mediator, _ = make_mediator()
         dbg = FakeDebug(events)
-        broker = nt.MediatedWindowsBroker(ports, plan or self.plan(), _deadline(), user_sid=USER,
+        broker = nt.MediatedWindowsBroker(ports, plan or self.plan(), _deadline(), user_sid=USER, run_name="r1",
                                           make_mediator=lambda process: mediator,
                                           make_debug=lambda process: dbg)
         return broker, mediator, dbg
@@ -1030,10 +1043,12 @@ class WiredBroker(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError) as caught:
             broker.run()
         self.assertEqual(caught.exception.code, nt.UNAVAILABLE)  # 2d: never read, never accepted
-        self.assertEqual(broker.events, ["job", "token", "suspended-debugged", "assigned", "resumed", "exited-0",
-                                         "active-zero"])
-        self.assertEqual(ports.events[2], ("create", win.DEBUG_ONLY_THIS_PROCESS))
-        self.assertEqual(ports.events[1], ("token", nt.DEFAULT_DACL_NO_PEER))
+        self.assertEqual(broker.events, ["desktop", "job", "token", "suspended-debugged", "assigned", "resumed",
+                                         "exited-0", "active-zero"])
+        self.assertEqual(ports.events[0], ("desktop", "litai-si-r1\\provider"))
+        self.assertEqual(ports.events[3], ("create", win.MEDIATED_CREATION_FLAGS))
+        self.assertEqual(ports.events[2], ("token", nt.DEFAULT_DACL_NO_PEER))
+        self.assertEqual(ports.events[-1], ("close-desktop", 0x501, 0x601))
         self.assertTrue(dbg.stub_addresses)  # armed at CREATE_PROCESS
         self.assertTrue(caught.exception.census["readable"] is False)  # no db was produced
         self.assertEqual(sorted(ports.closed), [1, 2, 3, 4, 5])
@@ -1046,14 +1061,29 @@ class WiredBroker(unittest.TestCase):
             broker.run()
         self.assertEqual(caught.exception.code, nt.REFUSED)
 
-    def test_plan_gates_refuse_before_any_job(self):
-        for changes in ({"creation_flags": 0}, {"token": win.candidate_c_token(USER)},
-                        {"inherited": (11, 12, 13, 14)}, {"job_limits": win.JOB_LIMITS | 0x800}):
+    def test_plan_gates_refuse_before_any_desktop_job_or_child(self):
+        user_only = f"O:{USER}D:P(A;;0x101000;;;{USER})"
+        for changes in ({"creation_flags": 0}, {"creation_flags": win.DEBUG_ONLY_THIS_PROCESS},
+                        {"token": win.candidate_c_token(USER)}, {"token": dict(nt.candidate_c2_token(USER), default_dacl="D:P(A;;GA;;;SY)")},
+                        {"inherited": (11, 12, 13, 14)}, {"job_limits": win.JOB_LIMITS | 0x800},
+                        {"ui_limits": 0}, {"active_process_limit": 2},
+                        {"process_sddl": ""}, {"thread_sddl": ""}, {"process_sddl": user_only},
+                        {"thread_sddl": win.protected_object_sddl(USER)},  # the process form on a thread
+                        {"desktop": None}, {"desktop": "WinSta0\\Default"}, {"desktop": "litai-si-r2\\provider"}):
             ports = _BrokerPorts()
             broker, _, _ = self.run_broker(ports, [], self.plan(**changes))
-            with self.assertRaises(ProjectSourceIntelligenceError):
+            with self.assertRaises(ProjectSourceIntelligenceError) as caught:
                 broker.run()
-            self.assertEqual(ports.events, [], changes)
+            self.assertEqual(caught.exception.code, nt.UNAVAILABLE)
+            self.assertEqual(ports.events, [], changes)  # no desktop, job, token or child
+
+    def test_an_unwitnessed_desktop_refuses_and_is_closed(self):
+        ports = _BrokerPorts(witness={"station_dacl": True, "desktop_dacl": False})
+        broker, _, _ = self.run_broker(ports, [])
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            broker.run()
+        self.assertNotIn("job", ports.events)
+        self.assertEqual(ports.events[-1], ("close-desktop", 0x501, 0x601))
 
     def test_assign_failure_terminates_and_witnesses(self):
         ports = _BrokerPorts(fail_assign=True)
@@ -1064,9 +1094,262 @@ class WiredBroker(unittest.TestCase):
         self.assertIn("unassigned-exit-witnessed", broker.events)
         self.assertNotIn("resumed", broker.events)
 
-    def test_win32_ports_pass_only_the_debug_flag(self):
-        self.assertEqual(win.DEBUG_CREATION_FLAGS, win.DEBUG_ONLY_THIS_PROCESS)
+    def test_the_mediated_flags_and_plan_defaults(self):
+        self.assertEqual(win.MEDIATED_CREATION_FLAGS,
+                         win.DEBUG_ONLY_THIS_PROCESS | win.DETACHED_PROCESS | win.CREATE_NO_WINDOW)
         self.assertEqual(win.WindowsLaunchPlan.__dataclass_fields__["creation_flags"].default, 0)
+        self.assertIsNone(win.WindowsLaunchPlan.__dataclass_fields__["desktop"].default)
+
+
+class FakeKernel:
+    """A fake Win32 boundary for the REAL Win32Ports (layout and call order only; never native).
+    Every fake security descriptor is a buffer whose first 8 bytes are an id; its "ACL" is the
+    ACL header plus the SDDL bytes, so exact ACL-byte comparisons are meaningful."""
+
+    def __init__(self, ignore_default_dacl=False, tamper_desktop=False, fail_create_desktop=False):
+        import ctypes
+
+        self.c = ctypes
+        self.log, self.keep, self.sds, self.next = [], [], {}, 1
+        self.token_default, self.token_object = {}, {}
+        self.ignore_default_dacl, self.tamper_desktop, self.fail_create_desktop = (
+            ignore_default_dacl, tamper_desktop, fail_create_desktop)
+        self.window_objects, self.station = {}, 0x111
+
+    def _acl(self, text):
+        payload = text.encode()
+        raw = struct.pack("<BBHHH", 2, 0, 8 + len(payload), 0, 0) + payload
+        buffer = self.c.create_string_buffer(raw, len(raw))
+        self.keep.append(buffer)
+        return buffer
+
+    def _sd(self, acl_bytes, protected):
+        key = self.next
+        self.next += 1
+        self.sds[key] = (acl_bytes, protected)
+        buffer = self.c.create_string_buffer(struct.pack("<Q", key), 64)
+        self.keep.append(buffer)
+        return buffer
+
+    def _key(self, descriptor):
+        c = self.c
+        address = descriptor.value if isinstance(descriptor, c.c_void_p) else (
+            c.addressof(descriptor) if isinstance(descriptor, c.Array) else descriptor)
+        return struct.unpack_from("<Q", c.string_at(address, 8), 0)[0]
+
+    def _set(self, arg, value):
+        arg._obj.value = value
+
+    # -- advapi32 / kernel32
+    def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, sddl, revision, out, size):
+        acl = self._acl(sddl.split("D:", 1)[1].lstrip("P") if "D:" in sddl else sddl)
+        sd = self._sd(bytes(acl.raw), sddl.split("D:", 1)[1].startswith("P") if "D:" in sddl else False)
+        self.sds[self._key(sd)] = (self.c.addressof(acl), self.sds[self._key(sd)][1])
+        self._set(out, self.c.addressof(sd))
+        return 1
+
+    def GetSecurityDescriptorDacl(self, descriptor, present, acl, defaulted):
+        entry = self.sds[self._key(descriptor)]
+        address = entry[0] if isinstance(entry[0], int) else self.c.addressof(self._acl_from_bytes(entry[0]))
+        self._set(present, 1)
+        self._set(acl, address)
+        return 1
+
+    def _acl_from_bytes(self, raw):
+        buffer = self.c.create_string_buffer(raw, len(raw))
+        self.keep.append(buffer)
+        return buffer
+
+    def GetSecurityDescriptorControl(self, descriptor, control, revision):
+        self._set(control, 0x1000 if self.sds[self._key(descriptor)][1] else 0)
+        return 1
+
+    def _acl_bytes_at(self, address):
+        size = struct.unpack_from("<H", self.c.string_at(address, 8), 2)[0]
+        return self.c.string_at(address, size)
+
+    def SetTokenInformation(self, token, kind, info, size):
+        if kind == 6 and not self.ignore_default_dacl:
+            self.token_default[token] = self._acl_bytes_at(info._obj.value)
+        return 1
+
+    def SetKernelObjectSecurity(self, token, information, descriptor):
+        acl_address = self.sds[self._key(descriptor)][0]
+        self.token_object[token] = (self._acl_bytes_at(acl_address), bool(information & 0x80000000))
+        return 1
+
+    def GetTokenInformation(self, token, kind, buffer, size, returned):
+        if buffer is None:
+            self._set(returned, 8)
+            return 0
+        raw = self.token_default.get(token, struct.pack("<BBHHH", 2, 0, 8, 0, 0))
+        acl = self._acl_from_bytes(raw)
+        self.c.memmove(buffer, struct.pack("<Q", self.c.addressof(acl)), 8)
+        return 1
+
+    def GetKernelObjectSecurity(self, token, information, buffer, size, needed):
+        if buffer is None:
+            self._set(needed, 64)
+            return 0
+        acl, protected = self.token_object[token]
+        sd = self._sd(acl, protected)
+        self.c.memmove(buffer, sd, 8)
+        return 1
+
+    def OpenProcessToken(self, process, access, out):
+        self._set(out, 0x70)
+        return 1
+
+    def CreateRestrictedToken(self, own, flags, denied, deny, privileges, privilege_list, count, restricting, out):
+        self._set(out, 0x71)
+        return 1
+
+    def GetSecurityInfo(self, handle, kind, information, owner, group, dacl, sacl, descriptor):
+        acl_bytes, protected = self.window_objects[handle]
+        acl = self._acl_from_bytes(acl_bytes)
+        self._set(dacl, self.c.addressof(acl))
+        self._set(descriptor, self.c.addressof(self._sd(acl_bytes, protected)))
+        return 0
+
+    # -- user32
+    def GetProcessWindowStation(self):
+        return self.station
+
+    def SetProcessWindowStation(self, station):
+        self.station = station
+        return 1
+
+    def _window_object(self, handle, attributes, name):
+        sd_key = self._key(attributes._obj.lpSecurityDescriptor)
+        acl_address, protected = self.sds[sd_key]
+        acl = self._acl_bytes_at(acl_address)
+        if self.tamper_desktop and handle == 0x601:
+            acl = acl + b"X"
+            acl = acl[:2] + struct.pack("<H", len(acl)) + acl[4:]
+        self.window_objects[handle] = (acl, protected)
+        self.names = getattr(self, "names", {})
+        self.names[handle] = name
+        return handle
+
+    def CreateWindowStationW(self, name, flags, access, attributes):
+        self.station_flags = flags
+        return self._window_object(0x501, attributes, name)
+
+    def CreateDesktopW(self, name, device, mode, flags, access, attributes):
+        if self.fail_create_desktop:
+            return 0
+        return self._window_object(0x601, attributes, name)
+
+    def GetUserObjectInformationW(self, handle, index, buffer, size, needed):
+        encoded = self.names[handle].encode("utf-16-le") + b"\0\0"
+        if buffer is None:
+            self._set(needed, len(encoded))
+            return 0
+        self.c.memmove(buffer, encoded, len(encoded))
+        return 1
+
+
+class _KernelDll:
+    def __init__(self, kernel, log):
+        self._kernel, self._log, self._fns = kernel, log, {}
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        impl = getattr(self._kernel, name, None)
+        return self._fns.setdefault(name, _Fn(name, self._log, impl, result=1))
+
+
+class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
+    """The REAL Win32Ports methods with every Win32 call recorded at a fake-DLL boundary."""
+
+    def ports(self, **kernel_options):
+        kernel = FakeKernel(**kernel_options)
+        dll = _KernelDll(kernel, kernel.log)
+        ports = win.Win32Ports(dll, dll, user32=dll)
+        ports.LocalFree = lambda pointer: kernel.log.append(("LocalFree", (pointer,)))
+        return ports, kernel
+
+    def names(self, kernel):
+        return [name for name, _ in kernel.log]
+
+    def test_c2_token_policy_is_applied_and_read_back(self):
+        ports, kernel = self.ports()
+        token = ports.restricted_token(nt.candidate_c2_token(USER))
+        self.assertEqual(token, 0x71)
+        names = self.names(kernel)
+        order = [names.index(n) for n in ("CreateRestrictedToken", "SetKernelObjectSecurity", "GetKernelObjectSecurity")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual([args[1] for n, args in kernel.log if n == "SetTokenInformation"], [25, 6])  # IL then default DACL
+        readback = ports.last_token_readback
+        self.assertIn(b"(A;;GA;;;SY)(A;;0x100000;;;OW)", readback["default_dacl"])
+        self.assertIn(f"(A;;0x8;;;{USER})".encode(), readback["object_dacl"])
+        self.assertTrue(readback["object_protected"])
+        self.assertTrue(any(n == "SetKernelObjectSecurity" and args[1] & 0x80000000 for n, args in kernel.log))
+
+    def test_a_token_policy_that_does_not_read_back_refuses_and_closes_the_token(self):
+        ports, kernel = self.ports(ignore_default_dacl=True)
+        with self.assertRaises(OSError):
+            ports.restricted_token(nt.candidate_c2_token(USER))
+        self.assertIn(("CloseHandle", (ports.c.c_void_p(0x71).value,)),
+                      [(n, (a[0].value if hasattr(a[0], "value") else a[0],)) for n, a in kernel.log if n == "CloseHandle"])
+
+    def test_the_2a_token_has_no_c2_policy_and_a_half_policy_refuses(self):
+        ports, kernel = self.ports()
+        spec = {"flags": 1, "deny_only": ["S-1-5-32-544"], "restricting": ["S-1-5-12"], "integrity": "S-1-16-4096"}
+        ports.restricted_token(spec)
+        self.assertNotIn("SetKernelObjectSecurity", self.names(kernel))
+        ports, kernel = self.ports()
+        with self.assertRaises(OSError):
+            ports.restricted_token(dict(spec, default_dacl=nt.DEFAULT_DACL_NO_PEER))
+
+    def test_private_desktop_is_created_only_witnessed_and_the_station_restored(self):
+        ports, kernel = self.ports()
+        spec = nt.candidate_c2_desktop("r1", USER)
+        desktop = ports.create_private_desktop(spec)
+        self.assertEqual((desktop.lp_desktop, desktop.station, desktop.desktop), ("litai-si-r1\\provider", 0x501, 0x601))
+        self.assertTrue(all(desktop.witness.values()))
+        self.assertEqual(kernel.station_flags, ports.CWF_CREATE_ONLY)  # never attach to an existing station
+        switches = [args[0] for n, args in kernel.log if n == "SetProcessWindowStation"]
+        self.assertEqual(switches, [0x501, 0x111])  # switched only around CreateDesktopW, then restored
+        self.assertEqual(kernel.station, 0x111)
+        ports.close_private_desktop(desktop)
+        self.assertEqual([n for n in self.names(kernel) if n.startswith("Close")][-2:], ["CloseDesktop", "CloseWindowStation"])
+
+    def test_a_tampered_desktop_dacl_refuses_and_closes_both(self):
+        ports, kernel = self.ports(tamper_desktop=True)
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        names = self.names(kernel)
+        self.assertIn("CloseDesktop", names)
+        self.assertIn("CloseWindowStation", names)
+        self.assertEqual(kernel.station, 0x111)
+
+    def test_a_failed_desktop_create_still_restores_the_station(self):
+        ports, kernel = self.ports(fail_create_desktop=True)
+        ports.c = type("C", (), {**{k: getattr(ports.c, k) for k in dir(ports.c) if not k.startswith("_")},
+                                 "get_last_error": staticmethod(lambda: 5)})
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(kernel.station, 0x111)
+        self.assertIn("CloseWindowStation", self.names(kernel))
+
+    def test_create_suspended_passes_lpdesktop_and_only_the_mediated_flags(self):
+        ports, kernel = self.ports()
+        captured = {}
+
+        def create(token, application, command, process_sa, thread_sa, inherit, flags, environment, directory,
+                   startup, information):
+            captured["flags"] = flags
+            captured["desktop"] = startup._obj.StartupInfo.lpDesktop
+            return 1
+
+        ports.CreateProcessAsUserW = create
+        plan = WiredBroker().plan(creation_flags=win.MEDIATED_CREATION_FLAGS | 0x10)  # + CREATE_NEW_CONSOLE
+        ports.create_suspended(plan, 0x71)
+        self.assertEqual(captured["desktop"], "litai-si-r1\\provider")
+        self.assertEqual(captured["flags"] & 0x10, 0)  # an unlisted flag never passes
+        self.assertEqual(captured["flags"] & win.MEDIATED_CREATION_FLAGS, win.MEDIATED_CREATION_FLAGS)
 
 
 class NotWired(unittest.TestCase):

@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import os
 import stat
+import struct
 import sys
 from dataclasses import dataclass, field
 from typing import Iterable, Protocol
@@ -88,7 +89,9 @@ DISABLE_MAX_PRIVILEGE = 0x1
 CREATE_SUSPENDED = 0x00000004
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 DEBUG_ONLY_THIS_PROCESS = 0x00000002
-DEBUG_CREATION_FLAGS = DEBUG_ONLY_THIS_PROCESS
+# The ONLY extra CreateProcessAsUserW flags a plan may carry (the c2 mediated launch):
+# DEBUG_ONLY_THIS_PROCESS | DETACHED_PROCESS | CREATE_NO_WINDOW (no console, no conhost).
+MEDIATED_CREATION_FLAGS = DEBUG_ONLY_THIS_PROCESS | 0x00000008 | 0x08000000
 LOW_INTEGRITY_SID = "S-1-16-4096"
 ADMINISTRATORS_SID = "S-1-5-32-544"
 # Restricting SIDs (2a, UNQUALIFIED): CreateRestrictedToken's SidsToRestrict. With a
@@ -175,9 +178,23 @@ class WindowsLaunchPlan:
     thread_sddl: str
     inherited: tuple[int, ...]
     inputs: tuple[HeldInput, ...] = field(default=())
-    # Extra CreateProcessAsUserW flags (Q7 wiring: DEBUG_ONLY_THIS_PROCESS for the 2c mediated
-    # launch). Only DEBUG_CREATION_FLAGS may appear; 0 keeps every earlier launch unchanged.
+    # Extra CreateProcessAsUserW flags (the c2 mediated launch). Only MEDIATED_CREATION_FLAGS
+    # pass through; 0 keeps every earlier launch unchanged.
     creation_flags: int = 0
+    # STARTUPINFO.lpDesktop ("station\\desktop") of a broker-CREATED, witnessed PrivateDesktop;
+    # None keeps every earlier launch unchanged (and is refused by the c2 mediated broker).
+    desktop: str | None = None
+
+
+@dataclass(frozen=True)
+class PrivateDesktop:
+    """A broker-CREATED private window station + desktop (c2), held for the run. ``witness`` is
+    the native read-back (names, exact DACL bytes, protected control) made at creation."""
+
+    lp_desktop: str
+    station: int
+    desktop: int
+    witness: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 class WindowsPorts(Protocol):
@@ -1208,7 +1225,7 @@ class Win32Ports:  # pragma: no cover - Windows only
     WAIT_OBJECT_0 = 0
     WAIT_FAILED = 0xFFFFFFFF
 
-    def __init__(self, kernel32=None, advapi32=None):
+    def __init__(self, kernel32=None, advapi32=None, user32=None):
         import ctypes
 
         c = self.c = ctypes
@@ -1272,6 +1289,12 @@ class Win32Ports:  # pragma: no cover - Windows only
         self.CreateProcessAsUserW = declare(
             adv, "CreateProcessAsUserW", BOOL, HANDLE, LPCWSTR, LPWSTR, P(SECURITY_ATTRIBUTES),
             P(SECURITY_ATTRIBUTES), BOOL, DWORD, LPVOID, LPCWSTR, P(STARTUPINFOEXW), P(PROCESS_INFORMATION))
+        self.SetKernelObjectSecurity = declare(adv, "SetKernelObjectSecurity", BOOL, HANDLE, DWORD, LPVOID)
+        self.GetKernelObjectSecurity = declare(adv, "GetKernelObjectSecurity", BOOL, HANDLE, DWORD, LPVOID, DWORD, P(DWORD))
+        self.GetSecurityDescriptorDacl = declare(adv, "GetSecurityDescriptorDacl", BOOL, LPVOID, P(BOOL), P(LPVOID), P(BOOL))
+        self.GetSecurityDescriptorControl = declare(adv, "GetSecurityDescriptorControl", BOOL, LPVOID,
+                                                    P(c.c_uint16), P(DWORD))
+        self._user32_dll = user32  # loaded lazily: only the c2 private desktop needs user32
 
     # ------------------------------------------------------------- helpers
     def _fail(self, what: str):
@@ -1776,6 +1799,16 @@ class Win32Ports:  # pragma: no cover - Windows only
             label.Label.Sid, label.Label.Attributes = level, self.SE_GROUP_INTEGRITY
             self._check(self.SetTokenInformation(restricted, self.TOKEN_INTEGRITY_LEVEL, c.byref(label),
                                                  c.sizeof(label) + self.GetLengthSid(level)), "SetTokenInformation(integrity)")
+            if "default_dacl" in spec or "token_object_sddl" in spec:  # the c2 token policy
+                if not ("default_dacl" in spec and "token_object_sddl" in spec):
+                    raise OSError(87, "the c2 token policy needs BOTH default_dacl and token_object_sddl")
+                self.apply_token_policy(restricted.value, spec)
+                readback = self.token_policy_readback(restricted.value)
+                expected = {"default_dacl": self._expected_acl(spec["default_dacl"]),
+                            "object_dacl": self._expected_acl(spec["token_object_sddl"]), "object_protected": True}
+                self.last_token_readback = readback
+                if readback != expected:
+                    raise OSError(1, "the restricted token's default DACL or object descriptor did not read back")
             value, restricted = restricted.value, None
             return value
         finally:
@@ -1784,6 +1817,187 @@ class Win32Ports:  # pragma: no cover - Windows only
             for sid in sids:
                 self.LocalFree(sid)
             self.CloseHandle(own)
+
+    # ------------------------------------------------ c2 token policy and private desktop (NEVER EXECUTED)
+    TOKEN_DEFAULT_DACL = 6
+    PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+    SE_DACL_PROTECTED = 0x1000
+    SE_WINDOW_OBJECT = 7
+    UOI_NAME = 2
+    CWF_CREATE_ONLY = 0x1  # never attach to an existing (possibly peer-created) station
+    WINSTA_ALL = 0x37F
+    DESKTOP_GENERIC_ALL = 0x10000000
+
+    def _sd_from_sddl(self, sddl: str):
+        c = self.c
+        pointer = c.c_void_p()
+        self._check(self.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, self.SDDL_REVISION_1,
+                                                                              c.byref(pointer), None),
+                    "ConvertStringSecurityDescriptorToSecurityDescriptorW")
+        return pointer
+
+    def _dacl_of(self, descriptor) -> int:
+        c = self.c
+        present, acl, defaulted = c.c_int32(), c.c_void_p(), c.c_int32()
+        self._check(self.GetSecurityDescriptorDacl(descriptor, c.byref(present), c.byref(acl), c.byref(defaulted)),
+                    "GetSecurityDescriptorDacl")
+        if not present.value or not acl.value:
+            raise OSError(1, "a descriptor without a DACL (a NULL DACL grants everyone)")
+        return acl.value
+
+    def _acl_bytes(self, acl: int) -> bytes:
+        size = struct.unpack_from("<H", self.c.string_at(acl, 8), 2)[0]
+        if size < 8:
+            raise OSError(1, "a malformed ACL")
+        return self.c.string_at(acl, size)
+
+    def _expected_acl(self, sddl: str) -> bytes:
+        descriptor = self._sd_from_sddl(sddl)
+        try:
+            return self._acl_bytes(self._dacl_of(descriptor))
+        finally:
+            self.LocalFree(descriptor)
+
+    def _is_protected(self, descriptor) -> bool:
+        c = self.c
+        control, revision = c.c_uint16(), c.c_uint32()
+        self._check(self.GetSecurityDescriptorControl(descriptor, c.byref(control), c.byref(revision)),
+                    "GetSecurityDescriptorControl")
+        return bool(control.value & self.SE_DACL_PROTECTED)
+
+    def apply_token_policy(self, token: int, spec: dict) -> None:
+        """Set the token's DEFAULT DACL (TokenDefaultDacl) and the token OBJECT's protected DACL
+        (SetKernelObjectSecurity) BEFORE any process uses the token."""
+        c = self.c
+        descriptor = self._sd_from_sddl(spec["default_dacl"])
+        try:
+            default = c.c_void_p(self._dacl_of(descriptor))  # TOKEN_DEFAULT_DACL { PACL DefaultDacl; }
+            self._check(self.SetTokenInformation(token, self.TOKEN_DEFAULT_DACL, c.byref(default), c.sizeof(default)),
+                        "SetTokenInformation(TokenDefaultDacl)")
+        finally:
+            self.LocalFree(descriptor)
+        descriptor = self._sd_from_sddl(spec["token_object_sddl"])
+        try:
+            self._check(self.SetKernelObjectSecurity(token, self.DACL_SECURITY_INFORMATION
+                                                     | self.PROTECTED_DACL_SECURITY_INFORMATION, descriptor),
+                        "SetKernelObjectSecurity(token)")
+        finally:
+            self.LocalFree(descriptor)
+
+    def token_policy_readback(self, token: int) -> dict:
+        """Read BACK the token's default DACL and its object DACL (exact ACL bytes) and the
+        object descriptor's protected flag."""
+        c = self.c
+        size = c.c_uint32()
+        self.GetTokenInformation(token, self.TOKEN_DEFAULT_DACL, None, 0, c.byref(size))
+        buffer = c.create_string_buffer(max(size.value, 8))
+        self._check(self.GetTokenInformation(token, self.TOKEN_DEFAULT_DACL, buffer, len(buffer), c.byref(size)),
+                    "GetTokenInformation(TokenDefaultDacl)")
+        default_acl = struct.unpack_from("<Q", buffer.raw, 0)[0]
+        if not default_acl:
+            raise OSError(1, "the token has no default DACL")
+        needed = c.c_uint32()
+        self.GetKernelObjectSecurity(token, self.DACL_SECURITY_INFORMATION, None, 0, c.byref(needed))
+        descriptor = c.create_string_buffer(max(needed.value, 20))
+        self._check(self.GetKernelObjectSecurity(token, self.DACL_SECURITY_INFORMATION, descriptor, len(descriptor),
+                                                 c.byref(needed)), "GetKernelObjectSecurity(token)")
+        return {"default_dacl": self._acl_bytes(default_acl), "object_dacl": self._acl_bytes(self._dacl_of(descriptor)),
+                "object_protected": self._is_protected(descriptor)}
+
+    def _user32(self):
+        if getattr(self, "_u32", None) is None:
+            c = self.c
+            u = self._user32_dll if self._user32_dll is not None else c.WinDLL("user32", use_last_error=True)
+            H, B, D, P = c.c_void_p, c.c_int32, c.c_uint32, c.c_void_p
+            SA = c.POINTER(self.S.SECURITY_ATTRIBUTES)
+            ns = type("User32", (), {})()
+            for name, restype, argtypes in (
+                ("CreateWindowStationW", H, [c.c_wchar_p, D, D, SA]),
+                ("CreateDesktopW", H, [c.c_wchar_p, P, P, D, D, SA]),
+                ("GetProcessWindowStation", H, []),
+                ("SetProcessWindowStation", B, [H]),
+                ("CloseWindowStation", B, [H]),
+                ("CloseDesktop", B, [H]),
+                ("GetUserObjectInformationW", B, [H, c.c_int, P, D, c.POINTER(D)]),
+            ):
+                function = getattr(u, name)
+                function.restype, function.argtypes = restype, argtypes
+                setattr(ns, name, function)
+            self._u32 = ns
+        return self._u32
+
+    def _object_name(self, handle: int) -> str:
+        c, u = self.c, self._user32()
+        needed = c.c_uint32()
+        u.GetUserObjectInformationW(handle, self.UOI_NAME, None, 0, c.byref(needed))
+        buffer = c.create_string_buffer(max(needed.value, 2))
+        self._check(u.GetUserObjectInformationW(handle, self.UOI_NAME, buffer, len(buffer), c.byref(needed)),
+                    "GetUserObjectInformationW(UOI_NAME)")
+        return buffer.raw.decode("utf-16-le").split("\0", 1)[0]
+
+    def _window_object_dacl(self, handle: int) -> tuple[bytes, bool]:
+        c = self.c
+        dacl, descriptor = c.c_void_p(), c.c_void_p()
+        status = self.GetSecurityInfo(handle, self.SE_WINDOW_OBJECT, self.DACL_SECURITY_INFORMATION, None, None,
+                                      c.byref(dacl), None, c.byref(descriptor))
+        if status:
+            raise OSError(status, "GetSecurityInfo(window object)")
+        try:
+            if not dacl.value:
+                raise OSError(1, "a window object without a DACL")
+            return self._acl_bytes(dacl.value), self._is_protected(descriptor)
+        finally:
+            self.LocalFree(descriptor)
+
+    def create_private_desktop(self, spec: dict) -> PrivateDesktop:
+        """CREATE (never open) the per-run window station (CWF_CREATE_ONLY) and its desktop with
+        the c2 protected descriptors, then WITNESS them: names, exact DACL bytes and the protected
+        flag read back by handle. CreateDesktopW creates in the CALLER's window station, so the
+        process station is switched to the new one only around that call and always restored.
+        Any mismatch closes both and raises. NEVER EXECUTED."""
+        u = self._user32()
+        station_sa, station_sd = self._attributes(spec["window_station_sddl"])
+        desktop_sa, desktop_sd = self._attributes(spec["desktop_sddl"])
+        station = desktop = None
+        try:
+            original = u.GetProcessWindowStation()
+            if not original:
+                self._fail("GetProcessWindowStation")
+            station = self._handle(u.CreateWindowStationW(spec["window_station"], self.CWF_CREATE_ONLY, self.WINSTA_ALL,
+                                                          self.c.byref(station_sa)), "CreateWindowStationW")
+            self._check(u.SetProcessWindowStation(station), "SetProcessWindowStation(private)")
+            try:
+                desktop = self._handle(u.CreateDesktopW(spec["desktop"], None, None, 0, self.DESKTOP_GENERIC_ALL,
+                                                        self.c.byref(desktop_sa)), "CreateDesktopW")
+            finally:
+                self._check(u.SetProcessWindowStation(original), "SetProcessWindowStation(restore)")
+            station_acl, station_protected = self._window_object_dacl(station)
+            desktop_acl, desktop_protected = self._window_object_dacl(desktop)
+            witness = {
+                "station_name": self._object_name(station) == spec["window_station"],
+                "desktop_name": self._object_name(desktop) == spec["desktop"],
+                "station_dacl": station_acl == self._expected_acl(spec["window_station_sddl"]),
+                "desktop_dacl": desktop_acl == self._expected_acl(spec["desktop_sddl"]),
+                "station_protected": station_protected,
+                "desktop_protected": desktop_protected,
+            }
+            if not all(witness.values()):
+                raise OSError(1, f"the private desktop did not read back: {witness}")
+            return PrivateDesktop(spec["lp_desktop"], station, desktop, witness)
+        except BaseException:
+            if desktop is not None:
+                u.CloseDesktop(desktop)
+            if station is not None:
+                u.CloseWindowStation(station)
+            raise
+        finally:
+            self.LocalFree(station_sd)
+            self.LocalFree(desktop_sd)
+
+    def close_private_desktop(self, desktop: PrivateDesktop) -> None:
+        u = self._user32()
+        u.CloseDesktop(desktop.desktop)
+        u.CloseWindowStation(desktop.station)
 
     CREATE_NEW = 1
     FILE_ATTRIBUTE_NORMAL = 0x80
@@ -1858,6 +2072,8 @@ class Win32Ports:  # pragma: no cover - Windows only
             startup = self.S.STARTUPINFOEXW()
             startup.StartupInfo.cb = c.sizeof(startup)
             startup.StartupInfo.dwFlags = self.STARTF_USESTDHANDLES
+            if plan.desktop is not None:
+                startup.StartupInfo.lpDesktop = plan.desktop  # the witnessed private desktop (c2)
             startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError = plan.inherited[:3]
             startup.lpAttributeList = c.cast(attribute_list, c.c_void_p)
             environment = c.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in plan.environment) + "\0")
@@ -1872,7 +2088,7 @@ class Win32Ports:  # pragma: no cover - Windows only
             self._check(self.CreateProcessAsUserW(
                 token, None, command, c.byref(process_sa), c.byref(thread_sa), True,
                 CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT
-                | (plan.creation_flags & DEBUG_CREATION_FLAGS),
+                | (plan.creation_flags & MEDIATED_CREATION_FLAGS),
                 environment, None, c.byref(startup), c.byref(information),
             ), "CreateProcessAsUserW")
             return information.hProcess, information.hThread
