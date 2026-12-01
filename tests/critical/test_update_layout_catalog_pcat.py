@@ -16,6 +16,7 @@ import os
 import stat
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from literate_ai.adapters import project_layout_framework_resources as resources
@@ -634,6 +635,231 @@ class CatalogPredecessorTests(unittest.TestCase):
                 }[prefix]
                 self.assertEqual(result["steps"], steps)
                 self.assertEqual(result["compensation"], compensation)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CompletedCatalogPrefixTests(CatalogPredecessorTests):
+    """int8 PARTIAL PREFIX: metadata, then the REAL catalog owner applied
+    ALONE (a prior development ladder; its standalone journal is the
+    witnessed v3 record with ``bound`` null). The catalog owner ISSUES an
+    APPLIED link for its completed journal through its own decoder; the
+    metadata guard overlays exactly that journal's after-images; the
+    framework owner plans over it and the bound apply completes. Changed
+    after-image, foreign journal and changed security refuse typed with
+    nothing written. CURRENT-source fixture, DEV; NOT published 1.3.1."""
+
+    def _catalog_prefix(self):
+        from literate_ai.adapters.project_layout_catalog_step import _plan
+        from literate_ai.adapters.project_layout_continuation import (
+            apply_catalog_continuation,
+        )
+        from literate_ai.adapters.project_layout_framework_step import (
+            _metadata_admissions,
+        )
+        from literate_ai.adapters.project_layout_migration import (
+            apply_legacy_layout_migration,
+        )
+        from literate_ai.adapters.project_layout_predecessor import (
+            metadata_predecessor,
+        )
+        from literate_ai.projects import ProjectConfigurationStore
+
+        _value, meta = metadata_predecessor(self.root, _DECISIONS["rewrite_reference"])
+        apply_legacy_layout_migration(
+            self.root,
+            meta["plan_identity"],
+            acknowledge=True,
+            references=_DECISIONS["rewrite_reference"],
+            place_forward_skills=False,
+        )
+        options = _metadata_admissions(self.root, meta["plan_identity"])
+        with modeled_origin(), ProjectConfigurationStore.layout_lock(self.root):
+            public, selection, _references = _plan(
+                self.root, _DECISIONS, lock_custody=options["lock_custody"]
+            )
+            result = apply_catalog_continuation(selection, public["plan_identity"])
+        return meta, public, Path(result["journal"])
+
+    def prefix_plan(self):
+        with modeled_origin():
+            return composer.plan_update_layout(self.root, {}, steps=self.steps)
+
+    def test_completed_catalog_prefix_resumes_and_completes(self):
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+
+        meta, public, journal = self._catalog_prefix()
+        node = journal.lstat().st_ino
+        intent = json.loads((journal / "intent.json").read_bytes())
+        self.assertEqual(
+            intent["schema"],
+            "literate-ai/project-layout-catalog-continuation-journal@3",
+        )
+        self.assertIsNone(intent["bound"])
+        custody = completed_metadata_placement(self.root)
+        self.assertEqual(custody["plan_identity"], meta["plan_identity"])
+        self.assertEqual(
+            custody["completed_successors"]["catalog"]["plan_identity"],
+            public["plan_identity"],
+        )
+        plan = self.prefix_plan()
+        self.assertEqual(plan["state"], composer.PARTIAL)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        kinds = [[row["kind"] for row in step["effects"]] for step in plan["steps"]]
+        self.assertEqual(kinds[0], ["already-applied"])
+        self.assertEqual(kinds[1], ["already-applied"])
+        self.assertEqual(plan["steps"][1]["plan_identity"], public["plan_identity"])
+        with modeled_origin():
+            result = composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                {},
+                steps=self.steps,
+                audit=_no_findings,
+            )
+        self.assertEqual(result["status"], "applied", result)
+        self.assertIn({"owner": "catalog", "status": "already-applied"}, result["steps"])
+        self.assertEqual(journal.lstat().st_ino, node)
+        self.assertEqual(
+            (self.root / "litai" / _ITEM / "flavor.md").read_bytes(), self.base
+        )
+
+    def test_completed_catalog_and_framework_prefix_resumes_and_completes(self):
+        """COMBINED prefix (Codex int8): metadata, catalog, then the REAL
+        framework owner applied ALONE over both. Both completed journals issue
+        APPLIED links in order; the metadata guard overlays both (ordered
+        node/hash continuation where their write sets meet); the apply
+        completes with neither re-applied."""
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            close_observed_framework_selection,
+            read_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_framework_step import (
+            _metadata_admissions,
+        )
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            apply_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+        from literate_ai.projects import ProjectConfigurationStore
+
+        meta, public, catalog_journal = self._catalog_prefix()
+        options = _metadata_admissions(self.root, meta["plan_identity"])
+        with modeled_origin(), ProjectConfigurationStore.layout_lock(self.root):
+            framework, selected = read_existing_framework_authority(
+                self.root, **options
+            )
+            try:
+                self.assertTrue(framework["applicable"], framework["required_owners"])
+                result = apply_framework_authority(
+                    selected, framework["plan_identity"], **options
+                )
+            finally:
+                close_observed_framework_selection(selected)
+        framework_journal = Path(result["journal"])
+        nodes = (catalog_journal.lstat().st_ino, framework_journal.lstat().st_ino)
+        with modeled_origin():
+            custody = completed_metadata_placement(self.root)
+        self.assertEqual(sorted(custody["completed_successors"]), ["catalog", "framework"])
+        plan = self.prefix_plan()
+        self.assertEqual(plan["state"], composer.PARTIAL)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertEqual(
+            [[row["kind"] for row in step["effects"]] for step in plan["steps"]],
+            [["already-applied"]] * 3,
+        )
+        with modeled_origin():
+            applied = composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                {},
+                steps=self.steps,
+                audit=_no_findings,
+            )
+        self.assertEqual(applied["status"], "applied", applied)
+        self.assertEqual(
+            (catalog_journal.lstat().st_ino, framework_journal.lstat().st_ino), nodes
+        )
+
+    def _refuses(self, tamper):
+        from tests.critical.test_update_layout_compensation_census import (
+            secure_census,
+        )
+
+        _meta, _public, journal = self._catalog_prefix()
+        plan = self.prefix_plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        tamper(journal)
+        after = secure_census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.prefix_plan()
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            with modeled_origin():
+                composer.apply_update_layout(
+                    self.root,
+                    plan["update_plan_identity"],
+                    {},
+                    steps=self.steps,
+                    audit=_no_findings,
+                )
+        self.assertIn(
+            raised.exception.code,
+            {"project.layout.recovery_conflict", "project.layout.plan_stale"},
+        )
+        self.assertEqual(secure_census(self.root), after)
+
+    def test_changed_catalog_after_image_refuses(self):
+        def tamper(_journal):
+            target = self.root / "litai" / _ITEM / "flavor.md"
+            mode = target.stat().st_mode
+            target.chmod(0o600)
+            target.write_bytes(target.read_bytes() + b"\nchanged\n")
+            target.chmod(stat.S_IMODE(mode))
+
+        self._refuses(tamper)
+
+    def test_foreign_catalog_journal_refuses(self):
+        import shutil
+
+        def tamper(journal):
+            aside = self.root / ".foreign-aside"
+            os.rename(journal, aside)
+            shutil.copytree(aside, journal, symlinks=True)
+
+        self._refuses(tamper)
+
+    def test_changed_catalog_journal_mode_refuses(self):
+        def tamper(journal):
+            area = journal / "history"
+            area.chmod(stat.S_IMODE(area.stat().st_mode) ^ 0o050)
+
+        self._refuses(tamper)
+
+    @unittest.skipUnless(__import__("shutil").which("setfacl"), "POSIX ACL tool")
+    def test_changed_catalog_payload_security_refuses(self):
+        import subprocess
+
+        def tamper(_journal):
+            subprocess.run(
+                [
+                    "setfacl",
+                    "-m",
+                    "u:nobody:r",
+                    str(self.root / "litai" / _ITEM / "flavor.md"),
+                ],
+                check=True,
+            )
+
+        self._refuses(tamper)
+
+
+for _name in list(vars(CatalogPredecessorTests)):
+    if _name.startswith("test_"):
+        setattr(CompletedCatalogPrefixTests, _name, None)
 
 
 class OwnerLockNormalizationTests(unittest.TestCase):

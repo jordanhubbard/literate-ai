@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -2114,6 +2115,190 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             os.replace(replacement, target)
 
         self._tamper_refuses(tamper)
+
+    # ---- int8: completed FRAMEWORK prefix (metadata + framework applied
+    # alone by a prior development ladder, Git fixture, no local edit).
+
+    def _framework_prefix(self):
+        """metadata, then the REAL framework owner applied ALONE (its own
+        native selection with the metadata journal's admissions, under the
+        layout lock): leaves its COMPLETED (placed) journal. Returns
+        ``(metadata plan, framework journal)``."""
+        from literate_ai.adapters.project_layout_framework_ingress import (
+            close_observed_framework_selection,
+            read_existing_framework_authority,
+        )
+        from literate_ai.adapters.project_layout_framework_step import (
+            _metadata_admissions,
+        )
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            apply_framework_authority,
+        )
+        from literate_ai.projects import ProjectConfigurationStore
+        from tests.critical.test_update_layout_framework_predecessor import commit
+
+        # A standalone framework apply is not P2-local authorized: the ladder
+        # fixture carries no local edit.
+        (self.root / self.EDITED).write_bytes((self.template / self.EDITED).read_bytes())
+        commit(self.root)
+        meta = self.apply_metadata()
+        options = _metadata_admissions(self.root, meta["plan_identity"])
+        with ProjectConfigurationStore.layout_lock(self.root):
+            public, selected = read_existing_framework_authority(self.root, **options)
+            try:
+                result = apply_framework_authority(
+                    selected, public["plan_identity"], **options
+                )
+            finally:
+                close_observed_framework_selection(selected)
+        return meta, Path(result["journal"])
+
+    def test_public_partial_framework_prefix_resumes_and_completes(self):
+        """PARTIAL PREFIX POSITIVE (int8): the framework owner's COMPLETED
+        journal issues an APPLIED link through its own decoder; the metadata
+        guard overlays exactly that journal's after-images; plain ``update``
+        plans every remaining owner and the bound apply completes."""
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+
+        meta, journal = self._framework_prefix()
+        node = journal.lstat().st_ino
+        custody = completed_metadata_placement(self.root)
+        self.assertEqual(custody["plan_identity"], meta["plan_identity"])
+        self.assertEqual(sorted(custody["completed_successors"]), ["framework"])
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.PARTIAL)
+        before = secure_census(self.root)
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        layout = value["result"]["layout"]
+        self.assertTrue(layout["applicable"], layout["blockers"])
+        steps = {step["owner"]: step for step in layout["steps"]}
+        self.assertEqual(
+            [row["kind"] for row in steps["framework"]["effects"]], ["already-applied"]
+        )
+        self.assertEqual(
+            steps["framework"]["plan_identity"],
+            custody["completed_successors"]["framework"]["plan_identity"],
+        )
+        self.assertEqual(secure_census(self.root), before)
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            value["result"]["update_plan_identity"],
+        )
+        self.assertEqual(code, 0, value)
+        self.assertEqual(value["result"]["status"], "applied", value)
+        self.assertIn(
+            {"owner": "framework", "status": "already-applied"},
+            value["result"]["steps"],
+        )
+        self.assertIn(
+            composer.detect_layout_state(self.root).state,
+            {composer.CONTAINED, composer.NATIVE},
+        )
+        # The completed journal is the SAME native directory, never re-applied.
+        self.assertEqual(journal.lstat().st_ino, node)
+        self.assertTrue((journal / "placed").exists())
+
+    def _framework_prefix_refuses(self, tamper, codes):
+        """A changed completed framework prefix refuses typed at plan time and
+        between plan and apply, with NOTHING written (exact census)."""
+        _meta, journal = self._framework_prefix()
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        self.assertTrue(value["result"]["layout"]["applicable"], value)
+        identity = value["result"]["update_plan_identity"]
+        tamper(journal)
+        after_tamper = secure_census(self.root)
+        code, value = self.invoke("update", str(self.root))
+        self.assertNotEqual(code, 0, value)
+        self.assertIn(value["error"]["code"], codes, value)
+        code, value = self.invoke(
+            "update", str(self.root), "--apply", "--acknowledge", "--expect-plan", identity
+        )
+        self.assertNotEqual(code, 0, value)
+        self.assertIn(value["error"]["code"], codes, value)
+        self.assertEqual(secure_census(self.root), after_tamper)
+
+    _PREFIX_REFUSED = (
+        "project.layout.recovery_conflict",
+        "project.layout.framework_transaction_conflict",
+    )
+
+    def _published(self, journal):
+        import json as _json
+
+        intent = _json.loads((journal / "intent.json").read_bytes())
+        rows = sorted(
+            row["destination"]
+            for row in intent["entries"].values()
+            if row["destination"].startswith("litai/docs/")
+        )
+        self.assertTrue(rows)
+        return self.root / rows[0]
+
+    def test_framework_prefix_with_a_changed_after_image_refuses(self):
+        def tamper(journal):
+            target = self._published(journal)
+            mode = target.stat().st_mode
+            target.chmod(0o600)
+            target.write_bytes(target.read_bytes() + b"\nchanged\n")
+            target.chmod(stat.S_IMODE(mode))
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
+
+    def test_framework_prefix_with_a_foreign_journal_refuses(self):
+        def tamper(journal):
+            # A same-bytes copy at a NEW native node replaces the owner's
+            # journal (the original kept aside as evidence): foreign.
+            aside = journal.with_name(journal.name + ".aside")
+            os.rename(journal, aside)
+            shutil.copytree(aside, journal, symlinks=True)
+            os.rename(aside, self.root / ".foreign-aside")
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
+
+    def test_framework_prefix_with_a_second_completed_journal_refuses(self):
+        def tamper(journal):
+            shutil.copytree(
+                journal,
+                journal.with_name("framework-placement-" + "0" * 64),
+                symlinks=True,
+            )
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
+
+    def test_framework_prefix_with_a_changed_area_mode_refuses(self):
+        def tamper(journal):
+            area = journal / "before"
+            area.chmod(stat.S_IMODE(area.stat().st_mode) ^ 0o050)
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
+
+    @unittest.skipUnless(shutil.which("setfacl"), "POSIX ACL tool")
+    def test_framework_prefix_with_a_changed_journal_acl_refuses(self):
+        def tamper(journal):
+            subprocess.run(
+                ["setfacl", "-m", "u:nobody:rx", str(journal)], check=True
+            )
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
+
+    @unittest.skipUnless(shutil.which("setfacl"), "POSIX ACL tool")
+    def test_framework_prefix_with_a_changed_payload_security_refuses(self):
+        def tamper(journal):
+            # Same node, bytes and mode bits: only the security policy moves.
+            subprocess.run(
+                ["setfacl", "-m", "u:nobody:r", str(self._published(journal))],
+                check=True,
+            )
+
+        self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
 
     def _crash_mid_move(self):
         """A real public apply killed inside the metadata move (after two

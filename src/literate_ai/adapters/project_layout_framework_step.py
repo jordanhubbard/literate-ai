@@ -135,6 +135,108 @@ def applied_admissions(root: Path, previous) -> dict:
     return _metadata_admissions(Path(root), applied.plan_identity)
 
 
+def already_applied_link(owner, root: Path, previous, custody, decoder):
+    """int8 PARTIAL prefix: the owner ISSUES, through the same predecessor
+    registry, an APPLIED link for its COMPLETED journal after an applied
+    chain (the metadata owner's completed placement first). No prospective
+    effect; its currentness is the owner's ONE canonical decoder re-proving
+    the SAME custody, plus the root node and project authority."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_predecessor import issue_predecessor
+    from literate_ai.projects import ProjectConfigurationStore, ProjectContext
+
+    root = Path(root)
+    snapshot = ProjectConfigurationStore.discover(root)
+    live = ProjectConfigurationStore.context(root)
+    if snapshot is None or snapshot.root != root or live.framework_root != root / "litai":
+        raise ProjectLayoutPlanError(
+            "predecessor_invalid", f"completed {owner} journal lost its project"
+        )
+    root_node = tuple(directory_node(root))
+    expected = dict(custody)
+
+    def current():
+        if decoder(root) != expected:
+            raise ProjectLayoutPlanError(
+                "plan_stale", f"the completed {owner} journal changed"
+            )
+        again = ProjectConfigurationStore.discover(root)
+        if (
+            again is None
+            or again.content != snapshot.content
+            or ProjectConfigurationStore.context(root) != live
+            or tuple(directory_node(root)) != root_node
+        ):
+            raise ProjectLayoutPlanError(
+                "plan_stale", f"the completed {owner} journal's project changed"
+            )
+
+    current()
+    return issue_predecessor(
+        owner=owner,
+        plan_identity=custody["plan_identity"],
+        root=root,
+        root_node=root_node,
+        created={},
+        contents={},
+        renamed={},
+        removed={},
+        snapshot=snapshot,
+        context=ProjectContext(root, live.framework_root, None),
+        current=current,
+        previous=previous,
+        applied=True,
+    )
+
+
+def already_applied_plan(owner, root: Path, previous, decoder, proof):
+    """The owner's typed already-applied ``StepPlan`` (or ``None``): only
+    after an APPLIED chain, only for its own decoded completed journal."""
+    from literate_ai.adapters.project_layout_update import StepPlan
+
+    if previous is None or not previous.applied:
+        return None
+    custody = decoder(Path(root))
+    if custody is None:
+        return None
+    effect = {
+        "kind": "already-applied",
+        "path": "litai",
+        "journal": custody["journal_identity"],
+        "proof": proof,
+    }
+    return StepPlan(
+        owner,
+        custody["plan_identity"],
+        (effect,),
+        True,
+        (),
+        {"already_applied": custody, **custody["public_plan"]},
+        already_applied_link(owner, root, previous, custody, decoder),
+    )
+
+
+def require_already_applied(owner, root: Path, bound: dict, decoder) -> dict:
+    """Composer apply of an already-applied step: re-proved, never re-applied."""
+    custody = decoder(Path(root))
+    if (
+        custody is None
+        or custody["plan_identity"] != bound["plan_identity"]
+        or [
+            {
+                "kind": "already-applied",
+                "path": "litai",
+                "journal": custody["journal_identity"],
+            }
+        ]
+        != [{key: row.get(key) for key in ("kind", "path", "journal")} for row in bound["effects"]]
+    ):
+        raise ProjectLayoutPlanError(
+            "closure_changed", f"the completed {owner} journal changed"
+        )
+    return {"owner": owner, "status": "already-applied"}
+
+
 def framework_step():
     from literate_ai.adapters.project_layout_update import OwnerStep, StepPlan
 
@@ -172,6 +274,19 @@ def framework_step():
                     "no issued predecessor to plan against",
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
+            from literate_ai.adapters.project_layout_framework_transaction import (
+                completed_framework_prefix,
+            )
+
+            try:
+                already = already_applied_plan(
+                    self.name, root, previous, completed_framework_prefix, "P_fw-journal"
+                )
+            except ProjectLayoutPlanError as exc:
+                identity, blockers = _blocked(exc.code, str(exc))
+                return StepPlan(self.name, identity, (), False, blockers)
+            if already is not None:
+                return already
             options = applied_admissions(Path(root), previous)
             try:
                 public, selection = observe_existing_framework_authority(
@@ -304,4 +419,11 @@ def framework_step():
     return FrameworkStep()
 
 
-__all__ = ["OWNER", "applied_admissions", "framework_step"]
+__all__ = [
+    "OWNER",
+    "already_applied_link",
+    "already_applied_plan",
+    "applied_admissions",
+    "framework_step",
+    "require_already_applied",
+]

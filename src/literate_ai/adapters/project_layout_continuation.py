@@ -1342,8 +1342,12 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
         # The journal node recorded below must be the WITNESSED stage.
         require_stage_bound(incoming, stage_witnesses)
         intent = {
-            "schema": _JOURNAL if bound is None else _JOURNAL_V3,
-            **({} if bound is None else {"bound": bound}),
+            # int8: ALWAYS the witnessed v3 record (``bound`` null for a
+            # standalone apply): every creation security policy is recorded,
+            # so a completed standalone journal is decodable with the same
+            # native-security matcher as a bound one.
+            "schema": _JOURNAL_V3,
+            "bound": bound,
             "coordination": coordination,
             "history": history,
             "source_coordination": _source_coordination(root, components, coordination),
@@ -1360,31 +1364,22 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
                 for name in _journal_directories(_JOURNAL)
             },
         }
-        if bound is not None:
-            # v3: the creation-time security witness of the journal, its areas
-            # and every node the owner creates in its unpublished 0700 staging.
-            intent.update(
-                _creation_witnesses(stage_witnesses, intent, payload_security, created)
-            )
-        if bound is None:
+        # v3: the creation-time security witness of the journal, its areas
+        # and every node the owner creates in its unpublished 0700 staging.
+        intent.update(
+            _creation_witnesses(stage_witnesses, intent, payload_security, created)
+        )
+        # v3 binds its OWN creating descriptor's witness of ``intent.json``.
+
+        def build(node, security):
+            intent.pop("identity", None)
+            intent["intent_node"] = node
+            intent["intent_security"] = security
             intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
-            owner._write(
-                incoming / "intent.json",
-                canonical_json_bytes(catalog_intent_wire(intent)) + b"\n",
-            )
-            intent.pop("identity")
-        else:
-            # v3 binds its OWN creating descriptor's witness of ``intent.json``.
+            return canonical_json_bytes(catalog_intent_wire(intent)) + b"\n"
 
-            def build(node, security):
-                intent.pop("identity", None)
-                intent["intent_node"] = node
-                intent["intent_security"] = security
-                intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
-                return canonical_json_bytes(catalog_intent_wire(intent)) + b"\n"
-
-            owner._write_witnessed(incoming / "intent.json", build)
-            intent.pop("identity")
+        owner._write_witnessed(incoming / "intent.json", build)
+        intent.pop("identity")
         for directory, _, _ in os.walk(incoming, topdown=False):
             owner._flush(Path(directory))
     _move_directory(incoming, destination, intent["journal_node"], namespace)
@@ -2225,6 +2220,172 @@ def apply_catalog_continuation(selection, expected, *, bound=None):
     )
 
     return decode_catalog_continuation_result(envelope)
+
+
+def completed_catalog_prefix(root):
+    """int8 PARTIAL prefix: THIS owner's COMPLETED (never rolled back) catalog
+    continuation journal left by a prior development ladder after the
+    metadata placement. Proved by the ONE canonical decoder
+    (``_decode_intent`` under the identity the journal binds, exact name),
+    the owner-issued ``completed`` marker (``marker_present``), every entry
+    ``published`` (``_entry_state``), recorded ``history`` nodes, and CLOSING
+    membership. ``None`` without such a journal; two candidates or any other
+    shape refuse typed. Same plain custody shape as the framework owner's
+    ``completed_framework_prefix``."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+
+    root = Path(root)
+    literate = root / "litai" / ".literate"
+    if not os.path.lexists(literate):
+        return None
+    candidates = [
+        literate / name
+        for name in sorted(os.listdir(literate))
+        if name.startswith("catalog-placement-")
+        and not os.path.lexists(literate / name / "rolled-back")
+    ]
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        _fail("recovery_conflict", "more than one completed catalog journal")
+    journal = candidates[0]
+    try:
+        recorded = json.loads(_owner()._file(journal / "intent.json")[1])
+        bound = recorded.get("bound")
+        expected = (
+            bound["plan_identity"]
+            if bound is not None
+            else recorded["plan"]["plan_identity"]
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        from literate_ai.adapters.project_layout_planning import (
+            ProjectLayoutPlanError,
+        )
+
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "completed catalog journal is unreadable"
+        ) from error
+    if type(expected) is not str or _CID.fullmatch(expected) is None:
+        _fail("recovery_conflict", "completed catalog journal identity is invalid")
+    if journal_path(root, expected) != journal:
+        _fail("recovery_conflict", "completed catalog journal binds another plan")
+    journal, intent = _decode_intent(root, expected, journal)
+    if intent["schema"] != _JOURNAL_V3:
+        _fail("recovery_conflict", "only a witnessed v3 catalog journal is a prefix")
+    witnesses, security = intent["witnesses"], intent["journal_security"]
+
+    def same(path, node, recorded, *, directory):
+        # The canonical native matcher of ``admit_catalog_residue``: node AND
+        # recorded creation security; a changed policy refuses.
+        if (directory and list(directory_node(path)) != node) or _security(
+            path
+        ) != recorded:
+            _fail("recovery_conflict", f"completed catalog record changed: {path.name}")
+
+    same(journal, intent["journal_node"], security["."], directory=True)
+    expected_document = {**intent, "identity": _intent_identity(intent)}
+    if (
+        _owner()._file(journal / "intent.json")[1]
+        != canonical_json_bytes(catalog_intent_wire(expected_document)) + b"\n"
+    ):
+        _fail("recovery_conflict", "completed catalog intent changed")
+    if not marker_present(journal, intent, "completed"):
+        _fail("recovery_conflict", "catalog journal is not a completed placement")
+    areas = intent["journal_directories"]
+    for name, node in areas.items():
+        same(journal / name, node, security[name], directory=True)
+    for name in ("after", "directories", "coordination", "retired-source"):
+        if name in areas and _names(journal / name):
+            _fail("recovery_conflict", f"completed catalog journal area holds data: {name}")
+    admitted = {"intent.json", "completed", *areas}
+    for row in intent["history"].values():
+        if _view(journal / "history" / row["slot"]) != (
+            row["node"],
+            row["identity"],
+            row["mode"],
+        ):
+            _fail("recovery_conflict", "completed catalog history is not its node")
+        same(
+            journal / "history" / row["slot"],
+            None,
+            witnesses["history"][row["slot"]],
+            directory=False,
+        )
+        admitted.add("history/" + row["slot"])
+    # Ordered continuation (Codex int8): an after-image the LATER framework
+    # owner replaced is proved by THAT owner's decoder (its recorded original
+    # is this entry's recorded after node and bytes, now in its journal).
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        completed_framework_prefix,
+    )
+
+    later = completed_framework_prefix(root) or {"replaced": {}}
+    replaced = {}
+    for source, entry in intent["entries"].items():
+        superseding = later["replaced"].get(entry["destination"])
+        if superseding is not None:
+            if (superseding["node"], superseding["from"]) != (
+                entry["after_node"],
+                entry["to"],
+            ) or not _matches(
+                _view(journal / "before" / entry["slot"]), entry, original=True
+            ):
+                _fail("recovery_conflict", f"catalog entry superseded by a foreign node: {source}")
+            if source != entry["destination"] and os.path.lexists(root / source):
+                _fail("recovery_conflict", "foreign file occupies retired coordinate")
+        else:
+            if _entry_state(root, journal, source, entry) != "published":
+                _fail("recovery_conflict", f"completed catalog entry not published: {source}")
+            same(
+                root / entry["destination"],
+                None,
+                witnesses["after"][entry["slot"]],
+                directory=False,
+            )
+        admitted.add("before/" + entry["slot"])
+        replaced[entry["destination"]] = {
+            "source": source,
+            "node": entry["node"],
+            "from": entry["from"],
+            "to": entry["to"],
+            "mode": entry["mode"],
+            "after_node": entry["after_node"],
+        }
+    present = set(_names(journal)) | {
+        f"{area}/{name}" for area in areas for name in _names(journal / area)
+    }
+    if present != admitted:
+        _fail("recovery_conflict", "completed catalog journal holds an unrecorded member")
+    created = {}
+    for path, row in intent["new_directories"].items():
+        same(
+            root / path,
+            row["node"],
+            witnesses["directories"][row["slot"]],
+            directory=True,
+        )
+        created[path] = row["node"]
+    coordination = []
+    for path, row in intent["coordination"].items():
+        if row["preexisting"]:
+            continue
+        if not path.startswith("litai/") or not _coord_matches(
+            _coordination_view(root / path), row
+        ):
+            _fail("recovery_conflict", f"completed catalog coordination changed: {path}")
+        same(root / path, None, witnesses["coordination"][row["slot"]], directory=False)
+        coordination.append(path)
+    prefix = journal.relative_to(root / "litai").as_posix()
+    return {
+        "plan_identity": expected,
+        "coordination": sorted(coordination),
+        "journal_identity": canonical_identity(intent).uri,
+        "journal": prefix,
+        "journal_names": sorted({prefix} | {f"{prefix}/{name}" for name in admitted}),
+        "replaced": replaced,
+        "created_directories": created,
+        "public_plan": intent["plan"],
+    }
 
 
 def admit_catalog_residue(root, base, expected):

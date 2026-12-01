@@ -1344,6 +1344,17 @@ def apply_update_layout(
             and [effect.get("kind") for effect in row.get("effects", ())]
             == ["already-applied"]
         ]
+        # int8: every owner whose bound step is an ALREADY-APPLIED completed
+        # journal (metadata, then a completed catalog/framework prefix), in
+        # step order; preserved, never re-applied or compensated.
+        preserved_owners = [
+            row["owner"]
+            for row in plan["steps"]
+            if [effect.get("kind") for effect in row.get("effects", ())]
+            == ["already-applied"]
+        ]
+        if preserved_owners and preserved_owners[0] != "metadata":
+            _fail("plan_stale", "an already-applied prefix must start at metadata")
         container = _claim_container(
             coordination, completed=already[0] if already else None
         )
@@ -1360,6 +1371,7 @@ def apply_update_layout(
                 root,
                 tuple(selected),
                 {row["owner"]: row["plan_identity"] for row in plan["steps"]},
+                frozenset(preserved_owners),
             )
             if already
             else []
@@ -1393,7 +1405,11 @@ def apply_update_layout(
                 # ALREADY-APPLIED predecessor (preserved, never compensated by
                 # this envelope); recovery restores the same decision from
                 # here. Present only when non-empty (older records unchanged).
-                **({"preserved_predecessors": ["metadata"]} if already else {}),
+                **(
+                    {"preserved_predecessors": preserved_owners}
+                    if preserved_owners
+                    else {}
+                ),
                 **({"preserved_residue": prior_residue} if prior_residue else {}),
             },
         )
@@ -1405,6 +1421,15 @@ def apply_update_layout(
         contained_lock = locks.enter_context(ExitStack())
         try:
             for step in selected:
+                if step.successor and step.name in preserved_owners:
+                    # int8 completed prefix: re-proved by the owner's decoder,
+                    # never re-applied.
+                    results.append(
+                        _require_preserved_prefix(step.name, root, bound[step.name])
+                    )
+                    if after_step is not None:
+                        after_step(step.name)
+                    continue
                 if step.successor:
                     # Native re-plan under L1 against the published
                     # predecessors; compared with the bound closure inside.
@@ -1724,7 +1749,12 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
         retire_compensated_envelope(coordination, root)
     retained.extend(_retained_artifacts(coordination))
     residue = (
-        _preserved_predecessor_residue(root, ordered, identities)
+        _preserved_predecessor_residue(
+            root,
+            ordered,
+            identities,
+            frozenset(envelope.get("preserved_predecessors", ("metadata",))),
+        )
         if complete and any(row["status"] == "preserved_predecessor" for row in rows)
         else []
     )
@@ -1749,7 +1779,30 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
     }
 
 
-def _preserved_predecessor_residue(root, ordered, identities) -> list[str]:
+def _require_preserved_prefix(owner: str, root: Path, bound: dict) -> dict:
+    """int8: an already-applied catalog/framework prefix step at apply."""
+    from literate_ai.adapters.project_layout_continuation import (
+        completed_catalog_prefix,
+    )
+    from literate_ai.adapters.project_layout_framework_step import (
+        require_already_applied,
+    )
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        completed_framework_prefix,
+    )
+
+    decoders = {
+        "catalog": completed_catalog_prefix,
+        "framework": completed_framework_prefix,
+    }
+    if owner not in decoders:
+        _fail("plan_stale", f"the {owner} owner issues no completed prefix")
+    return require_already_applied(owner, root, bound, decoders[owner])
+
+
+def _preserved_predecessor_residue(
+    root, ordered, identities, preserved=frozenset({"metadata"})
+) -> list[str]:
     """PARTIAL compensation (design §4.2): the metadata owner's completed
     placement is PRESERVED, so the compensated successors' own retained
     journals stay inside ``litai/`` as their evidence (the fresh flow's
@@ -1767,7 +1820,7 @@ def _preserved_predecessor_residue(root, ordered, identities) -> list[str]:
     journals = tuple(
         (step.name, identities[step.name])
         for step in ordered
-        if step.name != "metadata"
+        if step.name != "metadata" and step.name not in preserved
     )
     names = _successor_residue(Path(root), base, journals) | set(
         admit_output_config_residue(Path(root), base)

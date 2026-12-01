@@ -180,6 +180,22 @@ def catalog_step():
                     "no issued predecessor to plan against",
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
+            from literate_ai.adapters.project_layout_continuation import (
+                completed_catalog_prefix,
+            )
+            from literate_ai.adapters.project_layout_framework_step import (
+                already_applied_plan,
+            )
+
+            try:
+                already = already_applied_plan(
+                    self.name, root, previous, completed_catalog_prefix, "P_cat-journal"
+                )
+            except ProjectLayoutPlanError as exc:
+                identity, blockers = _blocked(exc.code, str(exc))
+                return StepPlan(self.name, identity, (), False, blockers)
+            if already is not None:
+                return already
             try:
                 observation = observe_project_layout(Path(root), predecessor=previous)
                 statement = noop_statement(observation)

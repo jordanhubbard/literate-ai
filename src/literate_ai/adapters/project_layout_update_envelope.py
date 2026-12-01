@@ -190,12 +190,22 @@ def _preserved_valid(rows, steps) -> bool:
     record's own steps contain."""
     if rows is None:
         return True
+    # int8: a completed catalog/framework PREFIX extends it, in step order:
+    # ["metadata"], ["metadata", "catalog"], ["metadata", "framework"] or
+    # ["metadata", "catalog", "framework"]; each named step must be present.
+    owners = (
+        [step.get("owner") for step in steps if isinstance(step, dict)]
+        if isinstance(steps, list)
+        else []
+    )
     return (
-        rows == ["metadata"]
-        and isinstance(steps, list)
-        and any(
-            isinstance(step, dict) and step.get("owner") == "metadata" for step in steps
-        )
+        isinstance(rows, list)
+        and rows
+        and rows[0] == "metadata"
+        and len(set(rows)) == len(rows)
+        and all(row in ("metadata", "catalog", "framework") for row in rows)
+        and rows == [owner for owner in owners if owner in rows]
+        and set(rows) <= set(owners)
     )
 
 
@@ -206,7 +216,8 @@ def _prior_residue_valid(rows, preserved) -> bool:
     if rows is None:
         return True
     return (
-        preserved == ["metadata"]
+        isinstance(preserved, list)
+        and preserved[:1] == ["metadata"]
         and isinstance(rows, list)
         and bool(rows)
         and all(isinstance(row, str) and row.startswith("litai/") for row in rows)

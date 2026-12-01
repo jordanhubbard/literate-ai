@@ -1109,7 +1109,7 @@ def _preserved_compensated(coordination, root: Path, plan_identity: str) -> list
             continue
         value = require_retired_compensated(coordination, root, name)
         if (
-            value.get("preserved_predecessors") == ["metadata"]
+            (value.get("preserved_predecessors") or [])[:1] == ["metadata"]
             and {
                 "owner": "metadata",
                 "plan_identity": plan_identity,

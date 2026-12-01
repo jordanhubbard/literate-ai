@@ -361,6 +361,29 @@ def plan_renewal(root: Path, planned, decisions=None):
             "renewal plans only after an applicable catalog step",
         )
         return identity, (), blockers
+    if _already_applied(framework):
+        # int8 completed framework PREFIX: the placing journals already
+        # exist natively, so the renewal input set is the SAME native producer
+        # rows the bound apply re-derives (``native_renewal_rows``), never a
+        # prospective re-observation of an applied owner.
+        catalog_identity = None
+        if catalogs:
+            if _already_applied(catalogs[0]):
+                catalog_identity = catalogs[0].plan_identity
+            elif catalogs[0].predecessor is not None:
+                _fail(
+                    "predecessor_invalid",
+                    "a prospective catalog step cannot precede an applied framework",
+                )
+        framework.predecessor.require_current()
+        rows, _prepared = native_renewal_rows(
+            root, framework.plan_identity, catalog_identity
+        )
+        return (
+            _identity(framework.plan_identity, catalog_identity, rows),
+            tuple(rows),
+            (),
+        )
     value = framework.predecessor
     value.require_current()
     owners = []
@@ -446,6 +469,10 @@ def plan_renewal(root: Path, planned, decisions=None):
         effects,
     )
     return identity, tuple(effects), ()
+
+
+def _already_applied(item) -> bool:
+    return [row.get("kind") for row in item.effects] == ["already-applied"]
 
 
 def _identity(framework, catalog, effects) -> str:

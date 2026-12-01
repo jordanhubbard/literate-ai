@@ -1510,11 +1510,20 @@ def _inspect(
     *,
     successors: bool = False,
     journals: tuple = (),
+    overlay: dict | None = None,
+    admitted: frozenset = frozenset(),
+    retired: frozenset = frozenset(),
+    parents: frozenset = frozenset(),
 ) -> None:
     _require_framework_git_boundary(root, path)
     _held_current()
     observed, _ = _capture(path, unread=_held_lock_names(root, path, path))
     _held_current()
+    # int8 completed prefix: names a LATER owner's completed journal occupies
+    # (its own canonical decoder proved each one) are that owner's, never
+    # this owner's after-images.
+    for name in admitted:
+        observed.pop(name, None)
     if successors:
         # The composer's successor steps (owner, bound identity): their own
         # canonical decoders admit exactly their recorded residue.
@@ -1534,7 +1543,15 @@ def _inspect(
             observed.pop(name, None)
     if any(Path(name).name == ".git" for name in observed):
         _fail("git_boundary", "a nested framework path gained Git authority")
-    expected = {name: (item["mode"], item["to"]) for name, item in files.items()}
+    # ``retired``: this owner's after-images a completed later owner MOVED
+    # away (decoded mapping); they must be ABSENT now. ``parents``: their
+    # recorded created parents this owner still holds by native node.
+    expected = {
+        name: (item["mode"], item["to"])
+        for name, item in files.items()
+        if name not in retired
+    }
+    expected.update(overlay or {})
     lock_names = {
         item.relative_to(path).as_posix() for item in _known_locks(root, path)
     }
@@ -1548,7 +1565,7 @@ def _inspect(
         for name in (*expected, *lock_names)
         for ancestor in Path(name).parents
         if ancestor != Path(".")
-    }
+    } | set(parents)
     if actual != expected or any(
         name not in allowed_directories
         for name, item in observed.items()
@@ -2691,10 +2708,11 @@ def _compensated_successor_journals(
             continue
         envelope = require_retired_compensated(coordination, coordination.root, name)
         steps = [(row["owner"], row["plan_identity"]) for row in envelope["steps"]]
-        if ("metadata", identity) in steps and envelope.get(
-            "preserved_predecessors"
-        ) == ["metadata"]:
-            journals.extend(row for row in steps if row[0] != "metadata")
+        preserved = envelope.get("preserved_predecessors") or []
+        if ("metadata", identity) in steps and preserved[:1] == ["metadata"]:
+            # int8: a preserved completed catalog/framework prefix is never
+            # a compensated successor (its journal stays completed).
+            journals.extend(row for row in steps if row[0] not in preserved)
     return tuple(journals)
 
 
@@ -2752,12 +2770,91 @@ def completed_metadata_placement(root: Path) -> dict | None:
     # (decoded, ``require_retired_compensated``) bound beside THIS metadata
     # identity. Nothing else is admitted.
     journals = _compensated_successor_journals(coordination, identity)
+    # int8 completed catalog/framework PREFIX: a later owner's COMPLETED
+    # journal (decoded by that owner's ONE canonical decoder) replaced some of
+    # this owner's after-images. Each replacement must CONTINUE this
+    # placement exactly: the later owner's recorded original is this owner's
+    # recorded after-image (node and bytes, so it now sits in that owner's
+    # journal), and its published after-image is what the guard expects.
+    successors = _completed_successor_prefix(root)
+    replaced, overlay, admitted, moved = {}, {}, set(), {}
+    for custody in successors.values():
+        admitted.update(custody["journal_names"])
+        admitted.update(
+            name.removeprefix("litai/") for name in custody.get("coordination", ())
+        )
+        for destination, row in custody["replaced"].items():
+            earlier = replaced.get(destination)
+            if earlier is not None:
+                # Ordered continuation (catalog, then framework): the later
+                # owner's recorded original IS the earlier owner's recorded
+                # after-image (node and bytes); else refused.
+                if (row["node"], row["from"]) != (
+                    earlier["after_node"],
+                    earlier["to"],
+                ):
+                    _fail(
+                        "recovery_conflict",
+                        f"completed prefixes do not continue: {destination}",
+                    )
+                row = {
+                    **row,
+                    "source": earlier["source"],
+                    "node": earlier["node"],
+                    "from": earlier["from"],
+                }
+            replaced[destination] = row
+            if row["source"] != destination:
+                # The later owner MOVED this coordinate away (its original
+                # retired into its journal, its after-image at destination).
+                if row["source"] in moved:
+                    _fail("recovery_conflict", f"completed prefixes overlap: {row['source']}")
+                moved[row["source"]] = row
+            if destination.startswith("litai/"):
+                overlay[destination.removeprefix("litai/")] = (row["mode"], row["to"])
+    def later_owner(path):
+        return replaced.get(path) or moved.get(path)
+
+    for path, row in intent["files"].items():
+        later = later_owner("litai/" + path)
+        if later is not None and (later["node"], later["from"]) != (
+            row["placed_node"],
+            row["to"],
+        ):
+            _fail("recovery_conflict", f"completed prefix does not continue: {path}")
+    for path, row in intent.get("edits", {}).items():
+        later = later_owner(path)
+        if later is not None and (later["node"], later["from"]) != (
+            row["edited_node"],
+            row["to"],
+        ):
+            _fail("recovery_conflict", f"completed prefix does not continue: {path}")
+    retired = frozenset(
+        source.removeprefix("litai/")
+        for source in moved
+        if source.startswith("litai/") and source.removeprefix("litai/") in intent["files"]
+    )
+    for name in retired:
+        if os.path.lexists(root / "litai" / name):
+            _fail("recovery_conflict", f"a moved after-image reappeared: {name}")
+    # Only this owner's RECORDED created parents (native node re-proved above
+    # through ``future_nodes``) of a retired after-image may stay empty.
+    parents = frozenset(
+        ancestor.as_posix()
+        for name in retired
+        for ancestor in Path(name).parents
+        if ancestor != Path(".") and f"litai/{ancestor.as_posix()}" in intent["future_nodes"]
+    )
     _inspect(
         root,
         root / "litai",
         intent["files"],
         successors=bool(journals),
         journals=journals,
+        overlay=overlay,
+        admitted=frozenset(admitted),
+        retired=retired,
+        parents=parents,
     )
     # The retired originals ARE the rollback authority: every recorded
     # original (moved files and reviewed reference backups), every placed
@@ -2765,12 +2862,16 @@ def completed_metadata_placement(root: Path) -> dict | None:
     # node with its recorded bytes and mode (canonical ``_file``), never a
     # same-byte replacement.
     records = []
+    # An after-image a completed later owner replaced was proved above to be
+    # that owner's recorded original (its decoder re-proved it in its journal).
     for path, row in intent["files"].items():
         records.append((journal / "original" / path, row["node"], row["from"], row))
-        records.append((root / "litai" / path, row["placed_node"], row["to"], row))
+        if later_owner("litai/" + path) is None:
+            records.append((root / "litai" / path, row["placed_node"], row["to"], row))
     for path, row in intent.get("edits", {}).items():
         records.append((journal / "original" / path, row["node"], row["from"], row))
-        records.append((root / path, row["edited_node"], row["to"], row))
+        if later_owner(path) is None:
+            records.append((root / path, row["edited_node"], row["to"], row))
     for location, node, digest, row in records:
         if not os.path.lexists(location):
             _fail(
@@ -2784,13 +2885,49 @@ def completed_metadata_placement(root: Path) -> dict | None:
                 f"completed placement record changed: {location.name}",
             )
     manifest = root / "litai" / PROJECT_FILENAME
-    if _identity(_file(manifest)[1]) != intent["files"][PROJECT_FILENAME]["to"]:
+    later = replaced.get("litai/" + PROJECT_FILENAME)
+    expected_manifest = (
+        intent["files"][PROJECT_FILENAME]["to"] if later is None else later["to"]
+    )
+    if _identity(_file(manifest)[1]) != expected_manifest:
         _fail(
             "recovery_conflict",
             "the contained manifest is not the completed placement's after-image",
         )
-    return {
+    value = {
         "plan_identity": identity,
         "journal_identity": canonical_identity(intent).uri,
         "moved": sorted(intent["files"]),
     }
+    if successors:
+        value["completed_successors"] = {
+            owner: {
+                "plan_identity": custody["plan_identity"],
+                "journal_identity": custody["journal_identity"],
+            }
+            for owner, custody in sorted(successors.items())
+        }
+    return value
+
+
+def _completed_successor_prefix(root: Path) -> dict:
+    """``{owner: custody}`` of the later owners' COMPLETED journals (int8
+    PARTIAL prefix), each from that owner's ONE canonical decoder; absent
+    owners are omitted. A framework prefix without the catalog's is valid (the
+    catalog step is a no-op for a project without imported catalogs)."""
+    from literate_ai.adapters.project_layout_continuation import (
+        completed_catalog_prefix,
+    )
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        completed_framework_prefix,
+    )
+
+    found = {}
+    for owner, decoder in (
+        ("catalog", completed_catalog_prefix),
+        ("framework", completed_framework_prefix),
+    ):
+        custody = decoder(root)
+        if custody is not None:
+            found[owner] = custody
+    return found

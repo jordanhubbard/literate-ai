@@ -1505,6 +1505,134 @@ def _admit_one(root, base, expected, journal):
     return {prefix} | {f"{prefix}/{name}" for name in admitted} | retained
 
 
+_PREFIX = "framework-placement-"
+
+
+def completed_framework_prefix(root):
+    """int8 PARTIAL prefix: THIS owner's COMPLETED (``placed``, never rolled
+    back) framework journal left by a prior development ladder after the
+    metadata placement, proved by the ONE canonical decoder (``_decode`` under
+    the identity the journal binds, chain-checked), the owner-issued ``placed``
+    marker witness, every action ``published`` (``_state``: the recorded
+    after-image node at its destination, the recorded original in ``before``),
+    and the journal's CLOSING membership (no other member). ``None`` when no
+    such journal exists; two candidates, or any other shape, refuse typed.
+
+    Returns plain custody: the bound plan identity, the intent identity, the
+    journal coordinate relative to ``litai``, every replaced or created
+    destination ``{path: {node, from, to, mode, after_node}}`` and the exact
+    ``litai``-relative names the journal and its created directories occupy."""
+    root = Path(root)
+    literate = root / "litai" / ".literate"
+    if not os.path.lexists(literate):
+        return None
+    candidates = [
+        literate / name
+        for name in sorted(os.listdir(literate))
+        if name.startswith(_PREFIX) and not os.path.lexists(literate / name / "rolled-back")
+    ]
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        _fail("more than one completed framework journal; recover first")
+    journal = candidates[0]
+    try:
+        recorded = json.loads(filesystem._file(journal / "intent.json")[1])
+        bound = recorded.get("bound")
+        expected = (
+            bound["plan_identity"] if bound is not None else recorded["plan"]["plan_identity"]
+        )
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ProjectLayoutPlanError(
+            "framework_transaction_conflict",
+            "completed framework journal is unreadable",
+        ) from error
+    if type(expected) is not str:
+        _fail("completed framework journal identity is invalid")
+    decoded, intent = _decode(root, expected, journal)
+    if decoded != journal or journal_path(root, expected) != journal:
+        _fail("completed framework journal is not its chain's active member")
+    if intent["schema"] != _JOURNAL_V4:
+        _fail("only a witnessed v4 framework journal is a completed prefix")
+    if [intent["intent_node"], intent["intent_security"]] != list(
+        _live_witness(journal / "intent.json")
+    ) or filesystem._file(journal / "intent.json")[1] != canonical_json_bytes(
+        {**intent, "identity": canonical_identity(intent).uri}
+    ) + b"\n":
+        _fail("completed framework intent is not its owner-issued node")
+    witnesses, security = intent["witnesses"], intent["journal_security"]
+
+    def same(path, node, recorded, *, directory):
+        # The SAME canonical native matcher as ``_admit_one``: recorded node
+        # (directories) AND the recorded creation security (owner, mode,
+        # ACL/DACL); a changed policy refuses, never re-baselined.
+        if (
+            directory and list(directory_node(path)) != node
+        ) or native_security_identity(path) != recorded:
+            _fail(f"completed framework record is not its recorded node: {path.name}")
+
+    same(journal, intent["journal_node"], security["."], directory=True)
+    marker_witness(journal, intent, "placed")
+    areas = intent["journal_directories"]
+    for name, node in areas.items():
+        same(journal / name, node, security[name], directory=True)
+    for name in ("after", "directories", "coordination", "retired-source"):
+        if name in areas and native._names(journal / name):
+            _fail(f"completed framework journal area holds data: {name}")
+    admitted = {"intent.json", "placed", *areas}
+    replaced = {}
+    for source, row in intent["entries"].items():
+        if _state(root, journal, source, row) != "published":
+            _fail(f"completed framework action is not published: {source}")
+        same(
+            root / row["destination"],
+            None,
+            witnesses["after"][row["slot"]],
+            directory=False,
+        )
+        if row["from"] is not None:
+            same(journal / "before" / row["slot"], None, row["security"], directory=False)
+            admitted.add("before/" + row["slot"])
+        replaced[row["destination"]] = {
+            "source": source,
+            "node": row["node"],
+            "from": row["from"],
+            "to": row["to"],
+            "mode": row["mode"],
+            "after_node": row["after_node"],
+        }
+    present = set(native._names(journal)) | {
+        f"{area}/{name}" for area in areas for name in native._names(journal / area)
+    }
+    if present != admitted:
+        _fail("completed framework journal holds an unrecorded member")
+    created = {}
+    for path, row in intent["new_directories"].items():
+        same(root / path, row["node"], witnesses["directories"][row["slot"]], directory=True)
+        created[path] = row["node"]
+    coordination = []
+    for path, row in intent["coordination"].items():
+        if row["preexisting"]:
+            continue
+        if not path.startswith("litai/") or not native._coord_matches(
+            native._coordination_view(root / path), row
+        ):
+            _fail(f"completed framework coordination changed: {path}")
+        same(root / path, None, witnesses["coordination"][row["slot"]], directory=False)
+        coordination.append(path)
+    prefix = journal.relative_to(root / "litai").as_posix()
+    return {
+        "plan_identity": expected,
+        "coordination": sorted(coordination),
+        "journal_identity": canonical_identity(intent).uri,
+        "journal": prefix,
+        "journal_names": sorted({prefix} | {f"{prefix}/{name}" for name in admitted}),
+        "replaced": replaced,
+        "created_directories": created,
+        "public_plan": intent["plan"],
+    }
+
+
 def _bind_restored_closure_records():
     from literate_ai.adapters.component_namespace_closing import (
         bind_restored_closure_consumer,
