@@ -186,10 +186,12 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   composition membership. Permutation controls cover nested, deep and diamond
   compositions, including the reviewer's outer-first probe. No real lifecycle
   consumer builds composition pins yet.
-  [ADR 0081](../decisions/0081-covered-semantic-composition.md) proposes, for
-  review, the first composition of covered participants: the roadmap unit and a
-  new documentation-graph unit, reached only through `litai project
-  documentation-review`. It is design only and closes nothing.
+  [ADR 0081](../decisions/0081-covered-semantic-composition.md) proposes the
+  first composition of covered participants: the roadmap unit and a new
+  documentation-graph unit, reached only through `litai project
+  documentation-review`. Review accepted the direction. The graph-core
+  extraction, the held listing port and the fresh-only unit are built. Reuse
+  is not approved, all six pieces remain required, and it closes nothing.
 - **Native, Standard and CI adoption (open).** Only the gate and Python runners
   consult the dispatch service.
 - **Generation trigger (contract only).** Only admitted pins and the compositions

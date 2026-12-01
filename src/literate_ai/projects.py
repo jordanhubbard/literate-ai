@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1574,6 +1575,111 @@ class _PinnedAbsence:
         return len(self.path.parts) - len(self.missing.parts) + 1
 
 
+@dataclass(slots=True)
+class _HeldListing:
+    path: Path
+    boundary: Path
+    parts: tuple[str, ...]
+    descriptor: int
+    identity: tuple[int, int]
+    bound: int
+    entries: tuple[tuple[str, str], ...]
+    labels: tuple[str, ...]
+    finalizer: object = None
+
+
+def _close_descriptor(descriptor: int) -> None:
+    try:
+        os.close(descriptor)
+    except OSError:
+        pass
+
+
+def _open_listing_directory(boundary: Path, parts: tuple[str, ...], label: str) -> int:
+    """Open ``boundary/parts`` with a no-follow directory open per component."""
+
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    no_follow = getattr(os, "O_NOFOLLOW", None)
+    if (
+        no_follow is None
+        or not hasattr(os, "fstat")
+        or os.open not in os.supports_dir_fd
+    ):
+        raise PinnedInputClosureError(
+            "inputs.closure_listing_unsupported",
+            f"held directory listings need no-follow directory opens: {label}",
+        )
+    try:
+        descriptor = os.open(boundary, flags)
+    except OSError as error:
+        raise PinnedInputClosureError(
+            "inputs.closure_unavailable",
+            f"listed generation authority boundary is unavailable: {label}",
+        ) from error
+    try:
+        for part in parts:
+            if part in ("", ".", ".."):
+                raise PinnedInputClosureError(
+                    "inputs.closure_path_escape",
+                    f"listed generation authority is not a direct path: {label}",
+                )
+            try:
+                child = os.open(part, flags | no_follow, dir_fd=descriptor)
+            except OSError as error:
+                code = "inputs.closure_unavailable"
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    # O_DIRECTORY may report a link as ENOTDIR; name it exactly.
+                    try:
+                        mode = os.lstat(part, dir_fd=descriptor).st_mode
+                    except OSError:
+                        mode = 0
+                    code = (
+                        "inputs.closure_symlink"
+                        if stat.S_ISLNK(mode)
+                        else "inputs.closure_not_regular"
+                    )
+                raise PinnedInputClosureError(
+                    code, f"listed generation authority cannot be held: {label}"
+                ) from error
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _listing_entries(
+    descriptor: int, bound: int, label: str
+) -> tuple[tuple[str, str], ...]:
+    """Sorted (name, kind) of one held directory; no entry is followed."""
+
+    entries: list[tuple[str, str]] = []
+    try:
+        with os.scandir(descriptor) as iterator:
+            for entry in iterator:
+                if len(entries) >= bound:
+                    raise PinnedInputClosureError(
+                        "inputs.closure_listing_limit",
+                        f"held directory exceeds {bound} entries: {label}",
+                    )
+                if entry.is_symlink():
+                    kind = "link"
+                elif entry.is_dir(follow_symlinks=False):
+                    kind = "directory"
+                elif entry.is_file(follow_symlinks=False):
+                    kind = "file"
+                else:
+                    kind = "other"
+                entries.append((entry.name, kind))
+    except OSError as error:
+        raise PinnedInputClosureError(
+            "inputs.closure_unavailable",
+            f"held directory could not be listed: {label}",
+        ) from error
+    return tuple(sorted(entries))
+
+
 class PinnedInputClosure:
     """Bounded exact files whose bytes authorize one generation operation.
 
@@ -1734,6 +1840,162 @@ class PinnedInputClosure:
         self._absences[key] = (candidate, ancestry)
         for label in candidate.labels:
             self._labels[label] = claim
+
+    def pin_listing(
+        self,
+        directory: Path,
+        *,
+        boundary: Path,
+        label: str,
+        maximum_entries: int,
+    ) -> tuple[tuple[str, str], ...]:
+        """Hold one directory and pin its sorted entry names and kinds.
+
+        One operation walks from the boundary with no-follow directory opens,
+        keeps the final directory descriptor OPEN as the held capability, records
+        its device and inode, and lists it through that descriptor without
+        following any entry. Kinds are ``file``, ``directory``, ``link`` and
+        ``other``. ``require_unchanged`` relists through the SAME descriptor and
+        re-walks the pathname to the same identity; ``release`` closes it. The
+        capability is never copied by ``fork`` or ``include``: only its original
+        closure can recheck it. A link or non-directory component, a breached
+        bound or an unreadable directory raises.
+        """
+
+        if not label or len(label.encode("utf-8")) > 1024:
+            raise PinnedInputClosureError(
+                "inputs.closure_label_invalid",
+                "pinned-input labels must be non-empty and at most 1024 bytes",
+            )
+        if type(maximum_entries) is not int or maximum_entries < 1:
+            raise ValueError("pinned listing bound must be a positive integer")
+        if getattr(self, "_released", False):
+            raise PinnedInputClosureError(
+                "inputs.closure_released",
+                "pinned-input closure was released",
+            )
+        # Created on first use only, so closures without listings keep exactly
+        # the instance attributes that existing detached witnesses verify.
+        if not hasattr(self, "_listings"):
+            self._listings: dict[tuple[Path, Path], _HeldListing] = {}
+        configured_boundary, resolved_boundary = self._boundary(boundary)
+        configured = Path(os.path.abspath(directory))
+        if not configured.is_relative_to(configured_boundary):
+            raise PinnedInputClosureError(
+                "inputs.closure_path_escape",
+                "listed generation authority escapes its declared boundary",
+            )
+        relative = configured.relative_to(configured_boundary)
+        key = (resolved_boundary / relative, resolved_boundary)
+        existing = self._listings.get(key)
+        if existing is not None:
+            entries = _listing_entries(existing.descriptor, existing.bound, label)
+            if entries != existing.entries:
+                raise PinnedInputClosureError(
+                    "inputs.closure_capture_drift",
+                    f"listed generation authority changed while captured: {label}",
+                )
+            claim = (key[0], key[1], None)
+            claimed = self._labels.get(label)
+            if claimed is not None and claimed != claim:
+                raise PinnedInputClosureError(
+                    "inputs.closure_label_conflict",
+                    f"generation authority label is ambiguous: {label}",
+                )
+            existing.labels = tuple(sorted({*existing.labels, label}))
+            self._labels[label] = claim
+            return existing.entries
+        if label in self._labels:
+            raise PinnedInputClosureError(
+                "inputs.closure_label_conflict",
+                f"generation authority label is ambiguous: {label}",
+            )
+        descriptor = _open_listing_directory(resolved_boundary, relative.parts, label)
+        try:
+            status = os.fstat(descriptor)
+            entries = _listing_entries(descriptor, maximum_entries, label)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        held = _HeldListing(
+            key[0],
+            resolved_boundary,
+            relative.parts,
+            descriptor,
+            (status.st_dev, status.st_ino),
+            maximum_entries,
+            entries,
+            (label,),
+        )
+        held.finalizer = weakref.finalize(self, _close_descriptor, descriptor)
+        self._listings[key] = held
+        self._labels[label] = (key[0], key[1], None)
+        return entries
+
+    def _require_listings_unchanged(self) -> None:
+        listings = getattr(self, "_listings", None)
+        if not listings:
+            return
+        if getattr(self, "_released", False):
+            raise PinnedInputClosureError(
+                "inputs.closure_released",
+                "held directory listings were released before their recheck",
+            )
+        for held in tuple(listings.values()):
+            label = ", ".join(held.labels)
+            try:
+                status = os.fstat(held.descriptor)
+            except OSError as error:
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed",
+                    f"held directory is unavailable: {label}",
+                ) from error
+            if (status.st_dev, status.st_ino) != held.identity or not (
+                stat.S_ISDIR(status.st_mode) and status.st_nlink > 0
+            ):
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed",
+                    f"held directory was replaced or removed: {label}",
+                )
+            if _listing_entries(held.descriptor, held.bound, label) != held.entries:
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed",
+                    f"held directory entries changed: {label}",
+                )
+            try:
+                current = _open_listing_directory(held.boundary, held.parts, label)
+            except PinnedInputClosureError as error:
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed",
+                    f"held directory path changed: {label}",
+                ) from error
+            try:
+                status = os.fstat(current)
+            finally:
+                os.close(current)
+            if (status.st_dev, status.st_ino) != held.identity:
+                raise PinnedInputClosureError(
+                    "inputs.closure_changed",
+                    f"held directory path now names another directory: {label}",
+                )
+
+    @property
+    def listing_count(self) -> int:
+        return len(getattr(self, "_listings", ()))
+
+    def release(self) -> None:
+        """Close every held directory capability; idempotent.
+
+        The owner of the operation calls this on every unwind path after its
+        final recheck. A later ``require_unchanged`` with listings refuses.
+        """
+
+        if not hasattr(self, "_listings"):
+            return
+        self._released = True
+        for held in tuple(self._listings.values()):
+            if held.finalizer is not None:
+                held.finalizer()
 
     def _require_absences_unchanged(self) -> None:
         for absence, ancestry in tuple(self._absences.values()):
@@ -1915,6 +2177,11 @@ class PinnedInputClosure:
 
         if other is self:
             return
+        if getattr(other, "_listings", None):
+            raise PinnedInputClosureError(
+                "inputs.closure_listing_custody",
+                "held directory listings stay with their original closure",
+            )
         other.require_unchanged()
         for entry in other._entries.values():
             self._admit(entry)
@@ -1924,6 +2191,11 @@ class PinnedInputClosure:
     def fork(self) -> PinnedInputClosure:
         """Create an independent closure initialized with this exact authority set."""
 
+        if getattr(self, "_listings", None):
+            raise PinnedInputClosureError(
+                "inputs.closure_listing_custody",
+                "held directory listings stay with their original closure",
+            )
         copied = PinnedInputClosure(
             maximum_files=self.maximum_files,
             maximum_file_bytes=self.maximum_file_bytes,
@@ -1981,6 +2253,7 @@ class PinnedInputClosure:
             and self._require_unchanged_posix()
         ):
             self._require_absences_unchanged()
+            self._require_listings_unchanged()
             return
         for entry in self._entries.values():
             _resolved, content = self._read(entry.path, entry.boundary)
@@ -1991,6 +2264,7 @@ class PinnedInputClosure:
                     + ", ".join(entry.labels),
                 )
         self._require_absences_unchanged()
+        self._require_listings_unchanged()
 
     def _require_unchanged_posix(self):
         """Read original pinned DATA once per entry using fresh bounded handles."""
@@ -2217,6 +2491,17 @@ class PinnedInputClosure:
                 }
                 for item, _ancestry in sorted(
                     self._absences.values(), key=lambda value: value[0].labels
+                )
+            ]
+        # Closures without listings keep their original identity document.
+        if getattr(self, "_listings", None):
+            document["listings"] = [
+                {
+                    "labels": list(item.labels),
+                    "entries": [list(entry) for entry in item.entries],
+                }
+                for item in sorted(
+                    self._listings.values(), key=lambda value: value.labels
                 )
             ]
         return document

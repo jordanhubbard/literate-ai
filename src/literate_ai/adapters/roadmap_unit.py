@@ -280,14 +280,14 @@ def _unknown(reason: str, **values: object) -> RoadmapUnitObservation:
     )
 
 
-def _served_modules(package_root: Path):
+def _served_modules(package_root: Path, approved_modules=APPROVED_UNIT_MODULES):
     """Pin the approved unit modules; None and a reason when not provable."""
 
     from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
 
     closure = PinnedInputClosure()
     modules = []
-    for approved in APPROVED_UNIT_MODULES:
+    for approved in approved_modules:
         try:
             content = closure.pin(
                 package_root / approved.relative_path,
@@ -320,8 +320,10 @@ def _default_toolchain(timeout_seconds: float):
 def _child_input(
     modules,
     answers: Mapping[str, bytes | None],
-    framework_directory: str | None,
-    additional_queue: str | None,
+    framework_directory: str | None = None,
+    additional_queue: str | None = None,
+    *,
+    extras: Mapping[str, object] | None = None,
 ) -> bytes:
     header = {
         "modules": [
@@ -331,16 +333,21 @@ def _child_input(
             [coordinate, -1 if content is None else len(content)]
             for coordinate, content in answers.items()
         ],
-        "framework_directory": framework_directory,
-        "additional_queue": additional_queue,
     }
+    if extras is None:
+        header["framework_directory"] = framework_directory
+        header["additional_queue"] = additional_queue
+    else:
+        header.update(extras)
     payload = [json.dumps(header, ensure_ascii=True).encode("ascii"), b"\n"]
     payload.extend(source for _, _, source in modules)
     payload.extend(content for content in answers.values() if content is not None)
     return b"".join(payload)
 
 
-def _parse_child(completed) -> tuple[dict | None, str | None]:
+def _parse_child(
+    completed, prefix: str = _RESULT_PREFIX
+) -> tuple[dict | None, str | None]:
     if completed.stderr:
         return None, "child_stderr"
     if completed.returncode != 0:
@@ -349,10 +356,10 @@ def _parse_child(completed) -> tuple[dict | None, str | None]:
         lines = completed.stdout.decode("ascii").splitlines()
     except UnicodeError:
         return None, "child_protocol"
-    if len(lines) != 1 or not lines[0].startswith(_RESULT_PREFIX):
+    if len(lines) != 1 or not lines[0].startswith(prefix):
         return None, "child_protocol"
     try:
-        result = json.loads(lines[0].removeprefix(_RESULT_PREFIX))
+        result = json.loads(lines[0].removeprefix(prefix))
     except ValueError:
         return None, "child_protocol"
     if not isinstance(result, dict) or not isinstance(result.get("status"), str):
@@ -374,7 +381,9 @@ def _runtime_reason(result: dict, toolchain) -> str | None:
     return None
 
 
-def _inventory_reason(result: dict) -> tuple[tuple, str | None]:
+def _inventory_reason(
+    result: dict, approved_modules=APPROVED_UNIT_MODULES
+) -> tuple[tuple, str | None]:
     raw = result.get("modules")
     if not isinstance(raw, list) or any(
         not isinstance(item, list) or len(item) != 3 for item in raw
@@ -385,11 +394,162 @@ def _inventory_reason(result: dict) -> tuple[tuple, str | None]:
     if names & set(FORBIDDEN_PARENT_PACKAGES):
         return inventory, "parent_package_present"
     served = {name for name, kind, _ in inventory if kind == "served"}
-    if served != {approved.name for approved in APPROVED_UNIT_MODULES}:
+    if served != {approved.name for approved in approved_modules}:
         return inventory, "served_modules_mismatch"
     if any(kind == "extension" for _, kind, _ in inventory):
         return inventory, "extension_module_loaded"
     return inventory, None
+
+
+@dataclass(frozen=True, slots=True)
+class FreshUnitSpec:
+    """One reviewed fresh-only unit: its bootstrap, modules and child shape.
+
+    Each unit's own contract supplies these values; the runner below is the one
+    owner of the fresh child loop for every unit (ADR 0077, ADR 0081).
+    """
+
+    bootstrap: str
+    approved_bootstrap_digest: str
+    modules: tuple
+    result_prefix: str
+    maximum_child_runs: int
+
+
+@dataclass(frozen=True, slots=True)
+class FreshUnitRun:
+    """The terminal child result of a fresh unit call, or why it is Unknown."""
+
+    result: dict | None
+    reason: str | None
+    child_runs: int = 0
+    loaded_modules: tuple = ()
+    closure: object = None
+    answers: Mapping[str, bytes | None] = field(default_factory=dict)
+
+
+def run_fresh_unit(
+    spec: FreshUnitSpec,
+    *,
+    extras: dict[str, object],
+    on_need: Callable[[dict, dict, dict], str | None],
+    precheck: Callable[[], str | None] | None = None,
+    answers: dict[str, bytes | None] | None = None,
+    toolchain=None,
+    package_root: Path | None = None,
+    timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    deadline_monotonic: float | None = None,
+) -> FreshUnitRun:
+    """Run a unit fresh in new children until it reports a terminal result.
+
+    ``timeout_seconds`` is the TOTAL budget of the call on monotonic ``clock``;
+    ``deadline_monotonic`` is an enclosing absolute expiry that is never
+    extended. Each child gets only the remaining budget. A ``need`` result calls
+    ``on_need(result, answers, extras)``, which serves more answers or returns
+    an Unknown reason; the next child is a new process.
+    """
+
+    from literate_ai.adapters.builders._process import run_bounded_process
+    from literate_ai.adapters.builders.python import BuildError
+
+    if not timeout_seconds > 0:
+        raise ValueError("roadmap unit timeout must be positive")
+    deadline = clock() + timeout_seconds
+    if deadline_monotonic is not None:
+        if type(deadline_monotonic) not in (int, float):
+            raise ValueError("roadmap unit deadline must be a number")
+        deadline = min(deadline, deadline_monotonic)
+        if deadline - clock() <= 0:
+            return FreshUnitRun(None, "deadline_expired")
+    if sys.platform != SUPPORTED_PLATFORM:
+        return FreshUnitRun(None, "unsupported_platform")
+    encoded = spec.bootstrap.encode("utf-8")
+    if (
+        f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+        != spec.approved_bootstrap_digest
+    ):
+        return FreshUnitRun(None, "bootstrap_unapproved")
+    reason = None if precheck is None else precheck()
+    if reason is not None:
+        return FreshUnitRun(None, reason)
+    closure, modules, reason = _served_modules(
+        package_root or _package_root(), spec.modules
+    )
+    if reason is not None:
+        return FreshUnitRun(None, reason)
+    # No discovery and no child may start once the call budget is spent.
+    remaining = deadline - clock()
+    if remaining <= 0:
+        return FreshUnitRun(None, "deadline_expired")
+    try:
+        toolchain = toolchain or _default_toolchain(remaining)
+    except BuildError as exc:
+        return FreshUnitRun(None, f"runtime_unavailable:{exc.code}")
+    answers = {} if answers is None else answers
+    command = [toolchain.runtime_executable, *INTERPRETER_FLAGS, "-c"]
+    command.append(spec.bootstrap)
+    environment = dict(CONSTRUCTED_ENVIRONMENT)
+    owned = Path(tempfile.mkdtemp(prefix="litai-unit-"))
+    runs = 0
+    try:
+        while True:
+            if runs >= spec.maximum_child_runs:
+                return FreshUnitRun(None, "child_run_limit", runs)
+            payload = _child_input(modules, answers, extras=extras)
+            if len(payload) > _MAXIMUM_INPUT_BYTES:
+                return FreshUnitRun(None, "input_limit", runs)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return FreshUnitRun(None, "deadline_expired", runs)
+            runs += 1
+            try:
+                completed = run_bounded_process(
+                    command,
+                    cwd=owned,
+                    environment=environment,
+                    timeout_seconds=remaining,
+                    deadline_monotonic=deadline,
+                    clock=clock,
+                    stdout_limit_bytes=_STDOUT_LIMIT_BYTES,
+                    stderr_limit_bytes=_STDERR_LIMIT_BYTES,
+                    error_prefix="roadmap_unit.child",
+                    input_bytes=payload,
+                    input_limit_bytes=_MAXIMUM_INPUT_BYTES,
+                    trace=False,
+                )
+            except BuildError as exc:
+                return FreshUnitRun(None, f"child_process:{exc.code}", runs)
+            if os.listdir(owned):
+                return FreshUnitRun(None, "working_directory_written", runs)
+            result, reason = _parse_child(completed, spec.result_prefix)
+            if reason is not None:
+                return FreshUnitRun(None, reason, runs)
+            reason = _runtime_reason(result, toolchain)
+            if reason is not None:
+                return FreshUnitRun(None, reason, runs)
+            inventory, reason = _inventory_reason(result, spec.modules)
+            if reason is not None:
+                return FreshUnitRun(None, reason, runs, inventory)
+            if result["status"] == "need":
+                reason = on_need(result, answers, extras)
+                if reason is not None:
+                    return FreshUnitRun(None, reason, runs)
+                continue
+            return FreshUnitRun(result, None, runs, inventory, closure, answers)
+    finally:
+        shutil.rmtree(owned, ignore_errors=True)
+
+
+def _roadmap_fresh_unit() -> FreshUnitSpec:
+    # Read at call time so the served bootstrap is the module's current value.
+    return FreshUnitSpec(
+        ROADMAP_UNIT_BOOTSTRAP,
+        APPROVED_BOOTSTRAP_DIGEST,
+        APPROVED_UNIT_MODULES,
+        _RESULT_PREFIX,
+        MAXIMUM_CHILD_RUNS,
+    )
 
 
 def run_roadmap_unit(
@@ -420,38 +580,10 @@ def run_roadmap_unit(
     enclosing budget.
     """
 
-    from literate_ai.adapters.builders._process import run_bounded_process
-    from literate_ai.adapters.builders.python import BuildError
     from literate_ai.projects import PinnedInputClosureError
 
     if not timeout_seconds > 0:
         raise ValueError("roadmap unit timeout must be positive")
-    deadline = clock() + timeout_seconds
-    if deadline_monotonic is not None:
-        if type(deadline_monotonic) not in (int, float):
-            raise ValueError("roadmap unit deadline must be a number")
-        deadline = min(deadline, deadline_monotonic)
-        if deadline - clock() <= 0:
-            return _unknown("deadline_expired")
-    if sys.platform != SUPPORTED_PLATFORM:
-        return _unknown("unsupported_platform")
-    if roadmap_unit_bootstrap_digest() != APPROVED_BOOTSTRAP_DIGEST:
-        return _unknown("bootstrap_unapproved")
-    if (framework_directory is not None and type(framework_directory) is not str) or (
-        additional_queue is not None and type(additional_queue) is not str
-    ):
-        return _unknown("unsupported_argument")
-    closure, modules, reason = _served_modules(package_root or _package_root())
-    if reason is not None:
-        return _unknown(reason)
-    # No discovery and no child may start once the call budget is spent.
-    remaining = deadline - clock()
-    if remaining <= 0:
-        return _unknown("deadline_expired")
-    try:
-        toolchain = toolchain or _default_toolchain(remaining)
-    except BuildError as exc:
-        return _unknown(f"runtime_unavailable:{exc.code}")
     answers: dict[str, bytes | None] = {}
     for coordinate, content in (prefetch or {}).items():
         if type(coordinate) is not str or (
@@ -459,107 +591,89 @@ def run_roadmap_unit(
         ):
             return _unknown("unsupported_argument")
         answers[coordinate] = content
-    command = [toolchain.runtime_executable, *INTERPRETER_FLAGS, "-c"]
-    command.append(ROADMAP_UNIT_BOOTSTRAP)
-    environment = dict(CONSTRUCTED_ENVIRONMENT)
-    owned = Path(tempfile.mkdtemp(prefix="litai-unit-"))
-    runs = 0
+
+    def on_need(result: dict, served: dict, _extras: dict) -> str | None:
+        coordinate = result.get("path")
+        if type(coordinate) is not str or coordinate in served:
+            return "child_protocol"
+        try:
+            content = read(coordinate)
+        except RoadmapUnitReadRefused as exc:
+            return f"read_refused:{exc.reason}"
+        except Exception as exc:  # noqa: BLE001 - any port failure is Unknown
+            return f"read_failed:{type(exc).__name__}"
+        if content is not None and type(content) is not bytes:
+            return "read_failed:not_bytes"
+        served[coordinate] = content
+        return None
+
+    def precheck() -> str | None:
+        if (
+            framework_directory is not None and type(framework_directory) is not str
+        ) or (additional_queue is not None and type(additional_queue) is not str):
+            return "unsupported_argument"
+        return None
+
+    run = run_fresh_unit(
+        _roadmap_fresh_unit(),
+        precheck=precheck,
+        extras={
+            "framework_directory": framework_directory,
+            "additional_queue": additional_queue,
+        },
+        on_need=on_need,
+        answers=answers,
+        toolchain=toolchain,
+        package_root=package_root,
+        timeout_seconds=timeout_seconds,
+        clock=clock,
+        deadline_monotonic=deadline_monotonic,
+    )
+    runs = run.child_runs
+    if run.result is None:
+        values: dict[str, object] = {"child_runs": runs} if runs else {}
+        if run.loaded_modules:
+            values["loaded_modules"] = run.loaded_modules
+        return _unknown(run.reason or "child_protocol", **values)
+    result = run.result
+    inventory = run.loaded_modules
+    status = result["status"]
+    requested = result.get("requested")
+    if (
+        not isinstance(requested, list)
+        or any(type(item) is not str for item in requested)
+        or any(item not in answers for item in requested)
+    ):
+        return _unknown("child_protocol", child_runs=runs)
+    if status == "pass":
+        outcome = RoadmapOutcome("pass")
+    elif status == "fail" and all(
+        type(result.get(key)) is str for key in ("code", "message")
+    ):
+        outcome = RoadmapOutcome("fail", result["code"], result["message"])
+    elif status in {"unsupported", "unit_import_failed", "error"}:
+        detail = result.get("reason") or result.get("type")
+        return _unknown(
+            f"unit_{status}:{detail}",
+            child_runs=runs,
+            loaded_modules=inventory,
+        )
+    else:
+        return _unknown("child_protocol", child_runs=runs)
     try:
-        while True:
-            if runs >= MAXIMUM_CHILD_RUNS:
-                return _unknown("child_run_limit", child_runs=runs)
-            payload = _child_input(
-                modules, answers, framework_directory, additional_queue
-            )
-            if len(payload) > _MAXIMUM_INPUT_BYTES:
-                return _unknown("input_limit", child_runs=runs)
-            remaining = deadline - clock()
-            if remaining <= 0:
-                return _unknown("deadline_expired", child_runs=runs)
-            runs += 1
-            try:
-                completed = run_bounded_process(
-                    command,
-                    cwd=owned,
-                    environment=environment,
-                    timeout_seconds=remaining,
-                    deadline_monotonic=deadline,
-                    clock=clock,
-                    stdout_limit_bytes=_STDOUT_LIMIT_BYTES,
-                    stderr_limit_bytes=_STDERR_LIMIT_BYTES,
-                    error_prefix="roadmap_unit.child",
-                    input_bytes=payload,
-                    input_limit_bytes=_MAXIMUM_INPUT_BYTES,
-                    trace=False,
-                )
-            except BuildError as exc:
-                return _unknown(f"child_process:{exc.code}", child_runs=runs)
-            if os.listdir(owned):
-                return _unknown("working_directory_written", child_runs=runs)
-            result, reason = _parse_child(completed)
-            if reason is not None:
-                return _unknown(reason, child_runs=runs)
-            reason = _runtime_reason(result, toolchain)
-            if reason is not None:
-                return _unknown(reason, child_runs=runs)
-            inventory, reason = _inventory_reason(result)
-            if reason is not None:
-                return _unknown(reason, child_runs=runs, loaded_modules=inventory)
-            status = result["status"]
-            if status == "need":
-                coordinate = result.get("path")
-                if type(coordinate) is not str or coordinate in answers:
-                    return _unknown("child_protocol", child_runs=runs)
-                try:
-                    content = read(coordinate)
-                except RoadmapUnitReadRefused as exc:
-                    return _unknown(f"read_refused:{exc.reason}", child_runs=runs)
-                except Exception as exc:  # noqa: BLE001 - any port failure is Unknown
-                    return _unknown(
-                        f"read_failed:{type(exc).__name__}", child_runs=runs
-                    )
-                if content is not None and type(content) is not bytes:
-                    return _unknown("read_failed:not_bytes", child_runs=runs)
-                answers[coordinate] = content
-                continue
-            requested = result.get("requested")
-            if (
-                not isinstance(requested, list)
-                or any(type(item) is not str for item in requested)
-                or any(item not in answers for item in requested)
-            ):
-                return _unknown("child_protocol", child_runs=runs)
-            if status == "pass":
-                outcome = RoadmapOutcome("pass")
-            elif status == "fail" and all(
-                type(result.get(key)) is str for key in ("code", "message")
-            ):
-                outcome = RoadmapOutcome("fail", result["code"], result["message"])
-            elif status in {"unsupported", "unit_import_failed", "error"}:
-                detail = result.get("reason") or result.get("type")
-                return _unknown(
-                    f"unit_{status}:{detail}",
-                    child_runs=runs,
-                    loaded_modules=inventory,
-                )
-            else:
-                return _unknown("child_protocol", child_runs=runs)
-            try:
-                closure.require_unchanged()
-            except PinnedInputClosureError as exc:
-                return _unknown(f"unit_module_changed:{exc.code}", child_runs=runs)
-            return RoadmapUnitObservation(
-                outcome=outcome,
-                reason=None,
-                contract_identity=roadmap_unit_contract_identity(),
-                module_closure_identity=closure.identity,
-                reads=tuple((item, answers[item] is not None) for item in requested),
-                runtime=dict(result["runtime"]),
-                loaded_modules=inventory,
-                child_runs=runs,
-            )
-    finally:
-        shutil.rmtree(owned, ignore_errors=True)
+        run.closure.require_unchanged()
+    except PinnedInputClosureError as exc:
+        return _unknown(f"unit_module_changed:{exc.code}", child_runs=runs)
+    return RoadmapUnitObservation(
+        outcome=outcome,
+        reason=None,
+        contract_identity=roadmap_unit_contract_identity(),
+        module_closure_identity=run.closure.identity,
+        reads=tuple((item, answers[item] is not None) for item in requested),
+        runtime=dict(result["runtime"]),
+        loaded_modules=inventory,
+        child_runs=runs,
+    )
 
 
 def _framework_directory(root: Path) -> str | None:
