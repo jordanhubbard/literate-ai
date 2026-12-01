@@ -1371,9 +1371,22 @@ def admit_framework_residue(root, base, expected):
         same(journal / name, node, security[name], directory=True)
     # After rollback every preimage is restored and every retired source
     # namespace handed back: those areas are empty.
-    if native._names(journal / "before") or native._names(journal / "retired-source"):
+    if native._names(journal / "before"):
         _fail("framework residue still holds restored inputs")
     admitted = {"intent.json", *markers, *areas}
+    if native._names(journal / "retired-source"):
+        # As the catalog owner (int4): only the closing owner's validated
+        # source-closure RECORDS, every source restored; else refused below.
+        from literate_ai.adapters.component_namespace_closing import (
+            require_restored_closure_owner,
+        )
+
+        restored_source_closure_records = require_restored_closure_owner()
+
+        admitted.update(
+            "retired-source/" + name
+            for name in restored_source_closure_records(root, journal, intent)
+        )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
         if not os.path.lexists(path):

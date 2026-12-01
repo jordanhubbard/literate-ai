@@ -1043,7 +1043,9 @@ def _stage_history(incoming, witnesses, entries, created=None):
             slot = f"{len(history):05d}"
             target = incoming / "history" / slot
             witness, security = _owner()._write_witnessed(
-                target, lambda _node, _security, payload=payload: payload, record["mode"]
+                target,
+                lambda _node, _security, payload=payload: payload,
+                record["mode"],
             )
             node, content, mode = _owner()._file(target)
             if (
@@ -1671,9 +1673,8 @@ def _reserve(root, namespace):
         _fail(
             "component_fencing_unavailable", "original matrix storage owner is required"
         )
-    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
-
     from literate_ai._lock_order import acquiring
+    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
 
     with ExitStack() as held:
         lifecycle, *others = _owner()._known_locks(root, root / "litai")
@@ -1683,9 +1684,7 @@ def _reserve(root, namespace):
             held.enter_context(_parent_scope(namespace, path.parent))
             if path is not lifecycle:
                 # S7: producer records (L3), then the manifest lock (L4).
-                held.enter_context(
-                    acquiring("L4" if path is manifest else "L3", path)
-                )
+                held.enter_context(acquiring("L4" if path is manifest else "L3", path))
             # The lifecycle coordinate is held as a live original owner, so the
             # continuation's own nested Component writes can borrow it.
             held.enter_context(
@@ -2272,9 +2271,24 @@ def admit_catalog_residue(root, base, expected):
     areas = intent["journal_directories"]
     for name, node in areas.items():
         same(journal / name, node, security[name], directory=True)
-    if _names(journal / "before") or _names(journal / "retired-source"):
+    if _names(journal / "before"):
         _fail("recovery_conflict", "catalog residue still holds restored inputs")
     admitted = {"intent.json", *markers, *areas}
+    if _names(journal / "retired-source"):
+        # Finalization's source-closure RECORDS stay as evidence after the
+        # owner's recovery restored each closed source namespace (int4
+        # diagnosis); admitted only through the closing owner's canonical
+        # decoder with every source restored. Anything else refuses below.
+        from literate_ai.adapters.component_namespace_closing import (
+            require_restored_closure_owner,
+        )
+
+        restored_source_closure_records = require_restored_closure_owner()
+
+        admitted.update(
+            "retired-source/" + name
+            for name in restored_source_closure_records(root, journal, intent)
+        )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
         if not os.path.lexists(path):

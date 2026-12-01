@@ -389,6 +389,12 @@ class StepPlan:
     # fixed rows, in step order, so it is surfaced by the public plan and
     # result and bound into ``update_plan_identity`` through the closure.
     pending_qualification: tuple[dict, ...] = ()
+    # RETAINED-IN-PLACE rows (design §3.3 / §5.6 ``retained_in_place``): root
+    # coordinates THIS owner proves stay at the application root, never
+    # edited: ``{kind: "retain", path, owner, role, proof, identity, mode,
+    # contained_coordinate}``. Bound into the closure (non-empty only), so a
+    # byte/mode change between plan and apply is a stale plan.
+    retained: tuple[dict, ...] = ()
 
     @property
     def closure(self) -> str:
@@ -401,6 +407,8 @@ class StepPlan:
         # owner closure (and envelope binding) is byte-identical.
         if self.pending_qualification:
             value["pending_qualification"] = list(self.pending_qualification)
+        if self.retained:
+            value["retained"] = list(self.retained)
         return canonical_identity(value).uri
 
     def to_dict(self) -> dict[str, Any]:
@@ -412,6 +420,7 @@ class StepPlan:
             "effects": list(self.effects),
             "blockers": list(self.blockers),
             "pending_qualification": list(self.pending_qualification),
+            **({"retained": list(self.retained)} if self.retained else {}),
         }
 
 
@@ -484,6 +493,9 @@ class MetadataStep(OwnerStep):
             plan_legacy_layout_migration,
         )
 
+        already = self._already_applied(root, decisions)
+        if already is not None:
+            return already
         plan = plan_legacy_layout_migration(
             root,
             tuple(decisions.get("rewrite_reference", ())),
@@ -542,11 +554,57 @@ class MetadataStep(OwnerStep):
             issued,
         )
 
+    def _already_applied(self, root: Path, decisions: dict) -> StepPlan | None:
+        """PARTIAL continuation (design §4.2 / §5.1, acceptance row 16): the
+        ORIGINAL metadata owner's already-applied, CURRENT placement, issued as
+        a typed no-op: its identity IS the completed journal's own plan
+        identity (canonical decoder custody), never a new receipt or stamp.
+        Only for an already-contained root WITH a completed journal; a
+        non-terminal journal or envelope is RECOVERY_REQUIRED (``update
+        --recover``), detected before any plan."""
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+
+        if ProjectConfigurationStore.context(Path(root)).framework_root == Path(root):
+            return None
+        custody = completed_metadata_placement(Path(root))
+        if custody is None:
+            return None
+        if decisions.get("rewrite_reference"):
+            _fail(
+                "decision_not_applicable",
+                "reference decisions belong to the metadata placement already applied",
+            )
+        effect = {
+            "kind": "already-applied",
+            "path": "litai",
+            "journal": custody["journal_identity"],
+            "moved": custody["moved"],
+            "proof": "P1-journal",
+        }
+        return StepPlan(
+            self.name,
+            custody["plan_identity"],
+            (effect,),
+            True,
+            (),
+            {"already_applied": custody, "move": {}, "held": []},
+            None,
+        )
+
     def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
         from literate_ai.adapters.project_layout_migration import (
             apply_legacy_layout_migration,
         )
 
+        private = plan.private if isinstance(plan.private, dict) else {}
+        if "already_applied" in private:
+            # Re-proved, never re-applied: the same custody must still hold.
+            current = self._already_applied(Path(root), decisions)
+            if current is None or current.closure != plan.closure:
+                _fail("closure_changed", "the completed metadata placement changed")
+            return {"owner": self.name, "status": "already-applied"}
         return apply_legacy_layout_migration(
             root,
             plan.plan_identity,
@@ -621,17 +679,47 @@ def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
     return covered
 
 
+def _owner_retained(planned: Sequence[StepPlan]) -> dict[str, dict]:
+    """Root coordinates a registered successor owner's OWN plan retains in
+    place (its ``retained`` rows); a coordinate retained twice is ambiguous
+    and covers nothing."""
+    rows: dict[str, dict] = {}
+    duplicated = set()
+    for item in planned[1:]:
+        for row in item.retained:
+            path = row.get("path") if isinstance(row, dict) else None
+            if type(path) is not str:
+                continue
+            if path in rows:
+                duplicated.add(path)
+            rows[path] = row
+    return {path: row for path, row in rows.items() if path not in duplicated}
+
+
 def _pending_owner_blockers(
-    metadata: StepPlan, covered: frozenset[str] = frozenset()
+    metadata: StepPlan,
+    covered: frozenset[str] = frozenset(),
+    retained: dict | None = None,
 ) -> tuple[dict, ...]:
-    """Every observed framework member no registered owner plans."""
+    """Every observed framework member no registered owner plans.
+
+    A ``retained`` row covers a held member only when it names the SAME
+    observed bytes and mode the metadata owner held (no name coverage)."""
     if metadata.private is None:
         return ()
+    retained = retained or {}
     moved = set(metadata.private["move"])
     held = metadata.private.get("held", [])
     rows = []
     for row in held:
         if row["path"] in moved or row["role"] in {"application"}:
+            continue
+        kept = retained.get(row["path"])
+        if (
+            kept is not None
+            and kept.get("identity") == row.get("identity")
+            and kept.get("mode") == row.get("mode")
+        ):
             continue
         if any(
             row["path"] == path or row["path"].startswith(path + "/")
@@ -671,11 +759,6 @@ def planned_steps(root: Path, decisions: dict, selected: Sequence[OwnerStep]):
 
 def default_steps() -> tuple[OwnerStep, ...]:
     from literate_ai.adapters.project_layout_catalog_step import catalog_step
-    from literate_ai.adapters.project_layout_finalization_step import (
-        finalization_step,
-    )
-    from literate_ai.adapters.project_layout_framework_step import framework_step
-    from literate_ai.adapters.project_layout_output_owner import output_config_step
 
     # S6 (approved order, design §5.2): the catalog owner plans against P_meta
     # (the canonical no-op when it continues nothing, else it issues P_cat),
@@ -688,6 +771,11 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # Content (design §5.2 step 7) plans LAST against the latest issued
     # predecessor and applies through its own journal (G7).
     from literate_ai.adapters.project_layout_content_step import content_step
+    from literate_ai.adapters.project_layout_finalization_step import (
+        finalization_step,
+    )
+    from literate_ai.adapters.project_layout_framework_step import framework_step
+    from literate_ai.adapters.project_layout_output_owner import output_config_step
 
     renewal: tuple[OwnerStep, ...] = ()
     if _RENEWAL_REGISTERED:
@@ -811,16 +899,28 @@ def _plan_update_layout(
         blockers.extend(local_blockers)
         if steps is None and state.state == LEGACY:
             blockers.extend(
-                _pending_owner_blockers(planned[0], frozenset(_owner_covered(planned)))
+                _pending_owner_blockers(
+                    planned[0],
+                    frozenset(_owner_covered(planned)),
+                    _owner_retained(planned),
+                )
             )
         elif steps is None:
-            blockers.append(
+            # PARTIAL (design §5.1): no unconditional stub. The metadata owner
+            # issued its already-applied predecessor (or refused typed); each
+            # successor's OWN plan or typed refusal is in ``blockers`` above.
+            # Only a remaining root finding NO owner plans is pending.
+            covered = _owner_covered(planned)
+            blockers.extend(
                 {
                     "code": "project.layout.owner_planning_pending",
-                    "path": ".",
-                    "findings": list(state.findings),
+                    "path": path,
                     "owners": list(PENDING_OWNERS),
                 }
+                for path in state.findings
+                if not any(
+                    path == item or path.startswith(item + "/") for item in covered
+                )
             )
         blockers.extend(_platform_path_blockers(root, plan["steps"]))
         plan["blockers"] = blockers
@@ -839,6 +939,9 @@ def _plan_update_layout(
             },
             *_step_pending_qualification(planned),
         ]
+        retained_rows = [row for item in planned for row in item.retained]
+        if retained_rows:
+            plan["retained_in_place"] = retained_rows
         plan["applicable"] = (
             bool(planned) and not blockers and all(item.applicable for item in planned)
         )
@@ -1439,9 +1542,7 @@ def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
     return rows
 
 
-def _compensate(
-    root, selected, plan, coordination, envelope, *, release=None
-) -> dict:
+def _compensate(root, selected, plan, coordination, envelope, *, release=None) -> dict:
     """Reverse compensation through the owners' own recovery entry points.
 
     Core-16 (compensation census, design §6.5/§7.3): on ``compensated`` the
@@ -1463,6 +1564,16 @@ def _compensate(
         successors = tuple(
             (later.name, identities[later.name]) for later in ordered[index + 1 :]
         )
+        bound_effects = next(
+            (row["effects"] for row in plan["steps"] if row["owner"] == step.name),
+            [],
+        )
+        if [row.get("kind") for row in bound_effects] == ["already-applied"]:
+            # PARTIAL continuation: the owner's ALREADY-APPLIED predecessor
+            # placement predates this envelope; it is preserved, never rolled
+            # back by this envelope's compensation.
+            rows.append({"owner": step.name, "status": "preserved_predecessor"})
+            continue
         try:
             if not step.applied(root, identity):
                 rows.append({"owner": step.name, "status": "refused_before_write"})
@@ -1542,15 +1653,14 @@ def _create_lifecycle_coordinate(root: Path):
         if os.name == "nt":  # pragma: no cover - native Windows only
             descriptor = os.open(lock, flags, 0o600)
         else:
-            parent = os.open(
-                lock.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            )
+            parent = os.open(lock.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 held = os.fstat(parent)
                 witnessed = rows.get(lock.parent.relative_to(root).as_posix())
-                if witnessed is not None and [held.st_dev, held.st_ino] != witnessed[
-                    "node"
-                ][:2]:
+                if (
+                    witnessed is not None
+                    and [held.st_dev, held.st_ino] != witnessed["node"][:2]
+                ):
                     _fail("recovery_conflict", "the lock directory was replaced")
                 descriptor = os.open(lock.name, flags, 0o600, dir_fd=parent)
             finally:

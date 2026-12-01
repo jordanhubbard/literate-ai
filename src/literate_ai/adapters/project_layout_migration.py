@@ -781,6 +781,73 @@ def _documentation_edits(
     return plans, contents, mandatory
 
 
+# RESERVED-NAMESPACE PLACEHOLDER RULE (metadata owner, proof P1-placeholder;
+# the explicit ownership decision is DESIGN §3.1 row 11a, for review). It is
+# a CURRENT SEMANTIC rule, not a provenance or history claim:
+#   1. the coordinate is ``<name>/.gitkeep`` for a name in the initializer's
+#      finite placeholder inventory (v1.3.1 ``_GITKEEP_CANDIDATES``, equal to
+#      the current ``INITIALIZER_PLACEHOLDER_ROOTS``);
+#   2. ``<name>`` is CURRENTLY declared by the manifest as that framework root
+#      (component/sample root, ``mcp_roots``, or ``verification`` via the
+#      legacy ``test_receipt``); never an old or custom coordinate;
+#   3. exact empty bytes, a regular single-link file (no-follow ``lstat``),
+#      outside the protected application partition, with no
+#      initialization/import/base record (those belong to other proofs);
+#   4. ``<name>`` is not an independent child (no ``.git`` / manifest in it).
+# BOUNDARY (stated, not hidden): bytes cannot distinguish histories. An
+# operator-created empty ``.gitkeep`` meeting 1-4 is reclassified as the
+# framework root's placeholder and moves, with identical empty bytes, to the
+# same declared root's contained coordinate. Nothing else in the root is
+# covered by this rule (other members stay held as typed blockers).
+_V131_PLACEHOLDER_ROOTS = ("components", "samples", "mcps", "verification")
+_EMPTY_IDENTITY = "sha256:" + hashlib.sha256(b"").hexdigest()
+
+
+def _declared_placeholder_root(definition, name: str) -> bool:
+    if name in {"components", "samples"}:
+        return name in definition.component_roots or (
+            name in definition.repository_policy.sample_component_roots
+        )
+    if name == "mcps":
+        return name in definition.mcp_roots
+    return definition.test_receipt == _LEGACY_RECEIPT
+
+
+def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
+    from literate_ai.adapters.project_initialization import (
+        INITIALIZER_PLACEHOLDER_ROOTS,
+    )
+
+    if INITIALIZER_PLACEHOLDER_ROOTS != _V131_PLACEHOLDER_ROOTS:
+        _fail("migration_profile", "initializer placeholder inventory changed")
+    selected = set()
+    for name in _V131_PLACEHOLDER_ROOTS:
+        path = name + "/.gitkeep"
+        row = files.get(path)
+        provenance = (row or {}).get("provenance") or {}
+        if (
+            row is None
+            or not _declared_placeholder_root(definition, name)
+            or row.get("role") == "application"
+            or row.get("identity") != _EMPTY_IDENTITY
+            or row.get("size") != 0
+            or provenance.get("imports")
+            or provenance.get("catalog_base") is not None
+            or provenance.get("framework_base") is not None
+            or provenance.get("initialization") is not None
+            or any(
+                os.path.lexists(root / name / marker)
+                for marker in (".git", PROJECT_FILENAME)
+            )
+        ):
+            continue
+        node = os.lstat(root / path)
+        if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1 or node.st_size:
+            continue
+        selected.add(path)
+    return selected
+
+
 def _read_selection(
     root: Path,
     references: tuple[str, ...],
@@ -901,6 +968,7 @@ def _read_selection(
                     definition, **{field: (*getattr(definition, field), *placed_roots)}
                 )
     selected = (set(_SOURCES) & files.keys()) | set(skill_coordinates)
+    selected |= _initializer_placeholders(root, snapshot.definition, files)
     if receipt == _LEGACY_RECEIPT and receipt in files:
         selected.add(_LEGACY_RECEIPT)
     if place_release_policy:
@@ -1247,7 +1315,9 @@ class _Reservation:
         if root_upper is not None:
             self._root_upper = ExitStack()
             self._held.enter_context(self._root_upper)
-        _hold_framework_locks(self._stack, self._root, target, self.descriptors, ("L2",))
+        _hold_framework_locks(
+            self._stack, self._root, target, self.descriptors, ("L2",)
+        )
         for level in ("L3", "L4"):
             if root_upper is not None:
                 _hold_framework_locks(
@@ -1923,8 +1993,7 @@ def compensated_lock_coordinates(root: Path, expected: str) -> list[dict]:
             if (
                 stat.S_ISLNK(node.st_mode)
                 or kind != row["kind"]
-                or [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)]
-                != row["node"]
+                or [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)] != row["node"]
                 or native_security_identity(path) != row["security"]
             ):
                 continue
@@ -2040,8 +2109,19 @@ def _load_journal(
             else set()
         )
         expected_paths.update(release_paths)
+        # The metadata owner's own finite initializer placeholders
+        # (``_initializer_placeholders``): admitted only as exact empty bytes.
+        placeholders = {name + "/.gitkeep" for name in _V131_PLACEHOLDER_ROOTS} & set(
+            files
+        )
+        expected_paths.update(placeholders)
         if (
-            intent["schema"] != JOURNAL_SCHEMA
+            any(
+                files[path]["from"] != _EMPTY_IDENTITY
+                or files[path]["to"] != _EMPTY_IDENTITY
+                for path in placeholders
+            )
+            or intent["schema"] != JOURNAL_SCHEMA
             or canonical_identity(intent).uri != identity
             or plan["plan_identity"] != expected
             or canonical_identity(comparable).uri != expected
@@ -2537,3 +2617,88 @@ def root_coordination_history(root: Path, expected: str) -> Path:
 
 globals().update(_bind_native_identity_boundaries(globals(), ("_guard_git",)))
 del _bind_native_identity_boundaries
+
+
+def completed_metadata_placement(root: Path) -> dict | None:
+    """The ORIGINAL metadata owner's custody of an already-applied placement
+    (design §4.2 "partially contained", §5.1 ``partial``): its completed
+    journal at the project-scoped coordinate, decoded by the canonical
+    ``_load_journal`` under the identity the journal itself binds, with the
+    exact completion marker, and the LIVE contained manifest equal to the
+    journal's own recorded after-image. ``None`` when no journal exists; any
+    other shape is a typed ``recovery_conflict`` (never a guess)."""
+    coordination = layout_coordination(root)
+    if not os.path.lexists(coordination.journal):
+        return None
+    journal = coordination.journal
+    if (
+        not os.path.lexists(journal / "completed")
+        or _file(journal / "completed")[1] != b"placement complete\n"
+    ):
+        _fail("recovery_pending", "the metadata journal is not a completed placement")
+    try:
+        identity = json.loads(_file(journal / "intent.json")[1])["plan"][
+            "plan_identity"
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "completed metadata journal is unreadable"
+        ) from exc
+    if type(identity) is not str:
+        _fail("recovery_conflict", "completed metadata journal identity is invalid")
+    journal, intent = _load_journal(coordination, identity)
+    # Exact recorded bytes and native nodes, not a re-parse: the intent as its
+    # writer serialized it, the journal directory, the placed ``litai`` (the
+    # renamed future) and every directory the placement created.
+    if (
+        _file(journal / "intent.json")[1]
+        != canonical_json_bytes({**intent, "identity": canonical_identity(intent).uri})
+        + b"\n"
+    ):
+        _fail("recovery_conflict", "completed metadata intent bytes changed")
+    if (
+        list(directory_node(journal)) != intent["journal_node"]
+        or list(directory_node(root / "litai")) != intent["future_node"]
+    ):
+        _fail("recovery_conflict", "completed placement directory node changed")
+    for target, node in intent["future_nodes"].items():
+        if list(directory_node(root / target)) != node:
+            _fail("recovery_conflict", f"created directory changed: {target}")
+    # The owner's own post-placement guard over EVERY after-image it created
+    # in ``litai/`` (exact file set, modes, identities, Git boundary).
+    _inspect(root, root / "litai", intent["files"])
+    # The retired originals ARE the rollback authority: every recorded
+    # original (moved files and reviewed reference backups), every placed
+    # after-image and every edited live document must be its RECORDED native
+    # node with its recorded bytes and mode (canonical ``_file``), never a
+    # same-byte replacement.
+    records = []
+    for path, row in intent["files"].items():
+        records.append((journal / "original" / path, row["node"], row["from"], row))
+        records.append((root / "litai" / path, row["placed_node"], row["to"], row))
+    for path, row in intent.get("edits", {}).items():
+        records.append((journal / "original" / path, row["node"], row["from"], row))
+        records.append((root / path, row["edited_node"], row["to"], row))
+    for location, node, digest, row in records:
+        if not os.path.lexists(location):
+            _fail(
+                "recovery_conflict",
+                f"completed placement record missing: {location.name}",
+            )
+        live_node, content, mode = _file(location)
+        if (live_node, _identity(content), mode) != (node, digest, row["mode"]):
+            _fail(
+                "recovery_conflict",
+                f"completed placement record changed: {location.name}",
+            )
+    manifest = root / "litai" / PROJECT_FILENAME
+    if _identity(_file(manifest)[1]) != intent["files"][PROJECT_FILENAME]["to"]:
+        _fail(
+            "recovery_conflict",
+            "the contained manifest is not the completed placement's after-image",
+        )
+    return {
+        "plan_identity": identity,
+        "journal_identity": canonical_identity(intent).uri,
+        "moved": sorted(intent["files"]),
+    }

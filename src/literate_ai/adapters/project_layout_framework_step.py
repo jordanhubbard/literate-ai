@@ -36,6 +36,69 @@ def _effects(public: dict) -> tuple[dict, ...]:
     return tuple(rows)
 
 
+# Design §3.3 ("never edited"): the original initializer resource owner's
+# ROOT roles. ``application-seed`` (CHANGELOG.md) keeps its root coordinate in
+# the contained scaffold too (``project_scaffold_placement``); the legacy root
+# ``framework-ignore`` (.gitignore) stays application-owned while this owner
+# creates ``litai/.gitignore`` (design §3.1 row 21).
+_RETAINED_ROLES = {
+    "application-seed": lambda logical: logical,
+    "framework-ignore": lambda logical: "litai/" + logical,
+}
+
+
+def _retained(selection) -> tuple[dict, ...]:
+    """Retained-in-place rows from the framework owner's OWN issued selection:
+    the pinned original resource roles (``require_original_framework_resources``)
+    joined to the selection's exact captured bytes and native observation of
+    the ROOT coordinate. A coordinate that is not an exact regular single-link
+    file is not retained (it stays a typed blocker)."""
+    import hashlib
+    import stat
+
+    from literate_ai.adapters.project_layout_framework_resources import (
+        require_original_framework_resources,
+    )
+
+    resources = selection.resources
+    require_original_framework_resources(resources)
+    rows = []
+    for logical, role in sorted(resources.roles.items()):
+        if role not in _RETAINED_ROLES or "/" in logical:
+            continue
+        content = selection.original_contents.get(logical)
+        row = selection.observations.get(logical)
+        if content is None or row is None:
+            continue
+        identity = "sha256:" + hashlib.sha256(content).hexdigest()
+        stamp = row.get("stamp")
+        if (
+            type(content) is not bytes
+            or row.get("kind") != "file"
+            or row.get("identity") != identity
+            or row.get("size") != len(content)
+            or type(stamp) is not tuple
+            or len(stamp) != 7
+            or not stat.S_ISREG(stamp[2])
+            or stamp[6] != 1
+        ):
+            continue
+        rows.append(
+            {
+                "kind": "retain",
+                "path": logical,
+                "owner": OWNER,
+                "role": role,
+                "proof": "original-initializer-resource-role",
+                "resource_identity": resources.resource_identities[logical],
+                "identity": identity,
+                "mode": row["mode"],
+                "contained_coordinate": _RETAINED_ROLES[role](logical),
+            }
+        )
+    return tuple(rows)
+
+
 def _blocked(code: str, message: str, rows=()) -> tuple[str, tuple[dict, ...]]:
     blockers = (
         {"code": code, "path": "litai", "owner": OWNER, "reason": message},
@@ -136,6 +199,7 @@ def framework_step():
                 public,
                 value,
                 lambda: close_observed_framework_selection(selection),
+                retained=_retained(selection),
             )
 
         def apply_bound(
@@ -160,6 +224,7 @@ def framework_step():
                 if (
                     bound_plan_identity(live, token) != bound["plan_identity"]
                     or effects != bound["effects"]
+                    or list(_retained(selection)) != bound.get("retained", [])
                 ):
                     raise ProjectLayoutPlanError(
                         "closure_changed",

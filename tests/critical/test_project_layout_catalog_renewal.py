@@ -313,9 +313,18 @@ class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
     def _assert_refused(self, record):
         self.assertIn("stage", record, "the substitution was never injected")
         self.assertNotIn("result", record, record.get("result"))
-        self.assertIn(
-            "project.layout.directory_creation_unproved", repr(record.get("error"))
+        # The ACTUAL structured refusal (int4 probe swap-chain.log: no wrapper,
+        # no cause/context): exactly core's DirectoryCreationCustodyError with
+        # its exact code. No repr/substring match.
+        from literate_ai.adapters.project_layout_filesystem import (
+            DirectoryCreationCustodyError,
         )
+
+        error = record.get("error")
+        self.assertIs(type(error), DirectoryCreationCustodyError, repr(error))
+        self.assertEqual(error.code, "project.layout.directory_creation_unproved")
+        self.assertIsNone(error.__cause__)
+        self.assertIsNone(error.__context__)
         stage = record["stage"]
         self.assertEqual(stage.parent, self.project.root / "litai/.literate")
         self.assertEqual(
@@ -349,4 +358,3 @@ class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
         record = self._counter(arm_on_open=True)
         self.assertGreaterEqual(record["binds"], 1)
         self._assert_refused(record)
-

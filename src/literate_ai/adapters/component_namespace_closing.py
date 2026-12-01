@@ -408,7 +408,7 @@ def _held_coordination(path, record):
     return verified
 
 
-def _residual(path, record, *, restored=False):
+def _residual(path, record, *, restored=False, complete=False):
     # Reject unknown names BEFORE opening any payload, including private files.
     # A late new name is excluded from the bounded leaf read, then rejected by
     # the closing census. Directory ancestry comes from these exact file scopes.
@@ -444,7 +444,12 @@ def _residual(path, record, *, restored=False):
             _fail("original source subdirectory changed")
     for name, expected in expected_files.items():
         observed = nodes.get(name)
-        if restored and observed is None and name in record["payloads"]:
+        if (
+            restored
+            and not complete
+            and observed is None
+            and name in record["payloads"]
+        ):
             continue  # original rollback owner restores its exact entries below
         if (
             observed is None
@@ -917,6 +922,55 @@ def source_closure_location(root, journal, intent, coordinate):
         if coordinate == prefix or coordinate.startswith(prefix + "/"):
             return actual / Path(coordinate).relative_to(prefix)
     return root / coordinate
+
+
+def restored_source_closure_records(root, journal, intent):
+    """Names in ``retired-source`` a rolled-back owner journal still carries as
+    EVIDENCE after its recovery RESTORED every closed source namespace (Integration-4
+    diagnosis: RENEW census, finalization closing record left beside the
+    restored source). Only the original canonical decoder's validated closure
+    RECORDS (``source_closure_records``); each source must be live again at
+    its recorded node with its exact restored residual (``_residual``) and
+    its archive absent. Staging/pending or unknown names are never returned,
+    so the caller's closing membership refuses them."""
+    names = set()
+    for record in source_closure_records(root, journal, intent):
+        source, archive, path = _fixed_paths(root, record, journal)
+        if not os.path.lexists(source) or os.path.lexists(archive):
+            _fail("source closure is not restored; its record is not residue")
+        if list(directory_node(source)) != record["source_node"]:
+            _fail("original source namespace changed")
+        # STRICT post-restoration: the rollback owner has finished, so every
+        # recorded payload must be present as its exact node/bytes/mode.
+        _residual(source, record, restored=True, complete=True)
+        names.add(path.name)
+    return names
+
+
+_RESTORED_PIN = []
+
+
+def require_restored_closure_owner():
+    """First-use pin of the post-restoration closure-record owner and its
+    strict residual check (function objects and code); residue owners call
+    it before admitting any ``retired-source`` record."""
+    module = sys.modules[__name__]
+    current = tuple(
+        (vars(module).get(name), getattr(vars(module).get(name), "__code__", None))
+        for name in (
+            "restored_source_closure_records",
+            "source_closure_records",
+            "_residual",
+            "_fixed_paths",
+        )
+    )
+    if not _RESTORED_PIN:
+        _RESTORED_PIN.append(current)
+    if current != _RESTORED_PIN[0] or any(
+        function is None or code is None for function, code in current
+    ):
+        _fail("restored source closure owner changed")
+    return vars(module)["restored_source_closure_records"]
 
 
 @contextmanager

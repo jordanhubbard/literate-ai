@@ -1301,6 +1301,13 @@ def apply_init_flavor_defaults(raw: list[str] | tuple[str, ...]) -> tuple[str, .
     return tuple(normalized)
 
 
+# The initializer's finite empty Git placeholders: ``<root>/.gitkeep`` written
+# (empty) into each of these framework roots that is empty at initialization.
+# Unchanged since v1.3.1 (``_GITKEEP_CANDIDATES`` there); the layout update's
+# metadata owner places exactly these coordinates (PROJECT-LAYOUT-001).
+INITIALIZER_PLACEHOLDER_ROOTS = ("components", "samples", "mcps", "verification")
+
+
 _TEMPLATE_FILES = {
     ".gitignore": "project.gitignore",
     "CHANGELOG.md": "CHANGELOG.md",
@@ -3398,8 +3405,7 @@ class FilesystemProjectInitializationAdapter:
         # can also be empty when the initialized example lives under samples/.
         # docs/, flavors/, skills/, workflows/, and routing/ receive content.
         # See #207 and SUBMODULE-ORCH-001's clean-clone acceptance.
-        _GITKEEP_CANDIDATES = ("components", "samples", "mcps", "verification")
-        for relative in _GITKEEP_CANDIDATES:
+        for relative in INITIALIZER_PLACEHOLDER_ROOTS:
             path = framework_path(relative)
             if path.is_dir() and not any(path.iterdir()):
                 scaffold_write_text(path / ".gitkeep", "", encoding="utf-8")

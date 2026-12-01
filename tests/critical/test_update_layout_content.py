@@ -338,7 +338,9 @@ class ContentStepTests(_Content):
                     {"content_decisions": content_decisions()},
                 )
         self.assertEqual(raised.exception.code, "project.layout.closure_changed")
-        self.assertFalse(os.path.lexists(journal_path(self.root, planned.plan_identity)))
+        self.assertFalse(
+            os.path.lexists(journal_path(self.root, planned.plan_identity))
+        )
         self.assertEqual(census(self.root), before)
 
     def test_validator_failure_restores_exact_pre_images(self):
@@ -358,7 +360,9 @@ class ContentStepTests(_Content):
                     {"content_decisions": content_decisions()},
                 )
             # Idempotent compensation after the in-process recovery.
-            self.assertTrue(step.compensate(self.root, planned.plan_identity)["complete"])
+            self.assertTrue(
+                step.compensate(self.root, planned.plan_identity)["complete"]
+            )
         journal = journal_path(self.root, planned.plan_identity)
         self.assertTrue((journal / "rolled-back").exists())
         after = {
@@ -437,9 +441,7 @@ class ContentJournalTests(_Content):
         ]
 
     def journal(self, identity="sha256:test", hook=None, expected=None):
-        return ContentJournal(
-            self.root, identity, expected=expected, after_phase=hook
-        )
+        return ContentJournal(self.root, identity, expected=expected, after_phase=hook)
 
     def crash(self, phase, writes=None, identity="sha256:test"):
         def hook(name):
@@ -455,7 +457,9 @@ class ContentJournalTests(_Content):
             return recover_content_update(self.root, identity)
 
     def outside_journal(self):
-        prefix = journal_path(self.root, "sha256:test").relative_to(self.root).as_posix()
+        prefix = (
+            journal_path(self.root, "sha256:test").relative_to(self.root).as_posix()
+        )
         return {k: v for k, v in census(self.root).items() if not k.startswith(prefix)}
 
     def test_crash_at_every_phase_recovers_exact_pre_images(self):
@@ -498,9 +502,9 @@ class ContentJournalTests(_Content):
 
     def test_foreign_marker_from_another_journal_refuses(self):
         # Codex counter: B's genuine rolled-back marker renamed into A.
-        other = self.writes(
-            replaced="litai/sub/x.md", created="litai/other/added.md"
-        )[:2]
+        other = self.writes(replaced="litai/sub/x.md", created="litai/other/added.md")[
+            :2
+        ]
         with self.held():
             self.journal("sha256:A").apply(self.writes())
         with self.held():
@@ -523,9 +527,7 @@ class ContentJournalTests(_Content):
         target.write_bytes(content)
         report = self.recover()
         self.assertFalse(report["complete"])
-        self.assertEqual(
-            [r["path"] for r in report["foreign"]], ["litai/sub/a.md"]
-        )
+        self.assertEqual([r["path"] for r in report["foreign"]], ["litai/sub/a.md"])
         self.assertFalse((self.root / "litai/new/deeper/added.md").exists())
         self.assertNotEqual(target.stat().st_ino, original)
 
@@ -535,7 +537,9 @@ class ContentJournalTests(_Content):
         os.chmod(target, 0o644)
         report = self.recover()
         self.assertFalse(report["complete"])
-        self.assertIn("litai/new/deeper/added.md", [r["path"] for r in report["foreign"]])
+        self.assertIn(
+            "litai/new/deeper/added.md", [r["path"] for r in report["foreign"]]
+        )
         self.assertTrue(target.exists())  # preserved, not removed
 
     def test_foreign_directory_is_never_claimed(self):
@@ -580,7 +584,9 @@ class ContentJournalTests(_Content):
     def test_edited_intent_refuses_recovery(self):
         self.crash("before:0")
         intent = journal_path(self.root, "sha256:test") / "intent.json"
-        intent.write_bytes(intent.read_bytes().replace(b"litai/sub/y.md", b"litai/sub/z.md"))
+        intent.write_bytes(
+            intent.read_bytes().replace(b"litai/sub/y.md", b"litai/sub/z.md")
+        )
         with self.held():
             with self.assertRaises(ProjectUpdateError) as raised:
                 recover_content_update(self.root, "sha256:test")
@@ -610,7 +616,9 @@ class ContentJournalTests(_Content):
         base = self.root / "litai"
         journal = journal_path(self.root, "sha256:test")
         name = journal.relative_to(base).as_posix()
-        self.assertNotIn(name, admit_content_residue(self.root, base))  # not rolled back
+        self.assertNotIn(
+            name, admit_content_residue(self.root, base)
+        )  # not rolled back
         self.assertTrue(self.recover()["complete"])
         admitted = admit_content_residue(self.root, base)
         self.assertIn(name, admitted)
@@ -1040,10 +1048,14 @@ class _LocalEdit(_Journey):
                 )
                 observation = PredecessorUpdateObservation(previous)
                 try:
-                    files = FilesystemProjectUpdateAdapter(
-                        origin_provider=lambda: self.origin,
-                        _observation=observation,
-                    ).plan(self.root).files
+                    files = (
+                        FilesystemProjectUpdateAdapter(
+                            origin_provider=lambda: self.origin,
+                            _observation=observation,
+                        )
+                        .plan(self.root)
+                        .files
+                    )
                 finally:
                     observation.close()
         (item,) = [i for i in files if i.path == self.CONTAINED]
@@ -1117,7 +1129,9 @@ class LocalEditDispositionTests(_LocalEdit):
         choices = choices or content_decisions()
         pending = tuple(planned.pending_qualification)
         self.assertEqual(
-            _identity(planned.private, choices, planned.effects, pending, bound, placements),
+            _identity(
+                planned.private, choices, planned.effects, pending, bound, placements
+            ),
             planned.plan_identity,
         )
         for forged in ((bound, None), ({}, placements)):
@@ -1162,9 +1176,7 @@ class LocalEditDispositionTests(_LocalEdit):
         coordinate) but binds nothing for it."""
         planned = self.planned(self.step(), registered=False)
         self.assertTrue(planned.applicable, planned.blockers)
-        self.assertTrue(
-            any(i.path == self.EDITED for i in planned.private.files)
-        )
+        self.assertTrue(any(i.path == self.EDITED for i in planned.private.files))
         self.assertEqual(dict(self.step().binds_local_edits(planned)), {})
 
     def test_reviewed_conflict_is_bound_with_its_resolution(self):
@@ -1188,7 +1200,9 @@ class LocalEditDispositionTests(_LocalEdit):
 
         step = self.step()
         planned = self.planned(step)
-        self.assertEqual(dict(step.binds_local_edits(planned)), {self.EDITED: "mergeable"})
+        self.assertEqual(
+            dict(step.binds_local_edits(planned)), {self.EDITED: "mergeable"}
+        )
         cases = {
             "foreign owner": dataclasses.replace(planned, owner="framework"),
             "fabricated plan object": dataclasses.replace(
@@ -1272,13 +1286,16 @@ class LocalEditDispositionTests(_LocalEdit):
             local_edit_placements(chain, previous), {self.CONTAINED: self.EDITED}
         )
         index, framework = next(
-            (n, i) for n, i in enumerate(chain) if any(
+            (n, i)
+            for n, i in enumerate(chain)
+            if any(
                 (e.get("row") or {}).get("owner") == "local-edit-framework-file"
                 for e in i.effects
             )
         )
         (effect,) = [
-            e for e in framework.effects
+            e
+            for e in framework.effects
             if (e.get("row") or {}).get("owner") == "local-edit-framework-file"
         ]
         self.assertEqual(effect["proof"], "P_fw")
@@ -1293,7 +1310,7 @@ class LocalEditDispositionTests(_LocalEdit):
                 item,
                 effects=tuple(e for e in item.effects if e is not effect) + effects,
             )
-            return [*chain[:index], replaced, *chain[index + 1:]]
+            return [*chain[:index], replaced, *chain[index + 1 :]]
 
         cases = {
             "no destination": chain_with(varied(row={"destination": None})),
@@ -1511,7 +1528,9 @@ class LocalEditPublicPlanTests(_LocalEdit):
 
         registered = module.content_step
         with patch.object(
-            module, "content_step", lambda: registered(origin_provider=lambda: self.origin)
+            module,
+            "content_step",
+            lambda: registered(origin_provider=lambda: self.origin),
         ):
             return invoke("update", str(self.root), *arguments)
 
@@ -1528,8 +1547,12 @@ class LocalEditPublicPlanTests(_LocalEdit):
         )
         local = (self.root / self.EDITED).read_bytes()
         code, value = self.invoke(
-            "--rewrite-reference", _REFERENCE,
-            "--apply", "--acknowledge", "--expect-plan", result["update_plan_identity"],
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            result["update_plan_identity"],
         )
         if _public_pending() is None:
             self.assertEqual(code, 0, value)
@@ -1568,19 +1591,29 @@ class LegacyRootUpdateJourneyTests(_Journey):
             "update", str(self.root), "--rewrite-reference", _REFERENCE
         )
         self.assertEqual(code, 0, value)
-        plan = value["layout"]
+        # The public CLI envelope (``command``/``ok``/``result``), exactly as
+        # LocalEditPublicPlanTests reads it.
+        self.assertIs(value["ok"], True, value)
+        result = value["result"]
+        plan = result["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
         self.assertEqual(plan["steps"][-1]["owner"], "content")
-        return value["update_plan_identity"]
+        return result["update_plan_identity"]
 
     def test_public_update_contains_and_merges_in_one_envelope(self):
         identity = self.plan()
         code, value = self.invoke(
-            "update", str(self.root), "--rewrite-reference", _REFERENCE,
-            "--apply", "--acknowledge", "--expect-plan", identity,
+            "update",
+            str(self.root),
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
         )
         self.assertEqual(code, 0, value)
-        self.assertEqual(value["status"], "applied")
+        self.assertEqual(value["result"]["status"], "applied", value)
         self.assert_merged_and_moved()
 
     def test_validation_failure_compensates_every_step_exactly(self):
@@ -1592,17 +1625,123 @@ class LegacyRootUpdateJourneyTests(_Journey):
         def fail(root):
             raise ProjectUpdateError("project.validation_failed", "injected")
 
-        with patch(
-            "literate_ai.adapters.project_layout_content_step._validator", fail
-        ):
+        with patch("literate_ai.adapters.project_layout_content_step._validator", fail):
             code, value = self.invoke(
-                "update", str(self.root), "--rewrite-reference", _REFERENCE,
-                "--apply", "--acknowledge", "--expect-plan", identity,
+                "update",
+                str(self.root),
+                "--rewrite-reference",
+                _REFERENCE,
+                "--apply",
+                "--acknowledge",
+                "--expect-plan",
+                identity,
             )
         self.assertNotEqual(code, 0)
-        self.assertEqual(value["status"], "compensated", value)
-        self.assert_compensated_exactly(before, value)
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assert_compensated_exactly(before, value["result"])
 
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
+    """Integration-4 (design §5.1 state distinction, both PUBLIC paths).
+
+    PARTIAL: the real metadata owner applied ALONE (a prior development
+    ladder) leaves its COMPLETED journal; plain ``litai update`` reports
+    ``partial`` and the metadata step is the original owner's typed
+    already-applied statement bound to that journal's own plan identity,
+    never the removed unconditional ``path: "."`` stub. The successors' issued
+    continuation over the completed state is NOT implemented yet (OPEN): each
+    reports its own typed refusal, so the plan is not applicable and nothing
+    is written.
+
+    RECOVERY_REQUIRED: an envelope interrupted inside the metadata move is a
+    retained envelope (not ``partial``); plain ``update`` reports
+    ``recovery-required`` with the exact ``--recover`` command, and
+    ``update --recover`` compensates it to the exact census."""
+
+    test_public_update_contains_and_merges_in_one_envelope = None
+    test_validation_failure_compensates_every_step_exactly = None
+
+    def test_partial_is_planned_by_plain_update_without_the_stub(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        applied = self.apply_metadata()
+        state = composer.detect_layout_state(self.root)
+        self.assertEqual(state.state, composer.PARTIAL)
+        before = secure_census(self.root)
+        code, value = self.invoke("update", str(self.root))
+        result = value["result"]
+        layout = result["layout"]
+        self.assertEqual(layout["state"], "partial", value)
+        metadata = layout["steps"][0]
+        self.assertEqual(metadata["owner"], "metadata")
+        self.assertEqual(metadata["plan_identity"], applied["plan_identity"])
+        self.assertEqual(
+            [row["kind"] for row in metadata["effects"]], ["already-applied"]
+        )
+        self.assertNotIn(".", {row.get("path") for row in layout["blockers"]})
+        self.assertFalse(layout["applicable"])
+        self.assertIn(
+            "project.layout.predecessor_unavailable",
+            {row.get("code") for row in layout["blockers"]},
+        )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(secure_census(self.root), before)
+
+    def test_interrupted_envelope_is_recovered_by_update_recover(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_migration as metadata
+        from literate_ai.adapters import project_layout_update as composer
+
+        identity = self.plan()
+        before = secure_census(self.root)
+
+        class Crash(BaseException):
+            pass
+
+        original = metadata._move_file
+        moved = []
+
+        def move_some(source, target, item, **options):
+            if len(moved) == 2:
+                raise Crash
+            original(source, target, item, **options)
+            moved.append(source.name)
+
+        with patch.object(metadata, "_move_file", side_effect=move_some):
+            with self.assertRaises(Crash):
+                self.invoke(
+                    "update",
+                    str(self.root),
+                    "--rewrite-reference",
+                    _REFERENCE,
+                    "--apply",
+                    "--acknowledge",
+                    "--expect-plan",
+                    identity,
+                )
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
+        )
+        code, value = self.invoke("update", str(self.root))
+        result = value["result"]
+        self.assertEqual(result["mode"], "recovery-required", value)
+        self.assertEqual(
+            result["recover"],
+            "litai update --recover --acknowledge --expect-plan " + identity,
+        )
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--recover",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+        )
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        self.assert_compensated_exactly(before, value["result"])
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
 
 
 _PARENT_FLAVOR = "flavors/lang-python/flavor.md"
@@ -1699,8 +1838,7 @@ class _Parent(unittest.TestCase):
         # resolver and catalog planner answer from these fixtures only.
         self.sources.enter_context(
             patch(
-                "literate_ai.application.repository_lineage."
-                "resolve_repository_lineage",
+                "literate_ai.application.repository_lineage.resolve_repository_lineage",
                 lambda selection, _provider: self.lineages[selection],
             )
         )
@@ -1726,9 +1864,7 @@ class _Parent(unittest.TestCase):
             (RepositoryParentReference(child.repository_url, revision),)
         )
         root_node = self.lineage.nodes[0]
-        followed = RepositoryLineage(
-            selection, (root_node, child), (child.identity,)
-        )
+        followed = RepositoryLineage(selection, (root_node, child), (child.identity,))
         self.lineages[selection] = followed
         return followed
 
@@ -1741,7 +1877,9 @@ class _Parent(unittest.TestCase):
     def planned(self, step, choices=None):
         value, _plan = self.issue()
         chain = (SimpleNamespace(owner="metadata", predecessor=value),)
-        with content_inputs(choices or content_decisions(), None, provider=self.provider):
+        with content_inputs(
+            choices or content_decisions(), None, provider=self.provider
+        ):
             return step.plan_after(self.root, {}, chain)
 
     def apply_metadata(self):
@@ -1765,9 +1903,7 @@ def replace_lineage(plan, lineage):
     return replace(
         plan,
         lineage=lineage,
-        items=tuple(
-            replace(item, source=lineage.nodes[-1]) for item in plan.items
-        ),
+        items=tuple(replace(item, source=lineage.nodes[-1]) for item in plan.items),
     )
 
 
@@ -1790,9 +1926,7 @@ class ParentContentStepTests(_Parent):
         )
 
         self.follow("release-2")
-        planned = self.planned(
-            self.step(), content_decisions(follow_ref="release-2")
-        )
+        planned = self.planned(self.step(), content_decisions(follow_ref="release-2"))
         self.assertTrue(planned.applicable, planned.blockers)
         composite = planned.private
         self.assertIsNotNone(composite.follow)
@@ -1824,7 +1958,9 @@ class ParentContentStepTests(_Parent):
         proofs = [row["proof"] for row in planned.effects]
         self.assertIn("catalog", proofs)
         self.assertIn("provenance", proofs)
-        self.assertEqual(planned.effects[-1]["path"], "litai/.literate/update-bases.json")
+        self.assertEqual(
+            planned.effects[-1]["path"], "litai/.literate/update-bases.json"
+        )
         # ONE checkpoint write: every path once.
         paths = [row["path"] for row in planned.effects]
         self.assertEqual(len(paths), len(set(paths)))
@@ -1868,8 +2004,11 @@ class ParentContentStepTests(_Parent):
         lineage_rows = [row for row in planned.effects if row["proof"] == "lineage"]
         self.assertEqual(len(lineage_rows), 2)
         meta = self.apply_metadata()
-        with self.held(), content_inputs(
-            content_decisions(follow_ref="release-2"), None, provider=self.provider
+        with (
+            self.held(),
+            content_inputs(
+                content_decisions(follow_ref="release-2"), None, provider=self.provider
+            ),
         ):
             self.step(validator=lambda root: None).apply_bound(
                 self.root,
@@ -1921,8 +2060,9 @@ class ParentContentStepTests(_Parent):
         step = self.step(validator=lambda root: None)
         planned = self.planned(step)
         meta = self.apply_metadata()
-        with self.held(), content_inputs(
-            content_decisions(), None, provider=self.provider
+        with (
+            self.held(),
+            content_inputs(content_decisions(), None, provider=self.provider),
         ):
             result = step.apply_bound(
                 self.root,
@@ -1944,8 +2084,9 @@ class ParentContentStepTests(_Parent):
         planned = self.planned(step)
         meta = self.apply_metadata()
         before = census(self.root)
-        with self.held(), content_inputs(
-            content_decisions(), None, provider=self.provider
+        with (
+            self.held(),
+            content_inputs(content_decisions(), None, provider=self.provider),
         ):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 step.apply_bound(
@@ -1995,8 +2136,9 @@ class ParentContentStepTests(_Parent):
         planned = self.planned(step)
         meta = self.apply_metadata()
         before = census(self.root)
-        with self.held(), content_inputs(
-            content_decisions(), None, provider=self.provider
+        with (
+            self.held(),
+            content_inputs(content_decisions(), None, provider=self.provider),
         ):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 step.apply_bound(
@@ -2024,8 +2166,9 @@ class LineageLockCustodyTests(_Parent):
         return step, planned, meta
 
     def apply(self, step, planned, plan):
-        with self.held(), content_inputs(
-            content_decisions(), None, provider=self.provider
+        with (
+            self.held(),
+            content_inputs(content_decisions(), None, provider=self.provider),
         ):
             return step.apply_bound(self.root, planned.to_dict(), {}, plan)
 
@@ -2070,7 +2213,9 @@ class LineageLockCustodyTests(_Parent):
         self.assertEqual(lock.lstat().st_ino, substitute.st_ino)
         self.assertEqual(lock.read_bytes(), content)
         self.assertEqual(aside.read_bytes(), content)
-        self.assertFalse(os.path.lexists(journal_path(self.root, planned.plan_identity)))
+        self.assertFalse(
+            os.path.lexists(journal_path(self.root, planned.plan_identity))
+        )
 
     def test_removed_lock_is_never_created(self):
         step, planned, meta = self.prepared()
@@ -2172,9 +2317,7 @@ class SourceIntelligenceGateTests(_Parent):
                         raise
                     except Exception as error:  # noqa: BLE001 - not the subject
                         reports.append(error)
-                self.assertEqual(
-                    census(self.root), before, (phase, validator.__name__)
-                )
+                self.assertEqual(census(self.root), before, (phase, validator.__name__))
         statuses = [
             report["source_intelligence"]["status"]
             for report in reports
@@ -2184,7 +2327,8 @@ class SourceIntelligenceGateTests(_Parent):
         for status in statuses:
             self.assertEqual(status["state"], "unavailable")
             self.assertEqual(
-                status["reason_code"], "project.source_intelligence_readonly_unsupported"
+                status["reason_code"],
+                "project.source_intelligence_readonly_unsupported",
             )
 
     def test_preferred_policy_pending_renewal_is_bound_in_the_plan(self):
@@ -2219,8 +2363,10 @@ class SourceIntelligenceGateTests(_Parent):
         parsed = _parser().parse_args(words[1:])
         self.assertEqual(parsed.source_intelligence_command, "sync")
         meta = self.apply_metadata()
-        with self.forbid_provider(), self.held(), content_inputs(
-            content_decisions(), None, provider=self.provider
+        with (
+            self.forbid_provider(),
+            self.held(),
+            content_inputs(content_decisions(), None, provider=self.provider),
         ):
             step.apply_bound(self.root, planned.to_dict(), {}, self.bound(meta))
         assert_effects_published(self, self.root, planned.effects)
@@ -2315,8 +2461,12 @@ class ParentPublicPathTests(_PublicParent):
             )
         )
         apply = (
-            "--rewrite-reference", _REFERENCE,
-            "--apply", "--acknowledge", "--expect-plan", first["update_plan_identity"],
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            first["update_plan_identity"],
         )
         return first, content, stamp, apply
 
@@ -2333,7 +2483,9 @@ class ParentPublicPathTests(_PublicParent):
         again, _content = self.plan("--provenance-time", stamp)
         self.assertEqual(again["update_plan_identity"], first["update_plan_identity"])
         other, _content = self.plan("--provenance-time", _STAMP)
-        self.assertNotEqual(other["update_plan_identity"], first["update_plan_identity"])
+        self.assertNotEqual(
+            other["update_plan_identity"], first["update_plan_identity"]
+        )
         self.assertIn("--provenance-time " + stamp, first["apply_command"])
         self.assertIn(
             "--expect-plan " + first["update_plan_identity"], first["apply_command"]
@@ -2428,7 +2580,9 @@ class ParentComposerJourneyTests(_Parent):
 
         steps = self.steps()
         with content_inputs(
-            content_decisions(), None, provider=self.provider,
+            content_decisions(),
+            None,
+            provider=self.provider,
             provenance_time=plan_stamp,
         ):
             plan = composer.plan_update_layout(
@@ -2437,7 +2591,9 @@ class ParentComposerJourneyTests(_Parent):
         self.assertTrue(plan["applicable"], plan["blockers"])
         before = census(self.root)
         with content_inputs(
-            content_decisions(), None, provider=self.provider,
+            content_decisions(),
+            None,
+            provider=self.provider,
             provenance_time=apply_stamp,
         ):
             try:
@@ -2513,34 +2669,58 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
     def plan(self):
         code, value = self.invoke("--rewrite-reference", _REFERENCE)
         self.assertEqual(code, 0, value)
-        plan = value["layout"]
+        self.assertIs(value["ok"], True, value)
+        result = value["result"]
+        plan = result["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
         self.assertEqual(plan["steps"][-1]["owner"], "content")
-        return value["update_plan_identity"], value["provenance_time"]
+        return result["update_plan_identity"], result["provenance_time"]
 
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):
         identity, stamp = self.plan()
-        before = census(self.root)
+        # Core-16's canonical exact census (mode, inode, bytes, uid/gid/ACL);
+        # only the reported non-recursive coordination rows and the retained
+        # journals are exempt (the composer's retained evidence is never
+        # deleted, so a raw walk can never equal ``before``).
+        before = secure_census(self.root)
 
         def fail(root):
             raise ProjectUpdateError("project.validation_failed", "injected")
 
         code, value = self.invoke(
-            "--rewrite-reference", _REFERENCE,
-            "--apply", "--acknowledge", "--expect-plan", identity,
-            "--provenance-time", stamp,
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+            "--provenance-time",
+            stamp,
             validator=fail,
         )
         self.assertNotEqual(code, 0)
-        self.assertEqual(value["status"], "compensated", value)
-        self.assertEqual(census(self.root), before)
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        from tests.critical.test_update_layout_compensation_census import (
+            census_delta,
+        )
+
+        self.assertEqual(
+            census_delta(self, self.root, before, value["result"]),
+            [],
+            "census differences outside the reported retained set",
+        )
         code, value = self.invoke(
-            "--rewrite-reference", _REFERENCE,
-            "--apply", "--acknowledge", "--expect-plan", identity,
-            "--provenance-time", stamp,
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+            "--provenance-time",
+            stamp,
         )
         self.assertEqual(code, 0, value)
-        self.assertEqual(value["status"], "applied")
+        self.assertEqual(value["result"]["status"], "applied", value)
         merged = (self.root / "litai" / _PARENT_FLAVOR).read_bytes()
         self.assertIn(b"# Parent", merged)
         self.assertTrue(merged.endswith(b"Local policy\n"))
