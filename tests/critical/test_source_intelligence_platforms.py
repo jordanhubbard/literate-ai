@@ -888,6 +888,13 @@ class _WinPorts:
     def terminate_job(self, job):
         self.events.append(("terminate",))
 
+    def terminate_process(self, process):
+        self.events.append(("terminate_process", process))
+
+    def wait_process(self, process, timeout_ms):
+        self.events.append(("wait_process", process))
+        return True
+
     def close(self, handle):
         self.closed.append(handle)
 
@@ -994,6 +1001,139 @@ class WindowsDesignTests(unittest.TestCase):
                 sb.require_support(sb.Deadline(30))
         self.assertIn("Windows", raised.exception.message)
         self.assertFalse(win.STATUS["qualified"])
+
+
+class _FakeFunction:
+    def __init__(self, name, log, results):
+        self.name, self.log, self.results = name, log, results
+        self.restype = self.argtypes = "UNSET"
+
+    def __call__(self, *arguments):
+        self.log.append((self.name, arguments))
+        queue = self.results.get(self.name)
+        if isinstance(queue, list):
+            return queue.pop(0) if queue else 1
+        return 1 if queue is None else queue
+
+
+class _FakeDLL:
+    def __init__(self, log, results):
+        self._log, self._results, self._functions = log, results, {}
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self._functions.setdefault(name, _FakeFunction(name, self._log, self._results))
+
+
+class Win32PortsRepairTests(unittest.TestCase):
+    """Codex counter codex-c2-win32-backend-buffer-and-cleanup-counter (four
+    findings), checked with typed structures and fake DLLs on this host; the
+    native positive is the windows-11 qualification run."""
+
+    def ports(self, **results):
+        import ctypes
+
+        self.log = []
+        return win.Win32Ports(_FakeDLL(self.log, results), _FakeDLL(self.log, results)), ctypes
+
+    def names(self):
+        return [name for name, _args in self.log]
+
+    @unittest.skipUnless(__import__("ctypes").sizeof(__import__("ctypes").c_void_p) == 8, "x64 layout")
+    def test_structures_match_the_documented_x64_sdk_layout(self):
+        import ctypes
+
+        S = win.win32_structures(ctypes)
+        basic = S.JOBOBJECT_BASIC_LIMIT_INFORMATION
+        self.assertEqual((basic.LimitFlags.offset, basic.ActiveProcessLimit.offset, ctypes.sizeof(basic)), (16, 40, 64))
+        self.assertEqual(ctypes.sizeof(S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION), 144)
+        self.assertEqual((ctypes.sizeof(S.STARTUPINFOW), ctypes.sizeof(S.STARTUPINFOEXW)), (104, 112))
+        self.assertEqual((S.STARTUPINFOW.dwFlags.offset, S.STARTUPINFOW.hStdInput.offset), (60, 80))
+        self.assertEqual(S.STARTUPINFOEXW.lpAttributeList.offset, 104)
+        for name, size in (("SECURITY_ATTRIBUTES", 24), ("PROCESS_INFORMATION", 24), ("FILE_ID_INFO", 24),
+                           ("JOBOBJECT_ASSOCIATE_COMPLETION_PORT", 16), ("TOKEN_MANDATORY_LABEL", 16),
+                           ("JOBOBJECT_BASIC_ACCOUNTING_INFORMATION", 48)):
+            self.assertEqual(ctypes.sizeof(getattr(S, name)), size, name)
+
+    def test_create_job_writes_the_active_process_limit_into_its_field(self):
+        ports, ctypes = self.ports(CreateJobObjectW=0x10, CreateIoCompletionPort=0x20)
+        captured = []
+        real = ports.SetInformationJobObject
+
+        def capture(job, kind, pointer, size):
+            if kind == ports.JOB_EXTENDED_LIMITS:
+                info = ctypes.cast(pointer, ctypes.POINTER(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents
+                captured.append((info.BasicLimitInformation.LimitFlags, info.BasicLimitInformation.ActiveProcessLimit,
+                                 info.BasicLimitInformation.MinimumWorkingSetSize, size))
+            return real(job, kind, pointer, size)
+
+        ports.SetInformationJobObject = capture
+        self.assertEqual(ports.create_job(win.JOB_LIMITS, win.JOB_OBJECT_UILIMIT_ALL, 1), (0x10, 0x20))
+        self.assertEqual(captured, [(win.JOB_LIMITS, 1, 0, ctypes.sizeof(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))])
+
+    def test_every_api_declares_argtypes_and_a_pointer_sized_handle_restype(self):
+        ports, ctypes = self.ports()
+        self.assertGreaterEqual(len(ports.declared), 25)
+        for name, function in ports.declared.items():
+            self.assertNotEqual(function.restype, "UNSET", name)
+            self.assertIsInstance(function.argtypes, list, name)
+        for name in ("CreateFileW", "CreateJobObjectW", "CreateIoCompletionPort", "GetCurrentProcess"):
+            self.assertIs(ports.declared[name].restype, ctypes.c_void_p, name)
+        self.assertEqual(ports.INVALID_HANDLE_VALUE, ctypes.c_void_p(-1).value)
+        self.assertGreater(ports.INVALID_HANDLE_VALUE, 0xFFFFFFFF if ctypes.sizeof(ctypes.c_void_p) == 8 else 0)
+
+    def test_inheritance_is_granted_to_exactly_the_allowlist_only_around_creation(self):
+        ports, _ctypes = self.ports()
+        plan = win.WindowsLaunchPlan(("node",), (), win.JOB_LIMITS, 0xFF, 1, {}, "O:S-1D:P", "O:S-1D:P", (11, 12, 13, 21))
+        ports.create_suspended(plan, 99)
+        calls = [(n, a) for n, a in self.log if n in ("SetHandleInformation", "CreateProcessAsUserW")]
+        created = [i for i, (n, _a) in enumerate(calls) if n == "CreateProcessAsUserW"][0]
+        before = [(a[0], a[2]) for n, a in calls[:created]]
+        after = [(a[0], a[2]) for n, a in calls[created + 1:]]
+        self.assertEqual(before, [(h, ports.HANDLE_FLAG_INHERIT) for h in (11, 12, 13, 21)])
+        self.assertEqual(after, [(h, 0) for h in (11, 12, 13, 21)])
+        self.assertIn("DeleteProcThreadAttributeList", self.names())
+
+    def test_open_held_is_not_inheritable_and_closes_on_a_file_id_failure(self):
+        ports, _ctypes = self.ports(CreateFileW=0x30, GetFileInformationByHandleEx=0)
+        with self.assertRaises(OSError):
+            ports.open_held("C:/run/a.py", win.FILE_SHARE_READ)
+        create = [a for n, a in self.log if n == "CreateFileW"][0]
+        self.assertIsNone(create[3])  # no SECURITY_ATTRIBUTES: never inheritable at open
+        self.assertIn(("CloseHandle", (0x30,)), self.log)
+        ports, _ctypes = self.ports(CreateFileW=ports.INVALID_HANDLE_VALUE)
+        with self.assertRaises(OSError):
+            ports.open_held("C:/run/a.py", win.FILE_SHARE_READ)
+
+    def test_create_job_unwinds_every_partial_acquisition(self):
+        ports, _ctypes = self.ports(CreateJobObjectW=0x10, SetInformationJobObject=[1, 0])
+        with self.assertRaises(OSError):
+            ports.create_job(win.JOB_LIMITS, 0xFF, 1)
+        self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x10,)])
+        ports, _ctypes = self.ports(CreateJobObjectW=0x10, CreateIoCompletionPort=0x20, SetInformationJobObject=[1, 1, 0])
+        with self.assertRaises(OSError):
+            ports.create_job(win.JOB_LIMITS, 0xFF, 1)
+        self.assertEqual(sorted(a for n, a in self.log if n == "CloseHandle"), [(0x10,), (0x20,)])
+
+    def test_restricted_token_frees_sids_and_closes_tokens_on_failure(self):
+        ports, _ctypes = self.ports(SetTokenInformation=0)
+        with self.assertRaises(OSError):
+            ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096"})
+        self.assertEqual(self.names().count("LocalFree"), 2)  # the deny-only SID and the integrity SID
+        self.assertEqual(self.names().count("CloseHandle"), 1)  # own token (the restricted one is None here)
+
+    def test_a_failed_assignment_terminates_and_witnesses_the_unassigned_child(self):
+        ports = _WinPorts(assign_fails=True)
+        plan = win.plan_launch(ports, ["node"], {}, {}, (1, 2, 3))
+        broker = win.WindowsBroker(ports, plan, sb.Deadline(30))
+        with self.assertRaises(OSError):
+            broker.run()
+        names = [event[0] for event in ports.events]
+        self.assertLess(names.index("assign"), names.index("terminate_process"))
+        self.assertLess(names.index("terminate_process"), names.index("wait_process"))
+        self.assertNotIn("resume", names)
+        self.assertIn("unassigned-exit-witnessed", broker.events)
 
 
 class DarwinStatusTests(unittest.TestCase):

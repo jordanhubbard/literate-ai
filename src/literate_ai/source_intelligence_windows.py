@@ -122,7 +122,9 @@ STATUS = {
     "inputs bound by file id, exact inherited-handle allowlist, reparse refusal, suspended launch "
     "assigned before resume, completion-port active-zero witness",
     "orchestration": "unit-tested with mock ports only",
-    "win32_ports": "Win32Ports written (ctypes) but NEVER EXECUTED; not reviewed",
+    "win32_ports": "Win32Ports (ctypes, typed SDK structures, declared argtypes/restype, allowlist-only "
+    "inheritance, full unwinding) repaired after Codex's buffer/cleanup counter; native runs are "
+    "qualification evidence only",
     "qualified": False,
     "unqualified_reason": "never executed on Windows; native qualification not yet run",
     "blocked": "same-user by-path output authenticity (no unprivileged mechanism; proposals only)",
@@ -170,6 +172,8 @@ class WindowsPorts(Protocol):
     def resume(self, thread: int) -> None: ...
     def wait_job_message(self, port: int, timeout_ms: int) -> int | None: ...
     def terminate_job(self, job: int) -> None: ...
+    def terminate_process(self, process: int) -> None: ...
+    def wait_process(self, process: int, timeout_ms: int) -> bool: ...
     def close(self, handle: int) -> None: ...
 
 
@@ -264,9 +268,26 @@ class WindowsBroker:
             self.events.append("token")
             process, thread = ports.create_suspended(plan, token)
             self.events.append("suspended")
-            ports.assign(job, process)  # BEFORE the first instruction runs
+            try:
+                ports.assign(job, process)  # BEFORE the first instruction runs
+            except BaseException:
+                # CloseHandle does NOT terminate a process: an unassigned,
+                # suspended child outside the job is terminated explicitly and
+                # its exit witnessed before the error propagates.
+                ports.terminate_process(process)
+                self.events.append("terminated-unassigned")
+                if not ports.wait_process(process, max(1, self.deadline.remaining_ms())):
+                    self.events.append("unassigned-exit-unwitnessed")
+                else:
+                    self.events.append("unassigned-exit-witnessed")
+                raise
             self.events.append("assigned")
-            ports.resume(thread)
+            try:
+                ports.resume(thread)
+            except BaseException:
+                ports.terminate_job(job)
+                self.events.append("terminated-job")
+                raise
             self.events.append("resumed")
             witnessed = False
             while not witnessed:
@@ -295,187 +316,378 @@ class WindowsBroker:
         raise AssertionError("unreachable")  # pragma: no cover
 
 
-class Win32Ports:  # pragma: no cover - Windows only; NEVER EXECUTED (unreviewed)
+def win32_structures(c):
+    """The SDK structures as typed ctypes ``Structure``s with EXPLICIT widths
+    (DWORD/BOOL 32-bit, HANDLE/pointers/SIZE_T pointer-sized), so the x64
+    layout is checkable on any 64-bit host (Codex counter
+    codex-c2-win32-backend-buffer-and-cleanup-counter: raw offsets put
+    ActiveProcessLimit at 24, which is MinimumWorkingSetSize)."""
+    DWORD, BOOL, WORD, LPVOID, HANDLE = c.c_uint32, c.c_int32, c.c_uint16, c.c_void_p, c.c_void_p
+    LARGE_INTEGER, LPWSTR = c.c_int64, c.c_wchar_p
+
+    class SECURITY_ATTRIBUTES(c.Structure):
+        _fields_ = [("nLength", DWORD), ("lpSecurityDescriptor", LPVOID), ("bInheritHandle", BOOL)]
+
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(c.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", LARGE_INTEGER), ("PerJobUserTimeLimit", LARGE_INTEGER),
+            ("LimitFlags", DWORD), ("MinimumWorkingSetSize", c.c_size_t),
+            ("MaximumWorkingSetSize", c.c_size_t), ("ActiveProcessLimit", DWORD),
+            ("Affinity", c.c_size_t), ("PriorityClass", DWORD), ("SchedulingClass", DWORD),
+        ]
+
+    class IO_COUNTERS(c.Structure):
+        _fields_ = [(name, c.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(c.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION), ("IoInfo", IO_COUNTERS),
+            ("ProcessMemoryLimit", c.c_size_t), ("JobMemoryLimit", c.c_size_t),
+            ("PeakProcessMemoryUsed", c.c_size_t), ("PeakJobMemoryUsed", c.c_size_t),
+        ]
+
+    class JOBOBJECT_BASIC_UI_RESTRICTIONS(c.Structure):
+        _fields_ = [("UIRestrictionsClass", DWORD)]
+
+    class JOBOBJECT_ASSOCIATE_COMPLETION_PORT(c.Structure):
+        _fields_ = [("CompletionKey", LPVOID), ("CompletionPort", HANDLE)]
+
+    class JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(c.Structure):
+        _fields_ = [
+            ("TotalUserTime", LARGE_INTEGER), ("TotalKernelTime", LARGE_INTEGER),
+            ("ThisPeriodTotalUserTime", LARGE_INTEGER), ("ThisPeriodTotalKernelTime", LARGE_INTEGER),
+            ("TotalPageFaultCount", DWORD), ("TotalProcesses", DWORD), ("ActiveProcesses", DWORD),
+            ("TotalTerminatedProcesses", DWORD),
+        ]
+
+    class SID_AND_ATTRIBUTES(c.Structure):
+        _fields_ = [("Sid", LPVOID), ("Attributes", DWORD)]
+
+    class TOKEN_MANDATORY_LABEL(c.Structure):
+        _fields_ = [("Label", SID_AND_ATTRIBUTES)]
+
+    class STARTUPINFOW(c.Structure):
+        _fields_ = [
+            ("cb", DWORD), ("lpReserved", LPWSTR), ("lpDesktop", LPWSTR), ("lpTitle", LPWSTR),
+            ("dwX", DWORD), ("dwY", DWORD), ("dwXSize", DWORD), ("dwYSize", DWORD),
+            ("dwXCountChars", DWORD), ("dwYCountChars", DWORD), ("dwFillAttribute", DWORD),
+            ("dwFlags", DWORD), ("wShowWindow", WORD), ("cbReserved2", WORD),
+            ("lpReserved2", LPVOID), ("hStdInput", HANDLE), ("hStdOutput", HANDLE), ("hStdError", HANDLE),
+        ]
+
+    class STARTUPINFOEXW(c.Structure):
+        _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", LPVOID)]
+
+    class PROCESS_INFORMATION(c.Structure):
+        _fields_ = [("hProcess", HANDLE), ("hThread", HANDLE), ("dwProcessId", DWORD), ("dwThreadId", DWORD)]
+
+    class FILE_ID_INFO(c.Structure):
+        _fields_ = [("VolumeSerialNumber", c.c_ulonglong), ("FileId", c.c_ubyte * 16)]
+
+
+    return type("SDK", (), {k: v for k, v in locals().items() if isinstance(v, type) and issubclass(v, c.Structure)})
+
+
+class Win32Ports:  # pragma: no cover - Windows only
     """The real Win32 boundary for ``WindowsBroker`` (ctypes, loaded lazily so
-    this module imports everywhere). UNEXECUTED: no Windows run has happened;
-    it must pass native qualification before any claim."""
+    this module imports everywhere). Every API has declared ``argtypes`` and
+    ``restype`` (pointer-sized HANDLEs are never truncated to C int), every
+    structure is a typed ctypes ``Structure`` matching the SDK layout, and every
+    partial acquisition is released on failure. NOT QUALIFIED: native runs are
+    qualification evidence only; the production entry still refuses typed."""
 
     GENERIC_READ = 0x80000000
     OPEN_EXISTING = 3
     FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
     TOKEN_ALL_ACCESS = 0xF01FF
+    TOKEN_QUERY = 0x0008
     TOKEN_USER = 1
     TOKEN_INTEGRITY_LEVEL = 25
     SE_GROUP_INTEGRITY = 0x20
-    JOB_EXTENDED_LIMITS = 9
+    JOB_BASIC_ACCOUNTING = 1
     JOB_UI_RESTRICTIONS = 4
     JOB_COMPLETION_PORT = 7
+    JOB_EXTENDED_LIMITS = 9
     FILE_ID_INFO = 18
     HANDLE_LIST = 0x00020002
+    HANDLE_FLAG_INHERIT = 0x1
     CREATE_UNICODE_ENVIRONMENT = 0x00000400
-    INFINITE = 0xFFFFFFFF
+    STARTF_USESTDHANDLES = 0x100
+    SDDL_REVISION_1 = 1
+    WAIT_OBJECT_0 = 0
+    WAIT_FAILED = 0xFFFFFFFF
 
-    def __init__(self):
+    def __init__(self, kernel32=None, advapi32=None):
         import ctypes
-        from ctypes import wintypes
 
-        self.ctypes, self.wt = ctypes, wintypes
-        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        c = self.c = ctypes
+        HANDLE, BOOL, DWORD, LPVOID = c.c_void_p, c.c_int32, c.c_uint32, c.c_void_p
+        LPCWSTR = LPWSTR = c.c_wchar_p
+        self.INVALID_HANDLE_VALUE = c.c_void_p(-1).value  # pointer-sized -1
+        self.S = win32_structures(c)
+        S = self.S
+        (SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, STARTUPINFOEXW, PROCESS_INFORMATION) = (
+            S.SECURITY_ATTRIBUTES, S.SID_AND_ATTRIBUTES, S.STARTUPINFOEXW, S.PROCESS_INFORMATION)
+        k32 = kernel32 if kernel32 is not None else c.WinDLL("kernel32", use_last_error=True)
+        adv = advapi32 if advapi32 is not None else c.WinDLL("advapi32", use_last_error=True)
+        self.declared = {}
+        P = c.POINTER
 
-    def _check(self, result):
+        def declare(dll, name, restype, *argtypes):
+            function = getattr(dll, name)
+            function.restype, function.argtypes = restype, list(argtypes)
+            self.declared[name] = function
+            return function
+
+        self.GetCurrentProcess = declare(k32, "GetCurrentProcess", HANDLE)
+        self.CloseHandle = declare(k32, "CloseHandle", BOOL, HANDLE)
+        self.LocalFree = declare(k32, "LocalFree", LPVOID, LPVOID)
+        self.CreateFileW = declare(k32, "CreateFileW", HANDLE, LPCWSTR, DWORD, DWORD, P(SECURITY_ATTRIBUTES), DWORD, DWORD, HANDLE)
+        self.GetFileInformationByHandleEx = declare(k32, "GetFileInformationByHandleEx", BOOL, HANDLE, c.c_int, LPVOID, DWORD)
+        self.SetHandleInformation = declare(k32, "SetHandleInformation", BOOL, HANDLE, DWORD, DWORD)
+        self.CreateJobObjectW = declare(k32, "CreateJobObjectW", HANDLE, P(SECURITY_ATTRIBUTES), LPCWSTR)
+        self.SetInformationJobObject = declare(k32, "SetInformationJobObject", BOOL, HANDLE, c.c_int, LPVOID, DWORD)
+        self.QueryInformationJobObject = declare(k32, "QueryInformationJobObject", BOOL, HANDLE, c.c_int, LPVOID, DWORD, P(DWORD))
+        self.CreateIoCompletionPort = declare(k32, "CreateIoCompletionPort", HANDLE, HANDLE, HANDLE, c.c_size_t, DWORD)
+        self.GetQueuedCompletionStatus = declare(k32, "GetQueuedCompletionStatus", BOOL, HANDLE, P(DWORD), P(c.c_size_t), P(LPVOID), DWORD)
+        self.AssignProcessToJobObject = declare(k32, "AssignProcessToJobObject", BOOL, HANDLE, HANDLE)
+        self.TerminateJobObject = declare(k32, "TerminateJobObject", BOOL, HANDLE, c.c_uint32)
+        self.TerminateProcess = declare(k32, "TerminateProcess", BOOL, HANDLE, c.c_uint32)
+        self.WaitForSingleObject = declare(k32, "WaitForSingleObject", DWORD, HANDLE, DWORD)
+        self.GetExitCodeProcess = declare(k32, "GetExitCodeProcess", BOOL, HANDLE, P(DWORD))
+        self.ResumeThread = declare(k32, "ResumeThread", DWORD, HANDLE)
+        self.InitializeProcThreadAttributeList = declare(k32, "InitializeProcThreadAttributeList", BOOL, LPVOID, DWORD, DWORD, P(c.c_size_t))
+        self.UpdateProcThreadAttribute = declare(k32, "UpdateProcThreadAttribute", BOOL, LPVOID, DWORD, c.c_size_t, LPVOID, c.c_size_t, LPVOID, P(c.c_size_t))
+        self.DeleteProcThreadAttributeList = declare(k32, "DeleteProcThreadAttributeList", None, LPVOID)
+        self.OpenProcessToken = declare(adv, "OpenProcessToken", BOOL, HANDLE, DWORD, P(HANDLE))
+        self.GetTokenInformation = declare(adv, "GetTokenInformation", BOOL, HANDLE, c.c_int, LPVOID, DWORD, P(DWORD))
+        self.SetTokenInformation = declare(adv, "SetTokenInformation", BOOL, HANDLE, c.c_int, LPVOID, DWORD)
+        self.ConvertSidToStringSidW = declare(adv, "ConvertSidToStringSidW", BOOL, LPVOID, P(LPWSTR))
+        self.ConvertStringSidToSidW = declare(adv, "ConvertStringSidToSidW", BOOL, LPCWSTR, P(LPVOID))
+        self.GetLengthSid = declare(adv, "GetLengthSid", DWORD, LPVOID)
+        self.CreateRestrictedToken = declare(
+            adv, "CreateRestrictedToken", BOOL, HANDLE, DWORD, DWORD, P(SID_AND_ATTRIBUTES), DWORD, LPVOID, DWORD,
+            P(SID_AND_ATTRIBUTES), P(HANDLE))
+        self.ConvertStringSecurityDescriptorToSecurityDescriptorW = declare(
+            adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", BOOL, LPCWSTR, DWORD, P(LPVOID), P(c.c_ulong))
+        self.CreateProcessAsUserW = declare(
+            adv, "CreateProcessAsUserW", BOOL, HANDLE, LPCWSTR, LPWSTR, P(SECURITY_ATTRIBUTES),
+            P(SECURITY_ATTRIBUTES), BOOL, DWORD, LPVOID, LPCWSTR, P(STARTUPINFOEXW), P(PROCESS_INFORMATION))
+
+    # ------------------------------------------------------------- helpers
+    def _fail(self, what: str):
+        code = getattr(self.c, "get_last_error", lambda: 0)()
+        raise OSError(code, f"{what} failed (Win32 error {code})")
+
+    def _check(self, result, what: str):
         if not result:
-            code = self.ctypes.get_last_error()
-            raise OSError(code, f"Win32 error {code}")
+            self._fail(what)
         return result
 
+    def _handle(self, handle, what: str) -> int:
+        value = handle if isinstance(handle, int) else getattr(handle, "value", handle)
+        if value in (None, 0, self.INVALID_HANDLE_VALUE):
+            self._fail(what)
+        return value
+
+    def _sid(self, text: str):
+        sid = self.c.c_void_p()
+        self._check(self.ConvertStringSidToSidW(text, self.c.byref(sid)), f"ConvertStringSidToSidW({text})")
+        return sid
+
+    # ------------------------------------------------------------- ports
     def user_sid(self) -> str:
-        c, wt = self.ctypes, self.wt
-        token = wt.HANDLE()
-        self._check(self.adv.OpenProcessToken(self.k32.GetCurrentProcess(), 0x0008, c.byref(token)))
+        c = self.c
+        token = c.c_void_p()
+        self._check(self.OpenProcessToken(self.GetCurrentProcess(), self.TOKEN_QUERY, c.byref(token)), "OpenProcessToken")
         try:
-            size = wt.DWORD()
-            self.adv.GetTokenInformation(token, self.TOKEN_USER, None, 0, c.byref(size))
+            size = c.c_uint32()
+            self.GetTokenInformation(token, self.TOKEN_USER, None, 0, c.byref(size))
             buffer = c.create_string_buffer(size.value)
-            self._check(self.adv.GetTokenInformation(token, self.TOKEN_USER, buffer, size, c.byref(size)))
-            sid = c.cast(buffer, c.POINTER(c.c_void_p))[0]
-            text = wt.LPWSTR()
-            self._check(self.adv.ConvertSidToStringSidW(c.c_void_p(sid), c.byref(text)))
+            self._check(self.GetTokenInformation(token, self.TOKEN_USER, buffer, size, c.byref(size)), "GetTokenInformation")
+            user = c.cast(buffer, c.POINTER(self.S.SID_AND_ATTRIBUTES)).contents
+            text = LPWSTR()
+            self._check(self.ConvertSidToStringSidW(user.Sid, c.byref(text)), "ConvertSidToStringSidW")
             try:
                 return text.value
             finally:
-                self.k32.LocalFree(text)
+                self.LocalFree(c.cast(text, c.c_void_p))
         finally:
-            self.k32.CloseHandle(token)
+            self.CloseHandle(token)
 
     def lstat(self, path: str):
         return os.lstat(path)
 
     def open_held(self, path: str, share: int):
-        handle = self.k32.CreateFileW(
-            self.ctypes.c_wchar_p(path), self.GENERIC_READ, share, None, self.OPEN_EXISTING,
-            self.FILE_FLAG_OPEN_REPARSE_POINT, None,
-        )
-        if handle in (None, 0, self.ctypes.c_void_p(-1).value):
-            code = self.ctypes.get_last_error()
-            raise OSError(code, f"CreateFileW failed ({code}): {path}")
-        return handle, self.file_id(handle)
+        # NOT inheritable here: inheritance is granted to exactly the allowlist
+        # only around CreateProcessAsUserW (create_suspended), then cleared.
+        handle = self.CreateFileW(path, self.GENERIC_READ, share, None, self.OPEN_EXISTING,
+                                  self.FILE_FLAG_OPEN_REPARSE_POINT, None)
+        handle = self._handle(handle, f"CreateFileW({path})")
+        try:
+            return handle, self.file_id(handle)
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
 
     def file_id(self, handle: int) -> tuple:
-        buffer = self.ctypes.create_string_buffer(24)  # FILE_ID_INFO: u64 volume + 16-byte id
-        self._check(self.k32.GetFileInformationByHandleEx(handle, self.FILE_ID_INFO, buffer, 24))
-        return (int.from_bytes(buffer.raw[:8], "little"), buffer.raw[8:24].hex())
+        info = self.S.FILE_ID_INFO()
+        self._check(self.GetFileInformationByHandleEx(handle, self.FILE_ID_INFO, self.c.byref(info),
+                                                      self.c.sizeof(info)), "GetFileInformationByHandleEx")
+        return (info.VolumeSerialNumber, bytes(info.FileId).hex())
 
     def create_job(self, limits: int, ui_limits: int, active: int):
-        c = self.ctypes
-        job = self._check(self.k32.CreateJobObjectW(None, None))
-        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64 layout): basic limit info
-        # (LimitFlags at offset 16, ActiveProcessLimit at 24) + io + sizes.
-        info = c.create_string_buffer(144)
-        c.memmove(c.addressof(info) + 16, int(limits).to_bytes(4, "little"), 4)
-        c.memmove(c.addressof(info) + 24, int(active).to_bytes(4, "little"), 4)
-        self._check(self.k32.SetInformationJobObject(job, self.JOB_EXTENDED_LIMITS, info, 144))
-        ui = c.c_uint32(ui_limits)
-        self._check(self.k32.SetInformationJobObject(job, self.JOB_UI_RESTRICTIONS, c.byref(ui), 4))
-        port = self._check(self.k32.CreateIoCompletionPort(c.c_void_p(-1), None, 0, 1))
-        association = (c.c_void_p * 2)(job, port)  # CompletionKey, CompletionPort
-        self._check(self.k32.SetInformationJobObject(job, self.JOB_COMPLETION_PORT, association, 16))
-        return job, port
+        c = self.c
+        job = self._handle(self.CreateJobObjectW(None, None), "CreateJobObjectW")
+        port = None
+        try:
+            info = self.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = limits
+            info.BasicLimitInformation.ActiveProcessLimit = active
+            self._check(self.SetInformationJobObject(job, self.JOB_EXTENDED_LIMITS, c.byref(info), c.sizeof(info)),
+                        "SetInformationJobObject(limits)")
+            ui = self.S.JOBOBJECT_BASIC_UI_RESTRICTIONS(ui_limits)
+            self._check(self.SetInformationJobObject(job, self.JOB_UI_RESTRICTIONS, c.byref(ui), c.sizeof(ui)),
+                        "SetInformationJobObject(ui)")
+            port = self._handle(self.CreateIoCompletionPort(self.INVALID_HANDLE_VALUE, None, 0, 1), "CreateIoCompletionPort")
+            association = self.S.JOBOBJECT_ASSOCIATE_COMPLETION_PORT(job, port)
+            self._check(self.SetInformationJobObject(job, self.JOB_COMPLETION_PORT, c.byref(association),
+                                                     c.sizeof(association)), "SetInformationJobObject(port)")
+            return job, port
+        except BaseException:
+            if port is not None:
+                self.CloseHandle(port)
+            self.CloseHandle(job)
+            raise
+
+    def job_limits(self, job: int) -> dict:
+        """Read back the job's ACTUAL limits (qualification evidence)."""
+        c = self.c
+        info = self.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        self._check(self.QueryInformationJobObject(job, self.JOB_EXTENDED_LIMITS, c.byref(info), c.sizeof(info), None),
+                    "QueryInformationJobObject(limits)")
+        ui = self.S.JOBOBJECT_BASIC_UI_RESTRICTIONS()
+        self._check(self.QueryInformationJobObject(job, self.JOB_UI_RESTRICTIONS, c.byref(ui), c.sizeof(ui), None),
+                    "QueryInformationJobObject(ui)")
+        accounting = self.S.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        self._check(self.QueryInformationJobObject(job, self.JOB_BASIC_ACCOUNTING, c.byref(accounting),
+                                                   c.sizeof(accounting), None), "QueryInformationJobObject(accounting)")
+        basic = info.BasicLimitInformation
+        return {"limit_flags": basic.LimitFlags, "active_process_limit": basic.ActiveProcessLimit,
+                "ui_restrictions": ui.UIRestrictionsClass, "active_processes": accounting.ActiveProcesses,
+                "total_processes": accounting.TotalProcesses}
 
     def restricted_token(self, spec: dict) -> int:
-        c, wt = self.ctypes, self.wt
-        own = wt.HANDLE()
-        self._check(self.adv.OpenProcessToken(self.k32.GetCurrentProcess(), self.TOKEN_ALL_ACCESS, c.byref(own)))
+        c = self.c
+        own = c.c_void_p()
+        self._check(self.OpenProcessToken(self.GetCurrentProcess(), self.TOKEN_ALL_ACCESS, c.byref(own)), "OpenProcessToken")
+        sids, restricted = [], c.c_void_p()
         try:
-            deny = []
             for text in spec["deny_only"]:
-                sid = c.c_void_p()
-                self._check(self.adv.ConvertStringSidToSidW(c.c_wchar_p(text), c.byref(sid)))
-                deny.append(sid)
-            attributes = (c.c_void_p * (2 * len(deny)))(*[v for sid in deny for v in (sid.value, 0)])
-            restricted = wt.HANDLE()
-            self._check(self.adv.CreateRestrictedToken(
-                own, spec["flags"], len(deny), attributes, 0, None, 0, None, c.byref(restricted)
-            ))
-            level = c.c_void_p()
-            self._check(self.adv.ConvertStringSidToSidW(c.c_wchar_p(spec["integrity"]), c.byref(level)))
-            label = (c.c_void_p * 2)(level.value, self.SE_GROUP_INTEGRITY)  # TOKEN_MANDATORY_LABEL
-            self._check(self.adv.SetTokenInformation(
-                restricted, self.TOKEN_INTEGRITY_LEVEL, label, c.sizeof(label) + self.adv.GetLengthSid(level)
-            ))
-            return restricted.value
+                sids.append(self._sid(text))
+            deny = (self.S.SID_AND_ATTRIBUTES * max(1, len(sids)))()
+            for index, sid in enumerate(sids):
+                deny[index].Sid, deny[index].Attributes = sid, 0
+            self._check(self.CreateRestrictedToken(own, spec["flags"], len(sids), deny if sids else None, 0, None,
+                                                   0, None, c.byref(restricted)), "CreateRestrictedToken")
+            level = self._sid(spec["integrity"])
+            sids.append(level)
+            label = self.S.TOKEN_MANDATORY_LABEL()
+            label.Label.Sid, label.Label.Attributes = level, self.SE_GROUP_INTEGRITY
+            self._check(self.SetTokenInformation(restricted, self.TOKEN_INTEGRITY_LEVEL, c.byref(label),
+                                                 c.sizeof(label) + self.GetLengthSid(level)), "SetTokenInformation(integrity)")
+            value, restricted = restricted.value, None
+            return value
         finally:
-            self.k32.CloseHandle(own)
+            if restricted is not None and restricted.value:
+                self.CloseHandle(restricted)
+            for sid in sids:
+                self.LocalFree(sid)
+            self.CloseHandle(own)
 
-    def _descriptor(self, sddl: str):
-        c = self.ctypes
+    def _attributes(self, sddl: str):
+        c = self.c
         pointer = c.c_void_p()
-        self._check(self.adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            c.c_wchar_p(sddl), 1, c.byref(pointer), None
-        ))
-        attributes = (c.c_uint32 * 6)()  # SECURITY_ATTRIBUTES: nLength, pad, lpSD, bInherit
-        c.memmove(c.addressof(attributes), (24).to_bytes(4, "little"), 4)
-        c.memmove(c.addressof(attributes) + 8, pointer.value.to_bytes(8, "little"), 8)
+        self._check(self.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, self.SDDL_REVISION_1, c.byref(pointer), None),
+                    "ConvertStringSecurityDescriptorToSecurityDescriptorW")
+        attributes = self.S.SECURITY_ATTRIBUTES(c.sizeof(self.S.SECURITY_ATTRIBUTES), pointer, False)
         return attributes, pointer
 
     def create_suspended(self, plan, token: int):
         import subprocess
 
-        c = self.ctypes
+        c = self.c
         size = c.c_size_t()
-        self.k32.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
-        attributes = c.create_string_buffer(size.value)
-        self._check(self.k32.InitializeProcThreadAttributeList(attributes, 1, 0, c.byref(size)))
-        handles = (c.c_void_p * len(plan.inherited))(*plan.inherited)
-        self._check(self.k32.UpdateProcThreadAttribute(
-            attributes, 0, self.HANDLE_LIST, handles, c.sizeof(handles), None, None
-        ))
-        process_sa, process_sd = self._descriptor(plan.process_sddl)
-        thread_sa, thread_sd = self._descriptor(plan.thread_sddl)
-        # STARTUPINFOEXW (x64): cb, ..., hStdInput/Output/Error, lpAttributeList.
-        startup = c.create_string_buffer(112)
-        c.memmove(c.addressof(startup), (112).to_bytes(4, "little"), 4)
-        c.memmove(c.addressof(startup) + 60, (0x100).to_bytes(4, "little"), 4)  # STARTF_USESTDHANDLES
-        for index, handle in enumerate(plan.inherited[:3]):
-            c.memmove(c.addressof(startup) + 80 + 8 * index, int(handle).to_bytes(8, "little"), 8)
-        c.memmove(c.addressof(startup) + 104, c.addressof(attributes).to_bytes(8, "little"), 8)
-        environment = "".join(f"{k}={v}\0" for k, v in plan.environment) + "\0"
-        information = (c.c_void_p * 3)()  # hProcess, hThread, ids
-        command = c.create_unicode_buffer(subprocess.list2cmdline(plan.argv))
+        self.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
+        attribute_list = c.create_string_buffer(size.value)
+        self._check(self.InitializeProcThreadAttributeList(attribute_list, 1, 0, c.byref(size)), "InitializeProcThreadAttributeList")
+        made_inheritable, descriptors = [], []
         try:
-            self._check(self.adv.CreateProcessAsUserW(
-                token, None, command, process_sa, thread_sa, True,
+            handles = (c.c_void_p * len(plan.inherited))(*plan.inherited)
+            self._check(self.UpdateProcThreadAttribute(attribute_list, 0, self.HANDLE_LIST, handles, c.sizeof(handles),
+                                                       None, None), "UpdateProcThreadAttribute(HANDLE_LIST)")
+            process_sa, process_sd = self._attributes(plan.process_sddl)
+            descriptors.append(process_sd)
+            thread_sa, thread_sd = self._attributes(plan.thread_sddl)
+            descriptors.append(thread_sd)
+            startup = self.S.STARTUPINFOEXW()
+            startup.StartupInfo.cb = c.sizeof(startup)
+            startup.StartupInfo.dwFlags = self.STARTF_USESTDHANDLES
+            startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError = plan.inherited[:3]
+            startup.lpAttributeList = c.cast(attribute_list, c.c_void_p)
+            environment = c.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in plan.environment) + "\0")
+            command = c.create_unicode_buffer(subprocess.list2cmdline(plan.argv))
+            information = self.S.PROCESS_INFORMATION()
+            # PROC_THREAD_ATTRIBUTE_HANDLE_LIST requires INHERITABLE handles:
+            # grant inheritance to exactly the allowlist, only for this call.
+            for handle in plan.inherited:
+                self._check(self.SetHandleInformation(handle, self.HANDLE_FLAG_INHERIT, self.HANDLE_FLAG_INHERIT),
+                            "SetHandleInformation(inherit)")
+                made_inheritable.append(handle)
+            self._check(self.CreateProcessAsUserW(
+                token, None, command, c.byref(process_sa), c.byref(thread_sa), True,
                 CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
-                c.c_wchar_p(environment), None, startup, information,
-            ))
+                environment, None, c.byref(startup), c.byref(information),
+            ), "CreateProcessAsUserW")
+            return information.hProcess, information.hThread
         finally:
-            self.k32.DeleteProcThreadAttributeList(attributes)
-            self.k32.LocalFree(process_sd)
-            self.k32.LocalFree(thread_sd)
-        return information[0], information[1]
+            for handle in made_inheritable:
+                self.SetHandleInformation(handle, self.HANDLE_FLAG_INHERIT, 0)
+            self.DeleteProcThreadAttributeList(attribute_list)
+            for pointer in descriptors:
+                self.LocalFree(pointer)
 
     def assign(self, job: int, process: int) -> None:
-        self._check(self.k32.AssignProcessToJobObject(job, process))
+        self._check(self.AssignProcessToJobObject(job, process), "AssignProcessToJobObject")
 
     def resume(self, thread: int) -> None:
-        if self.k32.ResumeThread(thread) == 0xFFFFFFFF:
-            self._check(0)
+        if self.ResumeThread(thread) == 0xFFFFFFFF:
+            self._fail("ResumeThread")
 
     def wait_job_message(self, port: int, timeout_ms: int):
-        c, wt = self.ctypes, self.wt
-        message, key, overlapped = wt.DWORD(), c.c_void_p(), c.c_void_p()
-        if not self.k32.GetQueuedCompletionStatus(
-            port, c.byref(message), c.byref(key), c.byref(overlapped), max(0, int(timeout_ms))
-        ):
+        c = self.c
+        message, key, overlapped = c.c_uint32(), c.c_size_t(), c.c_void_p()
+        if not self.GetQueuedCompletionStatus(port, c.byref(message), c.byref(key), c.byref(overlapped),
+                                              max(0, min(int(timeout_ms), 0xFFFFFFFE))):
             return None
         return message.value
 
     def terminate_job(self, job: int) -> None:
-        self.k32.TerminateJobObject(job, 1)
+        self._check(self.TerminateJobObject(job, 1), "TerminateJobObject")
+
+    def terminate_process(self, process: int) -> None:
+        self._check(self.TerminateProcess(process, 1), "TerminateProcess")
+
+    def wait_process(self, process: int, timeout_ms: int) -> bool:
+        result = self.WaitForSingleObject(process, max(0, min(int(timeout_ms), 0xFFFFFFFE)))
+        if result == self.WAIT_FAILED:
+            self._fail("WaitForSingleObject")
+        return result == self.WAIT_OBJECT_0
 
     def close(self, handle: int) -> None:
-        self.k32.CloseHandle(handle)
+        self.CloseHandle(handle)
 
 
 def require_windows_support(deadline) -> None:
@@ -500,6 +712,7 @@ __all__ = [
     "WindowsLaunchPlan",
     "WindowsPorts",
     "Win32Ports",
+    "win32_structures",
     "plan_launch",
     "protected_object_sddl",
     "require_no_reparse",
