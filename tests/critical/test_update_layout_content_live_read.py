@@ -107,7 +107,7 @@ class LiveReadSafeOpenTests(unittest.TestCase):
 
     def test_growth_during_the_read_refuses_after_one_probe(self):
         leaf = self.root / "input.md"
-        real_read, real_fdopen = os.read, os.fdopen
+        real_read = os.read
         requests = []
 
         def reading(descriptor, size):

@@ -349,7 +349,8 @@ class LayoutApplyCommandTests(unittest.TestCase):
 
         os.chdir(self.root)
         args = _parser().parse_args(["update", ".", *arguments])
-        words = shlex.split(_layout_apply_command(args, self.root, "sha256:" + "a" * 64, None))
+        identity = "sha256:" + "a" * 64
+        words = shlex.split(_layout_apply_command(args, self.root, identity, None))
         self.assertEqual(words[:2], ["litai", "update"])
         os.chdir(self.elsewhere)
         return args, _parser().parse_args(words[1:])
@@ -403,6 +404,8 @@ class LayoutApplyCommandTests(unittest.TestCase):
         self.assertEqual(Path(again.resolutions).read_bytes(), b"{}\n")
 
     def test_bound_work_item_choices_are_repeated(self):
-        _original, again = self.command("--record-work-items", "--queue", "ops/queue.md")
+        _original, again = self.command(
+            "--record-work-items", "--queue", "ops/queue.md"
+        )
         self.assertTrue(again.record_work_items)
         self.assertEqual(again.queue, "ops/queue.md")

@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import literate_ai
 from literate_ai.adapters.component_lock_application import (
     current_project_component_lock_identities,
 )
@@ -61,9 +62,14 @@ elif arguments[:1] in (["init"], ["sync"]):
                     sys.exit(7)
                 time.sleep(0.02)
         elif behavior["mode"] == "child-lock":
+            # The provider runs in the product's SCRUBBED environment (no
+            # PYTHONPATH), so the framework source the test runs is passed
+            # explicitly: it models an installed ``litai``.
+            environment = dict(os.environ, PYTHONPATH=behavior["pythonpath"])
             child = subprocess.run(
                 [behavior["python"], "-m", "literate_ai.cli", *behavior["argv"]],
                 cwd=behavior["cwd"], capture_output=True, text=True,
+                env=environment,
             )
             (control / "child.json").write_text(json.dumps({
                 "returncode": child.returncode,
@@ -306,6 +312,7 @@ class CooperativeLockWriterTests(unittest.TestCase):
             {
                 "mode": "child-lock",
                 "python": sys.executable,
+                "pythonpath": str(Path(literate_ai.__file__).resolve().parents[1]),
                 "argv": list(SHARED_RELOCK),
                 "cwd": str(self.project),
             }
@@ -313,9 +320,11 @@ class CooperativeLockWriterTests(unittest.TestCase):
         self.finish(rebuild)
         child = json.loads((self.control / "child.json").read_text())
         self.assertNotEqual(child["returncode"], 0, child)
-        self.assertEqual(
-            json.loads(child["stderr"])["error"]["code"], "lifecycle.project_locked"
-        )
+        try:
+            envelope = json.loads(child["stderr"])
+        except ValueError:
+            self.fail(f"the provider child wrote no CLI error envelope: {child}")
+        self.assertEqual(envelope["error"]["code"], "lifecycle.project_locked", child)
         self.assertEqual(_lock_bytes(self.project), before)
         self.assert_current_outputs(rebuild)
 

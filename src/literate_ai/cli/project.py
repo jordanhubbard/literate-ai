@@ -764,7 +764,10 @@ def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
     # default on the separate apply invocation.
     for flag, name in (
         ("--repository-fetch-total-seconds", "repository_fetch_total_seconds"),
-        ("--repository-fetch-no-progress-seconds", "repository_fetch_no_progress_seconds"),
+        (
+            "--repository-fetch-no-progress-seconds",
+            "repository_fetch_no_progress_seconds",
+        ),
         ("--repository-fetch-connect-seconds", "repository_fetch_connect_seconds"),
     ):
         if getattr(args, name, None) is not None:
