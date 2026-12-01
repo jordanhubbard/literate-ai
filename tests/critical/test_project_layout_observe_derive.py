@@ -230,7 +230,9 @@ class MetadataObserveDeriveTests(unittest.TestCase):
             self.assertEqual(canonical(value), canonical(plain))
 
     def test_unchanged_root_reobserves_without_rederiving(self):
-        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        # metadata_predecessor binds _read_selection by a LOCAL import at
+        # issue and current() closes over it: the spy must be installed on
+        # the module BEFORE issuance, or fallback calls are never seen.
         calls = []
         original = migration._read_selection
 
@@ -239,9 +241,20 @@ class MetadataObserveDeriveTests(unittest.TestCase):
             return original(*args, **kwargs)
 
         with patch.object(migration, "_read_selection", counted):
+            value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+            self.assertGreater(len(calls), 0, "the spy sees the issue-time proof")
+            calls.clear()
             value.require_current()
             value.require_current()
-        self.assertEqual(calls, [])
+            self.assertEqual(calls, [], "unchanged root: no re-derivation")
+            # Positive control: a changed observed input FORCES the full
+            # proof, and the same spy observes it.
+            (self.root / _REFERENCE).write_bytes(b"# changed\n")
+            try:
+                value.require_current()
+            except ProjectLayoutPlanError:
+                pass  # either outcome; the full proof is what is asserted
+            self.assertGreater(len(calls), 0, "forced fallback is observed")
 
     def assert_same_outcome_as_the_full_proof(self, mutate):
         value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
@@ -410,8 +423,9 @@ class CatalogObserveDeriveTests(unittest.TestCase):
                 # Changed state: the imported catalog item's bytes.
                 self.target.write_bytes(original + b"\nchanged\n")
                 changed = self.reprove(value)
+                changed_calls = len(calls) - unchanged_calls
                 self.target.write_bytes(original)
-                results[proven] = (unchanged, changed, unchanged_calls)
+                results[proven] = (unchanged, changed, unchanged_calls, changed_calls)
         off, on = results[False], results[True]
         self.assertEqual(off[0], [("ok",)] * 3)
         self.assertEqual(on[0], off[0])  # same currentness, unchanged root
@@ -419,6 +433,10 @@ class CatalogObserveDeriveTests(unittest.TestCase):
         self.assertEqual(on[1], off[1])  # same typed outcome, changed root
         self.assertEqual(off[2], 3)  # full plan_again at every boundary
         self.assertEqual(on[2], 1)  # recorded once; later boundaries reuse
+        # Positive control: the spy (bound at issuance as plan_again itself)
+        # observes the forced fallback on the changed root, gate on and off.
+        self.assertEqual(off[3], 1)
+        self.assertGreaterEqual(on[3], 1)
 
 
 if __name__ == "__main__":
