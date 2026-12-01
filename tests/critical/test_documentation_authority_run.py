@@ -12,6 +12,7 @@ event count (audit events, ``/proc/self/io`` and the Ed25519 meter).
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -33,6 +34,7 @@ from literate_ai.adapters.documentation_authority_run import (
 from literate_ai.contracts import documentation_composition as contract
 from tests.support.development_evidence_fixtures import (
     BOUND_QUEUE,
+    REPOSITORY_RELEASE_POLICY,
     bound_project_id,
 )
 from tests.support.documentation_authority_fixtures import (
@@ -41,6 +43,7 @@ from tests.support.documentation_authority_fixtures import (
     composed_project_files,
     documentation_project,
     enter_test_trust,
+    mediated_roadmap_identities,
     roadmap_bridge,
 )
 
@@ -49,8 +52,19 @@ R, D, C = (
     contract.DOCUMENTATION_COORDINATE,
     "composition",
 )
-POLICY_A = b'{"contributions": {}, "note": "a"}\n'
-POLICY_B = b'{"contributions": {}, "note": "b"}\n'
+
+
+def _fixture_policy() -> bytes:
+    """This repository's REAL release policy (the ADR 0078 release-signer
+    isolation parses it), without the goal manifest the fixture lacks."""
+    document = json.loads(REPOSITORY_RELEASE_POLICY.read_bytes())
+    document["contributions"].pop("roadmap_goal_manifest", None)
+    return json.dumps(document, indent=2).encode() + b"\n "
+
+
+# POLICY_B is a same-size, still-valid in-place change (whitespace) of it.
+POLICY_A = _fixture_policy()
+POLICY_B = POLICY_A[:-1] + b"\n"
 LINUX = os.name == "posix" and os.uname().sysname == "Linux"
 
 
@@ -69,6 +83,20 @@ class _Clock:
 
 @unittest.skipUnless(LINUX, "the composed operation is Linux-only")
 class ComposedTestCase(unittest.TestCase):
+    """``P_R`` is the REAL mediated, zero-child roadmap participant: its
+    decision is the ``MediatedInputObserver`` (starts no process) and its run
+    is the mediated ``BoundUnitBridge``. A host without the reviewed runtime
+    and mediation is Unsupported (skip), never a pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        reason, toolchain, consumer, target = mediated_roadmap_identities()
+        if reason is not None:
+            raise unittest.SkipTest(reason)
+        cls.toolchain = toolchain
+        cls.roadmap_consumer = consumer
+        cls.roadmap_target = target
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -76,22 +104,40 @@ class ComposedTestCase(unittest.TestCase):
         self.root = composed_project_files(self.tmp / "p")
         (self.root / "literate.release.json").write_bytes(POLICY_A)
         self.project = documentation_project(self.root)
-        self.trust = TestTrust(self.tmp, project_id=bound_project_id())
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.stack = stack
+        self.new_trust(self.tmp)
+
+    def new_trust(self, base):
+        from literate_ai.contracts.roadmap_unit import MEDIATED_CONSUMER_PROFILES
+
+        self.trust = TestTrust(base, project_id=bound_project_id())
+        self.roadmap_inputs = self.trust.register(
+            workflow=self.roadmap_consumer,
+            target=self.roadmap_target,
+            mediated_profile=MEDIATED_CONSUMER_PROFILES[0].name,
+        )
+        # The zero-child observer reads ITS configuration file itself.
+        self.trust.install_paths(self.stack, self.roadmap_inputs)
 
     def labelled_test_trust(self, **kwargs):
         enter_test_trust(self.stack, **kwargs)
 
     def run_once(self, *, clock=None, hooks=None, deadline=None):
-        bridge = roadmap_bridge(self.root)
+        from literate_ai.adapters.mediated_input_selection import (
+            MediatedInputObserver,
+        )
+
+        bridge = roadmap_bridge(self.root, toolchain=self.toolchain)
         clock = clock or time.monotonic
         return run_composed_documentation_authority(
             self.project,
             project_id=bound_project_id(),
             deadline=deadline or owner.DevelopmentEvidenceDeadline(600, clock=clock),
-            roadmap_observe=bridge.observe,
+            roadmap_observe=MediatedInputObserver(
+                self.root, configuration_path=self.roadmap_inputs.path
+            ),
             roadmap_run_unit=bridge.run_unit,
             load_configuration=self.trust,
             revision=lambda *_: TEST_REVISION,
@@ -112,11 +158,6 @@ class ComposedTestCase(unittest.TestCase):
         )
 
 
-@unittest.skip(
-    "R2 piece 6 INCOMPLETE (DEV, 2026-12-01): the real-owner composed classes "
-    "failed their first DEV/targeted run (r2p6-dev-targeted-authority-run.log, "
-    "7 failed); see TEST-CACHE-001-LOG 'R2 piece 6 partial'. Not evidence."
-)
 class ComposedCounterTests(ComposedTestCase):
     """The ADR 0081 counter table, measured through the real owners."""
 
@@ -151,8 +192,11 @@ class ComposedCounterTests(ComposedTestCase):
         )
         self.assert_documentation_inputs_unopened(warm)
         self.assertGreater(warm.ledger.measured(D, "decision")["verify"], 0)
-        # P_R's decision is the bound observation: it actually launches.
-        self.assertGreater(warm.ledger.measured(R, "decision")["launch"], 0)
+        # P_R is zero-child: its warm decision launches nothing and signs
+        # nothing (the mediated selection starts no process).
+        for phase in ("selection", "decision", "runtime"):
+            self.assertEqual(warm.ledger.measured(R, phase)["launch"], 0, phase)
+        self.assert_no_sibling_inputs_opened(warm)
 
         # P_R's release policy (outside the documentation roots), in place.
         self.touch_later()
@@ -165,6 +209,10 @@ class ComposedCounterTests(ComposedTestCase):
         )
         self.assertEqual(policy.published, (R, "documentation-authority"))
         self.assert_documentation_inputs_unopened(policy)
+        self.assert_no_sibling_inputs_opened(policy)
+        # The isolation was captured once, by P_R, and P_D's and P_C's loads
+        # were delegated (never a re-capture).
+        self.assertGreater(len(self.in_root(policy, R, "selection", "open")), 0)
         # An ordinary document: only P_D and P_C run.
         self.touch_later()
         (self.root / "docs/sub/page.md").write_text(
@@ -185,6 +233,16 @@ class ComposedCounterTests(ComposedTestCase):
         self.assertTrue(shared.accepted, shared.reason)
         self.assertEqual(set(shared.sources.values()), {"run"})
         self.assertEqual(shared.published, (R, D, "documentation-authority"))
+
+    def assert_no_sibling_inputs_opened(self, result):
+        """P_D's selection and decision open NOTHING under the project root:
+        neither its own inputs nor P_R's release policy or the project
+        definition (the release-signer isolation was captured once, by P_R)."""
+        for phase in ("selection", "decision"):
+            for kind in ("open", "list"):
+                self.assertEqual(
+                    self.in_root(result, D, phase, kind), [], (phase, kind)
+                )
 
     def assert_documentation_inputs_unopened(self, result):
         for phase in ("selection", "decision"):
@@ -230,15 +288,29 @@ class ComposedCounterTests(ComposedTestCase):
         self.assertEqual(caught.exception.code, canonical[0])
 
     def test_source_gates_never_publish_or_accept(self):
-        # No labelled TEST trust: shapes unregistered, production gates and
-        # an EMPTY C_C approval. Everything runs; nothing is published.
+        # No labelled TEST trust: C_D and C_C shapes unregistered, production
+        # gates and an EMPTY external C_C approval. Nothing of P_D or P_C is
+        # published and nothing is accepted. P_R is the EXISTING reviewed
+        # row-9 mediated route (registered C_R, production gates): its own
+        # publication under this test configuration is that route's
+        # unchanged behaviour, not a composed acceptance.
         result = self.run_once()
         self.assertFalse(result.accepted)
         self.assertEqual(
             result.reason, "documentation_composition.composition-contract-unreviewed"
         )
-        self.assertEqual(result.published, ())
-        self.assertEqual(self.trust.index_files(), [])
+        self.assertNotIn(D, result.published)
+        self.assertNotIn("documentation-authority", result.published)
+        for contract_uri in (
+            run_module.documentation_consumer_identity().uri,
+            run_module.composition_consumer_identity().uri,
+        ):
+            inputs = self.trust.inputs.get(contract_uri)
+            self.assertFalse(
+                inputs is not None
+                and inputs.index_root.exists()
+                and any(p.is_file() for p in inputs.index_root.rglob("*"))
+            )
 
 
 class _Returning:
@@ -253,11 +325,6 @@ class _Returning:
         return self.runner.fallback_permitted()
 
 
-@unittest.skip(
-    "R2 piece 6 INCOMPLETE (DEV, 2026-12-01): the real-owner composed classes "
-    "failed their first DEV/targeted run (r2p6-dev-targeted-authority-run.log, "
-    "7 failed); see TEST-CACHE-001-LOG 'R2 piece 6 partial'. Not evidence."
-)
 class ComposedControlTests(ComposedTestCase):
     def test_mutation_after_the_owner_checks_never_publishes_a_mixed_composition(self):
         self.labelled_test_trust()
@@ -295,6 +362,38 @@ class ComposedControlTests(ComposedTestCase):
             )
         )
 
+    def test_exactly_one_isolation_capture_per_composed_operation(self):
+        """Cold (every participant loads its consumer AND producer
+        configuration) and warm: ONE release-signer isolation capture per
+        composed operation, admitted by every load."""
+        from literate_ai.adapters import development_evidence_configuration as cfg
+        from literate_ai.adapters import release_evidence
+
+        self.labelled_test_trust()
+        real = release_evidence.capture_release_signer_isolation
+        captures = []
+
+        def counted(root):
+            captures.append(str(root))
+            return real(root)
+
+        self.stack.enter_context(
+            mock.patch.object(
+                release_evidence, "capture_release_signer_isolation", counted
+            )
+        )
+        self.stack.enter_context(
+            mock.patch.object(cfg, "capture_release_signer_isolation", counted)
+        )
+        for label in ("cold", "warm"):
+            with self.subTest(run=label):
+                captures.clear()
+                result = self.run_once()
+                self.assertTrue(result.accepted, result.reason)
+                self.assertEqual(captures, [str(self.root)])
+        delegated = [item for item in self.trust.loads if item[2]]
+        self.assertEqual(delegated, self.trust.loads)
+
     def test_shared_change_between_decisions_is_a_snapshot_mismatch(self):
         self.labelled_test_trust()
         queue = self.root / BOUND_QUEUE
@@ -326,8 +425,9 @@ class ComposedControlTests(ComposedTestCase):
         )
         substituted = self.run_once()
         self.assertEqual(substituted.sources[D], "run")
-        # Forged: a self-consistent, self-hashed catalog of the CURRENT tree
-        # for a pin that has no signed evidence: reuse_candidate, never SKIP.
+        # Forged: a self-consistent catalog of the CURRENT tree offered for a
+        # pin that has no signed evidence (not the pin of the documents it
+        # carries): never a decision, so P_D runs.
         self.touch_later()
         real = run_module._documentation_candidate
 
@@ -385,14 +485,13 @@ class ComposedControlTests(ComposedTestCase):
             )
         warm = self.run_once()
         self.assertTrue(warm.accepted, warm.reason)
-        self.assertEqual(set(warm.sources.values()), {"reuse"})
+        self.assertEqual(
+            set(warm.sources.values()),
+            {"reuse"},
+            (warm.sources, [(r.sources, r.published) for r in results]),
+        )
 
 
-@unittest.skip(
-    "R2 piece 6 INCOMPLETE (DEV, 2026-12-01): the real-owner composed classes "
-    "failed their first DEV/targeted run (r2p6-dev-targeted-authority-run.log, "
-    "7 failed); see TEST-CACHE-001-LOG 'R2 piece 6 partial'. Not evidence."
-)
 class ComposedDeadlineTests(ComposedTestCase):
     """ONE original deadline: expiry in each phase is a distinct Unknown with
     no observed outcome and no fallback."""
@@ -419,9 +518,8 @@ class ComposedDeadlineTests(ComposedTestCase):
                 shutil.rmtree(self.tmp / "p")
                 self.root = composed_project_files(self.tmp / "p")
                 self.project = documentation_project(self.root)
-                self.trust = TestTrust(
-                    self.tmp / f"trust-{phase}", project_id=bound_project_id()
-                )
+                self.new_trust(self.tmp / f"trust-{phase}")
+                (self.root / "literate.release.json").write_bytes(POLICY_A)
                 clock = _Clock()
                 deadline = owner.DevelopmentEvidenceDeadline(600, clock=clock)
                 result = self.run_once(
@@ -668,6 +766,91 @@ class OperationMeterTests(unittest.TestCase):
         )
         self.assertEqual(total, measured["read"] + overhead)
         self.assertEqual(measured["open"], 1)
+
+    def test_observer_overhead_is_both_snapshot_reads(self):
+        """Codex observer-tail counter: BOTH actual snapshot reads (start and
+        end) are the overhead, its two opens are labelled apart, and
+        operation read + overhead is the true total."""
+        from literate_ai.adapters import operation_meter
+
+        root = self.private_input()
+        ledger = composition.IoLedger()
+        real = operation_meter._process_io
+        snapshots = []
+
+        def recording():
+            value = real()
+            snapshots.append(value)
+            return value
+
+        with mock.patch.object(operation_meter, "_process_io", recording):
+            self.charged_read(root, ledger)
+        self.assertEqual(len(snapshots), 2)
+        self.assertTrue(all(item is not None for item in snapshots))
+        self.assertEqual(
+            ledger.observer_overhead(D, "selection"),
+            snapshots[0][2] + snapshots[1][2],
+        )
+        observer_opens = [
+            event
+            for event in ledger.events
+            if event.kind == "open"
+            and event.coordinate == operation_meter.OBSERVER_OPEN
+        ]
+        self.assertEqual(len(observer_opens), 2)
+        measured = ledger.measured(D, "selection")
+        self.assertEqual(measured["open"], 1)
+        delta = snapshots[1][0] - snapshots[0][0]
+        self.assertEqual(
+            measured["read"] + ledger.observer_overhead(D, "selection"),
+            delta + snapshots[1][2],
+        )
+        self.assertGreaterEqual(measured["read"], 27)
+
+    def test_nested_charges_never_double_count(self):
+        """Codex nested-meter counter: one real 27 B unbuffered read inside an
+        inner charge nested in an outer one. Inner = 27; the outer does not
+        re-count it or the inner observer; each observer is counted once."""
+        from literate_ai.adapters import operation_meter
+        from literate_ai.adapters.operation_meter import charge
+
+        root = self.private_input()
+        ledger = composition.IoLedger()
+        real = operation_meter._process_io
+        snapshots = []
+
+        def recording():
+            value = real()
+            snapshots.append(value)
+            return value
+
+        with mock.patch.object(operation_meter, "_process_io", recording):
+            with charge(ledger, D, "selection"):
+                with charge(ledger, D, "decision"):
+                    with open(root / "input", "rb", buffering=0) as handle:
+                        self.assertEqual(len(handle.read(27)), 27)
+        self.assertEqual(len(snapshots), 4)
+        outer_start, inner_start, inner_end, outer_end = snapshots
+        self.assertEqual(ledger.measured(D, "decision")["read"], 27)
+        self.assertEqual(
+            ledger.observer_overhead(D, "decision"), inner_start[2] + inner_end[2]
+        )
+        self.assertEqual(
+            ledger.observer_overhead(D, "selection"), outer_start[2] + outer_end[2]
+        )
+        outer = ledger.measured(D, "selection")["read"]
+        self.assertEqual(outer, 0)
+        self.assertEqual(ledger.measured(D, "selection")["open"], 0)
+        self.assertEqual(ledger.measured(D, "decision")["open"], 1)
+        # Every actual byte counted exactly once across both segments.
+        total = (outer_end[0] - outer_start[0]) + outer_end[2]
+        self.assertEqual(
+            sum(
+                ledger.measured(D, phase)["read"] + ledger.observer_overhead(D, phase)
+                for phase in ("selection", "decision")
+            ),
+            total,
+        )
 
     def test_a_prefix_query_cannot_attribute_the_aggregate_read(self):
         root = self.private_input()

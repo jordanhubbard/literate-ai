@@ -21,12 +21,24 @@ STATED LIMITS (no universal all-I/O claim is made from this meter):
   processes (the bound roadmap child, the documentation unit child, a git
   or toolchain probe) are NOT counted; only their launch is;
 * ``read`` is a process-wide ``/proc/self/io`` delta, so a concurrent
-  thread's reads in the same segment are misattributed to it, and the meter's
-  own two reads of ``/proc/self/io`` per segment are included in it;
+  thread's reads in the same segment are misattributed to it (concurrency is
+  a stated limit, not measured);
+* the OBSERVER's own cost per segment is BOTH of its ``/proc/self/io``
+  snapshots: two opens (recorded as ``observer:`` coordinates, outside the
+  ``os:`` counts) and two reads, whose actual byte counts are the
+  ``observer-overhead`` records. The start snapshot's bytes lie inside the
+  delta and are subtracted from the operation's own read; the end snapshot
+  happens after the delta and is added to the overhead, so
+  operation read + observer overhead is the true total;
 * audit ``open`` fires before the system call, so a failed open still
   counts; ``lstat``/``stat``, ``mmap`` and descriptor-relative reads have no
   audit event and are counted only where an owner records them;
-* a segment nested inside another is charged to the inner segment only;
+* a segment nested inside another is charged to the inner segment only:
+  the inner segment's whole footprint on the outer ``/proc/self/io`` delta
+  (its own delta, i.e. its operation reads plus its start snapshot, and its
+  end snapshot) is SUBTRACTED from the outer aggregate, and the inner
+  observer's two snapshot reads are charged once, to the inner segment. An
+  unmeasured inner segment makes the outer read unmeasured too (None);
 * the hook is not proven complete for every native extension's I/O.
 
 Coordinates are prefixed ``os:`` so they are distinct from the owners' own
@@ -62,6 +74,7 @@ PROC_IO = "/proc/self/io"
 AGGREGATE = "os:aggregate"
 OBSERVER = "os:observer-overhead"
 UNMEASURED = "os:unmeasured"
+OBSERVER_OPEN = "observer:" + PROC_IO
 
 
 def _audit(event: str, args: tuple) -> None:
@@ -126,12 +139,14 @@ def charge(ledger, participant: str, phase: str) -> Iterator[None]:
 
     outer = _CHARGE.get()
     outer_signature = SIGNATURE_METER.get()
+    # [bytes, calls, unmeasured] of every nested inner segment's footprint.
+    nested = [0, 0, False]
     token = _CHARGE.set(None)
     try:
         start = _process_io()
     finally:
         _CHARGE.reset(token)
-    token = _CHARGE.set((record,))
+    token = _CHARGE.set((record, nested))
     signature_token = SIGNATURE_METER.set(signature)
     try:
         yield
@@ -143,24 +158,46 @@ def charge(ledger, participant: str, phase: str) -> Iterator[None]:
             end = _process_io()
         finally:
             _CHARGE.reset(pause)
-        if start is None or end is None:
+        # The observer's own snapshot opens: labelled apart from ``os:``.
+        for _snapshot in (start, end):
+            ledger.record(participant, phase, "open", OBSERVER_OPEN, 0)
+        if outer is not None and len(outer) > 1:
+            # This segment's whole footprint on the enclosing delta.
+            parent = outer[1]
+            if start is None or end is None:
+                parent[2] = True
+            else:
+                parent[0] += max(end[0] - start[0], 0) + end[2]
+                parent[1] += max(end[1] - start[1], 0) + 1
+        if start is None or end is None or nested[2]:
             # UNAVAILABLE, never a usable 0: ``measured`` reports None.
             ledger.record(participant, phase, "read", UNMEASURED, 0)
         else:
             # The start snapshot's own read lands inside the delta (one call,
-            # ``start[2]`` bytes): labelled separately, total preserved.
-            total = max(end[0] - start[0], 0)
-            overhead = min(start[2], total)
-            calls = max(end[1] - start[1], 0)
+            # ``start[2]`` bytes); the end snapshot's read (``end[2]`` bytes)
+            # happens after it. BOTH are the observer's labelled cost, and
+            # operation read + overhead is the true total.
+            # Nested segments' footprints are theirs, never re-counted here.
+            delta = max(end[0] - start[0] - nested[0], 0)
+            inside = min(start[2], delta)
+            calls = max(end[1] - start[1] - nested[1], 0)
             ledger.record(
                 participant,
                 phase,
                 "read",
                 f"{AGGREGATE}:syscalls={max(calls - 1, 0)}",
-                total - overhead,
+                delta - inside,
             )
-            ledger.record(participant, phase, "read", OBSERVER, overhead)
+            ledger.record(participant, phase, "read", OBSERVER, inside)
+            ledger.record(participant, phase, "read", OBSERVER, end[2])
         del outer, outer_signature
 
 
-__all__ = ["AGGREGATE", "OBSERVER", "PROC_IO", "UNMEASURED", "charge"]
+__all__ = [
+    "AGGREGATE",
+    "OBSERVER",
+    "OBSERVER_OPEN",
+    "PROC_IO",
+    "UNMEASURED",
+    "charge",
+]

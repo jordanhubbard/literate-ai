@@ -37,6 +37,7 @@ verdict. Labelled TEST trust in the tests patches those sets inside the test.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -98,6 +99,7 @@ DOCUMENTATION_MANIFESTS_SCHEMA = "literate-ai/documentation-unit-closures@1"
 DOCUMENTATION_TARGET_SCHEMA = "literate-ai/documentation-unit-target@1"
 DOCUMENTATION_SELECTION_SCHEMA = "literate-ai/documentation-stamp-selection@1"
 COMPOSITION_SUBJECT_SCHEMA = "literate-ai/documentation-authority-subject@1"
+COMPOSITION_TARGET_SCHEMA = "literate-ai/documentation-authority-target@1"
 COMPOSITION_MANIFESTS_SCHEMA = "literate-ai/documentation-authority-tcb@1"
 FAIL_VERDICT_SCHEMA = "literate-ai/participant-fail-verdict@1"
 # The documentation unit's own residuals, kept in every document it signs: its
@@ -142,6 +144,22 @@ def documentation_target_identity(executable: str) -> ContentIdentity:
             "platform": sys.platform,
             "machine": platform.machine(),
             "runtime_executable": os.path.realpath(executable),
+        }
+    )
+
+
+def composition_target_identity() -> ContentIdentity:
+    """``T`` for ``C_C``: the STABLE in-process runtime entry the trust policy
+    is scoped to (never the participant pins, which the pin already binds, so
+    a configured ``C_C`` trust stays valid across participant changes)."""
+
+    return canonical_identity(
+        {
+            "schema": COMPOSITION_TARGET_SCHEMA,
+            "entry": "in-process",
+            "tcb_modules": list(COMPOSITION_TCB_MODULES),
+            "platform": sys.platform,
+            "machine": platform.machine(),
         }
     )
 
@@ -522,10 +540,11 @@ class _CatalogObservation:
 class _RunObservation:
     """``P_D`` RUN observation: the documentation unit's ORIGINAL held closure."""
 
-    def __init__(self, documents, outcome, closure) -> None:
+    def __init__(self, documents, outcome, closure, isolation=None) -> None:
         self.documents = documents
         self.result = outcome
         self._closure = closure
+        self._isolation = isolation
 
     def recheck_subject(self, *, deadline) -> None:
         deadline.remaining()
@@ -533,6 +552,15 @@ class _RunObservation:
 
     def require_current(self) -> None:
         self._closure.require_unchanged()
+
+    def publication_guard(self) -> None:
+        """A ``P_D`` PUBLICATION (never its selection or a reuse decision)
+        re-observes the operation-held ADR 0078 release-signer isolation
+        immediately before the rename: its configuration load delegated that
+        capability to the operation, so the publication is still gated on it."""
+
+        if self._isolation is not None:
+            self._isolation.require_unchanged()
 
 
 class _CompositionObservation:
@@ -733,15 +761,57 @@ def _roadmap(
 ):
     """Decide ``P_R`` through the session; on a miss run it through the producer."""
 
-    from .roadmap_unit import roadmap_bound_unit_consumer_identity
+    from .release_evidence import delegate_release_signer_isolation
+    from .roadmap_unit import RoadmapOutcome, roadmap_bound_unit_consumer_identity
 
     held = scope.adopt(ROADMAP_COORDINATE, _Held(ROADMAP_COORDINATE))
+    # ADR 0081 / ADR 0078: the release-signer isolation (project-definition
+    # placements, release-policy placements, the selected policy and its
+    # pinned trust document) is captured ONCE, here, in the phase of the
+    # participant that owns the release policy. The other participants'
+    # configuration loads compare their key with THIS capability and never
+    # open those inputs; the operation re-observes it with P_R's capability
+    # (pre-publication boundary, final linearization) and before a P_D
+    # publication.
+    isolation = _charged(
+        ledger,
+        ROADMAP_COORDINATE,
+        "selection",
+        delegate_release_signer_isolation,
+        Path(common["project_root"]),
+        # Admission requires THIS operation's genuine scope to be live.
+        scope=scope,
+    )
+    # Held by the operation as a SHARED capability (it gates every
+    # participant's trust), rechecked with every other original capability
+    # and retired with the scope.
+    held_isolation = _Held("release-isolation")
+    held_isolation.own(isolation.close)
+    held_isolation.attach(isolation.require_unchanged)
+    scope.adopt("shared", held_isolation)
     seen: list = []
 
     def observe(deadline, handoff):
-        observation = roadmap_observe(deadline, handoff)
+        from .mediated_input_selection import MediatedInputObserver
+
+        if isinstance(roadmap_observe, MediatedInputObserver):
+            # The zero-child selection's own configuration load admits the
+            # operation's ONE delegated isolation (no second capture).
+            observation = roadmap_observe(
+                deadline, handoff, release_isolation=isolation
+            )
+        else:
+            observation = roadmap_observe(deadline, handoff)
         seen.append(observation)
         return observation
+
+    # Every P_R configuration load (consumer and producer) admits the SAME
+    # delegated isolation: exactly ONE capture per composed operation.
+    load = common["load_configuration"]
+    common = dict(
+        common,
+        load_configuration=functools.partial(load, release_isolation=isolation),
+    )
 
     stack, operation = ExitStack(), ExitStack()
     try:
@@ -767,6 +837,14 @@ def _roadmap(
         progress.sources[ROADMAP_COORDINATE] = "reuse"
         documents = observation.documents
         result = observation.result
+        if result is None:
+            # The zero-child selection executed nothing. Its documents' S is
+            # authenticated ONLY by the owner's complete graph verification,
+            # which this SKIP has passed; only a PASS is ever published.
+            outcome = json.loads(documents.subject_bytes).get("outcome")
+            if outcome != RoadmapOutcome("pass").to_dict():
+                raise CompositionUnknown("participant_unknown:roadmap:reused_outcome")
+            result = RoadmapOutcome("pass")
     else:
         failure = owner._release(operation)
         if closed is not None and not owner._expected(closed):
@@ -800,7 +878,13 @@ def _roadmap(
         if not ran:
             raise CompositionUnknown(f"participant_unknown:roadmap:{production.reason}")
         observation = ran[-1]
-        held.attach(observation.require_current)
+        # A FAIL issues no documents: its original capability is the held
+        # bound state's input recheck (the verdict's inputs), never a pin.
+        held.attach(
+            observation.require_current
+            if observation.documents is not None
+            else observation.require_inputs_current
+        )
         progress.sources[ROADMAP_COORDINATE] = "run"
         documents = production.documents
         result = production.result
@@ -839,7 +923,7 @@ def _roadmap(
         # P_D's snapshot too: complete coverage, never an omitted agreement.
         required=tuple(key for key in snapshot if _within(key, inputs_scope)),
     )
-    return outcome, contract, pin_object
+    return outcome, contract, pin_object, isolation
 
 
 def _documentation_candidate(project, *, common, target, anchors, ledger):
@@ -912,6 +996,7 @@ def _documentation(
     project,
     *,
     common,
+    isolation,
     deadline,
     runtime_executable,
     toolchain,
@@ -961,6 +1046,13 @@ def _documentation(
         ledger=ledger,
     )
     documents = result = None
+    if (
+        selection.action == "reuse_candidate"
+        and candidate_documents.pin.identity.uri != candidate.pin
+    ):
+        # A candidate naming another pin than the documents it carries never
+        # decides anything: RUN.
+        selection = type(selection)("run", "candidate_pin_mismatch")
     if selection.action == "reuse_candidate":
         capability = _StampCapability(candidate.catalog, anchors, ledger)
         subject = json.loads(candidate_documents.subject_bytes)
@@ -1043,7 +1135,9 @@ def _documentation(
                 if observed.outcome is not None and observed.outcome.status == "pass"
                 else None
             )
-            return _RunObservation(documents_for_owner, observed.outcome, held)
+            return _RunObservation(
+                documents_for_owner, observed.outcome, held, isolation
+            )
 
         run_unit.built = None
         production = _charged(
@@ -1114,7 +1208,7 @@ def _operate(
     hooks,
     progress,
 ) -> ComposedDocumentationResult:
-    roadmap_outcome, roadmap_contract, roadmap_pin = _roadmap(
+    roadmap_outcome, roadmap_contract, roadmap_pin, isolation = _roadmap(
         scope,
         inputs_scope=documentation_scope(project),
         common=common,
@@ -1127,10 +1221,18 @@ def _operate(
     )
     _hook(hooks, "after_roadmap")
     deadline.remaining()
+    # Every later configuration load (P_D, P_C) uses the operation's ONE
+    # release-signer isolation; none re-captures it.
+    load = common["load_configuration"]
+    common = dict(
+        common,
+        load_configuration=functools.partial(load, release_isolation=isolation),
+    )
     documentation_outcome, documentation_pin_object = _documentation(
         scope,
         project,
         common=common,
+        isolation=isolation,
         deadline=deadline,
         runtime_executable=runtime_executable,
         toolchain=documentation_toolchain,
@@ -1170,6 +1272,10 @@ def _operate(
             progress=progress,
         )
     _hook(hooks, "before_final")
+    # The ONE original deadline: an expired operation is the distinct
+    # deadline Unknown here, before any recheck can report it otherwise; the
+    # final linearization still checks it LAST.
+    deadline.remaining()
     accepted = _charged(
         ledger,
         "composition",
@@ -1210,9 +1316,7 @@ def _publish_composition(
             "shared": [list(item) for item in composition.shared],
         }
     )
-    target = canonical_identity(
-        {"composition_target": [item.uri for item in pin.participants]}
-    )
+    target = composition_target_identity()
 
     def documents(journal):
         return _documents(
@@ -1299,15 +1403,31 @@ class _ProductionComposedRunner:
         return True
 
     def __call__(self, project) -> ComposedDocumentationResult:
-        from . import roadmap_unit_bridge as bridges
+        """``P_R`` is the REAL supported mediated, zero-child participant of
+        the reviewed row-9 route: the decision is the ``MediatedInputObserver``
+        (it starts no process), and only a miss runs the mediated bound unit
+        through the pre-execution ``RunUnitGate``. A warm ``P_R`` therefore
+        never launches ``BoundUnitBridge``."""
 
-        bridge = bridges.BoundUnitBridge(Path(project.root))
+        from literate_ai import row9_roadmap_subgate as subgate
+
+        from . import roadmap_unit_bridge as bridges
+        from .mediated_input_selection import MediatedInputObserver
+
+        root = Path(os.path.abspath(project.root))
+        gate = subgate.RunUnitGate(
+            unit_for=lambda toolchain: (
+                bridges.BoundUnitBridge(
+                    root, toolchain=toolchain, mediation=True
+                ).run_unit
+            )
+        )
         return run_composed_documentation_authority(
             project,
             project_id=project.definition.project_id,
             deadline=self.deadline,
-            roadmap_observe=bridge.observe,
-            roadmap_run_unit=bridge.run_unit,
+            roadmap_observe=MediatedInputObserver(root),
+            roadmap_run_unit=gate,
         )
 
 
@@ -1331,6 +1451,7 @@ __all__ = [
     "UNSUPPORTED_BEFORE_EXECUTION",
     "composition_consumer_identity",
     "composition_pin",
+    "composition_target_identity",
     "documentation_consumer_identity",
     "documentation_documents",
     "documentation_pin",

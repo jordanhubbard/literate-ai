@@ -29,6 +29,7 @@ from literate_ai import operation_purpose as purpose_module
 from literate_ai.adapters import documentation_composition as composition
 from literate_ai.adapters import documentation_stamps as stamps
 from literate_ai.contracts import documentation_composition as contract
+from literate_ai.contracts import documentation_composition_approval as approval_module
 from literate_ai.operation_purpose import (
     DEVELOPMENT,
     ENVIRONMENT_VARIABLE,
@@ -432,7 +433,8 @@ class ContractTests(unittest.TestCase):
         }
         self.assertEqual(len(identities), 2)
         self.assertEqual(contract.REVIEWED_PARTICIPANT_CONTRACTS, frozenset())
-        self.assertEqual(contract.APPROVED_COMPOSITION_TCB, ())
+        self.assertEqual(approval_module.REVIEWED_TCB_APPROVALS, ())
+        self.assertFalse(hasattr(contract, "APPROVED_COMPOSITION_TCB"))
         document = contract.composition_contract_document()
         self.assertEqual(
             [item["coordinate"] for item in document["participants"]],
@@ -816,57 +818,89 @@ class ResourceScopeTests(unittest.TestCase):
         self.assertEqual(
             (roadmap.rechecks, documentation.rechecks, shared.rechecks), (1, 1, 1)
         )
-        exact = tuple(
-            (name, composition._module_digest(name))
-            for name in contract.COMPOSITION_TCB_MODULES
-        )
+        exact = _exact_tcb()
         identity = contract.composition_contract_identity()
         profile = frozenset({contract.COMPOSITION_PROFILE})
-        # A non-empty but inexact approval (the old placeholder) never approves.
-        placeholders = (
-            {"APPROVED_COMPOSITION_TCB": (("TEST", "sha256:test"),)},
-            {
-                "APPROVED_COMPOSITION_TCB": exact[:-1],
-                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
-                "REVIEWED_COMPOSITION_PROFILES": profile,
-            },
-            {
-                "APPROVED_COMPOSITION_TCB": exact,
-                "APPROVED_COMPOSITION_CONTRACTS": frozenset({"sha256:other"}),
-                "REVIEWED_COMPOSITION_PROFILES": profile,
-            },
-            {
-                "APPROVED_COMPOSITION_TCB": exact,
-                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
-            },
-            {
-                "APPROVED_COMPOSITION_TCB": (*exact[:-1], (exact[-1][0], "sha256:x")),
-                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
-                "REVIEWED_COMPOSITION_PROFILES": profile,
-            },
-        )
-        for values in placeholders:
+
+        def artifact(**changes):
+            arguments = dict(
+                contract=identity,
+                profile=contract.COMPOSITION_PROFILE,
+                tcb=exact,
+                review="TEST review record (labelled test approval)",
+            )
+            arguments.update(changes)
+            return approval_module.approval_artifact_bytes(**arguments)
+
+        def approved(artifacts, profiles=profile):
             with (
-                self.subTest(values=sorted(values)),
-                mock.patch.multiple(composition, **values),
+                mock.patch.object(
+                    approval_module, "REVIEWED_TCB_APPROVALS", tuple(artifacts)
+                ),
+                mock.patch.object(
+                    composition, "REVIEWED_COMPOSITION_PROFILES", profiles
+                ),
             ):
-                self.assertFalse(composition.composition_contract_approved())
+                return composition.composition_contract_approved()
+
+        # The EXTERNAL artifact with the exact bytes of the current TCB.
+        self.assertTrue(approved([artifact()]))
+        refused = {
+            # one changed TCB byte (a digest that is not the current bytes')
+            "changed_tcb_byte": [
+                artifact(tcb=(*exact[:-1], (exact[-1][0], "sha256:" + "0" * 64)))
+            ],
+            "missing_module": [artifact(tcb=exact[:-1])],
+            "other_contract": [artifact(contract="sha256:other")],
+            "other_profile": [artifact(profile="other@1")],
+            # unprovenanced: no review record
+            "unprovenanced": [artifact(review="")],
+            "unprovenanced_blank": [artifact(review="   ")],
+            # forged: not the canonical artifact bytes, or extra fields
+            "non_canonical_bytes": [artifact() + b" "],
+            "extra_field": [
+                artifact().replace(b'"profile"', b'"forged":1,"profile"', 1)
+            ],
+            "not_bytes": [artifact().decode()],
+            # malformed TCB rows (Codex external-approval review)
+            "one_field_row": [artifact(tcb=(("one-field",),))],
+            "three_field_row": [artifact(tcb=((*exact[0], "extra"), *exact[1:]))],
+            "non_string_row": [artifact(tcb=((exact[0][0], 1), *exact[1:]))],
+            "wrong_order": [artifact(tcb=tuple(reversed(exact)))],
+            "duplicate_module": [artifact(tcb=(exact[0], *exact))],
+            "empty": [],
+        }
+        for name, artifacts in refused.items():
+            with self.subTest(refused=name):
+                self.assertFalse(approved(artifacts))
+        with self.subTest(refused="profile_not_reviewed"):
+            self.assertFalse(approved([artifact()], profiles=frozenset()))
+        # A SELF-REFERENTIAL in-file approval (approval data placed inside a
+        # TCB module) is never read and never approves.
+        for module in (composition, contract):
+            with (
+                self.subTest(in_file=module.__name__),
+                mock.patch.multiple(
+                    module,
+                    create=True,
+                    APPROVED_COMPOSITION_TCB=exact,
+                    APPROVED_COMPOSITION_CONTRACTS=frozenset({identity}),
+                    REVIEWED_TCB_APPROVALS=(artifact(),),
+                ),
+            ):
+                self.assertFalse(approved([]))
+        self.assertNotIn(
+            approval_module.APPROVAL_MODULE, contract.COMPOSITION_TCB_MODULES
+        )
+        # A forged artifact offered from outside the reviewed module (a file,
+        # a caller argument) has no path in: the function takes none.
+        with self.assertRaises(TypeError):
+            composition.composition_contract_approved(artifact())  # type: ignore[arg-type]
 
     def test_exact_approval_path_deadline_last_and_late_change(self):
         """TEST-only patch of the EXACT approval (current digests, identity and
         profile): shows the acceptance path; no profile is enabled in source."""
-        exact = tuple(
-            (name, composition._module_digest(name))
-            for name in contract.COMPOSITION_TCB_MODULES
-        )
-        approval = mock.patch.multiple(
-            composition,
-            APPROVED_COMPOSITION_TCB=exact,
-            APPROVED_COMPOSITION_CONTRACTS=frozenset(
-                {contract.composition_contract_identity()}
-            ),
-            REVIEWED_COMPOSITION_PROFILES=frozenset({contract.COMPOSITION_PROFILE}),
-        )
+        approval = _test_approval()
         with approval:
             scope, _roadmap, documentation, shared = self.held_scope()
             result = self.compose(scope)
@@ -1144,3 +1178,43 @@ class DocumentationSelectionCounterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _exact_tcb():
+    return tuple(
+        (name, composition._module_digest(name))
+        for name in contract.COMPOSITION_TCB_MODULES
+    )
+
+
+class _TestApproval:
+    """TEST-only: the EXTERNAL approval artifact of the current TCB bytes."""
+
+    def __enter__(self):
+        from contextlib import ExitStack
+
+        self._stack = ExitStack()
+        artifact = approval_module.approval_artifact_bytes(
+            contract=contract.composition_contract_identity(),
+            profile=contract.COMPOSITION_PROFILE,
+            tcb=_exact_tcb(),
+            review="TEST review record (labelled test approval)",
+        )
+        self._stack.enter_context(
+            mock.patch.object(approval_module, "REVIEWED_TCB_APPROVALS", (artifact,))
+        )
+        self._stack.enter_context(
+            mock.patch.object(
+                composition,
+                "REVIEWED_COMPOSITION_PROFILES",
+                frozenset({contract.COMPOSITION_PROFILE}),
+            )
+        )
+        return self
+
+    def __exit__(self, *exc):
+        return self._stack.__exit__(*exc)
+
+
+def _test_approval():
+    return _TestApproval()

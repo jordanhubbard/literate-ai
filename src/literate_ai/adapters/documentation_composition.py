@@ -45,6 +45,7 @@ history is deleted and no transaction is claimed.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import threading
@@ -54,9 +55,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from literate_ai.contracts import documentation_composition_approval as approval
 from literate_ai.contracts.documentation_composition import (
-    APPROVED_COMPOSITION_CONTRACTS,
-    APPROVED_COMPOSITION_TCB,
     COMPOSITION_PROFILE,
     COMPOSITION_TCB_MODULES,
     DOCUMENTATION_COORDINATE,
@@ -64,6 +64,7 @@ from literate_ai.contracts.documentation_composition import (
     ROADMAP_COORDINATE,
     composition_contract_identity,
 )
+from literate_ai.contracts.identity import canonical_json_bytes
 from literate_ai.operation_purpose import OperationPurpose, reuse_route_permitted
 
 from .documentation_stamps import StampCatalog, verify_stamp_catalog
@@ -659,29 +660,70 @@ def _module_digest(
 
 
 def composition_contract_approved(
+    *,
     record: Callable[[str, str, int], None] | None = None,
 ) -> bool:
-    """The exact ``C_C`` approval: contract identity, profile and TCB bytes.
+    """The exact ``C_C`` approval, from an EXTERNAL reviewed artifact only.
 
-    True only when the composition contract identity is in
-    ``APPROVED_COMPOSITION_CONTRACTS``, the profile is reviewed, AND
-    ``APPROVED_COMPOSITION_TCB`` names exactly the TCB modules, in order, with
-    the digests of their current bytes. A merely non-empty approval set is
-    never sufficient. All three sets are empty, so this is False.
+    True only when ``documentation_composition_approval.REVIEWED_TCB_APPROVALS``
+    (a module OUTSIDE the TCB, so recording digests never changes the TCB
+    bytes) holds an artifact whose exact bytes are canonical and which names:
+    the approval schema; the exact composition contract identity; the
+    reviewed profile; every TCB module, in order, with the digest of its
+    CURRENT bytes; and a non-empty provenance review. Nothing a TCB module
+    defines (for example an in-file approval set) is ever read, and no caller,
+    file or environment can supply an artifact. The set is EMPTY: False.
     """
 
-    if composition_contract_identity() not in APPROVED_COMPOSITION_CONTRACTS:
-        return False
+    if approval.APPROVAL_MODULE in COMPOSITION_TCB_MODULES:
+        return False  # pragma: no cover - a self-referential approval
     if COMPOSITION_PROFILE not in REVIEWED_COMPOSITION_PROFILES:
         return False
-    if tuple(name for name, _digest in APPROVED_COMPOSITION_TCB) != (
-        COMPOSITION_TCB_MODULES
-    ):
+    artifacts = approval.REVIEWED_TCB_APPROVALS
+    if type(artifacts) is not tuple:
         return False
-    return all(
-        _module_digest(name, record) == digest
-        for name, digest in APPROVED_COMPOSITION_TCB
-    )
+    current: tuple[tuple[str, str], ...] | None = None
+    for raw in artifacts:
+        try:
+            document = json.loads(raw)
+            if (
+                type(raw) is not bytes
+                or type(document) is not dict
+                or canonical_json_bytes(document) != raw
+                or set(document)
+                != {"schema", "contract", "profile", "tcb", "provenance"}
+                or document["schema"] != approval.APPROVAL_SCHEMA
+                or document["contract"] != composition_contract_identity()
+                or document["profile"] != COMPOSITION_PROFILE
+                or type(document["provenance"]) is not dict
+                or set(document["provenance"]) != {"review"}
+                or type(document["provenance"]["review"]) is not str
+                or not document["provenance"]["review"].strip()
+            ):
+                continue
+            rows = document["tcb"]
+            # The exact pair shape BEFORE unpacking: [module, "sha256:<hex>"],
+            # strings only, every module once, in the TCB order.
+            if type(rows) is not list or any(
+                type(row) is not list
+                or len(row) != 2
+                or type(row[0]) is not str
+                or type(row[1]) is not str
+                for row in rows
+            ):
+                continue
+            tcb = tuple((row[0], row[1]) for row in rows)
+        except (ValueError, TypeError, KeyError):
+            continue
+        if tuple(name for name, _digest in tcb) != COMPOSITION_TCB_MODULES:
+            continue
+        if current is None:
+            current = tuple(
+                (name, _module_digest(name, record)) for name in COMPOSITION_TCB_MODULES
+            )
+        if tcb == current:
+            return True
+    return False
 
 
 def final_linearization(
@@ -700,7 +742,9 @@ def final_linearization(
         raise CompositionUnknown("scope_invalid")
     composition = scope._admit_composition(composition)
     scope.recheck("final")
-    if not composition_contract_approved(scope.ledger.recorder(COMPOSITION, "final")):
+    if not composition_contract_approved(
+        record=scope.ledger.recorder(COMPOSITION, "final")
+    ):
         raise CompositionUnknown("composition-contract-unreviewed")
     accepted = Accepted(composition)
     scope._require_live()

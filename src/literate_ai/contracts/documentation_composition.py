@@ -11,7 +11,8 @@ This file is a REVIEW RECORD, not an analyzer. It names:
   signer scope requirement.
 
 Everything here is INACTIVE. ``REVIEWED_COMPOSITION_PROFILES``,
-``REVIEWED_PARTICIPANT_CONTRACTS`` and ``APPROVED_COMPOSITION_TCB`` are empty,
+``REVIEWED_PARTICIPANT_CONTRACTS`` and the external TCB approvals
+(``documentation_composition_approval.REVIEWED_TCB_APPROVALS``) are empty,
 so no route engages, no participant shape is accepted by the production owner,
 no composition is accepted and no signer is issued. Populating them requires
 the exact source and counter review ADR 0081 names. Nothing here grants a key,
@@ -163,18 +164,15 @@ COMPOSITION_ENTRY = (
     "literate_ai.adapters.documentation_composition:compose_participant_outcomes"
 )
 # The in-process TCB C_C executes: the module that holds the entry and the
-# typed outcome and scope owners it calls. Reviewed by digest ONLY when
-# APPROVED_COMPOSITION_TCB is populated; EMPTY means no composition is accepted.
+# typed outcome and scope owners it calls. Its approval is NOT recorded in any
+# TCB module (that would make the approved digest self-referential): it is an
+# EXTERNAL reviewed artifact in ``documentation_composition_approval``, bound
+# to the exact current bytes of these modules. That set is EMPTY.
 COMPOSITION_TCB_MODULES = (
     "literate_ai.adapters.documentation_composition",
     "literate_ai.contracts.documentation_composition",
     "literate_ai.contracts.identity",
 )
-APPROVED_COMPOSITION_TCB: tuple[tuple[str, str], ...] = ()
-# EMPTY: no exact C_C contract identity is approved. Approval needs ALL of the
-# contract identity here, the profile in REVIEWED_COMPOSITION_PROFILES and the
-# exact TCB digests above; a merely non-empty set is never approval.
-APPROVED_COMPOSITION_CONTRACTS: frozenset[str] = frozenset()
 COMPOSITION_SHARED_COORDINATES = (
     "framework-release-policy",
     "goal-manifest",
@@ -299,8 +297,6 @@ NOT_CLAIMED = (
 
 
 __all__ = [
-    "APPROVED_COMPOSITION_CONTRACTS",
-    "APPROVED_COMPOSITION_TCB",
     "COMPOSITION_CONTRACT_SCHEMA",
     "COMPOSITION_COORDINATE",
     "COMPOSITION_ENTRY",

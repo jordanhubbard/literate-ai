@@ -19,12 +19,15 @@ from __future__ import annotations
 import json
 import time
 from contextlib import ExitStack
+from contextvars import ContextVar
 from pathlib import Path
 from unittest import mock
 
 from literate_ai.adapters import development_evidence as owner
+from literate_ai.adapters import development_evidence_configuration as configuration
 from literate_ai.adapters import documentation_composition as composition
 from literate_ai.adapters import documentation_stamps as stamps
+from literate_ai.adapters.user_paths import UserPaths
 from literate_ai.contracts import documentation_composition as contract
 from tests.support.development_evidence_fixtures import (
     BOUND_CLEAN_ROADMAP,
@@ -34,6 +37,7 @@ from tests.support.development_evidence_fixtures import (
     bound_project_id,
 )
 
+_PATHS: ContextVar = ContextVar("documentation_authority_test_paths", default=None)
 TEN_SECONDS = 10_000_000_000
 TEST_REVISION = "c" * 40
 
@@ -62,8 +66,33 @@ class TestTrust:
         self.inputs: dict[str, DevelopmentEvidenceInputs] = {}
         self.loads: list[tuple[str, str]] = []
 
-    def __call__(self, *, role, project_id, project_root, workflow, target, path=None):
-        self.loads.append((role, workflow.uri))
+    def register(self, *, workflow, target, **changes) -> DevelopmentEvidenceInputs:
+        """Create one consumer contract's configuration up front (for an
+        observer that reads its own configuration file, e.g. the zero-child
+        mediated roadmap selection)."""
+        inputs = DevelopmentEvidenceInputs(
+            self.root / f"trust-{len(self.inputs)}",
+            workflow=workflow,
+            target=target,
+            project_id=self.project_id,
+        )
+        if changes:
+            inputs.write(**changes)
+        self.inputs[workflow.uri] = inputs
+        return inputs
+
+    def __call__(
+        self,
+        *,
+        role,
+        project_id,
+        project_root,
+        workflow,
+        target,
+        path=None,
+        release_isolation=None,
+    ):
+        self.loads.append((role, workflow.uri, release_isolation is not None))
         inputs = self.inputs.get(workflow.uri)
         if inputs is None:
             inputs = DevelopmentEvidenceInputs(
@@ -75,12 +104,32 @@ class TestTrust:
             self.inputs[workflow.uri] = inputs
         if inputs.target != target:
             return None
-        return inputs.load(
-            role=role,
-            project_id=project_id,
-            project_root=project_root,
-            workflow=workflow,
-            target=target,
+        # Thread-safe per-load user paths (a ContextVar, never a nested
+        # mock.patch that concurrent threads would restore out of order).
+        token = _PATHS.set(UserPaths(inputs.config_root, inputs.state_root))
+        try:
+            return configuration.load_development_evidence_configuration(
+                role=role,
+                project_id=project_id,
+                project_root=project_root,
+                workflow=workflow,
+                target=target,
+                path=inputs.path,
+                release_isolation=release_isolation,
+            )
+        finally:
+            _PATHS.reset(token)
+
+    def install_paths(self, stack: ExitStack, default: DevelopmentEvidenceInputs):
+        """ONE patch for the whole test: the loading configuration's paths,
+        else ``default``'s (an observer that reads its own configuration)."""
+        fallback = UserPaths(default.config_root, default.state_root)
+        stack.enter_context(
+            mock.patch.object(
+                configuration,
+                "resolve_user_paths",
+                side_effect=lambda: _PATHS.get() or fallback,
+            )
         )
 
     def index_files(self) -> list[Path]:
@@ -94,18 +143,30 @@ class TestTrust:
 
 
 def approve_composition_for_test(stack: ExitStack) -> None:
-    """Patch the EXACT C_C approval inside the test (never in source)."""
-    identity = contract.composition_contract_identity()
+    """Patch, INSIDE the test, an EXTERNAL approval artifact of the EXACT
+    current C_C TCB bytes and the reviewed profile (never in source)."""
+    from literate_ai.contracts import documentation_composition_approval as approval
+
     tcb = tuple(
         (name, composition._module_digest(name))
         for name in contract.COMPOSITION_TCB_MODULES
     )
-    for name, value in (
-        ("APPROVED_COMPOSITION_CONTRACTS", frozenset({identity})),
-        ("REVIEWED_COMPOSITION_PROFILES", frozenset({contract.COMPOSITION_PROFILE})),
-        ("APPROVED_COMPOSITION_TCB", tcb),
-    ):
-        stack.enter_context(mock.patch.object(composition, name, value))
+    artifact = approval.approval_artifact_bytes(
+        contract=contract.composition_contract_identity(),
+        profile=contract.COMPOSITION_PROFILE,
+        tcb=tcb,
+        review="TEST review record (labelled test approval)",
+    )
+    stack.enter_context(
+        mock.patch.object(approval, "REVIEWED_TCB_APPROVALS", (artifact,))
+    )
+    stack.enter_context(
+        mock.patch.object(
+            composition,
+            "REVIEWED_COMPOSITION_PROFILES",
+            frozenset({contract.COMPOSITION_PROFILE}),
+        )
+    )
 
 
 def enter_test_trust(stack: ExitStack, *, approve: bool = True) -> None:
@@ -162,10 +223,45 @@ def documentation_project(root: Path):
     )
 
 
-def roadmap_bridge(root: Path):
+def roadmap_bridge(root: Path, *, toolchain=None):
+    """The REAL mediated bound unit (the reviewed row-9 producer route)."""
     from literate_ai.adapters.roadmap_unit_bridge import BoundUnitBridge
 
-    return BoundUnitBridge(Path(root))
+    return BoundUnitBridge(Path(root), toolchain=toolchain, mediation=True)
+
+
+def mediated_roadmap_identities():
+    """(skip reason, toolchain, consumer contract, target) of the REAL mediated
+    roadmap participant on this host, from one mediated probe run; a host
+    without the reviewed runtime and mediation is Unsupported (skip)."""
+    import tempfile
+
+    from literate_ai.adapters.roadmap_runtime import select_supported_runtime
+    from literate_ai.adapters.roadmap_unit import (
+        roadmap_bound_unit_consumer_identity,
+        roadmap_mediated_profile_target_identity,
+        run_bound_roadmap_unit,
+    )
+    from tests.critical.test_mediated_input_selection import _STATE, _skip_reason
+
+    reason = _skip_reason()
+    if reason is not None:
+        return reason, None, None, None
+    toolchain = _STATE["toolchain"]
+    runtime = select_supported_runtime(toolchain)
+    with tempfile.TemporaryDirectory() as temporary:
+        probe = run_bound_roadmap_unit(
+            bound_project_files(Path(temporary) / "probe"),
+            toolchain=toolchain,
+            mediation=True,
+        )
+    section = json.loads(probe.documents["S"])["mediation"]
+    return (
+        None,
+        toolchain,
+        roadmap_bound_unit_consumer_identity(mediation=section),
+        roadmap_mediated_profile_target_identity(runtime),
+    )
 
 
 __all__ = [
@@ -177,5 +273,6 @@ __all__ = [
     "documentation_project",
     "enter_test_trust",
     "json",
+    "mediated_roadmap_identities",
     "roadmap_bridge",
 ]

@@ -6,8 +6,9 @@
   extraction, the read and list port and the fresh-only unit are built. The
   operation-purpose guard is built and active. The per-contract core, the
   resource scope, the exact `C_D` and `C_C` contracts, the stamp-catalog
-  `P_D` selection and a PARTIAL composed operation are built INACTIVE (see
-  Implementation status, including its open gaps). Reuse is
+  `P_D` selection and the composed operation over the real mediated,
+  zero-child `P_R` are built INACTIVE (see Implementation status, including
+  its open gaps). Reuse is
   NOT approved. This ADR grants no reuse, SKIP, signing activation, key,
   trust or acceptance, and it closes no row.
 - Date: 2026-12-01
@@ -200,16 +201,21 @@ execution, input and trusted-computing-base contract
   `documentation_composition:compose_participant_outcomes`. It reads no file,
   environment, clock or randomness.
 - **TCB and approval.** The TCB is the composition module, its contract
-  module and the identity module. `composition_contract_approved` requires
-  ALL three of the following; a merely non-empty approval set is never
-  approval:
-  - the exact `C_C` contract identity in `APPROVED_COMPOSITION_CONTRACTS`;
-  - the profile in `REVIEWED_COMPOSITION_PROFILES`;
-  - `APPROVED_COMPOSITION_TCB` naming exactly the TCB modules, in order,
-    with the digests of their current bytes.
-
-  All three sets are EMPTY, so the final linearization never accepts
-  (`composition-contract-unreviewed`).
+  module and the identity module. Its approval is an EXTERNAL reviewed
+  artifact, never data inside the TCB (an in-file digest would be
+  self-referential): `contracts/documentation_composition_approval.py`
+  (`REVIEWED_TCB_APPROVALS`) holds the exact canonical bytes of each approval
+  artifact, naming the schema, the exact `C_C` contract identity, the
+  profile, every TCB module in order as an exact `[module, digest]` pair
+  with the sha256 of its CURRENT bytes, and a non-empty provenance review.
+  Provenance is that repository module, reviewed and pinned through the
+  existing canonical review authority; no caller, file or environment can
+  supply an artifact, and approval grants no key or signer. The profile must
+  also be in `REVIEWED_COMPOSITION_PROFILES`. The approval set is EMPTY, so
+  the final linearization never accepts (`composition-contract-unreviewed`).
+  Real approval is achievable: a reviewed source change appends the artifact
+  `approval_artifact_bytes` returns for the reviewed TCB, without changing
+  the TCB bytes.
 - **Inputs.** Exactly one owner-issued `ParticipantOutcome` per participant.
   Only the operation's live resource scope can issue one, only once, only
   for a pin that operation derived, and only while it holds the
@@ -702,30 +708,97 @@ Built in the piece-6 batch (PARTIAL; inactive; NOT complete):
     read attribution, observer overhead included). It is NOT a universal
     all-I/O measurement.
 
-Measured but NOT met (open gaps):
+Built in the R2 successor batch (inactive; not complete):
 
-- **Sibling open by the configuration owner.** Every configuration load
-  (ADR 0078 release-signer isolation) opens the project definition and
-  `P_R`'s release policy, including during `P_D`'s selection. So the
-  no-unrelated-sibling-open obligation is NOT met.
-- **`P_R` is not zero-child.** The composed `P_R` decision uses the
-  unmediated bound observation, which launches the bound child every time.
-  The mediated zero-child roadmap selection is not wired here.
+15. **Configuration-owner sibling-open gap closed.** The ADR 0078
+    release-signer isolation is captured ONCE per composed operation, in
+    `P_R`'s selection phase (`P_R` owns the release policy), by
+    `release_evidence.delegate_release_signer_isolation`. It is issued only to
+    the genuine, live `OperationResourceScope` and admitted under the
+    original-owner pattern: the exact issued object; its keys, isolation,
+    closure, root, scope, process and thread snapshotted at issue; the scope's
+    own liveness method (never a stored callable). Copies, serialization,
+    attribute changes, caller-built or raw isolations, a foreign, replaced or
+    closed scope, another thread or process are refused
+    (`release_isolation_invalid`). `P_D`'s and `P_C`'s configuration loads
+    compare their key with it and re-admit it at every trust use (in memory,
+    no file). The operation holds it as a `shared` capability: the
+    pre-publication boundary and the final linearization re-observe its bytes,
+    and a `P_D` publication re-observes it through its `publication_guard`
+    immediately before the rename. Standalone loads are unchanged (each
+    captures and holds its own isolation). Result: `P_D`'s selection and
+    decision open, read and list NOTHING under the project root (the counter
+    asserts it through the real observer). Stated exception: a `P_D` RUN that
+    PUBLISHES re-observes the isolation inputs (project-definition and
+    release-policy placements, the selected policy, its trust document)
+    immediately before its rename; an unchanged `P_D` never does.
+16. **Real mediated, zero-child `P_R`.** The production runner uses the
+    reviewed row-9 route: the decision is `MediatedInputObserver` (starts no
+    process), a miss runs the mediated `BoundUnitBridge` through the
+    pre-execution `RunUnitGate`. A reuse takes its verdict from the
+    graph-verified S (only a PASS is ever published). A FAIL's original
+    capability is the held bound state's input recheck
+    (`require_inputs_current`), never a pin. The counter asserts 0 launches in
+    `P_R`'s warm selection, decision and runtime.
+17. **External `C_C` TCB approval.** The approval data moved OUT of the TCB
+    into `contracts/documentation_composition_approval.py`
+    (`REVIEWED_TCB_APPROVALS`, EMPTY): exact canonical artifact bytes naming
+    the schema, the `C_C` contract identity, the profile, every TCB module in
+    order with the sha256 of its current bytes, and a non-empty provenance
+    review. Provenance is that reviewed, pinned repository module; no caller,
+    file or environment can supply an artifact, and it grants no key or
+    signer. In-file approval sets were removed from the TCB modules and are
+    never read. Controls: exact artifact approves (TEST patch only); a changed
+    TCB byte, a missing module, another contract or profile, an
+    unprovenanced, non-canonical or extra-field artifact and a
+    self-referential in-file approval refuse.
+18. **Meter observer tail.** Both `/proc/self/io` snapshot reads are the
+    observer overhead (start inside the delta, end after it), its two opens
+    are labelled `observer:` records outside the `os:` counts, and operation
+    read + overhead is the true total.
+19. **Real-owner classes pass.** The counter, control and deadline classes
+    run with real behaviour; the INCOMPLETE skips are removed. The cold
+    failure was the fixture release policy (not a valid ReleasePolicy, so the
+    producer's isolation refused); the fixture now uses this repository's real
+    policy without its goal manifest.
+20. **Nested meter segments.** A nested charge's whole footprint (its delta
+    and its end snapshot) is subtracted from the enclosing aggregate, so the
+    outer segment never re-counts the inner operation or the inner observer;
+    each observer is counted once; an unmeasured inner segment makes the outer
+    read None.
+21. **Stable `C_C` target.** `T` for `C_C` is the in-process entry, the TCB
+    module names and the platform (`composition_target_identity`), never the
+    participant pins (which the pin binds), so a configured `C_C` trust stays
+    valid across participant changes. The earlier pin-derived target made
+    every post-change composition publication `unconfigured`.
+22. **Candidate pin binding.** A `P_D` stamp candidate whose pin differs from
+    the documents it carries never decides (RUN, `candidate_pin_mismatch`).
+23. **Deadline.** The operation checks its ONE original deadline after the
+    composition publication and before the final linearization, so an expiry
+    there is the distinct `deadline_expired` Unknown (the final linearization
+    still checks it last).
+
+Still NOT met (open gaps):
+
 - **The documentation unit is not natively mediated.** Its runtime and its
   link-target metadata stay residuals (`documentation-unit-runtime-not-mediated`,
-  `documentation-link-target-metadata-unheld`).
-- **Real-owner controls are failing.** The real-owner counter, control and
-  deadline classes failed their first DEV/targeted run (7 failed) and are
-  committed SKIPPED with that reason. They are not evidence.
+  `documentation-link-target-metadata-unheld`). The existing mediation
+  pattern (bound state, `MediationAuthority`, namespace binding, input
+  projection and live witness, as for the roadmap unit) was NOT built for it
+  in this batch. Until it is, the production residual gate always misses for
+  `P_D`, so no production `P_D` SKIP is possible.
+- **Meter limits.** Child-process opens and reads are not measured (only
+  launches); concurrent threads are misattributed (a stated limit, not
+  measured); three nesting levels and a missing counter are not separately
+  qualified. No universal all-I/O claim is made.
 
 Still required:
 
-- Wire the real mediated and zero-child participants, and close the
-  configuration-owner sibling-open gap.
-- Make the real-owner counter and the substitution, interruption,
-  concurrent-producer, publication-seam and per-phase expiry controls pass.
+- Native mediation of the documentation unit (above).
 - Signer instances: none are created, and no key exists.
-- Exact source and counter review of everything above.
+- Exact source and counter review of everything above, and the actual
+  approval artifact after that review.
+- Production evidence under a legitimate operator configuration (none exists).
 
 The work is batched: one union re-pin of the driver and documentation
 authority, then one focused qualification per batch.
