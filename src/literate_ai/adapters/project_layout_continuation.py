@@ -1185,10 +1185,12 @@ def _witness_slots(intent):
     }
 
 
-def _creation_witnesses(incoming, intent, payload_security, created=None):
+def _creation_witnesses(stage_witnesses, intent, payload_security, created=None):
     # Every area's witness is the CREATING descriptor's/held handle's
     # (``after`` payloads, ``history`` copies, ``directories``, fresh
     # ``coordination``), recorded by ``_stage``; never a path re-capture.
+    # ``journal_security`` likewise comes from the held stage's creation
+    # witnesses (``hold_witnessed_staging``), never from the path.
     created = created or {}
     slots = _witness_slots(intent)
     for area, names in slots.items():
@@ -1196,9 +1198,9 @@ def _creation_witnesses(incoming, intent, payload_security, created=None):
             _fail("recovery_conflict", f"catalog {area} creation witness missing")
     return {
         "journal_security": {
-            ".": _security(incoming),
+            ".": stage_witnesses["."][1],
             **{
-                name: _security(incoming / name)
+                name: stage_witnesses[name][1]
                 for name in _journal_directories(_JOURNAL_V3)
             },
         },
@@ -1337,9 +1339,11 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
             "components": components,
             "original_directories": original,
             "new_directories": new,
-            "journal_node": list(directory_node(incoming)),
+            # The HELD stage's creation witnesses, never a path re-capture:
+            # a late path substitution cannot be recorded as the journal.
+            "journal_node": list(stage_witnesses["."][0]),
             "journal_directories": {
-                name: list(directory_node(incoming / name))
+                name: list(stage_witnesses[name][0])
                 for name in _journal_directories(_JOURNAL)
             },
         }
@@ -1347,7 +1351,7 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
             # v3: the creation-time security witness of the journal, its areas
             # and every node the owner creates in its unpublished 0700 staging.
             intent.update(
-                _creation_witnesses(incoming, intent, payload_security, created)
+                _creation_witnesses(stage_witnesses, intent, payload_security, created)
             )
         if bound is None:
             intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri

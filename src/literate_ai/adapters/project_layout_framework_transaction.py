@@ -538,10 +538,9 @@ def _preserve_copy_security(source, staged, mode):
 
 
 def _stage_payload(path, content, mode, wanted):
-    from literate_ai.adapters.project_layout_filesystem import write_secured_copy
-
     from literate_ai.adapters.project_layout_filesystem import (
         DirectoryCreationCustodyError,
+        write_secured_copy,
     )
 
     try:
@@ -611,7 +610,6 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
     if os.path.lexists(destination):
         _fail("original framework intent is already pending")
     from literate_ai.adapters.project_layout_filesystem import (
-        DirectoryCreationCustodyError,
         create_witnessed_directory,
         hold_witnessed_staging,
         require_stage_bound,
@@ -692,16 +690,15 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
             "source_coordination": native._source_coordination(
                 root, components, coordination
             ),
-            "journal_node": list(directory_node(incoming)),
+            # The HELD stage's creation witnesses, never a path re-capture:
+            # a late path substitution cannot be recorded as the journal.
+            "journal_node": list(stage_witnesses["."][0]),
             "journal_directories": {
-                name: list(directory_node(incoming / name)) for name in _DIRECTORIES
+                name: list(stage_witnesses[name][0]) for name in _DIRECTORIES
             },
             "journal_security": {
-                ".": native_security_identity(incoming),
-                **{
-                    name: native_security_identity(incoming / name)
-                    for name in _DIRECTORIES
-                },
+                ".": stage_witnesses["."][1],
+                **{name: stage_witnesses[name][1] for name in _DIRECTORIES},
             },
             # v4: the creation-time security witness of every node the owner
             # creates in its private staging (payload copies, created directories,

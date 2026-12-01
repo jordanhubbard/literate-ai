@@ -477,13 +477,14 @@ class CatalogPredecessorTests(unittest.TestCase):
                 record["error"] = error
         return record
 
-    def _assert_stage_swap_refused(self, record):
+    def _assert_stage_swap_refused(self, record, typed=True):
         self.assertIn("stage", record, "the substitution was never injected")
         outcome = record.get("result")
         if outcome is not None:
             self.assertNotEqual(outcome.get("status"), "applied", outcome)
-        text = repr(record.get("error")) + repr(outcome)
-        self.assertIn("project.layout.directory_creation_unproved", text)
+        if typed:
+            text = repr(record.get("error")) + repr(outcome)
+            self.assertIn("project.layout.directory_creation_unproved", text)
         stage = record["stage"]
         # The foreign stage and every foreign area are untouched (empty).
         self.assertEqual(
@@ -546,6 +547,37 @@ class CatalogPredecessorTests(unittest.TestCase):
                         yield
 
                 self._assert_stage_swap_refused(self._stage_swap_counter(prefix, arm))
+
+    def test_stage_swapped_at_journal_metadata_capture_is_never_published(self):
+        # Codex lead: the swap is injected while the intent's journal metadata
+        # is assembled (after the last stage binding). The journal node is the
+        # HELD stage's creation witness, so the strict native publication
+        # refuses the foreign stage, which is left unchanged.
+        from contextlib import contextmanager
+
+        from literate_ai.adapters import project_layout_continuation as catalog
+        from literate_ai.adapters import project_layout_framework_transaction as tx
+
+        for prefix, module, name in (
+            (".catalog-placement-", catalog, "_source_coordination"),
+            (".framework-placement-", tx, "_creation_witnesses"),
+        ):
+            with self.subTest(owner=prefix):
+                self.setUp()
+
+                @contextmanager
+                def arm(swap, module=module, name=name):
+                    real = getattr(module, name)
+
+                    def capturing(*arguments, **keywords):
+                        swap()
+                        return real(*arguments, **keywords)
+
+                    with patch.object(module, name, capturing):
+                        yield
+
+                record = self._stage_swap_counter(prefix, arm)
+                self._assert_stage_swap_refused(record, typed=False)
 
 
 class OwnerLockNormalizationTests(unittest.TestCase):
