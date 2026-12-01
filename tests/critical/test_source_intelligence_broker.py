@@ -610,8 +610,9 @@ class RunnerCascadeTests(unittest.TestCase):
     @unittest.skipUnless(_LINUX_ARM, "Linux aarch64 protected owner entry")
     def test_protected_entry_and_its_traced_child_die_with_the_caller(self):
         """The EXACT protected re-exec entry (PDEATHSIG survives the loader
-        exec) and a traced child under PTRACE_O_EXITKILL (the provider's
-        lifecycle) both die when ONLY the outer caller is killed."""
+        exec) and a SYNTHETIC traced child under PTRACE_O_EXITKILL (the same
+        tracer lifecycle as the provider; NOT the actual CodeGraph provider)
+        both die when ONLY the outer caller is killed."""
         directory = Path(tempfile.mkdtemp(prefix="c2-cascade2-"))
         self.addCleanup(shutil.rmtree, directory, True)
         marker = directory / "pids.json"
