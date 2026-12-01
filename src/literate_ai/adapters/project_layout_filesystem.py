@@ -225,13 +225,16 @@ def _private_staging_parent(descriptor: int):
     return held
 
 
-def _entries(descriptor: int):
-    names = []
-    for index, name in enumerate(os.listdir(descriptor)):
-        if index >= 16384:
-            _refuse_directory("staging parent entry limit exceeded")
-        names.append(name)
-    return frozenset(names)
+def _kernel_creation_events_supported() -> bool:
+    """Only Linux inotify gives an ordered, per-name, synchronous kernel record
+    of the held parent's namespace. Darwin kqueue ``EVFILT_VNODE`` coalesces
+    every ``NOTE_WRITE``/``NOTE_LINK`` on the parent into one knote without a
+    name, so a swap between ``mkdirat`` and the first drain is
+    indistinguishable from the owner's own creation; Darwin has no
+    directory-creating ``open`` either. A listing comparison cannot see the
+    original moved OUT of the parent. No sound proof exists there, so those
+    platforms refuse typed instead of claiming custody."""
+    return sys.platform.startswith("linux")
 
 
 def create_witnessed_directory(path: Path, mode: int):
@@ -247,10 +250,11 @@ def create_witnessed_directory(path: Path, mode: int):
     ``O_DIRECTORY|O_NOFOLLOW`` relative to the held parent, and the node is
     adopted only after the creation is PROVED: on Linux, the kernel's queued
     namespace events for the held parent inode (registered before
-    ``mkdirat``) must be exactly this one ``IN_CREATE|IN_ISDIR``; elsewhere
-    the parent's entry set must grow by exactly this name (OPEN RESIDUAL, not
-    closed and not native-qualified: a writer of the owner's private staging moving the
-    original OUT of the parent is not detected there). Then the opened node
+    ``mkdirat``) must be exactly this one ``IN_CREATE|IN_ISDIR``. Darwin and
+    every other non-Linux POSIX platform have no sound creation proof (see
+    ``_kernel_creation_events_supported``) and refuse typed BEFORE
+    ``mkdirat``: nothing is created and no custody is claimed (OPEN: a native
+    Darwin creation proof; not a deferral of the requirement). Then the opened node
     must be an empty directory owned by the owner whose ``..`` is the held
     parent (link counts are not used: btrfs/APFS differ). Only then is
     the planned mode applied through the descriptor, and the witness is read
@@ -265,7 +269,7 @@ def create_witnessed_directory(path: Path, mode: int):
     under a ``mkdtemp`` stage) satisfy it. A staging root directly under a
     shared ``.literate`` does NOT: create a private 0700 stage below it first.
     The predicate is never broadened; a non-private parent refuses typed
-    before ``mkdirat``. Darwin/other POSIX: OPEN residual above.
+    before ``mkdirat``. Darwin/other POSIX: typed refusal above.
 
     Windows (SOURCE SHAPE; native proof pending): ``NtCreateFile`` with
     ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent handle
@@ -279,20 +283,17 @@ def create_witnessed_directory(path: Path, mode: int):
     events = None
     try:
         held = _private_staging_parent(parent)
-        linux = sys.platform.startswith("linux")
-        if linux:
-            events = _NamespaceEvents(parent)
-            events.require([])
-        else:
-            names = _entries(parent)
+        if not _kernel_creation_events_supported():
+            _refuse_directory(
+                f"no kernel creation proof on {sys.platform}; nothing created"
+            )
+        events = _NamespaceEvents(parent)
+        events.require([])
         os.mkdir(path.name, 0o700, dir_fd=parent)
         descriptor = os.open(path.name, flags, dir_fd=parent)
         try:
             name = os.fsencode(path.name)
-            if linux:
-                events.require([(events._wd, _IN_CREATE | _IN_ISDIR, 0, name)])
-            elif _entries(parent) != names | {path.name}:
-                _refuse_directory("staging parent changed around the creation")
+            events.require([(events._wd, _IN_CREATE | _IN_ISDIR, 0, name)])
             opened = os.fstat(descriptor)
             upward = os.stat("..", dir_fd=descriptor, follow_symlinks=False)
             if (
@@ -306,8 +307,7 @@ def create_witnessed_directory(path: Path, mode: int):
             # Ownership proved: only now may the planned mode be applied.
             os.fchmod(descriptor, mode)
             witness = _creation_witness(path, descriptor)
-            if linux:
-                events.require([])
+            events.require([])
             return witness
         finally:
             os.close(descriptor)

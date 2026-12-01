@@ -22,7 +22,10 @@ from literate_ai.adapters import project_layout_filesystem as filesystem
 _POSIX = os.name != "nt"
 
 
-@unittest.skipUnless(_POSIX, "POSIX creation custody; Windows is source shape")
+_LINUX = sys.platform.startswith("linux")
+
+
+@unittest.skipUnless(_LINUX, "kernel creation custody (Linux inotify)")
 class DirectoryCreationCustodyTests(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
@@ -82,7 +85,6 @@ class DirectoryCreationCustodyTests(unittest.TestCase):
 
         self._assert_refused_preserving(aside, self.staging / "original")
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "kernel event custody")
     def test_move_out_swap_is_refused_with_both_nodes(self):
         moved = self.outside / "original"
 
@@ -112,6 +114,34 @@ class DirectoryCreationCustodyTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(live.st_mode), 0o751)
         self.assertEqual(security["kind"], "posix")
         self.assertEqual(sorted(os.listdir(self.staging)), ["00000"])
+
+
+@unittest.skipUnless(_POSIX, "POSIX platform gate")
+class NoKernelCreationProofTests(unittest.TestCase):
+    """Darwin (and any non-Linux POSIX): no sound creation proof exists, so the
+    helper refuses typed BEFORE mkdirat. Modelled by the platform gate on this
+    host (CURRENT-source; NOT native Darwin evidence)."""
+
+    def test_darwin_refuses_typed_before_creating_anything(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(DirectoryCreationCustodyTests._remove, base)
+        staging = base / "directories"
+        staging.mkdir(mode=0o700)
+        calls = []
+        with (
+            mock.patch.object(filesystem.sys, "platform", "darwin"),
+            mock.patch.object(
+                filesystem.os, "mkdir", lambda *a, **k: calls.append(a)
+            ),
+        ):
+            with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+                filesystem.create_witnessed_directory(staging / "00000", 0o755)
+        self.assertEqual(
+            raised.exception.code, "project.layout.directory_creation_unproved"
+        )
+        self.assertIn("darwin", str(raised.exception))
+        self.assertEqual(calls, [])
+        self.assertEqual(os.listdir(staging), [])
 
 
 class _FakeKernel:

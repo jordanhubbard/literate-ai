@@ -136,7 +136,13 @@ def issue_local_edit_authorization(
         issued.update_plan_identity, framework_plan.plan_identity, frozen, identity
     )
     key = id(token)
-    _ISSUED[key] = weakref.ref(token, lambda _dead: _ISSUED.pop(key, None))
+
+    def _drop(ref, key=key):
+        # Captures only the key; removes only its OWN entry.
+        if _ISSUED.get(key) is ref:
+            del _ISSUED[key]
+
+    _ISSUED[key] = weakref.ref(token, _drop)
     return token
 
 

@@ -872,9 +872,13 @@ def _plan_update_layout(
         ),
     )
     key = id(issued)
-    _ISSUED_UPDATE_PLANS[key] = weakref.ref(
-        issued, lambda _dead: _ISSUED_UPDATE_PLANS.pop(key, None)
-    )
+
+    def _drop(ref, key=key):
+        # Captures only the key; removes only its OWN entry.
+        if _ISSUED_UPDATE_PLANS.get(key) is ref:
+            del _ISSUED_UPDATE_PLANS[key]
+
+    _ISSUED_UPDATE_PLANS[key] = weakref.ref(issued, _drop)
     return plan, issued
 
 
