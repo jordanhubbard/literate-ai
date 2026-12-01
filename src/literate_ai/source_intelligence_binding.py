@@ -49,11 +49,15 @@ PACKAGES = {
     "aarch64": "@colbymchenry/codegraph-linux-arm64",
     "x86_64": "@colbymchenry/codegraph-linux-x64",
 }
-# PUBLISHED REGISTRY METADATA ONLY (the npm packument's ``dist`` record for
-# the pinned version, read from the local npm cache; the TARBALL BYTES were
-# NOT available locally and were NOT fetched: no pinned CodeGraph acquisition
-# path exists). It anchors a FUTURE review; it is NOT a reviewed shape, and
-# without a REVIEWED_SHAPES row the profile refuses ``profile_unreviewed``.
+# The published registry ``dist`` record of each reviewed non-local bundle.
+# x86_64 1.6.2 PROVENANCE: the public registry metadata equals this anchor
+# exactly; the actual tarball (64,299,092 B, sha256 42da3e08...068e) matches
+# the sha512 integrity and the sha1 shasum and has 1321 members; its regular
+# members were inspected IN MEMORY only (no extraction, install or execution)
+# by Codex (codex-claude-review/c2-x86-bundle-review/review.json, sha256
+# 286cd493...e724) and independently by the C2 implementer
+# (c2-platform-logs/x64-own-inspection.json, x64-lib-tree.json). Those
+# member digests are the REVIEWED_SHAPES x86_64 row below.
 ACQUISITION_ANCHORS = {
     ("x86_64", "1.6.2"): {
         "package": "@colbymchenry/codegraph-linux-x64",
@@ -61,6 +65,9 @@ ACQUISITION_ANCHORS = {
         "integrity": "sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzBnNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==",
         "shasum": "7fca3d49db06571846ca98bca778c4ee6e83553c",
         "file_count": 1321,
+        "tarball_sha256": "42da3e0834ca2423dbba1e6625d9d7d5a6bdeb533d78dd9eb6196053f035068e",
+        "review": "codex-claude-review/c2-x86-bundle-review/review.json",
+        "review_sha256": "286cd49368b143859a44514b6618c2bf9a81e012ba920d80e3bd7a66e8aee724",
     },
 }
 # REVIEWED SHAPES (Codex counter codex-c2-binding-unreviewed-chain-counter):
@@ -77,7 +84,33 @@ REVIEWED_SHAPES = {
         "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41db02ad642b1877",
         "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3991be3f23b6fb3559",
     },
+    # REVIEWED from the published linux-x64 1.6.2 tarball (ACQUISITION_ANCHORS
+    # provenance). The shim is the arch-independent installed package's (the
+    # same reviewed body); the launcher is byte-identical to the aarch64 one.
+    # The WHOLE bundle is pinned: platform package.json, node, the addon, the
+    # PT_INTERP path and the lib/ tree digest (1318 files). Binding a profile
+    # is NOT execution qualification: x86_64 stays unqualified (arch profile).
+    ("x86_64", "1.6.2"): {
+        "installed_package": "@colbymchenry/codegraph",
+        "platform_package_keys": ("cpu", "description", "files", "license", "name", "os", "repository", "version"),
+        "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41db02ad642b1877",
+        "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3991be3f23b6fb3559",
+        "platform_package": "sha256:15f267aea50e869e938439027234e77c1ec2a76abf2defc513d50430da65f857",
+        "node": "sha256:b2959781cc5a74c357ffa02367efa8a0330cbb1c9cb347732fdfaaaca381cbcd",
+        "addon": "sha256:aba46b16478436f14fdfcb0351d2ac16474f88419439b482c6c8c177a51bd013",
+        "interpreter": "/lib64/ld-linux-x86-64.so.2",
+        "lib_tree": "sha256:f5c5b522ecc2a1001e3d8f885c93fa621dda3551a6fb82558bd9a341ffc3aeae",
+    },
 }
+# Optional whole-bundle pins a reviewed row may carry (checked from the bound
+# digests, no extra reads); a row without them is unchanged (aarch64).
+BUNDLE_PINS = ("platform_package", "node", "addon", "interpreter", "lib_tree")
+
+
+def lib_tree_digest(rows) -> str:
+    """sha256 of the canonical sorted ``[relative, "sha256:..."]`` lib/ rows."""
+    blob = json.dumps(sorted([list(row) for row in rows]), separators=(",", ":")).encode()
+    return "sha256:" + hashlib.sha256(blob).hexdigest()
 LAUNCHER_ASSIGNMENTS = (
     'SELF="$0"',
     'DIR="$(cd "$(dirname "$SELF")/.." && pwd)"',
@@ -388,6 +421,21 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get("version")
     if version != shape_version:
         _shape("the CodeGraph bundle version changed while it was bound")
+    bound = {item.key: item.digest for item in files}
+    observed = {
+        "platform_package": bound.get(BUNDLE + "/package.json"),
+        "node": bound.get(BUNDLE + "/node"),
+        "addon": bound.get(BUNDLE + "/lib/kernel/codegraph-kernel.node"),
+        "interpreter": interpreter,
+        "lib_tree": lib_tree_digest(
+            (key[len(BUNDLE + "/lib/"):], digest)
+            for key, digest in bound.items()
+            if key.startswith(BUNDLE + "/lib/")
+        ),
+    }
+    for pin in BUNDLE_PINS:
+        if pin in shape and observed[pin] != shape[pin]:
+            _shape(f"the CodeGraph bundle {pin} is not the reviewed {machine} {shape_version} bytes")
     loader_bytes = _read(loader_real)
     if (
         len(loader_bytes) < 64

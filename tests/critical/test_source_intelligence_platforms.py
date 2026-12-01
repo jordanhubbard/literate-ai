@@ -1,11 +1,12 @@
 """Platform profiles of the closed provider broker (ADR 0082 §12).
 
 COMPILED / UNIT-ONLY. Nothing here executes on x86_64, Windows or macOS:
-there are no workers and no dispatch is authorized. x86_64 fixtures are
-SYNTHETIC ELF images, ld.so.caches and bundle trees; the x86_64 reviewed
-shape row used below is a SYNTHETIC test row (no real x86_64 CodeGraph bytes
-are pinned, so the production profile refuses ``profile_unreviewed``). The
-Windows and macOS ports are mocks. Every native positive stays OPEN.
+there are no workers and no dispatch is authorized. Most x86_64 fixtures are
+SYNTHETIC ELF images, ld.so.caches and bundle trees with SYNTHETIC rows. The
+REVIEWED x86_64 1.6.2 row is exercised against the REAL published tarball
+only when ``C2_X86_REVIEWED_TARBALL`` names it (members are copied as data
+from memory, never executed). The Windows and macOS ports are mocks. Every
+native positive stays OPEN; the x86_64 profile stays unqualified.
 """
 
 from __future__ import annotations
@@ -550,22 +551,39 @@ class X86BindingTests(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError):
             binding._ld_cache(str(broken), X.ld_cache_flags)
 
-    def test_the_real_x86_64_profile_refuses_unreviewed_before_any_read(self):
+    def test_a_profile_without_a_reviewed_row_refuses_unreviewed_before_any_read(self):
         reads = []
-        with patch.object(binding, "read_finite", lambda *a, **k: reads.append(a)), patch.object(
-            binding.shutil, "which", lambda *a, **k: reads.append(a)
-        ):
+        aarch64_only = {key: row for key, row in binding.REVIEWED_SHAPES.items() if key[0] == "aarch64"}
+        with patch.dict(binding.REVIEWED_SHAPES, aarch64_only, clear=True), patch.object(
+            binding, "read_finite", lambda *a, **k: reads.append(a)
+        ), patch.object(binding.shutil, "which", lambda *a, **k: reads.append(a)):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 binding.derive_case_c("codegraph", machine="x86_64", deadline=sb.Deadline(30))
         self.assertEqual(raised.exception.code, binding.PROFILE_UNREVIEWED)
         self.assertEqual(reads, [])
-        self.assertEqual(binding.PACKAGES["x86_64"], "@colbymchenry/codegraph-linux-x64")
-        self.assertNotIn(("x86_64", "1.6.2"), binding.REVIEWED_SHAPES)
-        # the published registry anchor is metadata only, not a shape
-        anchor = binding.ACQUISITION_ANCHORS[("x86_64", "1.6.2")]
-        self.assertTrue(anchor["integrity"].startswith("sha512-"))
 
-    def bundle(self):
+    def test_the_reviewed_x86_64_row_is_the_anchored_review(self):
+        row = binding.REVIEWED_SHAPES[("x86_64", "1.6.2")]
+        arm = binding.REVIEWED_SHAPES[("aarch64", "1.6.2")]
+        self.assertEqual(binding.PACKAGES["x86_64"], "@colbymchenry/codegraph-linux-x64")
+        self.assertEqual(row["launcher"], arm["launcher"])  # byte-identical launcher
+        self.assertEqual(row["shim"], arm["shim"])  # the arch-independent installed shim
+        self.assertEqual(row["interpreter"], "/lib64/ld-linux-x86-64.so.2")
+        self.assertEqual(set(binding.BUNDLE_PINS) - set(row), set())
+        self.assertEqual(set(binding.BUNDLE_PINS) & set(arm), set())  # aarch64 row unchanged
+        anchor = binding.ACQUISITION_ANCHORS[("x86_64", "1.6.2")]
+        self.assertEqual(anchor["shasum"], "7fca3d49db06571846ca98bca778c4ee6e83553c")
+        self.assertTrue(anchor["integrity"].startswith("sha512-DJWizz1q"))
+        self.assertFalse(arch.X86_64.qualified)  # bound and reviewed is NOT qualified
+
+    def test_an_unqualified_profile_blocks_planning_without_binding(self):
+        with patch.object(sb.platform, "machine", lambda: "x86_64"), patch.object(sb.sys, "platform", "linux"):
+            with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+                sb.require_qualified_profile()
+        self.assertEqual(raised.exception.code, sb.UNAVAILABLE)
+        sb.require_qualified_profile("aarch64")  # the qualified profile passes
+
+    def bundle(self, pins=False):
         """A SYNTHETIC installed x86_64 CodeGraph tree (never real bytes)."""
         prefix = self.base / "prefix"
         installed = prefix / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
@@ -607,6 +625,19 @@ class X86BindingTests(unittest.TestCase):
             "shim": "sha256:" + hashlib.sha256(shim.read_bytes()).hexdigest(),
             "launcher": "sha256:" + hashlib.sha256(launcher.read_bytes()).hexdigest(),
         }
+        if pins:
+            digest = lambda path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+            lib = platform_dir / "lib"
+            row.update(
+                platform_package=digest(platform_dir / "package.json"),
+                node=digest(platform_dir / "node"),
+                addon=digest(lib / "kernel" / "codegraph-kernel.node"),
+                interpreter=str(loader),
+                lib_tree=binding.lib_tree_digest(
+                    (p.relative_to(lib).as_posix(), digest(p)) for p in lib.rglob("*") if p.is_file()
+                ),
+            )
+        self.platform_dir = platform_dir
         return bindir, cache, loader, library, row
 
     def test_a_synthetic_reviewed_x86_64_row_binds_the_whole_chain(self):
@@ -644,11 +675,159 @@ class X86BindingTests(unittest.TestCase):
                 binding.derive_case_c("codegraph", search_path=str(bindir), machine="x86_64", deadline=sb.Deadline(30))
         self.assertIn("not resolvable through ld.so.cache", raised.exception.message)
 
+    def derive_synthetic(self, bindir, cache, row, machine="x86_64"):
+        with patch.dict(binding.REVIEWED_SHAPES, {(machine, "9.9.9-synthetic"): row}), patch.object(
+            binding, "LD_CACHE_HOST", str(cache)
+        ):
+            return binding.derive_case_c("codegraph", search_path=str(bindir), machine=machine, deadline=sb.Deadline(30))
+
+    def test_every_whole_bundle_pin_refuses_a_one_byte_change(self):
+        bindir, cache, _loader, _library, row = self.bundle(pins=True)
+        self.derive_synthetic(bindir, cache, row)  # the pinned synthetic bundle binds
+        for relative in ("node", "lib/kernel/codegraph-kernel.node", "lib/dist/bin/codegraph.js", "package.json"):
+            with self.subTest(member=relative):
+                path = self.platform_dir / relative
+                original = path.read_bytes()
+                changed = bytearray(original)
+                if relative == "package.json":  # stay valid JSON: one value byte
+                    changed[original.index(b'"description": "s"') + 16] = ord("t")
+                else:
+                    changed[-2] ^= 0x01
+                path.write_bytes(bytes(changed))
+                try:
+                    with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+                        self.derive_synthetic(bindir, cache, row)
+                    self.assertEqual(raised.exception.code, binding.SHAPE)
+                finally:
+                    path.write_bytes(original)
+        wrong = dict(row, interpreter="/lib64/other-loader.so")
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            self.derive_synthetic(bindir, cache, wrong)
+
+    def test_x86_64_images_under_the_aarch64_profile_refuse(self):
+        bindir, cache, _loader, _library, row = self.bundle()
+        # the same synthetic x86_64 images presented as an aarch64 bundle
+        arm_dir = self.platform_dir.parent / "codegraph-linux-arm64"
+        self.platform_dir.rename(arm_dir)
+        meta = json.loads((arm_dir / "package.json").read_text())
+        meta.update(name="@colbymchenry/codegraph-linux-arm64", cpu=["arm64"])
+        (arm_dir / "package.json").write_text(json.dumps(meta))
+        installed = arm_dir.parent.parent.parent
+        package = json.loads((installed / "package.json").read_text())
+        package["optionalDependencies"] = {"@colbymchenry/codegraph-linux-arm64": "9.9.9-synthetic"}
+        (installed / "package.json").write_text(json.dumps(package))
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            self.derive_synthetic(bindir, cache, row, machine="aarch64")
+        self.assertEqual(raised.exception.code, binding.SHAPE)
+        self.assertIn("ELF machine", raised.exception.message)
+
     def test_protected_owner_interpreter_machine_check(self):
         image = self.base / "python"
         image.write_bytes(elf(arch.EM_X86_64, "/lib64/ld-linux-x86-64.so.2"))
         self.assertEqual(po.interpreter_of(str(image), "x86_64"), "/lib64/ld-linux-x86-64.so.2")
         self.assertIsNone(po.interpreter_of(str(image), "aarch64"))
+
+
+_REVIEWED_TARBALL = os.environ.get("C2_X86_REVIEWED_TARBALL", "")
+_INSTALLED_SHIM = "/usr/local/lib/node_modules/@colbymchenry/codegraph"
+
+
+@unittest.skipUnless(
+    _REVIEWED_TARBALL and os.path.isfile(_REVIEWED_TARBALL) and os.path.isdir(_INSTALLED_SHIM),
+    "C2_X86_REVIEWED_TARBALL (the published linux-x64 1.6.2 tarball) and the installed shim",
+)
+class X86ReviewedBytesTests(unittest.TestCase):
+    """The REVIEWED x86_64 1.6.2 row against the REAL published bytes. Members
+    are read from the tarball in memory and written as plain data files (no
+    extraction API, no install, no execution); only the PT_INTERP loader and
+    the system libraries are synthetic (this host is aarch64)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import io
+        import tarfile
+
+        raw = Path(_REVIEWED_TARBALL).read_bytes()
+        anchor = binding.ACQUISITION_ANCHORS[("x86_64", "1.6.2")]
+        import base64
+
+        assert "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode() == anchor["integrity"]
+        cls.base = Path(tempfile.mkdtemp(prefix="c2-x86-reviewed-"))
+        prefix = cls.base / "prefix" / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
+        prefix.mkdir(parents=True)
+        for name in ("npm-shim.js", "package.json"):
+            shutil.copyfile(os.path.join(_INSTALLED_SHIM, name), prefix / name)
+        cls.platform_dir = prefix / "node_modules" / "@colbymchenry" / "codegraph-linux-x64"
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                relative = Path(member.name)
+                if relative.parts[0] != "package" or ".." in relative.parts or relative.is_absolute():
+                    raise AssertionError(f"unexpected member {member.name}")
+                target = cls.platform_dir.joinpath(*relative.parts[1:])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.extractfile(member).read())
+                os.chmod(target, 0o755 if target.name in ("node", "codegraph") else 0o644)
+        cls.loader = cls.base / "ld-linux-x86-64.so.2"
+        cls.loader.write_bytes(elf(arch.EM_X86_64))
+        entries = []
+        for soname in ("libdl.so.2", "libstdc++.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libc.so.6"):
+            library = cls.base / soname
+            library.write_bytes(elf(arch.EM_X86_64))
+            entries.append((X.ld_cache_flags, soname, str(library)))
+        entries.append((X.ld_cache_flags, "ld-linux-x86-64.so.2", str(cls.loader)))
+        cls.cache = cls.base / "ld.so.cache"
+        cls.cache.write_bytes(ld_cache(entries))
+        cls.bindir = cls.base / "bin"
+        cls.bindir.mkdir()
+        (cls.bindir / "codegraph").symlink_to(prefix / "npm-shim.js")
+        os.chmod(prefix / "npm-shim.js", 0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base, True)
+
+    def derive(self, machine="x86_64"):
+        real = os.path.realpath
+        loader = str(self.loader)
+
+        def realpath(path, *a, **k):  # this aarch64 host has no x86_64 loader
+            return loader if path == "/lib64/ld-linux-x86-64.so.2" else real(path, *a, **k)
+
+        with patch.object(binding, "LD_CACHE_HOST", str(self.cache)), patch.object(binding.os.path, "realpath", realpath):
+            return binding.derive_case_c("codegraph", search_path=str(self.bindir), machine=machine, deadline=sb.Deadline(120))
+
+    def test_the_reviewed_bundle_binds_and_each_one_byte_change_refuses(self):
+        bound = self.derive()
+        self.assertEqual(bound.version, "1.6.2")
+        digests = {item.key: item.digest for item in bound.files}
+        row = binding.REVIEWED_SHAPES[("x86_64", "1.6.2")]
+        self.assertEqual(digests[binding.BUNDLE + "/node"], row["node"])
+        self.assertEqual(digests[binding.BUNDLE + "/lib/kernel/codegraph-kernel.node"], row["addon"])
+        self.assertEqual(bound.launcher_digest, row["launcher"])
+        for relative in ("bin/codegraph", "node", "lib/kernel/codegraph-kernel.node"):
+            with self.subTest(member=relative):
+                path = self.platform_dir / relative
+                with open(path, "r+b") as stream:
+                    stream.seek(-2, os.SEEK_END)
+                    original = stream.read(1)
+                    stream.seek(-2, os.SEEK_END)
+                    stream.write(bytes([original[0] ^ 0x01]))
+                try:
+                    with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+                        self.derive()
+                    self.assertEqual(raised.exception.code, binding.SHAPE)
+                finally:
+                    with open(path, "r+b") as stream:
+                        stream.seek(-2, os.SEEK_END)
+                        stream.write(original)
+        self.derive()  # restored bytes bind again
+
+    def test_the_reviewed_x86_64_bundle_never_binds_as_aarch64(self):
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            self.derive(machine="aarch64")
+        self.assertEqual(raised.exception.code, binding.SHAPE)
 
 
 # ----------------------------------------------------------------------------

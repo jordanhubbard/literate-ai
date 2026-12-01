@@ -533,6 +533,20 @@ def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = N
     return facts
 
 
+def require_qualified_profile(machine: str | None = None) -> None:
+    """No-probe gate used at PLANNING and before the applied re-binding: a
+    KNOWN but UNQUALIFIED profile (x86_64: bound and reviewed, never executed
+    natively) refuses typed before any custody or execution. Unknown
+    platforms keep their own refusals (binding shape, ``require_support``)."""
+    profile = PROFILES.get(machine or platform.machine())
+    if sys.platform.startswith("linux") and profile is not None and not profile.qualified:
+        _refuse(
+            UNAVAILABLE,
+            f"{profile.unqualified_reason}; refused before any execution "
+            "(an open release blocker, not completion)",
+        )
+
+
 REQUIRED_FEATURES = ("action_user_notif", "action_trace", "new_listener", "addfd", "close_range", "null_path_statx")
 
 

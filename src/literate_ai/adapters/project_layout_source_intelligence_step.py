@@ -425,8 +425,11 @@ def plan_source_intelligence(root: Path, planned, StepPlan):
         provider = _provider(policy)
         # Case A is identity-only: the reviewed case C binding (no execution),
         # bounded by the PLANNING operation's own budget.
-        from literate_ai.source_intelligence_broker import Deadline
+        from literate_ai.source_intelligence_broker import Deadline, require_qualified_profile
 
+        # An implemented but UNQUALIFIED architecture profile blocks the plan
+        # typed (no binding, no execution).
+        require_qualified_profile()
         # Planning's OWN budget (read-only, outside any apply interval): the
         # same object bounds the binding and the predicted pre-image read.
         planning = Deadline(provider.engine.timeout_seconds)
@@ -750,6 +753,9 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
     # owner is checked first (cheap; before any custody of this step).
     provider = _provider(policy)
     require_protected_owner()
+    from literate_ai.source_intelligence_broker import require_qualified_profile
+
+    require_qualified_profile()  # before the applied re-binding (no probe)
     deadline = Deadline(provider.engine.timeout_seconds)
     effect = _live_effect(root, policy, deadline, provider) if _required(policy) else None
     (expected,) = bound["effects"]
