@@ -11,6 +11,17 @@
   reuse its emulations or share its claims.
 - Numbering: ADR 0081 is reserved for the TEST-CACHE R2 documentation composition (`fc986319a`,
   `work/test-cache-001-consumers`), although this branch's index ends at 0080. This ADR is 0082.
+- Review: Codex's `C2-ADR0082-REVIEW-DECISION.md` approved the DIRECTION only: the hybrid tracer plus
+  ADDFD mechanism, and case A to case C under its constraints. There is no production approval. This
+  revision closes its required contract items in one batch:
+  - the directory namespace and non-empty parity (§4, §5; P9);
+  - full fd ingress (§2; P7);
+  - the owner custody boundary (§10; P8);
+  - the enumerated absence table (§5).
+
+  The platform positives remain open. §12 now carries the x86_64 tables (P10, compiled and checked, not
+  executed) and positive design candidates for macOS and Windows. Each of these is release-blocking until
+  proven.
 
 ## Context
 
@@ -129,9 +140,9 @@ written.
 
 ### 2. Launch: a stage under the broker, then one sealed exec
 
-The broker process B is forked from the owner with the owner's dumpable flag cleared just before the
-fork. B is therefore **non-dumpable from birth**: the mm flags are copied at fork, so a peer handle
-opened earlier on the owner never reaches B's mm. The owner restores its own flag after the fork.
+The broker process B is forked from the owner O, which is non-dumpable for its whole lifetime (§10). B
+is therefore **non-dumpable from birth**: the mm flags are copied at fork. In the bounded P3–P7 proofs,
+B's parent clears its own flag before forking B. P8 proves the owner boundary itself.
 
 B creates its plumbing: a copy-out pipe (provider to B), a copy-in pipe (B to provider) and stdio pipes.
 It then forks the stage, which is broker code that runs before the exec:
@@ -175,12 +186,13 @@ F1 compiles from reviewed tables, in the same shape as ADR 0079's tables but wit
 | Class | Calls | Action |
 |---|---|---|
 | Arch | anything other than aarch64 | `KILL_PROCESS` |
-| Kernel-allowed (no path, anonymous objects only) | read/write and their p/v forms, lseek, close, close_range, dup, dup3, fstat, fstatfs, fsync, fdatasync, ftruncate, mmap, munmap, mremap, mprotect (JIT, §7), madvise, brk, futex, set_robust_list, rseq, set_tid_address, the id queries, capget, sched_get*, sched_yield, uname, getrandom, clocks and sleeps, signal masks and handlers, exit, exit_group, epoll*, eventfd2, pipe2, getdents64, ppoll, pselect6, membarrier, sysinfo, getrusage, umask, set/getsockopt, shutdown, wait4, waitid | `ALLOW` |
+| Kernel-allowed (no path, anonymous objects only) | read/write and their p/v forms, lseek, close, close_range, dup, dup3, fstatfs, fsync, fdatasync, ftruncate, mmap, munmap, mremap, mprotect (JIT, §7), madvise, brk, futex, set_robust_list, rseq, set_tid_address, the id queries, capget, sched_get*, sched_yield, uname, getrandom, clocks and sleeps, signal masks and handlers, exit, exit_group, epoll*, eventfd2, pipe2, ppoll, pselect6, membarrier, sysinfo, getrusage, umask, set/getsockopt, shutdown, wait4, waitid | `ALLOW` |
 | Register-checked | `clone` only with exactly the glibc thread flags `0x3d0f00` (else EPERM); `ioctl` TCGETS, FIONBIO, FIOCLEX, FIONCLEX only (else ENOTTY); `fcntl` DUPFD, GETFD, SETFD, GETFL, SETFL, GETLK, SETLK, SETLKW, DUPFD_CLOEXEC, GET_SEALS only (else EINVAL); `prctl` SET_NAME, GET_NAME, GET_DUMPABLE, SET_VMA only; `socketpair` AF_UNIX only; `prlimit64` pid 0 only | ALLOW or ERRNO |
 | Refused EPERM | fchmod(at), fchown(at), all xattr forms, utimensat (including futimens), fallocate, flock, socket, bind, listen, accept, connect, sendto, recvfrom, sendmmsg, recvmmsg, ptrace, process_vm_*, kcmp, pidfd_open, pidfd_getfd, pidfd_send_signal, kill, memfd_create, memfd_secret, userfaultfd, open_by_handle_at, name_to_handle_at, setns, unshare, mount family, chroot, pivot_root, symlinkat, linkat, mknodat, statfs, fchdir | ERRNO |
 | Refused ENOSYS | clone3 (glibc falls back to the checked clone), io_uring_* (libuv falls back), openat2 | ERRNO |
 | Tracer-checked | tgkill, tkill: target in the provider's own thread group only | TRACE |
-| NULL-path forms | newfstatat and statx with `args[1] == NULL` (fd-only, kernel ≥ 6.11): no path exists | ALLOW |
+| NULL-path forms | newfstatat and statx with `args[1] == NULL` AND the cookie in x5. Only the broker's own rewrite produces this (fd-only, kernel ≥ 6.11). A provider-issued NULL-path call goes to TRACE | ALLOW, else EPERM or TRACE |
+| **Served descriptor calls** | fstat, getdents64: answered through the fd identity oracle (§4). A directory proxy gets a synthetic stat or a listing; any other fd continues (fstat) or gets ENOTDIR (getdents64) | `TRACE` |
 | **Served path calls** | openat, newfstatat, statx, faccessat(2), readlinkat, getcwd, chdir, execve(at), unlinkat, mkdirat, renameat2, truncate | `TRACE` (or `USER_NOTIF` only with the 64-bit cookie in x5, §4) |
 | Everything else, including unknown numbers | — | `TRACE` default: ENOSYS and a sticky refusal |
 
@@ -212,12 +224,36 @@ as tracer, **makes the stopped provider thread copy its own argument**:
   every other thread's seccomp stop until the injection completes. The `init` diagnostic found this
   race in the proof broker, and the rule is now a contract obligation. A count mismatch on a pipe (the
   provider writing into its own plumbing) is a sticky refusal, never a reinterpretation.
-- **`dirfd` other than `AT_FDCWD`.** These are resolved through an **fd identity oracle**:
-  1. an injected `fstat(dirfd, buf)` into the provider's own buffer;
-  2. a copy-out of its `st_ino`;
-  3. a match against B's served directory proxies.
+- **The fd identity oracle.** It is register-only and uses no provider scratch memory. It applies to a
+  `dirfd` other than `AT_FDCWD`, to `fstat` or `""`+`AT_EMPTY_PATH` stats, and to `getdents64`. B
+  injects, in order:
+  1. `fcntl(fd, F_GET_SEALS)`:
+     - EBADF answers EBADF;
+     - any seal set other than the directory-proxy class `SEAL|SHRINK|GROW|WRITE|FUTURE_WRITE` means
+       "not a directory proxy". Inputs carry `0xF`; outputs, created without `MFD_ALLOW_SEALING`, carry
+       `0x1`; pipes answer EINVAL;
+  2. `lseek(fd, 0, SEEK_CUR)`, which reads the description's cursor;
+  3. `lseek(fd, 0, SEEK_END)`, whose result is the proxy's unique sealed sparse size. That size names
+     the directory key;
+  4. `lseek(fd, cursor, SEEK_SET)`, which restores the cursor.
 
-  This is designed but **not yet proven** (open question 2).
+  Any inconsistency is a sticky refusal: a negative result, a restore that is not exact, or an unknown
+  size.
+
+  Stale or reused descriptor numbers cannot be misattributed, for two reasons:
+  - identity is read from the object at the moment of the call, never from a broker-side fd-number
+    table;
+  - the provider cannot add seals, because `F_ADD_SEALS` is outside the fcntl allowlist.
+
+  A race through dup, close or a concurrent cursor change between injections can come only from the
+  provider's own threads. Those threads cannot be held at a kernel-allowed call, so such a race is
+  provider self-confusion. It is detected as an inconsistency where it is observable, and it never
+  reaches a host object.
+- **`getdents64`** packs `linux_dirent64` records from the bound listing, starting at the description's
+  cursor (the entry index), up to `count`. It returns EINVAL if the first record does not fit. It
+  copies the records in, then advances the cursor with an injected `lseek`. Duplicates share the cursor
+  through the kernel description; reopens do not. Every entry and byte is charged against the run's
+  listing bounds (`listing_bound`, a sticky refusal).
 
 Because B never resolves a provider-supplied string on the host, racing the provider's path memory
 changes at most WHICH namespace object is served, and the provider is non-dumpable, so a peer cannot race
@@ -233,15 +269,36 @@ it at all.
   coherent. Stat answers report the memfd's own inode, so SQLite does not see the database as moved.
   `unlink` of an output removes it from the table. `O_EXCL` and `O_TRUNC` are emulated. `mkdir` of the
   data directory answers `EEXIST`.
-- **Directories** are answered from bound facts: stat and access are served now. Directory handles
-  (`O_DIRECTORY`) and `getdents64` listings come through anonymous proxy objects and the fd identity
-  oracle. **Not yet built:** `init` currently indexes no files (open question 2).
-- **Synthetic answers** come only from a reviewed table, for example `/proc/self/exe` → `/cg/node`.
-  Unbound kernel views are answered `ENOENT`, never continued:
-  - `/proc/self/{maps,cgroup}`, `/proc/{meminfo,stat,version_signature}`;
-  - `/sys/devices/system/cpu/online`, `/dev/null`, `/etc/ssl/openssl.cnf`, `/etc/ld.so.preload`.
+- **Directories.** Each directory key of the finite sealed snapshot has one anonymous **directory
+  proxy**: a memfd of unique sealed sparse size, carrying the directory seal class. It is never a host
+  object and never writable.
+  - An open of a directory key (read-only; write intent or `O_CREAT` gives EISDIR) is answered by ADDFD
+    with a NEW description, which has its own cursor.
+  - `O_DIRECTORY` on a file gives ENOTDIR.
+  - `stat` and `fstat` of a proxy give a synthetic directory stat.
+  - `getdents64` gives the bound listing: `.`, `..`, then sorted children with `d_type` and stable
+    synthetic inodes. The data directory's listing includes the outputs currently present.
+  - Relative calls resolve through the oracle.
+  - Known divergence: `read` or `mmap` of a proxy returns zeros instead of EISDIR. That is provider
+    self-confusion only.
+  - There is no pathname backdoor and no writable host directory proxy. Foreign and application data
+    are never touched, because the snapshot is a sealed copy.
+- **Absence.** Below a namespace **root** (the project, the bundle, the bound library directory, and
+  the virtual `HOME` and `TMPDIR`), an unbound key is **snapshot absence**, `ENOENT`. Outside every
+  root, only the reviewed, enumerated `KERNEL_VIEW_ABSENT` table answers `ENOENT`:
+  - `/proc/self/{maps,cgroup,exe}`, `/proc/{meminfo,stat,version,version_signature}`,
+    `/proc/sys/vm/overcommit_memory`;
+  - `/sys/devices/system/cpu/online`, `/sys/fs/cgroup/memory.max`,
+    `/sys/fs/cgroup/memory/memory.limit_in_bytes`;
+  - `/dev/null`, `/dev/urandom`, `/etc/ld.so.preload`, `/etc/localtime`, `/etc/ssl/openssl.cnf`,
+    `/usr/share/zoneinfo`.
 
-  node, `codegraph --version` and `codegraph init` tolerate this.
+  Every other path is an **unreviewed path**, a sticky refusal: an unexpected provider requirement
+  refuses, or the reviewed table is extended by review, and never falls through to the host. The table,
+  the roots and the synthetic links are bound into the **namespace identity**, which is part of the run
+  identity. The table was enumerated from the actual provider runs (P2, P2b, P9). It makes no
+  native-input-coverage claim.
+- **Synthetic answers** come only from a reviewed table, for example `/proc/self/exe` → `/cg/node`.
 - **Discarded:** `.gitignore`, the sidecars, the lock and any other output. Only `codegraph.db` can be
   published.
 
@@ -330,29 +387,84 @@ ancestor nor a descendant:
 
 **SQLite integrity is not part of authenticity.** It stays a separate health check in `_seal_held`.
 
-### 10. Canonical stage: publication
+### 10. The owner custody boundary and canonical publication
 
-Copy-out and sealing run **inside B**, after §8:
+Codex reproduced the gap this section closes (`c2-owner-fd-counter`). A same-uid sibling reopens a
+**dumpable** owner's held, writable stage descriptor through `/proc/<owner>/fd`, even under Yama 1,
+because this is a PTRACE_MODE_READ check. The acceptance pipe is reopenable the same way, so a returned
+digest is no independent authority. Protecting P and B alone therefore proves nothing about the
+accepted bytes.
 
-1. read `codegraph.db` (with `-wal` required empty or absent) from its memfd into B's memory;
-2. run C2's in-memory `_seal_held` (deserialize, backup, integrity_check, serialize, WAL to legacy
-   header);
-3. compute the acceptance digest;
-4. write the sealed bytes into the core-15 exclusively created **held** file descriptor. B inherits
-   that descriptor; it lives inside the `hold_witnessed_staging` stage, whose parent chain was created
-   by `create_witnessed_directory`.
+**Boundary.** The update owner process O must satisfy all of the following:
 
-The owner then:
+- it is in the initial user namespace;
+- it is **non-dumpable for its whole lifetime, from before any C2 custody handle exists**: the core-15
+  stage and area descriptors, the held output file, the data-directory parents, B's pipes and B itself;
+- it stays non-dumpable through canonical publication, the linearization read and the journal commit.
 
-- verifies the staged bytes against B's digest through the held descriptor;
-- publishes only through the existing journaled no-replace publication bound to the recorded parent
-  nodes.
+**How the owner becomes non-dumpable.** At the entry of an update that includes the required
+source-intelligence step, before opening any project object, the CLI **re-execs itself** with
+`execveat` of a sealed, execute-only (0100) memfd copy of its interpreter's `PT_INTERP` loader. The argv
+is `[loader, sys.executable, <original argv>]`.
+
+- The result is a FRESH mm that `would_dump` makes non-dumpable.
+- The venv semantics are unchanged: `sys.executable`, `sys.prefix` and dependencies were verified, and
+  `PR_GET_DUMPABLE` is 2.
+- Every descriptor other than stdio is closed or CLOEXEC before the re-exec, so no pre-existing object
+  handle is carried into custody.
+- O checks `PR_GET_DUMPABLE != 1`. Otherwise it refuses
+  `project.source_intelligence_confinement_unavailable` before any custody exists.
+- **Dumpability is never restored.** Toggling it late is not claimed to revoke anything.
+- B is forked from O and inherits non-dumpability. P is non-dumpable from its own exec-only exec (§2).
+
+**Pre-existing handles.**
+
+- A peer's `/proc/<pid>/mem` handle opened before the re-exec refers to the OLD mm: a write through it
+  after the exec writes 0 bytes (P8). This holds even when the peer holds a Yama ptracer exception that
+  persists across the exec.
+- A peer's pidfd gives nothing, because `pidfd_getfd` needs attach.
+- Descriptors that peers hold on host objects are host-path access, covered below.
+- Root and `CAP_SYS_PTRACE` holders are out of scope.
+
+**The path channel.** It remains, honestly. The core-15 stage, a 0700 directory owned by the uid,
+excludes other users but **not** a same-uid peer. A peer can always write the staged or published inode
+**by path**. Non-dumpability cannot change that, and no same-uid mechanism can. Authenticity is
+therefore defined at a **linearization point** inside the canonical publication, and core-15 custody is
+kept intact:
+
+1. B computes the acceptance digest after §8, in non-dumpable memory: copy out the memfd, then
+   `_seal_held`.
+2. B hands the sealed bytes and the digest to O over a pipe only the two hold.
+3. O writes the bytes with C2's `_write_held_file` into the area created by core-15's
+   `hold_witnessed_staging` (parents from `create_witnessed_directory`). It keeps a held descriptor of
+   that exact inode.
+4. O verifies the content against the digest **before** publication, as an early refusal.
+5. O publishes through the existing journaled no-replace publication bound to the recorded parent
+   nodes.
+6. **Linearization:** after the publication step and BEFORE the journal's commit record, O re-reads the
+   published inode through its held descriptor. It requires the digest to equal B's, and the published
+   name to still be that inode.
+
+**Outcomes.**
+
+- **Mismatch** gives `project.source_intelligence_output_unauthentic`, and the canonical core-15
+  compensation restores the pre-image. In P8 the pre-image is absence, and exactly the held published
+  node is removed.
+- **Changes after the linearization point** are post-publication mutations of a host file. They are
+  exactly like any other published repository file: **not prevented**, and detected by C2's existing
+  currentness check (the database identity bound in the plan). P8 shows the detection.
+
+**What this does not change.** Nothing here weakens core-15:
+
+- witnessed staging, held parents, no-replace and the journal are unchanged;
+- the verification is added at the end;
+- the core-15 helpers used in P8 are the real ones.
+
+An O_TMPFILE-plus-`linkat` publication would remove the pre-publication path window entirely. It
+changes the canonical publication form, so it is left as open question 2 rather than assumed.
 
 `_make_held_directory`, the shadow and scratch directories, `_ISOLATION_WRAPPER`, `_isolation_preexec`
 and the user and mount namespace are **retired**: the broker needs no host scratch.
-
-The owner's own memory is the trust anchor of every custody claim in this framework, including journals
-and witnesses, so B returns only a digest and a status to it, never authority (open question 3).
 
 ### 11. Support and typed refusals (interim safety only)
 
@@ -379,12 +491,54 @@ The other refusal codes are:
 
 ### 12. Platforms
 
-- **Linux aarch64** is the only proven platform.
-- **Linux x86_64** needs its own reviewed tables (syscall numbers, register conventions, `fork`/`vfork`
-  and the arch check). It is not done.
-- **macOS and Windows** have no designed or proven equivalent. Their positive requirement for the
-  required provider **remains**, and today they can only refuse with a typed refusal. That is a
-  release blocker for those platforms, not a waiver.
+Every platform below carries the SAME positive requirement as Linux aarch64: the configured provider builds the
+index, and only provider-written bytes are accepted. A typed refusal is interim safety on every platform and
+is **release-blocking** until that platform's positive is proven. It is never completion.
+
+- **Linux aarch64.** This is the only platform with executed proofs (P0–P9).
+- **Linux x86_64.** The reviewed tables now exist as data (P10). They cover:
+  - syscall numbers resolved through libseccomp 2.5.5 `SCMP_ARCH_X86_64`, with every name resolving;
+  - the legacy path calls (`open`, `creat`, `stat`, `lstat`, `access`, `readlink`, `mkdir`, `rmdir`, `unlink`,
+    `rename`, `renameat`), which are SERVED like their `*at` forms and never continued;
+  - `fork`, `vfork`, the `*chmod`/`*chown`/`link`/`symlink`/`mknod`/`utime*` legacy forms and `iopl`, `ioperm`
+    and `modify_ldt`, which are EPERM;
+  - the old `getdents`, which is ENOSYS;
+  - `arch_prctl`, register-checked to `ARCH_SET_FS` and `ARCH_GET_FS` only;
+  - a KILL for the x32 ABI bit and for every foreign arch.
+
+  The register conventions are: `orig_rax` holds the number, `rax` the result, the arguments are rdi, rsi,
+  rdx, r10, r8 and r9, the cookie is in r9 (`args[5]`), and a rewind is `rip -= 2`.
+
+  P10 compiles the F1, and an exhaustive interpreter checks it: 2373 rows, 0 mismatches. The same
+  interpreter, run against the LIVE aarch64 F1, matches the expectation model. **Not executed.** No x86_64
+  host is authorized here, so the x86_64 positive (P2–P9 on x86_64) stays unmet.
+- **macOS: positive design candidate, unproven, release-blocking.** The mechanism is a launcher-applied
+  deny-default Seatbelt profile (`sandbox_init`):
+  - file reads only on a per-run private copy of the snapshot and of the bound bundle;
+  - file writes only in a per-run output directory;
+  - no `process-fork` or `process-exec` after launch, no network, no Mach lookups beyond a reviewed list.
+
+  Identity binds the bundle's sealed copies and code signatures. Shutdown uses `kqueue` `EVFILT_PROC` plus
+  a process-group census.
+
+  **The unresolved positive-authenticity problem.** macOS has no memfd or anonymous file a same-uid peer
+  cannot reach. Hardened runtime without `get-task-allow` blocks `task_for_pid` by same-uid peers, so
+  memory is protected, but the output FILE stays writable by path. Authenticity therefore needs a
+  different principal for the output store (a dedicated-user helper), or a proven OS-mediated container
+  protection (App Sandbox container under TCC app-data protection). Either one has to be proven against a
+  same-uid peer counter like P3/P8 before any claim is made. Until then, typed refusal is the only behaviour.
+- **Windows: positive design candidate, unproven, release-blocking.** The mechanism has four parts:
+  - **Confinement:** the provider runs in an AppContainer, or under a restricted, low-integrity token, inside
+    a Job object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, an active-process limit, UI restrictions).
+  - **Inputs:** sealed copies in a per-run directory, with an ACL granting only the AppContainer SID read.
+  - **Outputs:** in a per-run directory that the AppContainer SID can write.
+  - **Shutdown:** the job's completion port reports zero active processes before any output is read.
+
+  **The unresolved positive-authenticity problem.** A same-user, medium-integrity peer can still open the
+  output files, and it holds `WRITE_DAC` on objects it owns. A medium-integrity peer is not stopped by a
+  low-integrity label on the provider's process either. As on macOS, authenticity needs a different
+  principal or a proven OS mechanism, plus the same peer counters. Until then, typed refusal is the only
+  behaviour.
 
 ### 13. Run identity
 
@@ -411,69 +565,74 @@ The following are outside this ADR's claims:
 - The owner process's memory before B forks.
 - Provider self-confusion. For example, the provider writing into its own plumbing pipe is detected
   and refused, but it is not modelled as an attack.
-- Performance at full scale. On the empty fixture `init` took 6130 trace stops in 1.9 s; directory
-  emulation is unmeasured.
+- Performance at full scale. On the 7-file git fixture (P9), `init` took 6989 trace stops and 1209 ADDFDs
+  in 2.6 s, `status` 1773 stops in 0.6 s and `sync` 2154 stops in 0.8 s. Scaling to real repositories is
+  unmeasured.
+- A full-graph or cross-platform claim. P9 is parity on two small fixtures only.
 
 ## Evidence
 
-Proof bundle: `~/.local/share/fleet-migration/puck-volume/tmp/c2b-proofs/`. It holds the scripts, the
-raw reports and `SHA256SUMS`. The manifest's sha256 is `33d7faf3171048cc4934dee39c0815e487b173cfd61cb8fe1a64a4553bd139b1`
-(52 files). The broker harness `scripts/c2bbroker.py` is `20fafe07…d919`. All proofs are PROOF ONLY and are reproduced by `scripts/run_all.sh` in
-13.2 s. The harness `c2bbroker.py` is not the production owner.
+Proof bundle: `~/.local/share/fleet-migration/puck-volume/tmp/c2b-proofs/`. It holds the scripts, the raw
+reports and `SHA256SUMS`.
+
+- **The current manifest** has sha256 `a882c76d19a03dde48c949a112ed0402c50cece170356136a720acd58f533047`
+  and lists 192 files. It comes from ONE frozen union pass, `scripts/run_all.sh` with rc 0 in 34.5 s
+  (`raw/union-pass.log`).
+- **The broker harness** `scripts/c2bbroker.py` is `da19f5b4…33bf`. It adds the directory namespace and the
+  fd identity oracle. It **supersedes** `20fafe07…d919`, the harness Codex reviewed, so every P0–P10 result
+  below needs Codex's review of this harness before it counts.
+- **Earlier raw trees are archived, not deleted.** They are under `raw-archive/manifest-93a07324/` and
+  `raw-archive/union1-42c8710d/`, the latter being a superseded first union pass before the publication fix.
+  The raw tree of manifest `33d7faf3…` was overwritten by an earlier concurrent run and is not recoverable;
+  that is disclosed here.
+- **No positive here is production acceptance.**
 
 | Proof | Result |
 |---|---|
-| P0 host facts | aarch64 7.0.0-1025-nvidia. Yama ptrace_scope 1, fs.suid_dumpable 2, vm.memfd_noexec 0, actions include user_notif and trace. LSMs: lockdown, capability, landlock, yama, bpf, ima, evm. |
-| P1 binding | The derived case C argv and path equal the configured command's actual final execve. The C2 environment keys are equal; the additions are only `CODEGRAPH_HOST_PPID` and `PWD`. The configured command prints 1.6.2. The chain and closure digests are recorded. |
-| P2a path read | Provider non-dumpable (`PR_GET_DUMPABLE`=2). B, as tracer and parent, is denied `process_vm_readv` (EPERM) and `/proc/P/{mem,maps,environ,fd}` (EACCES). B still reads a page-straddling key, answers EFAULT for an unmapped pointer, and serves fd, stat, NULL-path and readlink answers. The 0500 control shows dumpable=1 and B's access OK. |
-| P2 sealed exec | The bundled node runs from sealed copies: `v24.16.0`. It dlopens the sealed `codegraph-kernel.node` (5 exports). In the control, every executable mapping is a sealed memfd or `[vdso]`. |
-| P2b actual case C | `codegraph.js --version` prints `1.6.2`, with the served `lib/` tree digest equal to P1's. `init /proj` exits 0 and prints "No files found to index", because directory opens are refused. That is a **zero-work diagnostic, NOT compatibility evidence** and not a positive (see Unmet obligations). |
-| P3 authenticity | Control: the foreign write is accepted. Protected: 300 of 300 peer attempts are denied and the accepted digest is the provider's own bytes. Signal: refused. |
-| P4 shutdown | Tail: POLLHUP only after the last thread; the read includes `TAIL-END`. Escape: no POLLHUP, refused, never read. Deadline: refused. |
-| P5 FD authority | Every metadata call is refused on input, output and stdio. Output write, truncate, POSIX lock and shared mmap are allowed. Import, network and process calls are refused. Host paths are never continued. The fixture is unchanged. |
-| P7 inherited fds | Host fds at 70000 and 499999 (`RLIMIT_NOFILE-1`) give EBADF in the provider, and the fixture is unchanged. **Alias:** sources pre-placed on other fixed slots plus a host fd on fixed slot 1003 still deliver the right objects, and the host fd is dropped. **Positive control:** with the test-only `control_keep_fd=70000`, the same write changes the fixture. This answers Codex's `c2-high-fd-counter`. |
-| P6 support | Host supported. Simulated USER_NOTIF or ADDFD absence refuses typed before any stage. |
+| P0 host facts | aarch64 7.0.0-1025-nvidia. Yama ptrace_scope 1, fs.suid_dumpable 2, vm.memfd_noexec 0, actions include user_notif and trace. |
+| P1 binding | The derived case C argv and path equal the configured command's actual final execve. The environment delta is only `CODEGRAPH_HOST_PPID` and `PWD`. The configured command prints 1.6.2. |
+| P2a path read | The provider is non-dumpable. As tracer, B is denied `process_vm_readv` and `/proc/P/{mem,maps,environ,fd}`, and still reads paths by register self-copy. The 0500 control is dumpable. |
+| P2 sealed exec | The bundled node `v24.16.0` and `codegraph-kernel.node` run from sealed copies. In the control, every executable mapping is a sealed memfd or `[vdso]`. |
+| P2b case C | `--version` prints 1.6.2, with the served `lib/` digest equal to P1's. `init /proj` now indexes the one-file fixture (1 file, 3 nodes, 3 edges). This is a smoke check; P9 is the parity evidence. |
+| P3 authenticity | Control: the foreign write is accepted. Protected: every peer attempt on P and B is denied, and the accepted digest is the provider's own bytes. Signal: refused. |
+| P4 shutdown | Tail: POLLHUP only after the last thread. Escape: no POLLHUP, refused, never read. Deadline: refused. |
+| P5 FD authority | Metadata calls are refused on every class, import and network are refused, and the host fixture is unchanged. |
+| P6 support | Simulated USER_NOTIF or ADDFD absence refuses typed before any stage. |
+| P7 inherited fds | Host fds at 70000 and 499999, and an alias on slot 1003, give EBADF, and the fixture is unchanged. The `keep_fd=70000` control does change the fixture. Codex's repair replay closed `c2-high-fd-counter`. |
+| P8 owner boundary | The owner uses the real core-15 `hold_witnessed_staging` and `create_witnessed_directory` and C2's `_write_held_file`, against a same-uid sibling peer. **control** (dumpable owner): the peer writes the stage and forges the digest through `/proc/O/fd`, and the owner ACCEPTS foreign bytes. **protected** (an exec-only sealed-loader re-exec, non-dumpable before any custody handle): every channel is denied, and the accepted bytes are authentic. **pathwrite** (the peer writes the stage by path): refused at linearization with `output_unauthentic`, and compensated. **postlin** (a write after linearization): not prevented, but detected by the currentness check. P8 runs with this session's own venv (`tmp/c2b-venv`, the pyproject dependencies). |
+| P9 non-empty parity | The configured provider, case A on the host versus case C under the broker, runs `init`, `status`, an edit, `sync` and `status`. All exits are 0, the shutdown witness holds on every command, and nothing is sticky. **plain** fixture: 14 nodes and 17 edges, then 15 and 19. **git** fixture: a `.gitignore`'d `build/`, a tracked-but-ignored file, an untracked file and an ignored log. The broker's snapshot is the PRODUCTION C2 inventory (`_source_paths`, git-visible). Counts are 17 nodes and 22 edges, then 18 and 24. In both modes the node and edge SETS equal the host's, the status counts are equal, and integrity is ok. **Publication:** after `init` and after `sync`, the bytes are sealed by the PRODUCTION `_seal_bytes` into a held `hold_witnessed_staging` area. That stage stays held through publication. The bytes go into a `create_witnessed_directory` generation via `renameat2(RENAME_NOREPLACE)` relative to held descriptors, and are re-read through the held descriptor afterwards. The process is non-dumpable, every descriptor is CLOEXEC, and each later command starts from the PUBLISHED bytes. `PARITY` also requires the published sync generation's graph to equal the host graph. **Modeled boundary (explicit):** the `renameat2` stands in for C2's journaled no-replace publication. The journal record, commit and compensation are not exercised by P9; P8 exercises the linearization and compensation. |
+| P10 x86_64 tables | Syscall numbers come from libseccomp 2.5.5 (`SCMP_ARCH_X86_64`), and every name resolves. The legacy path calls are served, and x32 and foreign arches KILL. A 607-instruction F1 is checked by an exhaustive interpreter: 2373 rows, 0 mismatches. The LIVE aarch64 F1 matches the same model with 0 mismatches. **Compiled, NOT executed on x86_64.** |
 
 ## Unmet obligations
 
-These are implementation and proof obligations, not open choices. Until each is met, no compatibility
-or positive claim exists for the real provider under this broker.
+These are implementation and proof obligations, not open choices.
 
-1. **The directory namespace.** How the provider enumerates source directories through the broker:
-   - served directory handles with no host object;
-   - directory fd identity (the oracle in §4) for `openat` and `getdents64` relative to a directory;
-   - emulated listings bound to the sealed source snapshot, with cursor semantics shared by duplicates.
-
-   Proven today: stat and access of directories only. Every directory open is refused, which is why the
-   P2b `init` found no files.
-2. **A real, non-empty graph's correctness.** The case C provider under the broker must do `init` on a
-   non-empty source fixture, then `status`, an edit and `sync`, then `status`. The node and edge counts
-   must equal a host-path run of the same fixture, `PRAGMA integrity_check` must be ok, and the run must
-   finish with the shutdown witness, `_seal_held` and canonical-stage publication. A zero-work `init`
-   (P2b) is NOT compatibility acceptance. The audit's earlier non-empty runs (10/10, then 11/12) used the
-   insecure continuing probe and do not count.
-3. A reviewed production owner implementing §1–§13, including the x86_64 tables, with its own
+1. **Codex review of the new harness** (`da19f5b4`), of `p9_parity.py` and `p10_x86_64_tables.py`, and of
+   the P0–P10 outputs under manifest `a882c76d…3047`. Until then none of them count.
+2. **The canonical journaled publication in P9.** P9 models it with `renameat2` (see Evidence). The
+   production owner must publish through C2's journal, with this linearization re-read before the commit.
+3. **A reviewed production owner** implementing §1–§13 (including the owner re-exec of §10), with its own
    counters.
+4. **The platform positives.** None of these is a waiver; each is release-blocking:
+   - x86_64 execution of P2–P9;
+   - macOS and Windows: the §12 candidates must be proven against same-uid peer counters.
+5. **Scale.** Real-repository runs, with directory-namespace budgets and timings.
 
 ## Open questions for review
 
-1. Is the hybrid design acceptable as the only non-dumpable-compatible path reader? It combines
-   ptrace (`RET_TRACE`) register self-copy with a cookie re-route to USER_NOTIF for ADDFD.
-2. Directory handles, `getdents64` and the fd identity oracle are designed and unproven. They are
-   required for a real `init` that indexes sources, and for its performance at scale.
-3. Owner boundary. B runs `_seal_held` and writes the held descriptor, and the owner verifies the
-   digest. Is that sufficient, given that the owner process is dumpable and Yama-dependent for peer
-   memory writes? Or must the whole update owner run non-dumpable?
-4. Are `ENOENT` answers for unbound kernel views acceptable, versus reviewed synthetic answers?
-5. Should a `fs.suid_dumpable=1` host refuse, as proposed?
-6. Is case A as identity-only (never run) acceptable as binding the configured provider?
-7. macOS, Windows and Linux x86_64 positive designs.
-8. Signals: should any foreign signal refuse the run, as proposed?
+Codex's review decision answered the original eight questions. These remain:
+
+1. The fd identity oracle (§4): is the register-only `F_GET_SEALS`/`lseek` protocol and its sticky
+   inconsistency rule acceptable as the directory-descriptor identity?
+2. Should the production publication use O_TMPFILE plus `linkat` to remove the pre-publication path window
+   (§10)? That changes the canonical form.
+3. Which principal should macOS and Windows use for the output store: a dedicated-user helper, or an OS
+   container protection (§12)?
 
 ## Consequences
 
-- C2 stays on HOLD until three things exist: a reviewed owner implementing this contract, the
-  directory-handle proof, and a real positive `init` and `sync` with sources and publication through
-  the canonical stage.
+- C2 stays on HOLD. Nothing here is production approval.
+- The broker direction now has non-empty, git-backed parity evidence on two small fixtures. That evidence is
+  pending Codex review of the new harness.
 - ADR 0079 is untouched.
 - No production broker code exists until review.
