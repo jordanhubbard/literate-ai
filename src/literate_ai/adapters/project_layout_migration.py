@@ -1089,6 +1089,11 @@ def _lock_file_identity(path: Path):
         kernel.close(handle)
 
 
+def _windows_lock_handoff() -> bool:
+    """Windows cannot rename a directory holding the lock owners' handles."""
+    return os.name == "nt"
+
+
 class _Reservation:
     """Held current and framework-coordinate locks for one metadata step."""
 
@@ -1104,6 +1109,10 @@ class _Reservation:
         self.descriptors = {} if descriptors is None else descriptors
         self._stack = ExitStack()
         held.enter_context(self._stack)
+        # The ROOT coordinates' L3/L4 locks (``_reserve``): held in their own
+        # stack so a Windows handoff can release and re-acquire them in
+        # level order around the future set (S7, design §8.3).
+        self._root_upper: ExitStack | None = None
         _hold_framework_locks(self._stack, root, framework, self.descriptors, levels)
 
     def hold(self, levels: tuple) -> None:
@@ -1130,8 +1139,16 @@ class _Reservation:
         files are re-acquired at the target before any further effect. The
         layout lease (L1) stays held throughout; a peer that took a lock in the
         handoff makes the timeout-0 re-acquisition refuse (journal retained).
+
+        S7 order (design §8.3): the root L3/L4 locks are held ABOVE the
+        future set's L2, so re-acquiring the future set while they stay held
+        would be an inversion (L2 after L4; the enforced ledger refuses it).
+        The handoff therefore also releases the root L3/L4 set (native IDs
+        recorded; L1 and the root L2-legacy lock stay held), then re-acquires
+        LEVEL BY LEVEL: target L2, root L3 + target L3, root L4 + target L4,
+        each re-proved by native file ID after the re-acquisition.
         """
-        if os.name != "nt" or source != self._framework:
+        if not _windows_lock_handoff() or source != self._framework:
             yield
             if source == self._framework:
                 # POSIX: the same held descriptors now name the target.
@@ -1139,21 +1156,47 @@ class _Reservation:
             return
         names = [path.relative_to(source) for path in _known_locks(self._root, source)]
         identities = {name: _lock_file_identity(source / name) for name in names}
+        root_upper = self._root_upper
+        root_identities = {}
+        if root_upper is not None:
+            root_identities = {
+                path: _lock_file_identity(path)
+                for path in _known_locks(self._root, self._root)[1:]
+            }
+            root_upper.close()
+            for path in root_identities:
+                self.descriptors.pop(path, None)
         self._stack.close()
         for path in [p for p in self.descriptors if p.is_relative_to(source)]:
             self.descriptors.pop(path)
         yield
         if list(_known_locks(self._root, target)) != [target / n for n in names]:
             _fail("recovery_conflict", "framework lock coordinates differ at target")
-        for name, identity in identities.items():
-            if _lock_file_identity(target / name) != identity:
-                _fail("recovery_conflict", "framework lock changed during handoff")
+
+        def _prove():
+            for name, identity in identities.items():
+                if _lock_file_identity(target / name) != identity:
+                    _fail("recovery_conflict", "framework lock changed during handoff")
+            for path, identity in root_identities.items():
+                if _lock_file_identity(path) != identity:
+                    _fail("recovery_conflict", "root lock changed during handoff")
+
+        _prove()
         self._framework, self._stack = target, ExitStack()
         self._held.enter_context(self._stack)
-        _hold_framework_locks(self._stack, self._root, target, self.descriptors)
-        for name, identity in identities.items():
-            if _lock_file_identity(target / name) != identity:
-                _fail("recovery_conflict", "framework lock changed during handoff")
+        if root_upper is not None:
+            self._root_upper = ExitStack()
+            self._held.enter_context(self._root_upper)
+        _hold_framework_locks(self._stack, self._root, target, self.descriptors, ("L2",))
+        for level in ("L3", "L4"):
+            if root_upper is not None:
+                _hold_framework_locks(
+                    self._root_upper, self._root, self._root, self.descriptors, (level,)
+                )
+            _hold_framework_locks(
+                self._stack, self._root, target, self.descriptors, (level,)
+            )
+        _prove()
 
 
 def _root_lock_candidates(root: Path) -> tuple[str, ...]:
@@ -1182,8 +1225,12 @@ def _reserve(root: Path, future: Path):
         # L4 manifest locks; never a lower level after a higher one.
         _hold_framework_locks(held, root, root, descriptors, ("L2",))
         reservation = _Reservation(root, held, future, descriptors, ("L2",))
+        reservation._root_upper = ExitStack()
+        held.enter_context(reservation._root_upper)
         for level in ("L3", "L4"):
-            _hold_framework_locks(held, root, root, descriptors, (level,))
+            _hold_framework_locks(
+                reservation._root_upper, root, root, descriptors, (level,)
+            )
             reservation.hold((level,))
         reservation.created_root = created_root
         yield reservation

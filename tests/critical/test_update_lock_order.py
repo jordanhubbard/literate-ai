@@ -324,5 +324,258 @@ class InversionDeadlockTests(unittest.TestCase):
             manager.shutdown()
 
 
+
+
+class WindowsHandoffOrderTests(unittest.TestCase):
+    """S7 Windows variant (MOCKED KERNEL; construction/order evidence only,
+    never native Windows proof): the metadata reservation's ``moving``
+    handoff releases the future set AND the root L3/L4 set, then re-acquires
+    level by level (target L2; root L3, target L3; root L4, target L4) under
+    the ENFORCED ledger, re-proving every lock by native file ID."""
+
+    def setUp(self):
+        from literate_ai.adapters import lifecycle_lock
+        from literate_ai.adapters import project_layout_migration as migration
+
+        self.migration = migration
+        self.ids: dict = {}
+        self.changed: set = set()
+
+        @contextmanager
+        def lifecycle(path, *, operation):
+            with order.acquiring("L2", path):
+                yield object()
+
+        @contextmanager
+        def cache_lock(path, *, timeout_seconds, on_locked=None):
+            if on_locked is not None:
+                on_locked(-1)
+            yield
+
+        def identity(path):
+            # A native file ID follows the directory rename (future -> target).
+            path = Path(path)
+            for moved in (self.future, self.target):
+                if path.is_relative_to(moved):
+                    path = Path("<framework>") / path.relative_to(moved)
+            key = os.fspath(path)
+            return ("changed", key) if key in self.changed else ("id", key)
+
+        for target, name, value in (
+            (lifecycle_lock, "hold_lifecycle_lock_coordinate", lifecycle),
+            (lifecycle_lock, "held_lifecycle_descriptor", lambda _owner: -1),
+            (migration, "exclusive_cache_lock", cache_lock),
+            (migration, "require_safe_directory", lambda *a, **k: None),
+            (migration, "_lock_file_identity", identity),
+            (migration, "_windows_lock_handoff", lambda: True),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.future = self.root / "litai.future"
+        self.target = self.root / "litai"
+
+    def _rank(self, level, path):
+        return (level, order._key(path))
+
+    def test_handoff_reacquires_level_by_level_under_enforcement(self):
+        migration = self.migration
+        with order.enforced() as record:
+            with migration._reserve(self.root, self.future) as reservation:
+                start = len(record)
+                with reservation.moving(self.future, self.target):
+                    pass
+                after = [row for row in record[start:] if row[0] == "acquire"]
+        self.assertFalse([row for row in record if row[0] == "refused"], record)
+        root_locks = migration._known_locks(self.root, self.root)
+        target_locks = migration._known_locks(self.root, self.target)
+        expected = [("acquire", "L2", order._key(target_locks[0]))]
+        for level, members in (("L3", slice(1, -1)), ("L4", slice(-1, None))):
+            expected += [("acquire", level, order._key(p)) for p in root_locks[members]]
+            expected += [
+                ("acquire", level, order._key(p)) for p in target_locks[members]
+            ]
+        self.assertEqual(after, expected)
+        # Everything released at the end, nothing left in the ledger.
+        self.assertEqual(order.held(), ())
+
+    def test_pre_fix_shape_is_an_inversion(self):
+        """Counter: re-acquiring the full future set while root L3/L4 stay
+        held (the pre-fix handoff) is refused typed by the enforced ledger."""
+        migration = self.migration
+        with order.enforced():
+            with ExitStack() as held:
+                migration._hold_framework_locks(held, self.root, self.root, {}, ("L2",))
+                migration._hold_framework_locks(
+                    held, self.root, self.root, {}, ("L3", "L4")
+                )
+                with self.assertRaises(order.LockOrderError):
+                    migration._hold_framework_locks(
+                        held, self.root, self.target, {}, migration._ALL_LEVELS
+                    )
+
+    def test_a_root_lock_replaced_during_the_handoff_refuses(self):
+        migration = self.migration
+        root_manifest = migration._known_locks(self.root, self.root)[-1]
+        with order.enforced():
+            with self.assertRaises(migration.ProjectLayoutPlanError) as raised:
+                with migration._reserve(self.root, self.future) as reservation:
+                    with reservation.moving(self.future, self.target):
+                        self.changed.add(os.fspath(root_manifest))
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+
+
+# A real public ``litai update`` process. Host-wide side effects unrelated to
+# the update (self-update, MCP catalog/discovery, telemetry spans) are stubbed
+# exactly as ``test_update_layout_cli.invoke`` does; the update command path
+# (main -> dispatch -> layout stage -> composer -> L1) is the real one. With
+# ``--hold``, the process pauses INSIDE apply only once its ledger holds L1
+# (the enforced order: winner holds L1 before the loser starts) and resumes
+# when the release marker exists (bounded).
+_PUBLIC_DRIVER = r"""
+import json, sys, time
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import patch
+
+hold, held, release, arguments = sys.argv[1] == "--hold", Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:]
+from literate_ai import _lock_order as order
+from literate_ai.adapters import project_layout_update as composer
+from literate_ai.cli import main
+
+original = composer._plan_update_layout
+
+
+def paused(*args, **kwargs):
+    if hold and any(level == "L1" for level, _ in order.held()):
+        import traceback
+        held.write_text(json.dumps({"held": [list(row) for row in order.held()],
+                                    "stack": traceback.format_stack()[-12:]}))
+        deadline = time.monotonic() + 120
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    return original(*args, **kwargs)
+
+
+with (
+    patch.object(composer, "_plan_update_layout", paused),
+    patch("literate_ai.cli.dispatch.maybe_host_self_update", return_value=None),
+    patch("literate_ai.cli.dispatch.ensure_user_mcp_catalog", return_value=None),
+    patch("literate_ai.cli.dispatch._run_operator_mcp_discovery", return_value=None),
+    patch("literate_ai.cli.dispatch.PerformanceRecorder.span",
+          side_effect=lambda *a, **k: nullcontext()),
+):
+    started = time.monotonic()
+    import io
+    out, err = io.StringIO(), io.StringIO()
+    code = main(["--json", *arguments], stdout=out, stderr=err)
+    sys.stdout.write(json.dumps({"code": code, "seconds": time.monotonic() - started,
+                                 "packet": json.loads(out.getvalue() or err.getvalue())}))
+"""
+
+
+@unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
+class PublicCommandContentionTests(unittest.TestCase):
+    """Design §8.4 row 2 (the concurrent-``litai update`` cell): two REAL
+    public ``litai update --apply`` processes on one project, order enforced
+    (the winner holds L1 inside apply before the loser starts). The loser gets
+    the typed immediate L1 refusal and writes nothing; the winner is
+    unaffected. CURRENT-source LEGACY_ROOT_FIXTURE; NOT native. The other
+    §8.4 row-2 commands (rebuild, lock, project layout apply, flavor add,
+    cache cleaning, source-intelligence status) remain OPEN."""
+
+    def test_loser_gets_a_typed_bounded_refusal_and_the_winner_proceeds(self):
+        import json
+        import shutil
+        import subprocess
+        import sys
+
+        from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+        from tests.critical.test_update_layout_cli import invoke
+        from tests.critical.test_update_layout_composer import census
+        from tests.support.fixtures_test_repository_initialization_e2e import (
+            initialize_root,
+        )
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        root, scripts, control = base / "project", base / "scripts", base / "control"
+        initialize_root(root, _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE)
+        scripts.mkdir()
+        control.mkdir()
+        driver = scripts / "public_update.py"
+        driver.write_text(_PUBLIC_DRIVER)
+        # The reviewed plan (blocked on this fixture; apply then refuses typed
+        # plan_blocked INSIDE L1, which is the winner's own outcome).
+        _code, packet = invoke("update", str(root))
+        expected = packet["result"]["update_plan_identity"]
+        arguments = [
+            "update", str(root), "--apply", "--acknowledge", "--expect-plan", expected,
+        ]
+        held, release = control / "held", control / "release"
+        repository = Path(__file__).resolve().parents[2]
+        environment = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(
+                [str(repository / "src"), str(repository)]
+            ),
+            "HOME": str(base / "home"),
+        }
+        (base / "home").mkdir()
+
+        def launch(*mode):
+            return subprocess.Popen(
+                # -P: the script directory is not importable (PYTHONPATH is).
+                [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []),
+                 str(driver), *mode, str(held), str(release),
+                 *arguments],
+                cwd=base,
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+        winner = launch("--hold")
+        self.addCleanup(lambda: winner.poll() is None and winner.kill())
+        deadline = time.monotonic() + 120  # watchdog
+        while not held.exists() and winner.poll() is None:
+            self.assertLess(time.monotonic(), deadline, "winner never held L1")
+            time.sleep(0.05)
+        if not held.exists():  # message only on failure (communicate waits)
+            self.fail(winner.communicate(timeout=60)[1][-4000:])
+        before = census(root)
+        loser = launch("--plain")
+        self.addCleanup(lambda: loser.poll() is None and loser.kill())
+        try:
+            out, err = loser.communicate(timeout=120)
+        finally:
+            release.write_text("go")
+        lost = json.loads(out)
+        self.assertNotEqual(lost["code"], 0, lost)
+        # Design §8.1: L1 on POSIX refuses IMMEDIATELY (invariant c). Before
+        # this repair the blocking flock waited until the winner released.
+        self.assertEqual(
+            lost["packet"]["error"]["code"],
+            "project.layout_lock_busy",
+            (lost, held.read_text()),
+        )
+        self.assertLess(lost["seconds"], 30)
+        # The loser wrote nothing while the winner held L1.
+        self.assertEqual(census(root), before)
+        out, err = winner.communicate(timeout=300)
+        won = json.loads(out)
+        # The winner's own outcome is its typed plan result, untouched by the
+        # loser (never a lock refusal).
+        self.assertNotEqual(
+            won["packet"].get("error", {}).get("code"), "project.layout_lock_busy", won
+        )
+        self.assertNotEqual(
+            won["packet"].get("error", {}).get("code"), "project.layout.lock_order", won
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

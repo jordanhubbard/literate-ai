@@ -36,9 +36,9 @@ def _lock_metadata(path):
 def _manifest_writer(root, attempting, entered, release):
     original = ProjectConfigurationStore._acquire_exclusive
 
-    def acquire(descriptor):
+    def acquire(descriptor, **options):
         attempting.set()
-        original(descriptor)
+        original(descriptor, **options)
 
     with patch.object(
         ProjectConfigurationStore, "_acquire_exclusive", staticmethod(acquire)
