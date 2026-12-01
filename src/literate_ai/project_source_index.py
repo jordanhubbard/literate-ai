@@ -1207,6 +1207,13 @@ class _CodeGraphCommandEngine:
             with project_inspection_staging(load_project(root), prefix=".cg-") as stage:
                 require_current()
                 stage.prepare("project/litai/codegraph.db")
+                # CodeGraph 1.6.2 ``status`` CREATES ``<data dir>/.gitignore``
+                # when absent and leaves an existing one untouched (observed
+                # natively: x86_64 Q3b cause chain "unknown or missing stage
+                # entry"). Issue it as a stage-owned entry first, so the
+                # provider never creates an unissued node and the exact-entry
+                # custody check at disposal is kept unchanged.
+                stage.write("project/litai/.gitignore", b"*\n")
                 yield stage.path / "project", stage
                 require_current()
         except UnsafeFilesystemPathError as error:
