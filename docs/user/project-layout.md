@@ -368,6 +368,26 @@ instructions and catalogs, including the seven conversion-wrapper outputs, with
 separate from imported-catalog, forward-Skill and release-policy placement.
 It does not adopt imported or custom authority.
 
+Framework placement must find every application file that references a moved
+framework path. It does not narrow by file name or language, so source, SQL and
+extensionless text all count. Each operation reads within bounds:
+
+- Every application file outside the framework scopes gets one no-follow
+  stat, and a non-empty file is also stream-scanned for the moved paths. At
+  most 65,536 such files are examined per plan, apply-time currentness check
+  or native read.
+- The scans read at most 1 GiB of application bytes per operation, and at most
+  16 MiB from any one file. Re-reads by the currentness check count against the
+  1 GiB, so a plan reads each non-empty file about twice.
+- Framework scopes, all directories (application directories included),
+  Markdown link consumers, reference-target probes and closing reads stay
+  within 8,192 entries.
+
+A file beyond these bounds is reported as an unresolved consumer, and the plan
+stays inapplicable. A read that would exceed the bounds is refused before it
+happens. If an application file is edited, added, removed or replaced between the
+plan and apply, the currentness check refuses and names the file.
+
 Markdown references may resolve to existing contained imported catalog members.
 Framework placement checks their native identities without reading their payloads
 or selecting them for relocation. Missing targets, private or output paths,

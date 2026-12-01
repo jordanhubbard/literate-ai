@@ -6,6 +6,7 @@ members are explicit missing closure facts, never a serialized completeness bit.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import posixpath
@@ -25,6 +26,18 @@ from literate_ai.contracts.paths import canonical_relative_posix_path
 _MAX_ENTRIES = 8192
 _MAX_BYTES = 64 * 1024**2
 _MAX_FILE = 16 * 1024**2
+# Design §9 (G3 alternative A): the literal-consumer candidates of ONE
+# framework observation operation have their own explicit bound in the same
+# operation ledger: at most ``_MAX_CANDIDATES`` distinct candidate nodes
+# (each charged before its one no-follow stat, admitted only with room for a
+# possible directory too; node cardinality is deduplicated)
+# and ``_MAX_CANDIDATE_BYTES`` of candidate bytes ACTUALLY stream-read
+# (currentness and closing re-scans included; charged before each read;
+# ``_MAX_FILE`` per file). Every other read (framework scope, ALL directories,
+# Markdown link consumers, reference-target probes, closing) stays within
+# ``_MAX_ENTRIES``. Beyond either bound a candidate is typed unresolved.
+_MAX_CANDIDATES = 8 * _MAX_ENTRIES
+_MAX_CANDIDATE_BYTES = 1024**3
 _MAX_DEPTH = 64
 # Read scope only: none of these names grants move, deletion or unique-data use.
 _OUTPUTS = EXCLUDED_DIRECTORY_NAMES | {
@@ -52,18 +65,30 @@ _MARKDOWN = (".md", ".mdc")
 _OUTPUT_POLICY = "original source output policy; no disposal permission"
 
 
+def _census_digest(rows):
+    census = hashlib.sha256()
+    for path, stamp in rows:
+        census.update(
+            path.encode("utf-8") + b"\0" + repr(stamp).encode("ascii") + b"\n"
+        )
+    return "sha256:" + census.hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class LiteralConsumerCensus:
-    """The scoped walk's literal-consumer census: a typed NON-PATH closure fact.
+    """The scoped walk's literal-consumer census: a typed closure fact.
 
-    ``digest`` binds every streamed literal candidate (canonical coordinate
-    plus full native stamp, in walk order); ``candidates`` counts them. It is
-    returned beside (never inside) the held coordinate rows, and a closing
-    capture must reproduce it exactly.
+    ``rows`` holds one ``(canonical coordinate, full native stamp)`` row per
+    streamed literal candidate, in walk order; ``digest`` binds them and
+    ``candidates`` counts them. It is returned beside (never inside) the held
+    coordinate rows, never persisted and never a trust claim: a closing
+    capture must reproduce it exactly, and a difference names every changed
+    candidate (``changes``; ``require_same_literal_census``).
     """
 
     digest: str
     candidates: int
+    rows: tuple = ()
 
     def __post_init__(self):
         if (
@@ -72,8 +97,72 @@ class LiteralConsumerCensus:
             or len(self.digest) != 71
             or type(self.candidates) is not int
             or self.candidates < 0
+            or self.candidates > _MAX_CANDIDATES
+            or type(self.rows) is not tuple
+            or len(self.rows) != self.candidates
+            or any(
+                type(row) is not tuple
+                or len(row) != 2
+                or type(row[0]) is not str
+                or type(row[1]) is not tuple
+                or any(type(value) is not int for value in row[1])
+                for row in self.rows
+            )
+            or len({row[0] for row in self.rows}) != len(self.rows)
+            or _census_digest(self.rows) != self.digest
         ):
             _fail("typed literal consumer census required")
+
+    def changes(self, fresh):
+        """Every candidate whose row differs in ``fresh``, by coordinate.
+
+        ``change`` is ``added``, ``removed``, ``replaced`` (another native
+        node, e.g. a same-bytes substitution) or ``changed-in-place`` (same
+        node, other stamp).
+        """
+        if type(fresh) is not LiteralConsumerCensus:
+            _fail("typed literal consumer census required")
+        before, after = dict(self.rows), dict(fresh.rows)
+        rows = []
+        for path in sorted(before.keys() | after.keys()):
+            old, new = before.get(path), after.get(path)
+            if old == new:
+                continue
+            if old is None:
+                change = "added"
+            elif new is None:
+                change = "removed"
+            elif old[:2] != new[:2]:
+                change = "replaced"
+            else:
+                change = "changed-in-place"
+            rows.append({"path": path, "change": change, "before": old, "after": new})
+        return tuple(rows)
+
+
+def require_same_literal_census(before, after):
+    """Currentness of every literal-consumer candidate; a change is NAMED.
+
+    The refusal (``framework_observation_changed``) names each changed
+    candidate coordinate and its change; ``rows`` on the error carries the
+    per-candidate path and stamp rows.
+    """
+    if type(before) is not LiteralConsumerCensus or type(after) is not (
+        LiteralConsumerCensus
+    ):
+        _fail("typed literal consumer census required")
+    if before == after:
+        return
+    rows = before.changes(after)
+    shown = ", ".join(f"{row['path']} ({row['change']})" for row in rows[:32])
+    more = f" and {len(rows) - 32} more" if len(rows) > 32 else ""
+    error = ProjectLayoutPlanError(
+        "framework_observation_changed",
+        "original literal consumer candidates changed: "
+        + (shown + more if rows else "candidate census order changed"),
+    )
+    error.rows = rows
+    raise error
 
 
 _PRIVATE_SUFFIXES = (".sqlite", ".sqlite3", ".db", ".sock")
@@ -189,34 +278,82 @@ _OPERATION: ContextVar = ContextVar("framework_read_operation", default=None)
 
 @contextmanager
 def framework_read_budget():
-    """ONE read set R for a whole framework observation operation (design §9).
+    """ONE explicit operation ledger for a framework observation (design §9).
 
-    Every node the operation opens or stat's (source-scope captures, closing
-    re-observation, reference-target probes, including probes of absent
-    names) is charged once to a shared budget of ``_MAX_ENTRIES``. A nested
-    entry reuses the active budget.
+    Every node the operation opens or stat's is charged ONCE, BEFORE the I/O,
+    to exactly one class of the same ledger, and a nested entry (nested
+    consumers, currentness inside an observation) reuses it; nothing resets
+    it while the operation is active:
+
+    - ``charged``: framework scope, ALL directories (application directories
+      are promoted here once their charged stat shows the type), Markdown
+      link consumers, reference-target probes (including absent names),
+      closing and the capture owner's own reads (``charged_captures``),
+      bounded by ``_MAX_ENTRIES``;
+    - ``candidates``: literal-consumer candidates (consumer-side
+      non-Markdown non-directories), DISTINCT nodes bounded by
+      ``_MAX_CANDIDATES``. A consumer-side member whose type is unknown is
+      admitted only with room in BOTH classes, before its one stat;
+    - ``candidate_scanned``: the candidate bytes ACTUALLY read by the
+      operation (every stream scan and matched-candidate read, currentness
+      and closing re-scans included), charged before each read and bounded
+      by ``_MAX_CANDIDATE_BYTES``; ``scans`` counts those reads and
+      ``candidate_bytes`` records the last charged size per candidate node;
+    - ``exhausted``/``candidate_exhausted``: where consumer observation first
+      stopped at the framework or the candidate bound.
     """
     state = _OPERATION.get()
     if state is not None:
         yield state
         return
-    state = {"charged": set(), "exhausted": []}
+    from literate_ai.adapters.project_layout_planning import charged_captures
+
+    state = {
+        "charged": set(),
+        "candidates": set(),
+        "candidate_bytes": {},
+        "candidate_scanned": 0,
+        "scans": 0,
+        "exhausted": [],
+        "candidate_exhausted": [],
+    }
     token = _OPERATION.set(state)
     try:
-        yield state
+
+        def charge(root, path):
+            _charge_framework_read(state, root, path)
+
+        # The capture owner's reads in this operation charge the same ledger.
+        with charged_captures(charge):
+            yield state
     finally:
         _OPERATION.reset(token)
 
 
 def _budget():
     state = _OPERATION.get()
-    return state if state is not None else {"charged": set(), "exhausted": []}
+    if state is None:
+        _fail("framework read outside an operation ledger")
+    return state
+
+
+def _in_operation(function):
+    """Run ``function`` inside the active operation ledger, else its own."""
+
+    @functools.wraps(function)
+    def run(*args, **kwargs):
+        with framework_read_budget():
+            return function(*args, **kwargs)
+
+    return run
 
 
 def _charge_framework_read(state, root, path):
-    """Charge one framework-side read (closing, reference targets)."""
+    """Charge one framework-side read (closing, reference targets, capture
+    owner) before it happens; a node already charged in either class of the
+    ledger is never charged twice."""
     key = (str(root), path)
-    if key in state["charged"]:
+    if key in state["charged"] or key in state.get("candidates", ()):
         return
     if len(state["charged"]) >= _MAX_ENTRIES:
         if state["exhausted"]:
@@ -260,7 +397,9 @@ def _read(cursor, name, path, before):
         if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(before):
             _fail("source leaf changed while opening")
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            content = stream.read(_MAX_FILE + 1)
+            # At most the observed size plus one growth-probe byte (never
+            # beyond ``_MAX_FILE + 1``); growth or shrink refuses below.
+            content = stream.read(min(before.st_size, _MAX_FILE) + 1)
         if (
             len(content) != before.st_size
             or _stamp(os.fstat(descriptor)) != _stamp(before)
@@ -275,6 +414,7 @@ def _read(cursor, name, path, before):
             kernel.close(handle)
 
 
+@_in_operation
 def capture_framework_source_scope(
     snapshot, context, *, predecessor=None, owner_scope=None
 ):
@@ -301,11 +441,14 @@ def capture_framework_source_scope(
     stream-scanned for the exact bytes of every scoped file coordinate (the
     selector's ``literal_moved`` semantics) and captured only on a match.
     Empty files are never opened; nothing unmatched is hashed or retained;
-    one census digest of every candidate's full native stamp binds
-    currentness. A candidate beyond the owner's byte bounds is held
-    ``unresolved-consumer`` (a typed blocker), never skipped. A boundary name
-    is held ``unscoped-source`` (opaque to completeness decisions, never
-    labelled application). The scoped form returns
+    the census of every candidate's coordinate and full native stamp binds
+    currentness. Candidates are charged to the operation ledger's separate
+    candidate class (``_MAX_CANDIDATES`` nodes, ``_MAX_CANDIDATE_BYTES``
+    bytes actually read, re-scans included; ``_MAX_FILE`` per file). A
+    candidate beyond a bound is held ``unresolved-consumer`` (a typed
+    blocker), never skipped. A boundary name is held ``unscoped-source``
+    (opaque to completeness decisions, never labelled application). The
+    scoped form returns
     ``(nodes, contents, held, LiteralConsumerCensus)``: the census is a typed
     non-path fact, never a held coordinate row.
     No bound changes and nothing is truncated: an in-scope census that
@@ -581,6 +724,7 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     )
 
 
+@_in_operation
 def _capture_bound_source_scope(
     root,
     expected,
@@ -630,8 +774,8 @@ def _capture_bound_source_scope(
         _fail("bounded consumer literal set required")
     require_safe_directory(root)
     nodes, contents, held = {}, {}, []
-    total = entries = scanned = candidates = 0
-    census = hashlib.sha256()
+    total = entries = 0
+    census = []
     pattern = (
         re.compile(
             b"|".join(
@@ -646,24 +790,42 @@ def _capture_bound_source_scope(
     def hold(path, kind, reason, *, source=True):
         held.append({"path": path, "kind": kind, "reason": reason, "source": source})
 
-    # Design §9: the read set R is every node this capture opened OR stat'ed,
-    # bounded by ``_MAX_ENTRIES``. Every such node is charged once. A
-    # framework-scope node beyond the bound refuses (as before). Below the
-    # owner's scopes (reference consumers), reaching the bound STOPS the
-    # consumer observation: one typed ``unresolved-consumer`` blocker names
-    # where it stopped and nothing later there is opened or stat'ed. The
-    # consumer closure is then explicitly incomplete, never assumed.
+    # Design §9: every node this capture opens OR stat's is charged ONCE,
+    # BEFORE the I/O, to the operation ledger (``framework_read_budget``):
+    # literal-consumer candidates to its candidate class (``_MAX_CANDIDATES``
+    # nodes, ``_MAX_CANDIDATE_BYTES`` bytes actually read), every other node
+    # to its framework class (``_MAX_ENTRIES``). A framework-scope node beyond
+    # the bound refuses (as before). Below the owner's scopes (reference
+    # consumers), reaching either bound STOPS the consumer observation: one
+    # typed ``unresolved-consumer`` blocker names the bound and where it
+    # stopped, and nothing later there is opened or stat'ed. The consumer
+    # closure is then explicitly incomplete, never assumed.
     state = _budget()
     charged: set = state["charged"]
+    candidate_keys: set = state["candidates"]
     exhausted: list = state["exhausted"]
     # Per capture: whether THIS walk stopped its consumer observation. A
     # currentness re-capture re-reads only already-charged nodes (charged
     # once per operation) and stops at the same first uncharged consumer.
     stopped: list = []
 
+    def stop(path, bound, what, first):
+        if not stopped:
+            stopped.append(path)
+            if not first:
+                first.append(path)
+            hold(
+                path,
+                "unresolved-consumer",
+                "reference consumers unresolved: the operation reached its "
+                f"bound of {bound} {what} at {path}; later application members "
+                "were not opened or stat'ed, so incoming references to moved "
+                "framework paths cannot be excluded",
+            )
+
     def charge(path, *, consumer):
-        path = (str(root), path)
-        if path in charged:
+        key = (str(root), path)
+        if key in charged or key in candidate_keys:
             return True
         if len(charged) >= _MAX_ENTRIES:
             if not consumer:
@@ -673,60 +835,104 @@ def _capture_bound_source_scope(
                 # framework member stays unobserved and the plan is blocked
                 # by that typed unresolved row (never silently complete).
                 hold(
-                    path[1],
+                    path,
                     "read-bound",
                     "not observed: the read set bound was already reached",
                 )
                 return False
-            if not stopped:
-                stopped.append(path[1])
-                if not exhausted:
-                    exhausted.append(path[1])
-                hold(
-                    path[1],
-                    "unresolved-consumer",
-                    "reference consumers unresolved: the read set reached the "
-                    f"owner's bound of {_MAX_ENTRIES} opened or stat'ed nodes at "
-                    f"{path[1]}; later application members were not opened or "
-                    "stat'ed, so incoming references to moved framework paths "
-                    "cannot be excluded",
+            stop(path, _MAX_ENTRIES, "opened or stat'ed nodes", exhausted)
+            return False
+        charged.add(key)
+        return True
+
+    def charge_untyped(path):
+        """Before the one no-follow stat of a consumer-side member whose type
+        is unknown: room for a POSSIBLE directory in the framework class AND
+        candidate admission, else a typed stop before the I/O. It is charged
+        provisionally as a candidate; ``promote`` moves an actual directory
+        to the framework class (never both, never twice)."""
+        key = (str(root), path)
+        if key in charged or key in candidate_keys:
+            return True
+        if len(charged) >= _MAX_ENTRIES:
+            stop(
+                path,
+                _MAX_ENTRIES,
+                "opened or stat'ed nodes (no room for a possible directory)",
+                exhausted,
+            )
+            return False
+        if len(candidate_keys) >= _MAX_CANDIDATES:
+            stop(
+                path,
+                _MAX_CANDIDATES,
+                "stat'ed literal-consumer candidates",
+                state["candidate_exhausted"],
+            )
+            return False
+        candidate_keys.add(key)
+        return True
+
+    def promote(path):
+        key = (str(root), path)
+        if key in candidate_keys:
+            candidate_keys.discard(key)
+            charged.add(key)
+
+    def charge_scan(path, size):
+        """Charge the bytes a candidate stream read WILL read, BEFORE it.
+
+        The bound is the operation's ACTUAL candidate read volume: every scan
+        and every read of a matched candidate, re-scans by a currentness or
+        closing re-capture included (node cardinality is deduplicated, I/O
+        volume is not). A first-seen candidate beyond a bound is held typed
+        unresolved; a re-read of a candidate this operation already read
+        refuses typed (``reference_consumers_unresolved``) before the read,
+        so no pass silently exceeds the cap.
+        """
+        key = (str(root), path)
+        # The reservation: the observed size plus the one-byte growth probe
+        # (``_scan``/``_read`` never request more than it).
+        size += 1
+        if size > _MAX_FILE + 1 or state["candidate_scanned"] + size > (
+            _MAX_CANDIDATE_BYTES
+        ):
+            if key in state["candidate_bytes"] and size <= _MAX_FILE + 1:
+                raise ProjectLayoutPlanError(
+                    "reference_consumers_unresolved",
+                    "reference consumers unresolved: re-reading "
+                    f"{path} ({size} bytes) would exceed the operation's bound "
+                    f"of {_MAX_CANDIDATE_BYTES} candidate bytes read "
+                    f"({state['candidate_scanned']} already read); the read "
+                    "is not performed",
                 )
             return False
-        charged.add(path)
+        state["candidate_bytes"][key] = size
+        state["candidate_scanned"] += size
+        state["scans"] += 1
         return True
 
     def visit(cursor, relative, depth, markdown=False):
         # ``markdown``: an unscoped directory below the owner's scopes. Its
-        # directories and Markdown documents (link consumers) are observed
-        # and charged; every other member is a literal-consumer candidate:
-        # never charged (the documentation reference owner's rule), skipped
-        # in pass 1, and in pass 2 stat'ed and stream-scanned (``_scan``)
-        # for the moved-path bytes only when non-empty.
-        nonlocal total, entries, scanned, candidates
+        # Markdown documents (link consumers) are observed and charged to the
+        # framework class; every other member is admitted (room in both
+        # classes) BEFORE its one no-follow stat (both passes): a directory
+        # is promoted to the framework class and walked, anything else is a
+        # literal-consumer candidate, skipped in pass 1 and in pass 2
+        # stream-scanned (``_scan``) for the moved-path bytes only when
+        # non-empty.
+        nonlocal total, entries
         before = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
         with os.scandir(cursor) as directory:
-            names, directories = [], set()
+            names = []
+            # Names only: no DirEntry type query here. ``is_dir`` may stat
+            # (d_type DT_UNKNOWN, e.g. network filesystems) before the ledger
+            # sees the node; a consumer-side member's type is learned below
+            # from its own CHARGED no-follow stat.
             for entry in directory:
-                if owner_scopes is not None:
-                    try:
-                        is_directory = entry.is_dir(follow_symlinks=False)
-                    except OSError:
-                        is_directory = False
-                    if is_directory:
-                        directories.add(entry.name)
-                    elif (
-                        markdown
-                        and consumer_literals is None
-                        and not entry.name.endswith(_MARKDOWN)
-                    ):
-                        continue
                 names.append(entry.name)
-                if (
-                    markdown
-                    and entry.name not in directories
-                    and not entry.name.endswith(_MARKDOWN)
-                ):
-                    continue  # streamed literal candidate: never charged
+                if markdown and not entry.name.endswith(_MARKDOWN):
+                    continue  # typed later by its charged stat (counted then)
                 entries += 1
                 if entries > _MAX_ENTRIES:
                     _fail("bounded source census entry limit exceeded")
@@ -830,17 +1036,27 @@ def _capture_bound_source_scope(
                     "outside the framework owner's scopes; only reference "
                     "consumers below it are observed; no ownership asserted",
                 )
-            if unscoped and name not in directories and not name.endswith(_MARKDOWN):
-                if consumer_literals is None:
+            typed = None
+            if unscoped and not name.endswith(_MARKDOWN):
+                # A consumer-side non-Markdown member: its type is unknown
+                # without a stat (no DirEntry type query, which may stat), so
+                # BEFORE its one no-follow stat it needs room in both classes
+                # (``charge_untyped``; both passes; once per operation). An
+                # actual directory is promoted to the framework class and
+                # walked; anything else stays a literal-consumer candidate.
+                if stopped or not charge_untyped(path):
+                    continue
+                typed = named = _named(cursor, name)
+                if stat.S_ISDIR(named.st_mode) and not stat_is_link_or_reparse(named):
+                    promote(path)
+                elif consumer_literals is None:
                     continue  # pass 1: literal consumers are pass 2's
+            if typed is not None and not stat.S_ISDIR(typed.st_mode):
                 # A literal-consumer candidate: native facts only, then a
                 # bounded stream scan for the exact moved-path bytes. Empty
                 # files cannot hold one and are never opened. Nothing is
                 # hashed or retained unless it matches (then it is captured
                 # like any source and the selector's consumer check runs).
-                if stopped or not charge(path, consumer=True):
-                    continue
-                named = _named(cursor, name)
                 if stat_is_link_or_reparse(named):
                     hold(path, "alias", "source link/reparse target never opened")
                     continue
@@ -850,29 +1066,31 @@ def _capture_bound_source_scope(
                 if named.st_dev != expected[0]:
                     hold(path, "mount", "foreign device not entered")
                     continue
-                candidates += 1
-                census.update(
-                    canonical_relative_posix_path(path, label="consumer")
-                    .as_posix()
-                    .encode("utf-8")
-                    + b"\0"
-                    + repr(_stamp(named)).encode("ascii")
-                    + b"\n"
+                census.append(
+                    (
+                        canonical_relative_posix_path(
+                            path, label="consumer"
+                        ).as_posix(),
+                        _stamp(named),
+                    )
                 )
                 if not named.st_size:
                     continue
-                if named.st_size > _MAX_FILE or scanned + named.st_size > _MAX_BYTES:
+                if not charge_scan(path, named.st_size):
                     hold(
                         path,
                         "unresolved-consumer",
                         "reference consumers unresolved: application file beyond "
-                        "the owner's byte bound was not scanned",
+                        f"the owner's byte bounds ({_MAX_FILE} bytes per file, "
+                        f"{_MAX_CANDIDATE_BYTES} candidate bytes read per "
+                        "operation) was not scanned",
                     )
                     continue
-                scanned += named.st_size
                 if not pattern or not _scan(cursor, name, root / path, named, pattern):
                     continue
-                if total + named.st_size > _MAX_BYTES:
+                if total + named.st_size > _MAX_BYTES or not charge_scan(
+                    path, named.st_size
+                ):
                     hold(
                         path,
                         "byte-bound",
@@ -890,11 +1108,12 @@ def _capture_bound_source_scope(
                     "size": len(content),
                 }
                 continue
-            if stopped and unscoped:
-                continue  # consumer observation stopped at the read bound
-            if not charge(path, consumer=bool(unscoped)):
-                continue
-            named = _named(cursor, name)
+            if typed is None:
+                if stopped and unscoped:
+                    continue  # consumer observation stopped at the read bound
+                if not charge(path, consumer=bool(unscoped)):
+                    continue
+                named = _named(cursor, name)
             row = {
                 "kind": "directory" if stat.S_ISDIR(named.st_mode) else "file",
                 "mode": stat.S_IMODE(named.st_mode),
@@ -957,10 +1176,12 @@ def _capture_bound_source_scope(
     if consumer_literals is None:
         return result
     # Currentness of every streamed literal candidate (path + full native
-    # stamp): a typed non-path fact the caller's closing capture compares.
+    # stamp): a typed fact the caller's closing capture compares, naming any
+    # changed candidate (``require_same_literal_census``).
+    rows = tuple(census)
     return (
         *result,
-        LiteralConsumerCensus("sha256:" + census.hexdigest(), candidates),
+        LiteralConsumerCensus(_census_digest(rows), len(rows), rows),
     )
 
 
@@ -969,7 +1190,11 @@ def _scan(cursor, name, path, before, pattern):
 
     Same leaf protocol as ``_read`` (no-follow open under the held parent,
     stamp equal before, during and after); chunks overlap by the longest
-    literal so a match across a chunk boundary is found.
+    literal so a match across a chunk boundary is found. The caller charged
+    ``before.st_size + 1`` (the observed size and ONE growth-probe byte)
+    before this call: every read request is at most what remains of that
+    reservation, so a file that grows after it was observed is never read
+    past it; the probe refuses the growth as drift.
     """
     kernel = handle = descriptor = None
     width = max(len(item) for item in pattern.pattern.split(b"|")) + 8
@@ -998,8 +1223,8 @@ def _scan(cursor, name, path, before, pattern):
         if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(before):
             _fail("source leaf changed while opening")
         found, tail, seen = False, b"", 0
-        while seen <= before.st_size:
-            chunk = os.read(descriptor, 1024 * 1024)
+        while seen < before.st_size:
+            chunk = os.read(descriptor, min(1024 * 1024, before.st_size - seen))
             if not chunk:
                 break
             seen += len(chunk)
@@ -1008,6 +1233,9 @@ def _scan(cursor, name, path, before, pattern):
                 found = True
                 break
             tail = window[-width:]
+        if not found and seen == before.st_size and os.read(descriptor, 1):
+            # The charged one-byte probe: the leaf grew after it was observed.
+            _fail("source leaf grew while scanning")
         if (
             (not found and seen != before.st_size)
             or _stamp(os.fstat(descriptor)) != _stamp(before)
@@ -1022,6 +1250,7 @@ def _scan(cursor, name, path, before, pattern):
             kernel.close(handle)
 
 
+@_in_operation
 def _close_bound_source_nodes(root, expected, nodes, *, metadata_directories=False):
     """Close original native facts AFTER all foreign owner callbacks, no payload.
 
@@ -1061,6 +1290,7 @@ def _close_bound_source_nodes(root, expected, nodes, *, metadata_directories=Fal
             if not same(_named(cursor, name), row):
                 _fail("original selected native input changed during closing")
 
+    _charge_framework_read(state, root, ".")
     with _root_cursor(root, expected[:3]) as cursor:
         visit(cursor, "")
         if len(expected) == 5:
@@ -1069,6 +1299,7 @@ def _close_bound_source_nodes(root, expected, nodes, *, metadata_directories=Fal
                 _fail("original source-root ownership changed at closing")
 
 
+@_in_operation
 def capture_framework_reference_targets(root, expected, coordinates):
     """Observe finite public reference names, never their payload or ownership."""
     if (
@@ -1182,6 +1413,7 @@ def capture_framework_reference_targets(root, expected, coordinates):
         if _stamp(after) != _stamp(before):
             _fail("reference target parent changed during capture")
 
+    _charge_framework_read(state, root, ".")
     with _root_cursor(root, expected[:3]) as cursor:
         if len(expected) == 5:
             native = os.stat(cursor) if os.name == "nt" else os.fstat(cursor)
@@ -1210,6 +1442,8 @@ def _bind_reference_target_capture(function):
         "canonical_relative_posix_path",
         "_MAX_ENTRIES",
         "_MAX_BYTES",
+        "_MAX_CANDIDATES",
+        "_MAX_CANDIDATE_BYTES",
         "_MAX_DEPTH",
         "_PRIVATE",
         "_PRIVATE_SUFFIXES",

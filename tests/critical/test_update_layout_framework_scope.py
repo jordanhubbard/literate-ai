@@ -1,19 +1,27 @@
 """G3 for the framework owner: owner-scoped source walk on a large application.
 
-STATUS: G3 NOT FIXED for applications whose reference-consumer candidates
-exceed design §9's read bound: they get the explicit typed unresolved state
-(``unresolved-consumer``), within the bound. Applications within the bound
-keep complete consumer semantics. ``test_large_application_read_set_is_bounded``
-stays an expected failure (its applicable-with-zero-stats demand is unmet).
+STATUS (G3 alternative A, design §9 as amended): one explicit operation ledger
+charges every opened or stat'ed node BEFORE the I/O. Framework scope,
+directories, Markdown link consumers, reference-target probes and closing stay
+within ``_MAX_ENTRIES`` (8192). Literal-consumer candidates have their own
+bound in the same ledger: ``_MAX_CANDIDATES`` (65536) distinct nodes and
+``_MAX_CANDIDATE_BYTES`` (1 GiB) of candidate bytes ACTUALLY read per
+operation (re-scans included, size plus one probe byte reserved before each
+read), ``_MAX_FILE`` (16 MiB) per file. Beyond a bound a candidate is typed
+unresolved, or a re-read refuses typed before the read. A changed candidate
+is NAMED by the currentness refusal.
 
 PROJECT-LAYOUT-001. Evidence class: CURRENT-source ``LEGACY_ROOT_FIXTURE``
 real owner round-trips (NOT the published 1.3.1 large-application fixture,
-NOT native qualification). Codex counters:
+NOT native qualification; the published E/I large-tree matrix stays open).
+Codex counters:
 
 - ``codex-project-layout-framework-large-application-counter.json``: 8,300
-  application assets in 83 directories made the predecessor-mode source walk
-  refuse ``bounded source census entry limit exceeded``. Planning now
-  succeeds and no asset is ever stat'ed, opened or changed.
+  application assets in 83 directories. The plan is APPLICABLE in both modes
+  with complete reference-consumer semantics. The original ZERO-asset-stat
+  demand is replaced (approved alternative A) by complete charged coverage:
+  every asset is charged once as a candidate and stat'ed, none is opened,
+  and the framework class stays within 8192.
 - ``codex-project-layout-framework-incoming-reference-counter.json``: an
   application Markdown document linking to a moved framework document, and
   the same reference as a non-Markdown literal, must still block before any
@@ -25,13 +33,22 @@ NOT native qualification). Codex counters:
   for the moved-path bytes; nothing is narrowed by filename. A candidate
   beyond the owner's byte bounds is a typed unresolved blocker.
 - An unknown member inside a whole framework item still blocks.
+- G3-A counters: >64 MiB of non-empty application bytes plans applicable;
+  65,600 candidates (just over 65536) and >1 GiB of candidate reads (one
+  pass, or cumulative over passes) are typed; a file growing after it was
+  observed is refused without reading past its reservation; in-place edit,
+  add, remove and same-bytes substitution are each NAMED; portable-alias and
+  hard-link collisions are typed and never double-charged.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -75,9 +92,21 @@ def _assets(root):
     return rows
 
 
+def _measure(label, row):
+    """Append one measured operation row when ``LITAI_G3_MEASURE`` names a
+    file (evidence only; nothing is asserted from it)."""
+    target = os.environ.get("LITAI_G3_MEASURE")
+    if target:
+        with open(target, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"label": label, **row}, sort_keys=True) + "\n")
+
+
 class _FrameworkScopeFixture(unittest.TestCase):
     DIRECTORIES = 83
     FILES = 100
+    # Non-empty fixtures: stream scans of assets are expected (recorded in
+    # ``scans``); a retained ``_read`` of an asset is never expected.
+    SCANS_EXPECTED = False
 
     @classmethod
     def setUpClass(cls):
@@ -106,9 +135,13 @@ class _FrameworkScopeFixture(unittest.TestCase):
                 self.touched.append(str(path))
             return original_read(cursor, name, path, before)
 
+        self.scans = []
+
         def scan(cursor, name, path, before, pattern):
             if "application-assets" in Path(path).parts:
-                self.touched.append(str(path))
+                (self.scans if self.SCANS_EXPECTED else self.touched).append(
+                    (str(path), before.st_size) if self.SCANS_EXPECTED else str(path)
+                )
             return original_scan(cursor, name, path, before, pattern)
 
         self.audit = (
@@ -116,22 +149,61 @@ class _FrameworkScopeFixture(unittest.TestCase):
             patch.object(observation, "_scan", scan),
         )
 
-    def read_audit(self):
+    @contextlib.contextmanager
+    def read_audit(self, label="operation"):
         """Design §9 R: record every DISTINCT node the WHOLE framework
         observation operation stat'ed (``_named``), across scope capture,
-        closing and reference-target capture alike; it must stay within
-        ``_MAX_ENTRIES``."""
+        closing and reference-target capture alike, and the operation
+        ledger(s) it charged (``ledgers``). The framework class stays within
+        ``_MAX_ENTRIES``; candidates within ``_MAX_CANDIDATES``."""
         if not hasattr(self, "captures"):
-            self.captures = []
-        operation = set()
+            self.captures, self.ledgers = [], []
+        operation, ledgers = set(), []
         self.captures.append(operation)
-        original_named = observation._named
+        self.ledgers.append(ledgers)
+        original_named, original_budget = observation._named, observation._budget
 
         def named(cursor, name):
             operation.add((os.fstat(cursor).st_ino, name))
             return original_named(cursor, name)
 
-        return patch.object(observation, "_named", named)
+        def budget():
+            state = original_budget()
+            if not any(state is seen for seen in ledgers):
+                ledgers.append(state)
+            return state
+
+        started = time.perf_counter()
+        with (
+            patch.object(observation, "_named", named),
+            patch.object(observation, "_budget", budget),
+        ):
+            try:
+                yield ledgers
+            finally:
+                for state in ledgers:
+                    self.assert_ledger(state)
+                    _measure(
+                        f"{type(self).__name__}.{self._testMethodName}:{label}",
+                        {
+                            "seconds": round(time.perf_counter() - started, 2),
+                            "framework_class": len(state["charged"]),
+                            "candidate_class": len(state["candidates"]),
+                            "candidate_bytes_read": state["candidate_scanned"],
+                            "candidate_reads": state["scans"],
+                            "distinct_named": len(operation),
+                        },
+                    )
+
+    def assert_ledger(self, state):
+        """The approved bound, from the operation ledger itself."""
+        self.assertLessEqual(len(state["charged"]), observation._MAX_ENTRIES)
+        self.assertLessEqual(len(state["candidates"]), observation._MAX_CANDIDATES)
+        self.assertLessEqual(
+            state["candidate_scanned"], observation._MAX_CANDIDATE_BYTES
+        )
+        # One class per node: never charged twice.
+        self.assertFalse(state["charged"] & state["candidates"])
 
     def standalone_current(self, selection):
         """Revalidate AFTER the initial observation context ended: the
@@ -139,25 +211,28 @@ class _FrameworkScopeFixture(unittest.TestCase):
         closing and reference-target read in it charges the same budget)."""
         self.assertIsNone(observation._OPERATION.get())
         budgets = []
-        original_budget = observation._budget
-
-        def budget():
-            state = original_budget()
-            budgets.append(id(state))
-            return state
-
         with (
             modeled_origin(),
             self.audit[0],
             self.audit[1],
-            self.read_audit(),
-            patch.object(observation, "_budget", budget),
+            self.read_audit("standalone-currentness") as ledgers,
         ):
-            require_current_observed_framework_selection(selection)
+            # ONE composed collector: chain THROUGH read_audit's collector
+            # (looked up after it is installed), never around it.
+            collector = observation._budget
+
+            def budget():
+                state = collector()
+                budgets.append(id(state))
+                return state
+
+            with patch.object(observation, "_budget", budget):
+                require_current_observed_framework_selection(selection)
         self.assertTrue(budgets)
         self.assertEqual(len(set(budgets)), 1, "independent read budgets")
-        self.assertLessEqual(len(self.captures[-1]), observation._MAX_ENTRIES)
+        self.assertEqual(len(ledgers), 1)
         self.assertEqual(self.touched, [])
+        return ledgers[0]
 
     def consumers(self, public):
         return [
@@ -180,12 +255,19 @@ class _FrameworkScopeFixture(unittest.TestCase):
         self.assertTrue(plan["applicable"])
         self.plan = plan
         before = _assets(self.root)
-        with modeled_origin(), self.audit[0], self.audit[1], self.read_audit():
+        with (
+            modeled_origin(),
+            self.audit[0],
+            self.audit[1],
+            self.read_audit("prospective") as ledgers,
+        ):
             public, selection = observe_existing_framework_authority(
                 observe_project_layout(self.root, predecessor=value),
                 **({"approved_references": approved} if approved else {}),
             )
         self.addCleanup(close_observed_framework_selection, selection)
+        self.assertEqual(len(ledgers), 1, "one operation ledger")
+        self.ledger = ledgers[0]
         self.assertEqual(self.touched, [])
         self.assertEqual(_assets(self.root), before)
         return plan, public, selection
@@ -203,36 +285,126 @@ class _FrameworkScopeFixture(unittest.TestCase):
             place_forward_skills=False,
         )
         before = _assets(self.root)
-        with modeled_origin(), self.audit[0], self.audit[1], self.read_audit():
+        with (
+            modeled_origin(),
+            self.audit[0],
+            self.audit[1],
+            self.read_audit("native") as ledgers,
+        ):
             public, selection = read_existing_framework_authority(
                 self.root, **({"approved_references": approved} if approved else {})
             )
         self.addCleanup(close_observed_framework_selection, selection)
+        self.assertEqual(len(ledgers), 1, "one operation ledger")
+        self.ledger = ledgers[0]
         self.assertEqual(self.touched, [])
         self.assertEqual(_assets(self.root), before)
         return public, selection
 
 
+def _asset_keys(root):
+    """The ledger key of every application asset (regular files only)."""
+    return {
+        (str(root), path.relative_to(root).as_posix())
+        for directory in (root / "application-assets").iterdir()
+        for path in directory.iterdir()
+    }
+
+
+def _application_directory_keys(root):
+    """The consumer-side directories: admitted with room in both classes,
+    then promoted to the framework class by their own charged stat."""
+    base = root / "application-assets"
+    return {(str(root), "application-assets")} | {
+        (str(root), path.relative_to(root).as_posix()) for path in base.iterdir()
+    }
+
+
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class LargeApplicationFrameworkScopeTests(_FrameworkScopeFixture):
-    """8,300 application assets (Codex large-application and read-bound
-    counters). Complete reference-consumer semantics must examine every
-    application member, which exceeds the read bound here: the plan is the
-    explicit typed UNRESOLVED state, within the bound, never applicable."""
+    """8,300 application assets (Codex large-application counter), the
+    ORIGINAL positive fixture. Complete reference-consumer semantics examine
+    every application member; under the amended design §9 (alternative A)
+    the candidates are charged to the ledger's candidate class, so the plan
+    is APPLICABLE in both modes while the framework class stays within 8192."""
 
-    def assert_bounded(self):
-        self.assertTrue(self.captures)
-        for operation in self.captures:
-            self.assertLessEqual(len(operation), observation._MAX_ENTRIES)
+    def assert_complete_candidate_coverage(self, ledger):
+        assets = _asset_keys(self.root)
+        self.assertEqual(len(assets), self.DIRECTORIES * self.FILES)
+        # Every asset is charged exactly once (a set member, one class) as a
+        # candidate; none is charged to the framework class.
+        self.assertTrue(assets <= ledger["candidates"])
+        self.assertFalse(assets & ledger["charged"])
+        self.assertEqual(
+            {key for key in ledger["candidates"] if "application-assets" in key[1]},
+            assets,
+        )
+        # Every application directory is in the framework class (<= 8192).
+        self.assertTrue(_application_directory_keys(self.root) <= ledger["charged"])
+        self.assertLessEqual(len(ledger["charged"]), observation._MAX_ENTRIES)
+        self.assertLessEqual(len(ledger["candidates"]), observation._MAX_CANDIDATES)
+        # All assets are empty: stat'ed, never opened, nothing read.
+        self.assertEqual(ledger["candidate_scanned"], 0)
+        self.assertEqual(ledger["scans"], 0)
+        self.assertEqual(ledger["candidate_exhausted"], [])
+        self.assertEqual(ledger["exhausted"], [])
 
-    def test_large_application_is_typed_unresolved_within_the_read_bound(self):
-        """The whole operation's read set (scope capture, closing and
-        reference-target reads) shares ONE bound. Prospective: the plan is
-        BLOCKED by one typed unresolved application row (no live closing).
-        Fresh native: the closing read of the framework root would exceed the
-        bound the consumers used, so it is REFUSED with the typed
-        ``reference_consumers_unresolved`` code. Never applicable."""
-        _plan, public, selection = self.planned()
+    def test_large_application_read_set_is_bounded(self):
+        """Codex's original counter, KEPT: an APPLICABLE plan for 8,300
+        assets. Its ZERO-asset-stat assertion was unsatisfiable with complete
+        reference-consumer semantics (any application file may hold a moved
+        framework path; only a stat proves an empty file empty) and is
+        REPLACED, as approved (G3 alternative A), by complete charged
+        coverage within the amended bound: every asset stat'ed and charged
+        once as a candidate, none opened, framework class within 8192.
+        Applicable-plan, currentness and preservation assertions remain."""
+        stats = set()
+        original = observation._named
+
+        def named(cursor, name):
+            if name.endswith(".bin") and name.startswith("a"):
+                stats.add((os.fstat(cursor).st_ino, name))
+            return original(cursor, name)
+
+        with patch.object(observation, "_named", named):
+            plan, public, selection = self.planned()
+        self.assertTrue(public["applicable"], public["required_owners"])
+        self.assertEqual(public["required_owners"], [])
+        self.assertNotIn("application-assets/", dict(selection.coordinate_map))
+        # Replaces ``assertEqual(stats, [])``: every asset stat'ed.
+        self.assertEqual(len(stats), self.DIRECTORIES * self.FILES)
+        self.assert_complete_candidate_coverage(self.ledger)
+        # Currentness: ONE shared ledger, the same complete coverage.
+        self.assert_complete_candidate_coverage(self.standalone_current(selection))
+        # Fresh native (closing included): applicable, same coverage, and
+        # preservation (``native`` compares the application census).
+        live, live_selection = self.native(plan)
+        self.assertTrue(live["applicable"], live["required_owners"])
+        self.assert_complete_candidate_coverage(self.ledger)
+        self.assert_complete_candidate_coverage(self.standalone_current(live_selection))
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CandidateNodeExhaustionTests(_FrameworkScopeFixture):
+    """65,600 empty candidates: just over ``_MAX_CANDIDATES`` (65536). The
+    operation stops at the bound with ONE typed ``unresolved-consumer`` row
+    naming the bound and where it stopped; nothing later is stat'ed."""
+
+    DIRECTORIES = 656
+    FILES = 100
+
+    def test_candidate_bound_is_a_typed_unresolved_stop(self):
+        self.assertGreater(self.DIRECTORIES * self.FILES, observation._MAX_CANDIDATES)
+        held = []
+        original = observation._capture_bound_source_scope
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            held.append(result[2])
+            return result
+
+        with patch.object(observation, "_capture_bound_source_scope", capture):
+            plan, public, selection = self.planned()
         self.assertFalse(public["applicable"])
         rows = [
             row
@@ -240,67 +412,36 @@ class LargeApplicationFrameworkScopeTests(_FrameworkScopeFixture):
             if row["path"].startswith("application-assets/")
         ]
         self.assertEqual(len(rows), 1, public["required_owners"])
-        self.assertNotIn("application-assets/", dict(selection.coordinate_map))
-        self.assert_bounded()
-        with self.assertRaises(ProjectLayoutPlanError) as raised:
-            self.native(self.plan)
-        self.assertEqual(
-            raised.exception.code, "project.layout.reference_consumers_unresolved"
-        )
-        self.assertIn(str(observation._MAX_ENTRIES), raised.exception.message)
-        self.assertIn("application-assets/", raised.exception.message)
-        self.assert_bounded()
-
-    def test_standalone_currentness_reproduces_the_typed_stop(self):
-        """A revalidation AFTER the initial context: one shared budget, the
-        same typed stop, and no more than the bound."""
-        _plan, public, selection = self.planned()
-        self.assertFalse(public["applicable"])
-        self.standalone_current(selection)
-
-    def test_unresolved_evidence_names_the_bound_and_where_it_stopped(self):
-        from literate_ai.adapters import project_layout_framework_observation as obs
-
-        held = []
-        original = obs._capture_bound_source_scope
-
-        def capture(*args, **kwargs):
-            result = original(*args, **kwargs)
-            held.append(result[2])
-            return result
-
-        with patch.object(obs, "_capture_bound_source_scope", capture):
-            self.planned()
-        rows = [
+        stops = [
             row
             for capture_rows in held
             for row in capture_rows
             if row["kind"] == "unresolved-consumer"
         ]
-        self.assertTrue(rows)
-        self.assertIn(str(observation._MAX_ENTRIES), rows[0]["reason"])
-        self.assertTrue(rows[0]["path"].startswith("application-assets/"))
-
-    @unittest.expectedFailure
-    def test_large_application_read_set_is_bounded(self):
-        """UNMET (kept, never deleted): Codex's original counter asks for an
-        APPLICABLE plan with ZERO asset stats. With complete reference-consumer
-        semantics (any application file may hold a moved framework path) that
-        is not satisfiable within design §9's R bound for 8,300 candidates:
-        the plan is the typed unresolved state instead (tests above), so this
-        stays an expected failure and G3 is NOT claimed fixed."""
-        stats = []
-        original = observation._named
-
-        def named(cursor, name):
-            if name.endswith(".bin") and name.startswith("a"):
-                stats.append(name)
-            return original(cursor, name)
-
-        with patch.object(observation, "_named", named):
-            _plan, public, _selection = self.planned()
-        self.assertTrue(public["applicable"])
-        self.assertEqual(stats, [])
+        self.assertTrue(stops)
+        self.assertEqual({row["path"] for row in stops}, {rows[0]["path"]})
+        self.assertIn(str(observation._MAX_CANDIDATES), stops[0]["reason"])
+        self.assertEqual(len(self.ledger["candidates"]), observation._MAX_CANDIDATES)
+        self.assertEqual(self.ledger["candidate_exhausted"], [rows[0]["path"]])
+        self.assertEqual(self.ledger["exhausted"], [])
+        self.assertLessEqual(len(self.ledger["charged"]), observation._MAX_ENTRIES)
+        # Currentness reproduces the same stop in ONE ledger, within bound.
+        current = self.standalone_current(selection)
+        self.assertEqual(len(current["candidates"]), observation._MAX_CANDIDATES)
+        self.assertEqual(current["candidate_exhausted"], [rows[0]["path"]])
+        # Fresh native: the framework class is NOT exhausted by candidates,
+        # so closing completes and the plan is the same typed BLOCKED state.
+        live, _selection = self.native(plan)
+        self.assertFalse(live["applicable"])
+        self.assertEqual(
+            [
+                row["path"]
+                for row in live["required_owners"]
+                if row["path"].startswith("application-assets/")
+            ],
+            [rows[0]["path"]],
+        )
+        self.assertEqual(len(self.ledger["candidates"]), observation._MAX_CANDIDATES)
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -417,6 +558,428 @@ class BoundedApplicationConsumerTests(_FrameworkScopeFixture):
             "application-notes/huge.dat",
             [row["path"] for row in public["required_owners"]],
         )
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class FrameworkDirectoryBoundTests(_FrameworkScopeFixture):
+    """8,300 discovered application DIRECTORIES: directories stay in the
+    framework class, so their union with the framework, probe and closing
+    reads reaches 8192 and the walk stops TYPED before stat'ing a member
+    without room for a possible directory."""
+
+    DIRECTORIES = 8300
+    FILES = 0
+
+    def test_directory_union_over_8192_is_typed_before_the_stat(self):
+        stats = set()
+        original = observation._named
+
+        def named(cursor, name):
+            stats.add(name)
+            return original(cursor, name)
+
+        with patch.object(observation, "_named", named):
+            plan, public, _selection = self.planned()
+        self.assertFalse(public["applicable"])
+        rows = [
+            row
+            for row in public["required_owners"]
+            if row["path"].startswith("application-assets/")
+        ]
+        self.assertEqual(len(rows), 1, public["required_owners"])
+        stop = rows[0]["path"]
+        self.assertEqual(self.ledger["exhausted"], [stop])
+        self.assertEqual(len(self.ledger["charged"]), observation._MAX_ENTRIES)
+        self.assertFalse(
+            [key for key in self.ledger["candidates"] if "application-assets" in key[1]]
+        )
+        # The stop member was never stat'ed: refused before the I/O.
+        self.assertNotIn(stop.rsplit("/", 1)[-1], stats)
+        # Fresh native: closing reads after consumers used the bound refuse
+        # with the typed code, naming the bound.
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.native(plan)
+        self.assertEqual(
+            raised.exception.code, "project.layout.reference_consumers_unresolved"
+        )
+        self.assertIn(str(observation._MAX_ENTRIES), raised.exception.message)
+
+
+_MIB = 1024 * 1024
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CandidateBytesTests(_FrameworkScopeFixture):
+    """The candidate BYTE axis: the 1 GiB bound counts the candidate bytes
+    ACTUALLY read by one operation (every scan, re-scans included; size plus
+    one growth-probe byte reserved before each read), 16 MiB per file."""
+
+    DIRECTORIES = 1
+    FILES = 0
+    SCANS_EXPECTED = True
+
+    def assets(self, count, size, *, sparse=False):
+        directory = self.root / "application-assets" / "d00"
+        chunk = (b"application bytes, no framework literal\n" * (_MIB // 16))[:_MIB]
+        for index in range(count):
+            path = directory / f"a{index:03d}.bin"
+            if sparse:
+                with path.open("wb") as stream:
+                    stream.truncate(size)
+            else:
+                path.write_bytes(chunk * (size // _MIB))
+        return directory
+
+    def scanned_bytes(self):
+        return sum(size + 1 for _path, size in self.scans)
+
+    def test_non_empty_application_over_64_mib_plans_applicable(self):
+        """The independent positive axis: 70 MiB of non-empty application
+        bytes (> the old 64 MiB scan bound) plans APPLICABLE in both modes;
+        every asset is stream-scanned, none retained, each scan charged."""
+        self.assets(70, _MIB)
+        total = 70 * _MIB
+        self.assertGreater(total, observation._MAX_BYTES)
+        plan, public, selection = self.planned()
+        self.assertTrue(public["applicable"], public["required_owners"])
+        self.assertEqual(public["required_owners"], [])
+        paths = {Path(path).name for path, _size in self.scans}
+        self.assertEqual(len(paths), 70)
+        # Actual I/O charged: every pass's scans, never the distinct sum.
+        self.assertEqual(self.ledger["candidate_scanned"], self.scanned_bytes())
+        self.assertEqual(self.ledger["scans"], len(self.scans))
+        self.assertGreaterEqual(self.ledger["candidate_scanned"], total + 70)
+        self.assertEqual(self.ledger["candidate_scanned"] % (total + 70), 0)
+        self.assertLessEqual(
+            self.ledger["candidate_scanned"], observation._MAX_CANDIDATE_BYTES
+        )
+        self.scans.clear()
+        live, _selection = self.native(plan)
+        self.assertTrue(live["applicable"], live["required_owners"])
+        self.assertEqual(self.ledger["candidate_scanned"], self.scanned_bytes())
+        self.assertGreaterEqual(self.ledger["candidate_scanned"], total + 70)
+
+    def assert_refused_before_the_cap(self, raised):
+        self.assertEqual(
+            raised.exception.code, "project.layout.reference_consumers_unresolved"
+        )
+        self.assertIn(str(observation._MAX_CANDIDATE_BYTES), raised.exception.message)
+        self.assertIn("is not performed", raised.exception.message)
+        # The refusal precedes the over-limit read: what was read fits.
+        self.assertLessEqual(self.scanned_bytes(), observation._MAX_CANDIDATE_BYTES)
+
+    def test_cumulative_rescans_over_1_gib_are_refused_typed(self):
+        """640 MiB of distinct candidates (one pass fits) whose currentness
+        re-scan would take the operation past 1 GiB: refused typed BEFORE the
+        over-limit read (production constants)."""
+        self.assets(40, 16 * _MIB, sparse=True)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.planned()
+        self.assert_refused_before_the_cap(raised)
+        self.assertGreater(len(self.scans), 40)  # a second pass started
+
+    def test_just_over_1_gib_of_candidates_is_typed(self):
+        """65 x 16 MiB: the first pass holds what does not fit typed
+        unresolved (never scanned); the re-scan then refuses typed."""
+        self.assets(65, 16 * _MIB, sparse=True)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.planned()
+        self.assert_refused_before_the_cap(raised)
+        first = [Path(path).name for path, _size in self.scans][:65]
+        self.assertNotIn("a064.bin", first)
+
+    def test_growth_after_observation_is_refused_within_the_reservation(self):
+        """A candidate growing between its fstat and its read is refused
+        typed; bytes read from it never exceed its size plus the charged
+        one-byte probe."""
+        directory = self.assets(1, _MIB)
+        target = directory / "a000.bin"
+        node = (target.stat().st_dev, target.stat().st_ino)
+        real_read, real_fstat = os.read, os.fstat
+        grown, reads = [], []
+
+        def read(descriptor, count):
+            value = real_fstat(descriptor)
+            mine = (value.st_dev, value.st_ino) == node
+            if mine and not grown:
+                grown.append(True)
+                with target.open("ab") as stream:
+                    stream.write(b"x" * (4 * _MIB))
+            data = real_read(descriptor, count)
+            if mine:
+                reads.append(len(data))
+            return data
+
+        with patch.object(os, "read", read):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                self.planned()
+        self.assertTrue(grown)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_source_changed"
+        )
+        self.assertIn("grew", raised.exception.message)
+        self.assertLessEqual(sum(reads), _MIB + 1)
+
+
+_EDITED = "application-assets/d03/a007.bin"
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CandidateChangeTests(_FrameworkScopeFixture):
+    """Changes between the plan and a currentness entry are refused and each
+    changed candidate is NAMED (path, change and before/after stamp rows).
+    Collisions are typed and never double-charged."""
+
+    DIRECTORIES = 8
+    FILES = 25
+
+    def refusal(self, selection, kind, path=_EDITED):
+        with modeled_origin(), self.assertRaises(ProjectLayoutPlanError) as raised:
+            require_current_observed_framework_selection(selection)
+        error = raised.exception
+        self.assertEqual(error.code, "project.layout.framework_observation_changed")
+        self.assertIn(f"{path} ({kind})", error.message)
+        rows = [row for row in error.rows if row["path"] == path]
+        self.assertEqual(len(rows), 1, error.rows)
+        self.assertEqual(rows[0]["change"], kind)
+        self.assertNotEqual(rows[0]["before"], rows[0]["after"])
+        return error
+
+    def test_in_place_edit_is_named(self):
+        _plan, public, selection = self.planned()
+        self.assertTrue(public["applicable"], public["required_owners"])
+        with open(self.root / _EDITED, "r+b") as handle:  # same inode
+            handle.write(b"see docs/user/project-layout.md\n")
+        self.refusal(selection, "changed-in-place")
+
+    def test_added_candidate_is_named(self):
+        _plan, _public, selection = self.planned()
+        added = "application-assets/d03/new.txt"
+        self.write(added, b"docs/user/project-layout.md\n")
+        self.refusal(selection, "added", added)
+
+    def test_removed_candidate_is_named(self):
+        _plan, _public, selection = self.planned()
+        (self.root / _EDITED).unlink()
+        self.refusal(selection, "removed")
+
+    def test_same_bytes_substitution_is_named(self):
+        _plan, _public, selection = self.planned()
+        target = self.root / _EDITED
+        spare = target.with_name("spare.tmp")
+        spare.write_bytes(target.read_bytes())  # same (empty) bytes
+        os.replace(spare, target)  # another inode
+        self.refusal(selection, "replaced")
+
+    def test_native_in_place_edit_is_named(self):
+        plan, _public, _selection = self.planned()
+        live, selection = self.native(plan)
+        self.assertTrue(live["applicable"], live["required_owners"])
+        with open(self.root / _EDITED, "r+b") as handle:
+            handle.write(b"LAYOUT = 'docs/user/project-layout.md'\n")
+        self.refusal(selection, "changed-in-place")
+
+    def test_portable_alias_collision_is_typed_and_unread(self):
+        alias = "application-assets/d00/A000.bin"
+        self.write(alias, b"")
+        _plan, public, _selection = self.planned()
+        self.assertFalse(public["applicable"])
+        named = {row["path"] for row in public["required_owners"]}
+        self.assertTrue(
+            named & {alias, "application-assets/d00/a000.bin"},
+            public["required_owners"],
+        )
+        root = str(self.root)
+        for path in (alias, "application-assets/d00/a000.bin"):
+            self.assertNotIn((root, path), self.ledger["candidates"])
+            self.assertNotIn((root, path), self.ledger["charged"])
+
+    def test_hard_link_collision_is_typed_and_charged_once(self):
+        first = self.root / "application-assets/d00/a001.bin"
+        second = "application-assets/d01/linked.bin"
+        os.link(first, self.root / second)
+        _plan, public, _selection = self.planned()
+        self.assertFalse(public["applicable"])
+        named = {row["path"] for row in public["required_owners"]}
+        self.assertTrue(
+            named & {second, "application-assets/d00/a001.bin"},
+            public["required_owners"],
+        )
+        root = str(self.root)
+        for path in (second, "application-assets/d00/a001.bin"):
+            self.assertIn((root, path), self.ledger["candidates"])
+            self.assertNotIn((root, path), self.ledger["charged"])
+        self.assertEqual(self.touched, [])
+
+
+class NestedChargeOwnerTests(unittest.TestCase):
+    """``charged_captures`` composes: a nested owner's capture inside an
+    outer ``framework_read_budget`` still charges the OUTER ledger before the
+    read, and an exhausted outer ledger refuses the inner read."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "tree"
+        (self.root / "scope").mkdir(parents=True)
+        (self.root / "scope" / "member.txt").write_bytes(b"member\n")
+
+    def test_inner_capture_charges_the_outer_ledger(self):
+        from literate_ai.adapters.project_layout_planning import (
+            _capture,
+            charged_captures,
+        )
+
+        inner = []
+        with observation.framework_read_budget() as outer:
+            with charged_captures(lambda root, path: inner.append(path)):
+                _capture(self.root, selected_scopes=("scope",))
+        self.assertIn((str(self.root), "scope/member.txt"), outer["charged"])
+        self.assertIn("scope/member.txt", inner)
+        self.assertEqual(
+            {path for root, path in outer["charged"] if root == str(self.root)},
+            set(inner),
+        )
+
+    def test_exhausted_outer_ledger_refuses_inner_reads(self):
+        from literate_ai.adapters.project_layout_planning import (
+            _capture,
+            charged_captures,
+        )
+
+        inner = []
+        with observation.framework_read_budget() as outer:
+            outer["charged"].update(
+                ("elsewhere", str(index)) for index in range(observation._MAX_ENTRIES)
+            )
+            with (
+                charged_captures(lambda root, path: inner.append(path)),
+                self.assertRaises(ProjectLayoutPlanError),
+            ):
+                _capture(self.root, selected_scopes=("scope",))
+        self.assertEqual(inner, [])
+        self.assertEqual(len(outer["charged"]), observation._MAX_ENTRIES)
+
+
+class DirEntryTypeFallbackTests(unittest.TestCase):
+    """DT_UNKNOWN fallback (network filesystems): a DirEntry type query may
+    stat. The walk never asks a DirEntry for a type; every consumer-side
+    member is charged BEFORE its one no-follow stat, and the candidate cap
+    refuses before any member beyond it is stat'ed."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "tree"
+        (self.root / "scope").mkdir(parents=True)
+        (self.root / "scope" / "doc.md").write_bytes(b"framework\n")
+        for directory in range(2):
+            path = self.root / "app" / f"d{directory}"
+            path.mkdir(parents=True)
+            for item in range(4):
+                (path / f"d{directory}f{item}.bin").write_bytes(b"")
+
+    def capture(self):
+        events = []
+        real_scandir = os.scandir
+
+        class Entry:
+            """A DirEntry stand-in whose type queries always stat
+            (simulated DT_UNKNOWN) and are recorded."""
+
+            def __init__(self, entry):
+                self._entry, self.name = entry, entry.name
+
+            def _stat(self, method, *args, **kwargs):
+                events.append(("stat", self.name))
+                return getattr(self._entry, method)(*args, **kwargs)
+
+            def is_dir(self, *args, **kwargs):
+                return self._stat("is_dir", *args, **kwargs)
+
+            def is_file(self, *args, **kwargs):
+                return self._stat("is_file", *args, **kwargs)
+
+            def is_symlink(self):
+                return self._stat("is_symlink")
+
+            def stat(self, *args, **kwargs):
+                return self._stat("stat", *args, **kwargs)
+
+        class Listing:
+            def __init__(self, target):
+                self._listing = real_scandir(target)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._listing.close()
+
+            def __iter__(self):
+                return (Entry(entry) for entry in self._listing)
+
+        original_named = observation._named
+
+        def named(cursor, name):
+            events.append(("stat", name))
+            return original_named(cursor, name)
+
+        class Recorded(set):
+            """Records each charge (no ``__len__`` override)."""
+
+            def add(self, key):
+                events.append(("charge", key[1].rsplit("/", 1)[-1]))
+                super().add(key)
+
+        value = os.lstat(self.root)
+        expected = (value.st_dev, value.st_ino, value.st_mode)
+        with observation.framework_read_budget() as state:
+            state["charged"], state["candidates"] = Recorded(), Recorded()
+            with (
+                patch.object(os, "scandir", Listing),
+                patch.object(observation, "_named", named),
+            ):
+                result = observation._capture_bound_source_scope(
+                    self.root,
+                    expected,
+                    owner_scopes=(("scope",), ()),
+                    consumer_literals=("scope/doc.md",),
+                )
+        return result, state, events
+
+    def assert_charged_before_stat(self, events):
+        charged = set()
+        for kind, name in events:
+            if kind == "charge":
+                charged.add(name)
+            else:
+                self.assertIn(name, charged, f"{name} stat'ed before its charge")
+
+    def test_every_member_is_charged_before_its_stat(self):
+        _result, state, events = self.capture()
+        self.assertTrue(events)
+        self.assert_charged_before_stat(events)
+        root = str(self.root)
+        # Directories are promoted to the framework class; leaves stay.
+        self.assertIn((root, "app"), state["charged"])
+        self.assertIn((root, "app/d1"), state["charged"])
+        self.assertNotIn((root, "app/d1"), state["candidates"])
+        self.assertIn((root, "app/d1/d1f3.bin"), state["candidates"])
+        self.assertIn((root, "scope/doc.md"), state["charged"])
+
+    def test_candidate_cap_refuses_before_stating_beyond_it(self):
+        with patch.object(observation, "_MAX_CANDIDATES", 3):
+            result, state, events = self.capture()
+        self.assert_charged_before_stat(events)
+        self.assertEqual(len(state["candidates"]), 3)
+        stats = [name for kind, name in events if kind == "stat"]
+        leaves = [n for n in stats if n.startswith(("d0f", "d1f"))]
+        self.assertEqual(len(set(leaves)), 3, stats)
+        rows = [row for row in result[2] if row["kind"] == "unresolved-consumer"]
+        self.assertEqual(len(rows), 1, result[2])
+        self.assertIn("3 stat'ed literal-consumer candidates", rows[0]["reason"])
+        self.assertNotIn(rows[0]["path"].rsplit("/", 1)[-1], stats)
 
 
 if __name__ == "__main__":
