@@ -383,10 +383,20 @@ class NonEmptyIssueTests(LegacyFixture):
                 self.root, {"framework": planned[1].plan_identity}, previous
             )
             value = finalization._issue(self.root, previous, selection)
-        (self.root / source / "foreign.txt").write_bytes(b"x")
+        foreign = self.root / source / "foreign.txt"
+        foreign.write_bytes(b"x")
         with self.assertRaises(ProjectLayoutPlanError) as caught:
             _capture(self.root, selected_scopes=(source,), predecessor=value)
-        self.assertEqual(caught.exception.code, "project.layout.capture_changed")
+        # Contract (project_layout_predecessor._apply_chain: the issuing owners'
+        # FULL currentness is checked at the prospective-read boundary, before
+        # any successor view): the FIRST link whose bound inputs changed
+        # refuses. P_meta binds the legacy root census, so the foreign member
+        # is refused by P_meta's currentness as plan_stale before P_fin's
+        # closed-namespace view proof runs (probe13/foreign_member.py,
+        # t13-foreign-probe.log). That later view guard is NOT exercised here.
+        self.assertEqual(caught.exception.code, "project.layout.plan_stale")
+        self.assertIn("metadata predecessor", caught.exception.message)
+        self.assertEqual(foreign.read_bytes(), b"x")
 
 
 if __name__ == "__main__":
