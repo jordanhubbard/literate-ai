@@ -136,11 +136,16 @@ class CoreCompensationCensusTests(LegacyFixture):
         modeled = modeled_origin()
         modeled.__enter__()
         self.addCleanup(modeled.__exit__, None, None, None)
-        self.steps = composer.default_steps()
-        self.assertEqual(
-            [step.name for step in self.steps],
-            ["metadata", "catalog", "framework", "finalization", "output/config"],
-        )
+        # CORE chain only (Codex): select the intended registered core owners
+        # explicitly and assert their order; a branch that registers further
+        # owners (content, source intelligence) keeps this module's scope and
+        # assertions unchanged. The full combined chain and the canonical
+        # census are separate, required work.
+        core = ["metadata", "catalog", "framework", "finalization", "output/config"]
+        registered = composer.default_steps()
+        self.steps = [step for step in registered if step.name in core]
+        self.assertEqual([step.name for step in self.steps], core)
+        self.assertEqual([step.name for step in registered][: len(core)], core)
 
     def plan(self):
         plan = composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
