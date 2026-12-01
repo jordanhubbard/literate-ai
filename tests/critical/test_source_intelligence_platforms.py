@@ -853,8 +853,8 @@ class _WinPorts:
         self.events.append(("logon_sid",))
         return self.logon
 
-    def grant_restricted(self, path, expected, *, tree):
-        self.events.append(("grant", path, expected, tree))
+    def grant_restricted(self, path, expected):
+        self.events.append(("grant", path, expected))
         if path == getattr(self, "fail_grant", None):
             raise OSError(5, "denied")
 
@@ -1254,20 +1254,32 @@ class WindowsRestrictedSidTests(unittest.TestCase):
         self.assertEqual(plan.token["restricting"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-424242"])
         self.assertEqual(plan.token["deny_only"], [win.ADMINISTRATORS_SID])
 
-    def test_every_held_input_and_the_bundle_get_the_restricted_ace(self):
+    def test_every_held_input_gets_the_restricted_ace_bound_to_its_held_id(self):
         ports = _WinPorts()
-        bundle = os.path.join(self.root, "bundle")
-        plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=bundle)
+        plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
         grants = [e for e in ports.events if e[0] == "grant"]
-        self.assertEqual(grants[:2], [("grant", item.path, item.file_id, False) for item in plan.inputs])
-        self.assertEqual(grants[2:], [("grant", bundle, None, True)])
+        self.assertEqual(grants, [("grant", item.path, item.file_id) for item in plan.inputs])
         names = [e[0] for e in ports.events]
         self.assertLess(max(i for i, n in enumerate(names) if n == "open_held"), names.index("grant"))
 
-    def test_without_a_bundle_only_the_inputs_get_the_ace(self):
-        ports = _WinPorts()
-        win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
-        self.assertEqual([e[3] for e in ports.events if e[0] == "grant"], [False, False])
+    def test_a_bundle_grant_refuses_typed_before_anything_is_opened(self):
+        """Codex counter codex-c2-win32-private-bundle-redirection-counter: a
+        path-named bundle cannot exclude ancestor redirection; until
+        broker-held directory custody exists the grant refuses."""
+        for bundle in (os.path.join(self.root, "stage", "bundle"), os.path.join(self.root, "installed")):
+            ports = _WinPorts()
+            with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+                win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=bundle)
+            self.assertIn("directory custody", raised.exception.message)
+            self.assertEqual(ports.events, [])
+            self.assertEqual(ports.closed, [])
+
+    def test_the_status_records_input_confinement_as_open(self):
+        """Codex: {RESTRICTED, Users, logon} still admits any object readable by
+        Users or the logon SID; 2a stays OPEN until native negative controls."""
+        self.assertIn("input confinement is OPEN", win.STATUS["blocked"])
+        self.assertIn("negative controls", win.STATUS["blocked"])
+        self.assertIn("directory custody", win.STATUS["blocked"])
 
     def test_a_malformed_logon_sid_refuses_and_releases_every_input(self):
         for bad in ("S-1-5-21-1-2-3-1001", "S-1-5-5-0", "", None, "S-1-5-5-x-1"):
@@ -1283,13 +1295,6 @@ class WindowsRestrictedSidTests(unittest.TestCase):
         ports.fail_grant = os.path.join(self.root, "b.py")
         with self.assertRaises(OSError):
             win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
-        self.assertEqual(sorted(ports.closed), [100, 101])
-
-    def test_a_reparse_bundle_component_refuses_before_its_grant(self):
-        ports = _WinPorts(reparse={os.path.join(self.root, "bundle")})
-        with self.assertRaises(ProjectSourceIntelligenceError):
-            win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=os.path.join(self.root, "bundle"))
-        self.assertEqual([e[3] for e in ports.events if e[0] == "grant"], [False, False])
         self.assertEqual(sorted(ports.closed), [100, 101])
 
     def test_the_broker_refuses_a_plan_without_the_exact_restricting_set(self):
@@ -1316,24 +1321,24 @@ class WindowsRestrictedSidTests(unittest.TestCase):
     def test_win32_grant_refuses_a_node_that_is_not_the_held_input(self):
         ports, _ctypes = Win32PortsRepairTests.ports(self, CreateFileW=0x30)
         with self.assertRaises(OSError):
-            ports.grant_restricted(r"C:\\run\\a.py", (7, "ff" * 16), tree=False)
+            ports.grant_restricted(r"C:\\run\\a.py", (7, "ff" * 16))
         names = [n for n, _a in self.log]
         self.assertNotIn("SetSecurityInfo", names)
         self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
 
-    def test_win32_grant_sets_a_file_ace_by_handle_and_a_tree_ace_by_name(self):
-        for tree in (False, True):
-            ports, _ctypes = Win32PortsRepairTests.ports(
-                self, CreateFileW=0x30, GetSecurityInfo=0, SetEntriesInAclW=0, SetSecurityInfo=0, SetNamedSecurityInfoW=0)
-            ports.grant_restricted(r"C:\\run\\x", None if tree else (0, "00" * 16), tree=tree)
-            names = [n for n, _a in self.log]
-            self.assertEqual("SetNamedSecurityInfoW" in names, tree)
-            self.assertEqual("SetSecurityInfo" in names, not tree)
-            (opened,) = [a for n, a in self.log if n == "CreateFileW"]
-            self.assertEqual(opened[1], ports.READ_CONTROL | ports.WRITE_DAC)  # no data access
-            self.assertEqual(opened[2], win.FILE_SHARE_READ)
-            self.assertEqual([a[0] for n, a in self.log if n == "ConvertStringSidToSidW"], ["S-1-5-12"])
-            self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
+    def test_win32_grant_sets_one_non_inherited_ace_by_handle_only(self):
+        ports, _ctypes = Win32PortsRepairTests.ports(
+            self, CreateFileW=0x30, GetSecurityInfo=0, SetEntriesInAclW=0, SetSecurityInfo=0)
+        ports.grant_restricted(r"C:\\run\\x", (0, "00" * 16))
+        names = [n for n, _a in self.log]
+        self.assertNotIn("SetNamedSecurityInfoW", names)  # never a by-name, propagating grant
+        self.assertFalse(hasattr(ports, "SetNamedSecurityInfoW"))
+        self.assertEqual(names.count("SetSecurityInfo"), 1)
+        (opened,) = [a for n, a in self.log if n == "CreateFileW"]
+        self.assertEqual(opened[1], ports.READ_CONTROL | ports.WRITE_DAC)  # no data access
+        self.assertEqual(opened[2], win.FILE_SHARE_READ)
+        self.assertEqual([a[0] for n, a in self.log if n == "ConvertStringSidToSidW"], ["S-1-5-12"])
+        self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
 
 
 class DarwinStatusTests(unittest.TestCase):

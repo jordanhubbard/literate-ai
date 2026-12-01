@@ -106,7 +106,6 @@ FILE_SHARE_DELETE = 0x4
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 # Access masks granted to the user SID on the protected objects.
 SYNCHRONIZE = 0x00100000
-FILE_GENERIC_EXECUTE = 0x001200A0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 THREAD_QUERY_LIMITED_INFORMATION = 0x0800
 
@@ -140,9 +139,11 @@ STATUS = {
     "unqualified_reason": "never executed on Windows; native qualification not yet run",
     "blocked": "same-user by-path output authenticity: broker-owned share-exclusive output objects are "
     "implemented (UNQUALIFIED), the NT-debugger mediation of the provider's by-path opens is NOT; "
-    "network confinement and a broker protected from birth are also open; input confinement by "
-    "restricting SIDs {RESTRICTED, Users, logon} with a RESTRICTED ACE on the staged inputs and bundle "
-    "is implemented UNQUALIFIED (mock/unit only, never executed natively)",
+    "network confinement and a broker protected from birth are also open; input confinement is OPEN: "
+    "restricting SIDs {RESTRICTED, Users, logon} with a RESTRICTED ACE on each held input are implemented "
+    "UNQUALIFIED (mock/unit only), the restricting set still admits any object readable by Users or the "
+    "logon SID (native negative controls required), and the provider bundle grant refuses typed until "
+    "broker-held directory custody exists",
 }
 
 
@@ -178,7 +179,7 @@ class WindowsPorts(Protocol):
 
     def user_sid(self) -> str: ...
     def logon_sid(self) -> str: ...
-    def grant_restricted(self, path: str, expected: tuple | None, *, tree: bool) -> None: ...
+    def grant_restricted(self, path: str, expected: tuple) -> None: ...
     def lstat(self, path: str) -> os.stat_result: ...
     def open_held(self, path: str, share: int) -> tuple[int, tuple]: ...
     def file_id(self, handle: int) -> tuple: ...
@@ -236,17 +237,6 @@ def restricting_sids(logon: str) -> tuple[str, str, str]:
     return (RESTRICTED_SID, USERS_SID, _logon_sid(logon))
 
 
-def require_bundle_directory(ports: WindowsPorts, path: str) -> None:
-    """Every component of the provider bundle root is a plain directory."""
-    for component in _components(path):
-        try:
-            metadata = ports.lstat(component)
-        except OSError as exc:
-            _refuse(UNAVAILABLE, f"the Windows provider bundle is unavailable: {component} ({exc})")
-        if stat_is_link_or_reparse(metadata) or not stat.S_ISDIR(metadata.st_mode):
-            _refuse(UNAVAILABLE, f"the Windows provider bundle is not a plain directory: {component}")
-
-
 def plan_launch(
     ports: WindowsPorts,
     argv: list[str],
@@ -258,9 +248,28 @@ def plan_launch(
     """Hold every input (reparse-free, share-read only, file-id bound) and
     build the exact launch plan. The restricted token gets the EXACT
     restricting set (``restricting_sids``), so the broker grants RESTRICTED
-    read on each HELD staged input (bound to its held file id) and
-    read/execute on the provider bundle tree (``bundle``); nothing else gains
-    an ACE. UNQUALIFIED: mock/unit only."""
+    read on each HELD staged input (bound to its held file id); nothing else
+    gains an ACE. UNQUALIFIED: mock/unit only.
+
+    A provider ``bundle`` grant REFUSES typed before anything is opened: a
+    path-named bundle (a lexical stage check plus per-node file ids) cannot
+    exclude an ancestor-directory redirection between inventory and grant
+    (Codex counter codex-c2-win32-private-bundle-redirection-counter), so it
+    needs broker-CREATED, broker-HELD directory custody through inventory and
+    grant, with the original deadline and a per-entry charge during
+    enumeration. That custody is NOT implemented.
+
+    OPEN (Codex): the restricting set {RESTRICTED, Users, logon} does NOT
+    limit reads to the selection; any object granting Users or the logon SID
+    read passes the second access check too. Native negative controls
+    (user-only, Users-read and logon-read objects outside the selection) are
+    required before any input-confinement claim."""
+    if bundle is not None:
+        _refuse(
+            UNAVAILABLE,
+            "the Windows provider bundle grant needs broker-held directory custody "
+            "(not implemented; ADR 0082 §12)",
+        )
     held: list[HeldInput] = []
     try:
         for key, path in sorted(inputs.items()):
@@ -276,10 +285,7 @@ def plan_launch(
         user = ports.user_sid()
         restricting = restricting_sids(ports.logon_sid())
         for item in held:
-            ports.grant_restricted(item.path, item.file_id, tree=False)
-        if bundle is not None:
-            require_bundle_directory(ports, bundle)
-            ports.grant_restricted(bundle, None, tree=True)
+            ports.grant_restricted(item.path, item.file_id)
         return WindowsLaunchPlan(
             argv=tuple(argv),
             environment=tuple(sorted(environment.items())),
@@ -565,12 +571,10 @@ class Win32Ports:  # pragma: no cover - Windows only
     TOKEN_GROUPS = 2
     READ_CONTROL = 0x00020000
     WRITE_DAC = 0x00040000
-    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
     SE_FILE_OBJECT = 1
     DACL_SECURITY_INFORMATION = 0x4
     GRANT_ACCESS = 1
     NO_INHERITANCE = 0
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3
     TRUSTEE_IS_SID = 0
     TRUSTEE_IS_WELL_KNOWN_GROUP = 5
     TOKEN_INTEGRITY_LEVEL = 25
@@ -640,8 +644,6 @@ class Win32Ports:  # pragma: no cover - Windows only
             adv, "GetSecurityInfo", DWORD, HANDLE, c.c_int, DWORD, P(LPVOID), P(LPVOID), P(LPVOID), P(LPVOID), P(LPVOID))
         self.SetSecurityInfo = declare(
             adv, "SetSecurityInfo", DWORD, HANDLE, c.c_int, DWORD, LPVOID, LPVOID, LPVOID, LPVOID)
-        self.SetNamedSecurityInfoW = declare(
-            adv, "SetNamedSecurityInfoW", DWORD, LPWSTR, c.c_int, DWORD, LPVOID, LPVOID, LPVOID, LPVOID)
         self.SetEntriesInAclW = declare(adv, "SetEntriesInAclW", DWORD, c.c_ulong, P(S.EXPLICIT_ACCESS_W), LPVOID, P(LPVOID))
         self.CreateRestrictedToken = declare(
             adv, "CreateRestrictedToken", BOOL, HANDLE, DWORD, DWORD, P(SID_AND_ATTRIBUTES), DWORD, LPVOID, DWORD,
@@ -728,21 +730,19 @@ class Win32Ports:  # pragma: no cover - Windows only
         finally:
             self.CloseHandle(token)
 
-    def grant_restricted(self, path: str, expected, *, tree: bool) -> None:
-        """Add ONE ACE granting RESTRICTED (S-1-5-12) read (file) or
-        read/execute inherited to the whole tree (bundle directory). The node is
-        opened by path with READ_CONTROL|WRITE_DAC only (no data access, so the
-        broker's share-READ hold is not disturbed), reparse points are not
-        followed, and a file must be the HELD input (same file id). The tree
-        form uses SetNamedSecurityInfoW so Windows propagates the inheritable
-        ACE to the existing children."""
+    def grant_restricted(self, path: str, expected) -> None:
+        """Add ONE non-inherited ACE granting RESTRICTED (S-1-5-12) read on
+        ONE held input file, by handle. The node is opened by path with
+        READ_CONTROL|WRITE_DAC only (no data access, so the broker's share-READ
+        hold is not disturbed), reparse points are not followed, and it must be
+        the HELD input (same file id) or the grant refuses before any change."""
         c = self.c
-        flags = self.FILE_FLAG_OPEN_REPARSE_POINT | (self.FILE_FLAG_BACKUP_SEMANTICS if tree else 0)
         handle = self._handle(self.CreateFileW(path, self.READ_CONTROL | self.WRITE_DAC, FILE_SHARE_READ, None,
-                                               self.OPEN_EXISTING, flags, None), f"CreateFileW(WRITE_DAC {path})")
+                                               self.OPEN_EXISTING, self.FILE_FLAG_OPEN_REPARSE_POINT, None),
+                              f"CreateFileW(WRITE_DAC {path})")
         sid = descriptor = acl = None
         try:
-            if expected is not None and self.file_id(handle) != expected:
+            if self.file_id(handle) != expected:
                 raise OSError(1, f"the ACE target is not the held input: {path}")
             sid = self._sid(RESTRICTED_SID)
             old, descriptor = c.c_void_p(), c.c_void_p()
@@ -751,23 +751,19 @@ class Win32Ports:  # pragma: no cover - Windows only
             if status:
                 raise OSError(status, f"GetSecurityInfo({path})")
             access = self.S.EXPLICIT_ACCESS_W()
-            access.grfAccessPermissions = FILE_GENERIC_READ | (FILE_GENERIC_EXECUTE if tree else 0)
+            access.grfAccessPermissions = FILE_GENERIC_READ
             access.grfAccessMode = self.GRANT_ACCESS
-            access.grfInheritance = self.SUB_CONTAINERS_AND_OBJECTS_INHERIT if tree else self.NO_INHERITANCE
+            access.grfInheritance = self.NO_INHERITANCE
             access.Trustee.TrusteeForm, access.Trustee.TrusteeType = self.TRUSTEE_IS_SID, self.TRUSTEE_IS_WELL_KNOWN_GROUP
             access.Trustee.ptstrName = sid.value
             acl = c.c_void_p()
             status = self.SetEntriesInAclW(1, c.byref(access), old, c.byref(acl))
             if status:
                 raise OSError(status, f"SetEntriesInAclW({path})")
-            if tree:
-                status = self.SetNamedSecurityInfoW(path, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
-                                                    None, None, acl, None)
-            else:
-                status = self.SetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
-                                              None, None, acl, None)
+            status = self.SetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
+                                          None, None, acl, None)
             if status:
-                raise OSError(status, f"Set*SecurityInfo({path})")
+                raise OSError(status, f"SetSecurityInfo({path})")
         finally:
             for pointer in (acl, descriptor, sid):
                 if pointer is not None and pointer.value:
