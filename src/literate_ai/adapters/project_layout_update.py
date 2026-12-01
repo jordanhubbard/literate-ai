@@ -1174,6 +1174,14 @@ def apply_update_layout(
 
         binding = bind_source_intelligence_delegation(issued_plan, expected)
         if binding is not None:
+            # ADR 0082 §10: the REQUIRED source-intelligence owner runs only
+            # in the protected owner recorded at process entry, before any of
+            # its custody exists (typed refusal before the envelope).
+            from literate_ai.adapters.project_layout_source_intelligence_step import (
+                require_protected_update_owner,
+            )
+
+            require_protected_update_owner(expected)
             locks.enter_context(binding)
         # P2-local: ONE issued authorization for the re-planned, identity-
         # checked whole plan; handed only to the step whose bound effects

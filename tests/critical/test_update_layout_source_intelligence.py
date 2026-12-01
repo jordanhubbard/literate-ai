@@ -6,14 +6,15 @@ output/config, content, source intelligence) via the composer's ``steps`` /
 ``audit`` seams, with the modeled framework resource origin. NOT published
 1.3.1, NOT native-platform.
 
-Provider: a STAND-IN executable named ``codegraph`` (``_FAKE`` below, labelled
-as such) that does real work wherever it is pointed: ``init``/``sync`` write a
-real SQLite index of the project's files (path + content digest) into
-``$CODEGRAPH_DIR`` (and, like the real 1.6.x CLI, a ``.gitignore`` there);
-``status --json`` reports the real CLI's status shape with honest pending
-counts. Every invocation is logged OUTSIDE the project, so the census can
-prove where the provider ran. The real ``codegraph`` 1.6.x CLI is exercised
-by ``RealCodeGraphJourneyTests`` when it is installed (smoke-gated).
+Provider (ADR 0082): the REAL configured ``codegraph`` chain (case A,
+identity only) bound to case C and executed ONLY under the closed provider
+broker inside a PROTECTED owner. The REQUIRED journeys therefore run inside
+``c2_protected_runner`` (``ProtectedRunnerTests``); in an ordinary test
+process they are skipped and the unprotected apply refuses typed
+(``UnprotectedApplyTests``). The STAND-IN ``codegraph`` (``_FAKE``, labelled
+as such) remains only for plan-time refusals: its shim is not a reviewed
+shape, and as configured case A it must NEVER be executed (its marker log
+stays empty through plan and apply).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,6 +35,28 @@ from literate_ai.adapters import project_layout_source_intelligence_step as si
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.adapters.project_layout_update import content_decisions
 from literate_ai.project_source_index import ProjectSourceIntelligenceError
+from literate_ai.protected_owner import protected_owner
+
+
+def _real_chain() -> bool:
+    import platform
+
+    if not sys.platform.startswith("linux") or platform.machine() != "aarch64":
+        return False
+    try:
+        from literate_ai.source_intelligence_binding import derive_case_c
+
+        derive_case_c("codegraph")
+    except Exception:  # noqa: BLE001 - absent or unreviewed: skipped
+        return False
+    return True
+
+
+_REAL_CHAIN = _real_chain()
+_PROTECTED = protected_owner() is not None and _REAL_CHAIN
+_PROTECTED_ONLY = unittest.skipUnless(
+    _PROTECTED, "runs only inside the protected owner (c2_protected_runner)"
+)
 from tests.critical.test_update_layout_composer import census
 from tests.critical.test_update_layout_content import (
     _DECISIONS,
@@ -193,11 +217,18 @@ class _Provider:
 class _SourceIntelligence(_Journey):
     MODE = "required"
     VERSION = None
+    FAKE = False  # the stand-in only for plan-time refusals
 
     def setUp(self):
         super().setUp()
-        self.provider = _Provider(self, self.VERSION)
+        self.provider = _Provider(self, self.VERSION) if self.FAKE else None
         _configure_source_intelligence(self.root, self.MODE)
+        if not self.FAKE:
+            # Application source the real provider indexes (non-empty graph).
+            (self.root / "src").mkdir(exist_ok=True)
+            (self.root / "src" / "c2_app.py").write_text(
+                "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    return y * 2\n"
+            )
 
     def step(self, **options):
         from literate_ai.adapters.project_layout_content_step import content_step
@@ -239,25 +270,60 @@ class _SourceIntelligence(_Journey):
         (row,) = [row for row in plan["steps"] if row["owner"] == si.OWNER]
         return row
 
-    def assert_provider_never_at_live_root(self):
-        """Only the plan-time ``--version`` ran outside the isolated session
-        (the host is read-only inside it, so the stand-in's own log write
-        there fails); the census assertions prove no host write."""
-        self.assertTrue(self.provider.calls())
-        self.assertEqual(
-            [c for c in self.provider.calls() if c["argv"] != ["--version"]], []
-        )
+    def seed_real_legacy_index(self) -> None:
+        """SETUP ONLY (not the C2 route): a legacy ``.codegraph/codegraph.db``
+        built by the configured CLI in a scratch copy of the application
+        source, outside the project."""
+        scratch = Path(tempfile.mkdtemp(prefix="c2-seed-"))
+        try:
+            project, home = scratch / "project", scratch / "home"
+            home.mkdir()
+            shutil.copytree(self.root / "src", project / "src")
+            (project / "seed.py").write_text("def seeded():\n    return 1\n")
+            done = subprocess.run(
+                [shutil.which("codegraph"), "init", str(project)],
+                capture_output=True, text=True, timeout=300,
+                env={**os.environ, "CODEGRAPH_DIR": ".codegraph", "HOME": str(home),
+                     "CODEGRAPH_NO_DAEMON": "1", "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1"},
+            )
+            self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+            scratch = project
+            target = self.root / ".codegraph"
+            target.mkdir()
+            source = sqlite3.connect(scratch / ".codegraph" / "codegraph.db")
+            copy = sqlite3.connect(target / "codegraph.db")
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE").fetchone()
+            copy.close()
+            source.close()
+        finally:
+            shutil.rmtree(scratch)
+
+    def forbid_case_a(self):
+        """Traps (Codex counter codex-c2-case-a-preflight-execution-counter):
+        the REQUIRED route never runs the configured command (no
+        ``identify``/``preflight``/``_run``)."""
+        from literate_ai import project_source_index as module
+
+        def trap(*_args, **_kwargs):
+            raise AssertionError("case A executed on the REQUIRED C2 route")
+
+        stack = ExitStack()
+        for name in ("_run", "identify", "preflight"):
+            stack.enter_context(patch.object(module._CodeGraphCommandEngine, name, trap))
+        return stack
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
+@_PROTECTED_ONLY
 class RequiredJourneyTests(_SourceIntelligence):
     """A REQUIRED policy is part of the ONE reviewed update."""
 
     def journey(self, *, seeded: bool):
         if seeded:
-            self.provider.seed_legacy_index(self.root)
+            self.seed_real_legacy_index()
         steps = self.steps()
-        plan = self.plan(steps)
+        with self.forbid_case_a():
+            plan = self.plan(steps)
         self.assertTrue(plan["applicable"], plan["blockers"])
         row = self.si_row(plan)
         (effect,) = row["effects"]
@@ -307,6 +373,7 @@ class RequiredJourneyTests(_SourceIntelligence):
         with (
             patch.object(_lock_order, "enforced", enforced),
             patch.object(project_runtime, "exclusive_cache_lock", spy),
+            self.forbid_case_a(),
         ):
             result = self.apply(plan, steps, after_step=after)
         self.assertEqual(result["status"], "applied", result)
@@ -330,7 +397,6 @@ class RequiredJourneyTests(_SourceIntelligence):
         for name in ("litai/codegraph.db-wal", "litai/codegraph.db-shm"):
             self.assertNotIn(name, done)
         self.assertFalse(any(".litai-cache-locks" in key for key in done))
-        self.assert_provider_never_at_live_root()
         self.assertEqual(cache_locks, [])
         # Lock order: one envelope ledger; L6 CodeGraph gate after L2
         # contained; no cache lifecycle lock; nothing refused.
@@ -358,19 +424,21 @@ class RequiredJourneyTests(_SourceIntelligence):
         connection = sqlite3.connect(
             (self.root / "litai" / "codegraph.db").as_uri() + "?mode=ro", uri=True
         )
-        indexed = dict(connection.execute("SELECT path, sha FROM files"))
+        paths = {row[0] for row in connection.execute("SELECT file_path FROM nodes")}
+        self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         connection.close()
-        self.assertTrue(indexed)
-        self.assertFalse([key for key in indexed if key.startswith("litai/")])
+        self.assertTrue(paths)
+        self.assertFalse([p for p in paths if "/litai/" in p or p.startswith("litai/")])
+        # No shadow project and no host scratch exist under the broker.
+        journal = si.journal_path(self.root, self.si_row(plan)["plan_identity"])
+        self.assertEqual(os.listdir(journal / "stage"), [])
+        self.assertEqual(os.listdir(journal / "inspect"), [])
         return plan, result
 
     def test_required_init_is_part_of_the_one_reviewed_update(self):
         plan, _result = self.journey(seeded=False)
         journal = si.journal_path(self.root, self.si_row(plan)["plan_identity"])
-        for area, record in (("stage", "build-shadow.json"), ("inspect", "check-shadow.json")):
-            row = json.loads((journal / record).read_bytes())
-            shadow = journal / area / row["name"]
-            self.assertEqual([shadow.lstat().st_dev, shadow.lstat().st_ino], row["node"])
+        self.assertFalse((journal / "build-shadow.json").exists())
 
     def test_apply_binding_requires_the_issued_plan_and_bound_step_plan(self):
         import dataclasses
@@ -417,12 +485,12 @@ class RequiredJourneyTests(_SourceIntelligence):
         )
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
+@_PROTECTED_ONLY
 class RequiredRollbackTests(_SourceIntelligence):
     """Injected failure AFTER the journaled publication: exact rollback."""
 
     def test_injected_failure_after_publication_restores_the_exact_pre_image(self):
-        self.provider.seed_legacy_index(self.root)
+        self.seed_real_legacy_index()
         legacy = self.root / ".codegraph" / "codegraph.db"
         legacy_stat, legacy_bytes = legacy.lstat(), legacy.read_bytes()
 
@@ -464,19 +532,18 @@ class RequiredRollbackTests(_SourceIntelligence):
             (legacy_stat.st_ino, legacy_stat.st_mode),
         )
         self.assertFalse((self.root / "litai").exists())
-        self.assert_provider_never_at_live_root()
 
     def test_live_source_change_during_the_build_refuses_before_publication(self):
         steps = self.steps()
         plan = self.plan(steps)
         self.assertTrue(plan["applicable"], plan["blockers"])
-        from literate_ai import project_source_index as module
+        from literate_ai import source_intelligence_broker as module
 
-        original = module._CodeGraphCommandEngine._run_isolated
+        original = module.run_provider
         edited = []
 
-        def status(engine, *arguments):
-            value = original(engine, *arguments)
+        def status(*arguments, **options):
+            value = original(*arguments, **options)
             if not edited:
                 victim = self.root / "CHANGELOG.md"
                 victim.write_bytes(victim.read_bytes() + b"\nedited during the build\n")
@@ -484,7 +551,7 @@ class RequiredRollbackTests(_SourceIntelligence):
             return value
 
         snapshots: dict[str, dict] = {}
-        with patch.object(module._CodeGraphCommandEngine, "_run_isolated", status):
+        with patch.object(module, "run_provider", status):
             result = self.apply(
                 plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
             )
@@ -500,6 +567,8 @@ class RequiredRollbackTests(_SourceIntelligence):
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
 class UnavailableProviderTests(_SourceIntelligence):
     """Refusal with the provider's EXACT typed code, at plan time, no write."""
+
+    FAKE = True
 
     def refused(self, code):
         before = census(self.root)
@@ -521,13 +590,20 @@ class UnavailableProviderTests(_SourceIntelligence):
         manifest.write_bytes(json.dumps(value, indent=2).encode() + b"\n")
         self.refused("project.source_intelligence_command_unavailable")
 
-    def test_unsupported_provider_version_refuses_with_the_exact_code(self):
+    def test_unreviewed_configured_chain_refuses_and_case_a_never_runs(self):
+        """The configured case A is a stand-in that logs every invocation:
+        planning refuses its unreviewed shape and the marker log stays EMPTY
+        (not even ``--version`` ran)."""
         self.provider.write("1.5.9")
-        self.refused("project.source_intelligence_version_unsupported")
+        self.refused("project.source_intelligence_provider_shape_unsupported")
+        self.assertEqual(self.provider.calls(), [])
+        self.assertFalse(self.provider.log.exists())
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
 class UnchangedPolicyTests(_SourceIntelligence):
+    FAKE = True
+
     def test_preferred_is_unchanged_no_op_and_content_pending(self):
         _configure_source_intelligence(self.root, "preferred")
         plan = self.plan(self.steps())
@@ -572,6 +648,258 @@ class UnchangedPolicyTests(_SourceIntelligence):
             "project.layout.source_intelligence_unbound",
             [b["code"] for b in plan["blockers"]],
         )
+
+
+@_PROTECTED_ONLY
+class LinearizationTests(_SourceIntelligence):
+    """ADR 0082 §10 through the CANONICAL journal: a write into the published
+    node by path (a same-uid path channel) after publication is refused at the
+    linearization re-read before the commit record, and the composer's
+    canonical compensation moves the published node out by its recorded node
+    (no unlink); the pre-image (absence) is restored exactly."""
+
+    def test_path_write_after_publication_is_unauthentic_and_compensated(self):
+        def tamper(root):
+            with open(root / "litai" / "codegraph.db", "r+b") as stream:
+                stream.seek(200)
+                stream.write(b"FOREIGN-PATH-WRITE")
+
+        steps = self.steps(after_publication=tamper)
+        plan = self.plan(steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        snapshots: dict[str, dict] = {}
+        result = self.apply(
+            plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+        )
+        self.assertEqual(result["status"], "compensated", result)
+        # Detected at the first post-publication currentness point (the
+        # by-path digest) or at the held-descriptor linearization re-read.
+        self.assertTrue(
+            "output_unauthentic" in result["error"]["message"]
+            or "published CodeGraph database changed" in result["error"]["message"],
+            result["error"],
+        )
+        self.assertEqual(result["compensation"][0], {"owner": si.OWNER, "status": "compensated"})
+        journal = si.journal_path(self.root, self.si_row(plan)["plan_identity"])
+        self.assertTrue((journal / "rolled-back" / "codegraph.db").exists())
+        self.assertNotIn(si.OWNER, snapshots)
+
+
+@_PROTECTED_ONLY
+class DeadlinePlumbingTests(_SourceIntelligence):
+    """Codex counter codex-c2-binding-deadline-plumbing-counter: the step's
+    ONE original Deadline object reaches every applied site, and its expiry
+    during the applied re-binding is a typed timeout with no later effect."""
+
+    def recorders(self, mutate=None):
+        from literate_ai import project_source_index as psi
+        from literate_ai import source_intelligence_binding as binding
+        from literate_ai import source_intelligence_broker as broker
+
+        seen: list[tuple[str, object]] = []
+        originals = {
+            "derive": binding.derive_case_c, "seal": binding.seal_binding,
+            "read": psi.read_finite, "run": broker.run_provider, "support": broker.require_support,
+        }
+
+        def derive(command, *, deadline=None, **options):
+            seen.append(("derive", deadline))
+            if mutate is not None:
+                mutate(deadline)
+            return originals["derive"](command, deadline=deadline, **options)
+
+        def seal(item, deadline=None):
+            seen.append(("seal", deadline))
+            return originals["seal"](item, deadline)
+
+        def read(path, **options):
+            seen.append(("read", options.get("deadline")))
+            return originals["read"](path, **options)
+
+        def run(*arguments, **options):
+            seen.append(("run", options.get("deadline")))
+            return originals["run"](*arguments, **options)
+
+        def support(deadline, **options):
+            seen.append(("support", deadline))
+            return originals["support"](deadline, **options)
+
+        original_apply = si.apply_source_intelligence
+
+        def owner(*arguments, **options):
+            # The C2 APPLY owner's interval: entered and returned (or raised).
+            seen.append(("owner-enter", None))
+            try:
+                return original_apply(*arguments, **options)
+            finally:
+                seen.append(("owner-exit", None))
+
+        stack = ExitStack()
+        stack.enter_context(patch.object(si, "apply_source_intelligence", owner))
+        stack.enter_context(patch.object(binding, "derive_case_c", derive))
+        stack.enter_context(patch.object(binding, "seal_binding", seal))
+        stack.enter_context(patch.object(binding, "read_finite", read))
+        stack.enter_context(patch.object(psi, "read_finite", read))
+        stack.enter_context(patch.object(broker, "run_provider", run))
+        stack.enter_context(patch.object(broker, "require_support", support))
+        return stack, seen
+
+    def test_the_same_original_deadline_reaches_every_site(self):
+        steps = self.steps()
+        plan = self.plan(steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        stack, seen = self.recorders()
+        with stack:
+            result = self.apply(plan, steps)
+        self.assertEqual(result["status"], "applied", result)
+        # BOUNDARY: the composer's identity re-plan is a separate read-only
+        # planning operation OUTSIDE the C2 apply owner's interval; INSIDE
+        # it, every site carries the ONE original Deadline object.
+        names = [name for name, _d in seen]
+        self.assertEqual(names.count("owner-enter"), 1)
+        self.assertEqual(names.count("owner-exit"), 1)
+        start, end = names.index("owner-enter"), names.index("owner-exit")
+        inside = seen[start + 1 : end]
+        self.assertEqual(inside[0][0], "derive")  # the applied re-binding first
+        original = inside[0][1]
+        self.assertIsNotNone(original)
+        self.assertEqual([(n, d) for n, d in inside if d is not original], [])
+        self.assertTrue({"derive", "seal", "read", "run", "support"} <= {n for n, _d in inside})
+        self.assertEqual([n for n, _d in seen[end + 1 :]], [])
+        self.assertEqual({n for n, _d in seen[:start]} - {"derive", "read"}, set())
+
+    def test_expiry_during_the_applied_binding_is_typed_with_no_later_effect(self):
+        steps = self.steps()
+        plan = self.plan(steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+
+        derives = []
+
+        def expire(deadline):
+            derives.append(deadline)
+            if len(derives) == 2:  # the step's applied re-binding (1 = re-plan)
+                deadline.expires = deadline.started
+
+        stack, seen = self.recorders(mutate=expire)
+        snapshots: dict[str, dict] = {}
+        before = census(self.root)
+        with stack:
+            result = self.apply(
+                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+            )
+        self.assertEqual(result["status"], "compensated", result)
+        self.assertIn("command_timeout", result["error"]["message"])
+        retained = tuple(
+            os.path.relpath(r, self.root) if os.path.isabs(r) else r for r in result.get("retained") or ()
+        )
+        after = census(self.root)
+        outside = lambda rows: {
+            k: v for k, v in rows.items()
+            if not k.startswith(".litai-locks")
+            and not any(k == r or k.startswith(r.rstrip("/") + "/") for r in retained)
+        }
+        self.assertEqual(outside(after), outside(before))  # exact compensation
+        names = [name for name, _d in seen]
+        start, end = names.index("owner-enter"), names.index("owner-exit")
+        # derive_case_c checks the original budget at ENTRY: no discovery
+        # read, no support probe, no seal, no provider, no journal and no
+        # publication follow.
+        self.assertEqual(names[start + 1 : end], ["derive"])
+        self.assertIs(seen[start + 1][1], derives[1])
+        self.assertFalse((self.root / "litai" / "codegraph.db").exists())
+        self.assertEqual(snapshots.get(si.OWNER), None)
+        self.assertEqual(list((self.root / "litai" / ".literate").glob("source-index-*")) if (self.root / "litai").exists() else [], [])
+
+
+@_PROTECTED_ONLY
+class OutputPointTests(_SourceIntelligence):
+    """Ported canonical output-point controls (formerly StagedBuildBinding /
+    OutputPointSwap): at the EXACT output point (after the brokered build,
+    before the sealed write) the journal's held stage is renamed away and a
+    substitute put at its path. The owner refuses typed; the sealed node
+    exists only in the HELD original (preserved, never removed); the
+    substitute (and a foreign database in it) is never written; nothing is
+    deleted and the canonical compensation leaves no published database."""
+
+    def swap_after_build(self, foreign: bytes | None):
+        from literate_ai import source_intelligence_broker as module
+
+        original = module.run_provider
+        calls, moved = [], {}
+
+        def swapping(*arguments, **options):
+            value = original(*arguments, **options)
+            calls.append(arguments[2:] if len(arguments) > 2 else options.get("argv"))
+            if len(calls) == 2 and not moved:  # build: init then status
+                (stage,) = (self.root / "litai" / ".literate").glob("source-index-*/stage")
+                held = stage.with_name("stage-held-original")
+                os.rename(stage, held)
+                stage.mkdir(mode=0o700)
+                if foreign is not None:
+                    (stage / "codegraph.db").write_bytes(foreign)
+                moved.update(stage=stage, held=held, node=stage.stat().st_ino)
+            return value
+
+        return patch.object(module, "run_provider", swapping), moved
+
+    def run_swapped(self, foreign):
+        steps = self.steps()
+        plan = self.plan(steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        patcher, moved = self.swap_after_build(foreign)
+        with patcher:
+            result = self.apply(plan, steps)
+        self.assertTrue(moved, result)
+        # The substituted area is FOREIGN to the owner's recovery: it is
+        # preserved and reported (recovery_required), or compensated; never
+        # removed or adopted.
+        self.assertIn(result["status"], ("compensated", "recovery_required"), result)
+        self.assertIn("snapshot_unsafe", result["error"]["message"])
+        (journal,) = (self.root / "litai" / ".literate").glob("source-index-*")
+        self.assertFalse((journal / "published.json").exists())
+        self.assertFalse((self.root / "litai" / "codegraph.db").exists())
+        held = moved["held"]
+        # The sealed node was written ONLY into the held original stage.
+        self.assertTrue((held / "codegraph.db").is_file())
+        self.assertEqual((held / "codegraph.db").read_bytes()[:16], b"SQLite format 3\x00")
+        return moved
+
+    def test_stage_swapped_at_the_output_point_refuses_and_preserves_both(self):
+        moved = self.run_swapped(None)
+        self.assertEqual(os.listdir(moved["stage"]), [])
+        self.assertEqual(moved["stage"].stat().st_ino, moved["node"])
+
+    def test_foreign_database_swapped_at_the_output_point_is_never_written(self):
+        foreign = b"FOREIGN-DATABASE-BYTES" * 64
+        moved = self.run_swapped(foreign)
+        target = moved["stage"] / "codegraph.db"
+        self.assertEqual(target.read_bytes(), foreign)
+        self.assertEqual(sorted(os.listdir(moved["stage"])), ["codegraph.db"])
+
+
+@unittest.skipUnless(_REAL_CHAIN, "the configured CodeGraph chain")
+class UnprotectedApplyTests(_SourceIntelligence):
+    """Outside a protected owner the REQUIRED owner refuses typed BEFORE the
+    envelope and before any of its custody; nothing changes."""
+
+    def test_unprotected_apply_refuses_before_any_custody(self):
+        if _PROTECTED:
+            self.skipTest("this process is the protected owner")
+        steps = self.steps()
+        with self.forbid_case_a():
+            plan = self.plan(steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        before = census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.apply(plan, steps)
+        self.assertEqual(raised.exception.code, "project.layout.source_intelligence_refused")
+        self.assertIn("confinement_unavailable", raised.exception.message)
+        after = census(self.root)
+        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        # Only the composer's own L1/L2 lock coordinates (taken before it
+        # plans) may differ: no litai/, no envelope, no source-index journal.
+        self.assertEqual({k for k in changed if not k.startswith(".litai-locks")}, set())
+        self.assertFalse((self.root / "litai").exists())
 
 
 class DelegationCustodyTests(unittest.TestCase):
@@ -720,240 +1048,7 @@ class DelegationCustodyTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
-class StagedBuildBindingTests(_SourceIntelligence):
-    """``build_staged`` writes only through the held, node-bound stage: a
-    replaced stage is refused before anything is created in the substitute."""
-
-    def test_replaced_stage_is_refused_and_the_substitute_untouched(self):
-        from literate_ai.project_source_index import CodeGraphProjectSourceIntelligence
-        from literate_ai.projects import ProjectConfigurationStore
-
-        self.apply_metadata()
-        holder = self.root / "litai" / ".literate" / "c2-counter"
-        holder.mkdir()
-        stage = holder / "stage"
-        stage.mkdir()
-        node = (stage.lstat().st_dev, stage.lstat().st_ino)
-        os.rename(stage, holder / "original")
-        stage.mkdir()
-        (stage / "foreign").write_text("foreign")
-        policy = ProjectConfigurationStore(self.root).read().definition.source_intelligence
-        engine = CodeGraphProjectSourceIntelligence(policy).engine
-        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-            engine.build_staged(self.root, stage, stage_node=node, expected_before=None)
-        self.assertEqual(
-            raised.exception.code, "project.source_intelligence_snapshot_unsafe"
-        )
-        self.assertEqual(os.listdir(stage), ["foreign"])
-        self.assertEqual(os.listdir(holder / "original"), [])
-        self.assertFalse(
-            [c for c in self.provider.calls() if c["argv"] != ["--version"]]
-        )
-
-    def test_foreign_empty_shadow_substitute_is_refused_and_nothing_removed(self):
-        """Codex c2-cleanup-final-rmdir-counter.py class: the owner's shadow
-        is swapped aside for a foreign EMPTY directory of the same name after
-        creation. The build refuses typed before the provider runs; the
-        foreign directory and the original shadow (with its copies) are both
-        preserved - the owner never removes anything."""
-        from literate_ai import project_source_index as module
-        from literate_ai.project_source_index import CodeGraphProjectSourceIntelligence
-        from literate_ai.projects import ProjectConfigurationStore
-
-        self.apply_metadata()
-        holder = self.root / "litai" / ".literate" / "c2-counter"
-        holder.mkdir()
-        stage = holder / "stage"
-        stage.mkdir()
-        node = (stage.lstat().st_dev, stage.lstat().st_ino)
-        recorded = []
-        original = module._CodeGraphCommandEngine._copy_source_snapshot_held
-
-        def swap(engine, root, held, paths):
-            value = original(engine, root, held, paths)
-            (name, _node), = recorded
-            os.rename(stage / name, holder / "original-shadow")
-            (stage / name).mkdir()
-            return value
-
-        policy = ProjectConfigurationStore(self.root).read().definition.source_intelligence
-        engine = CodeGraphProjectSourceIntelligence(policy).engine
-        with patch.object(module._CodeGraphCommandEngine, "_copy_source_snapshot_held", swap):
-            with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                engine.build_staged(
-                    self.root,
-                    stage,
-                    stage_node=node,
-                    expected_before=None,
-                    record_shadow=lambda name, n, *_scratch: recorded.append((name, n)),
-                )
-        self.assertEqual(
-            raised.exception.code, "project.source_intelligence_snapshot_unsafe"
-        )
-        (name, shadow_node), = recorded
-        self.assertEqual(os.listdir(stage / name), [])  # the foreign one, kept
-        kept = holder / "original-shadow"
-        self.assertEqual((kept.lstat().st_dev, kept.lstat().st_ino), shadow_node)
-        self.assertTrue(os.listdir(kept))  # the owner's copies, kept
-        self.assertFalse(
-            [c for c in self.provider.calls() if c["argv"] != ["--version"]]
-        )
-
-
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
-class OutputPointSwapCounterTests(_SourceIntelligence):
-    """Swap counters AT the outputs (Codex c2-sqlite-stage-swap-counter.py and
-    the provider-path lead): foreign state is never modified, the refusal is
-    typed."""
-
-    def engine_and_stage(self):
-        from literate_ai.project_source_index import CodeGraphProjectSourceIntelligence
-        from literate_ai.projects import ProjectConfigurationStore
-
-        self.apply_metadata()
-        holder = self.root / "litai" / ".literate" / "c2-counter"
-        holder.mkdir(mode=0o700)
-        stage = holder / "stage"
-        stage.mkdir(mode=0o700)
-        node = (stage.lstat().st_dev, stage.lstat().st_ino)
-        policy = ProjectConfigurationStore(self.root).read().definition.source_intelligence
-        return CodeGraphProjectSourceIntelligence(policy).engine, holder, stage, node
-
-    def test_sealed_output_swap_never_touches_the_foreign_database(self):
-        from literate_ai import project_source_index as module
-
-        engine, holder, stage, node = self.engine_and_stage()
-        original = module._write_held_file
-        foreign = stage / "codegraph.db"
-
-        def swap(parent_fd, name, content, mode=0o600):
-            if name == "codegraph.db" and content[:15] == b"SQLite format 3":
-                os.rename(stage, holder / "original-stage")
-                stage.mkdir(mode=0o700)
-                connection = sqlite3.connect(foreign)
-                connection.execute("CREATE TABLE foreign_data(x)")
-                connection.execute("INSERT INTO foreign_data VALUES (1)")
-                connection.commit()
-                connection.close()
-                self.foreign_bytes = foreign.read_bytes()
-            return original(parent_fd, name, content, mode)
-
-        with patch.object(module, "_write_held_file", swap):
-            with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                engine.build_staged(self.root, stage, stage_node=node, expected_before=None)
-        self.assertEqual(
-            raised.exception.code, "project.source_intelligence_snapshot_unsafe"
-        )
-        self.assertEqual(foreign.read_bytes(), self.foreign_bytes)
-        connection = sqlite3.connect(foreign.as_uri() + "?mode=ro", uri=True)
-        tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master")]
-        connection.close()
-        self.assertEqual(tables, ["foreign_data"])
-        self.assertTrue((holder / "original-stage" / "codegraph.db").exists())
-
-    def test_hostile_provider_cannot_modify_any_host_state(self):
-        """The provider's OUTPUT POINT: a hostile stand-in tries to write and
-        chmod outside its scratch (a foreign file, the live root, the owner's
-        shadow, a foreign directory moved INTO the shadow). Every attempt is
-        refused by the kernel (read-only host in its namespace); the foreign
-        bytes, modes and membership are unchanged; the build still yields the
-        index from the private copy."""
-        from literate_ai import project_source_index as module
-
-        engine, holder, stage, node = self.engine_and_stage()
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, outside)
-        victim = outside / "foreign.txt"
-        victim.write_text("foreign")
-        victim.chmod(0o600)
-        recorded = []
-        original = module._CodeGraphCommandEngine._copy_source_snapshot_held
-
-        def plant(engine_self, root, held, paths):
-            value = original(engine_self, root, held, paths)
-            (name, _node), = recorded
-            foreign = holder / "foreign-litai"
-            foreign.mkdir()
-            (foreign / "foreign.txt").write_bytes(b"foreign bytes")
-            os.rename(stage / name / "litai", holder / "owned-litai")
-            os.rename(foreign, stage / name / "litai")  # moved INTO the shadow
-            self.planted = stage / name / "litai"
-            return value
-
-        def evil_targets():
-            return {
-                "write": [str(outside / "new"), str(self.root / "hostile"), str(victim)],
-                "chmod": [str(victim), str(self.root / "CHANGELOG.md")],
-            }
-
-        self.provider.write("1.6.2", evil=evil_targets())
-        before = census(self.root)
-        mode = (self.root / "CHANGELOG.md").stat().st_mode
-        with patch.object(module._CodeGraphCommandEngine, "_copy_source_snapshot_held", plant):
-            staged = engine.build_staged(
-                self.root,
-                stage,
-                stage_node=node,
-                expected_before=None,
-                record_shadow=lambda name, n, *_s: recorded.append((name, n)),
-            )
-        self.assertTrue(staged.identity.startswith("sha256:"))
-        self.assertEqual((victim.read_text(), victim.stat().st_mode & 0o777), ("foreign", 0o600))
-        self.assertEqual(os.listdir(outside), ["foreign.txt"])
-        self.assertEqual((self.root / "CHANGELOG.md").stat().st_mode, mode)
-        self.assertFalse((self.root / "hostile").exists())
-        self.assertEqual(os.listdir(self.planted), ["foreign.txt"])
-        self.assertEqual((self.planted / "foreign.txt").read_bytes(), b"foreign bytes")
-        after = census(self.root)
-        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
-        self.assertTrue(all(k.startswith("litai/.literate/c2-counter") for k in changed), changed)
-
-    def test_isolation_mechanism_is_read_only_host_and_private_scratch(self):
-        """The kernel mechanism itself (no product seam): inside the session
-        host writes, chmod and utime fail with EROFS; the tmpfs scratch is
-        writable and invisible on the host."""
-        import errno
-
-        from literate_ai.project_source_index import _isolation_preexec
-
-        base = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, base)
-        scratch, victim = base / "scratch", base / "victim"
-        scratch.mkdir(mode=0o700)
-        victim.write_text("v")
-        victim.chmod(0o600)
-        script = (
-            "import os, sys, json\n"
-            "out = {}\n"
-            f"for name, call in (('write', lambda: open({str(base / 'new')!r}, 'w')),"
-            f" ('chmod', lambda: os.chmod({str(victim)!r}, 0o644)),"
-            f" ('utime', lambda: os.utime({str(victim)!r}, (0, 0)))):\n"
-            "    try:\n        call(); out[name] = 'DONE'\n"
-            "    except OSError as e:\n        out[name] = e.errno\n"
-            "open('inside', 'w').write('ok'); out['inside'] = os.listdir('.')\n"
-            "print(json.dumps(out))\n"
-        )
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", script],
-            preexec_fn=_isolation_preexec(str(scratch)),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        value = json.loads(result.stdout)
-        self.assertEqual(
-            (value["write"], value["chmod"], value["utime"]),
-            (errno.EROFS, errno.EROFS, errno.EROFS),
-        )
-        self.assertEqual(value["inside"], ["inside"])
-        self.assertEqual(os.listdir(scratch), [])
-        self.assertEqual(sorted(os.listdir(base)), ["scratch", "victim"])
-        self.assertEqual(victim.stat().st_mode & 0o777, 0o600)
-
-
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux owner fixture")
+@unittest.skipUnless(_REAL_CHAIN, "the configured CodeGraph chain")
 class PublicPlanTests(_SourceIntelligence):
     def test_public_plan_shows_the_source_index_effect(self):
         from tests.critical.test_update_layout_cli import invoke
@@ -971,65 +1066,46 @@ class PublicPlanTests(_SourceIntelligence):
         )
 
 
-_REAL = shutil.which("codegraph")
+class ProtectedRunnerTests(unittest.TestCase):
+    """The REQUIRED journeys run ONLY inside a real protected owner (ADR 0082
+    §10). EACH case gets its OWN original protected process (the production
+    ``reexec_protected`` entry: sealed execute-only loader, fresh mm, exact
+    entry descriptor table), so the one-plan owner lifetime binds exactly that
+    case's plan. Every selected case must report that it actually RAN, once,
+    with no failure, error or skip."""
 
+    CASES = (
+        "RequiredJourneyTests.test_required_init_is_part_of_the_one_reviewed_update",
+        "RequiredJourneyTests.test_required_sync_replaces_the_moved_index_exactly_once",
+        "RequiredJourneyTests.test_apply_binding_requires_the_issued_plan_and_bound_step_plan",
+        "RequiredRollbackTests.test_injected_failure_after_publication_restores_the_exact_pre_image",
+        "RequiredRollbackTests.test_live_source_change_during_the_build_refuses_before_publication",
+        "LinearizationTests.test_path_write_after_publication_is_unauthentic_and_compensated",
+        "OutputPointTests.test_stage_swapped_at_the_output_point_refuses_and_preserves_both",
+        "OutputPointTests.test_foreign_database_swapped_at_the_output_point_is_never_written",
+        "DeadlinePlumbingTests.test_the_same_original_deadline_reaches_every_site",
+        "DeadlinePlumbingTests.test_expiry_during_the_applied_binding_is_typed_with_no_later_effect",
+    )
 
-def _real_version() -> str | None:
-    if _REAL is None:
-        return None
-    try:
-        return subprocess.run(
-            [_REAL, "--version"], capture_output=True, text=True, timeout=30, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-@unittest.skipUnless(
-    sys.platform.startswith("linux") and _real_version() is not None,
-    "the real codegraph CLI is not installed",
-)
-class RealCodeGraphJourneyTests(_Journey):
-    """The REAL ``codegraph`` CLI (smoke-gated): required init inside the one
-    reviewed update; nothing written at the live root by the provider."""
-
-    def setUp(self):
-        super().setUp()
-        _configure_source_intelligence(self.root, "required")
-
-    def test_real_provider_required_journey(self):
-        from literate_ai.adapters.project_layout_content_step import (
-            content_inputs,
-            content_step,
-        )
-        from literate_ai.adapters import project_layout_update as composer
-
-        steps = _registered(
-            content_step(origin_provider=lambda: self.origin, validator=lambda r: None)
-        )
-        with content_inputs(content_decisions()):
-            plan = composer.plan_update_layout(
-                self.root, _DECISIONS, steps=steps, content=content_decisions()
-            )
-        self.assertTrue(plan["applicable"], plan["blockers"])
-        snapshots = {}
-        with content_inputs(content_decisions()):
-            result = composer.apply_update_layout(
-                self.root,
-                plan["update_plan_identity"],
-                _DECISIONS,
-                steps=steps,
-                audit=_no_findings,
-                content=content_decisions(),
-                after_step=lambda n: snapshots.setdefault(n, census(self.root)),
-            )
-        self.assertEqual(result["status"], "applied", result)
-        before, done = snapshots["content"], snapshots[si.OWNER]
-        changed = {k for k in set(before) | set(done) if before.get(k) != done.get(k)}
-        self.assertEqual(
-            {k for k in changed if not _journal_key(k)}, {"litai/codegraph.db"}
-        )
-        self.assertEqual(before.get("litai/.gitignore"), done.get("litai/.gitignore"))
+    @unittest.skipUnless(_REAL_CHAIN, "the configured CodeGraph chain on Linux aarch64")
+    def test_protected_cases_each_in_their_own_owner(self):
+        for case in self.CASES:
+            with self.subTest(case=case):
+                done = subprocess.run(
+                    [sys.executable, "-m", "tests.critical.c2_protected_runner", f"{__name__}.{case}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                    env={k: v for k, v in os.environ.items() if k != "LITAI_PROTECTED_OWNER"},
+                )
+                sys.stderr.write(f"--- {case}\n" + done.stderr[-3000:])
+                self.assertIn("PROTECTED-WITNESS true", done.stdout, done.stdout[-1000:])
+                self.assertIn(
+                    f"CASE {__name__}.{case} RAN 1 FAILURES 0 ERRORS 0 SKIPPED 0",
+                    done.stdout,
+                    done.stdout[-1000:] + done.stderr[-3000:],
+                )
+                self.assertEqual(done.returncode, 0)
 
 
 if __name__ == "__main__":  # pragma: no cover

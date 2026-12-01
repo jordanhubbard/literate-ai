@@ -3828,6 +3828,13 @@ def main(
     """Execute one command with interactive prose or stable JSON envelopes."""
 
     raw = sys.argv[1:] if argv is None else list(argv)
+    if argv is None:
+        # The PROCESS boundary only (ADR 0082 §10): an ``update --apply``
+        # becomes the protected, non-dumpable owner before any project object
+        # or custody handle exists; an in-process ``main(argv)`` never re-execs.
+        from literate_ai.protected_owner import enter_from_process_entry
+
+        enter_from_process_entry(raw)
     arguments = _normalize_help_arguments(_normalize_global_arguments(raw))
     output = sys.stdout if stdout is None else stdout
     errors = sys.stderr if stderr is None else stderr

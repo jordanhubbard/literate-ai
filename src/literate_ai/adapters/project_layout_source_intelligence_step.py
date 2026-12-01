@@ -379,8 +379,13 @@ def plan_source_intelligence(root: Path, planned, StepPlan):
         return _noop(StepPlan)
     try:
         provider = _provider(policy)
-        runtime, executable = provider.engine.identify(root)
-        provider._validated_version(runtime)
+        # Case A is identity-only: the reviewed case C binding (no execution),
+        # bounded by the PLANNING operation's own budget.
+        from literate_ai.source_intelligence_broker import Deadline
+
+        binding = provider.engine.provider_binding(Deadline(provider.engine.timeout_seconds))
+        runtime = provider._validated_version(binding.version)
+        executable = binding.identity
         before = _predicted_pre_image(root, planned)
     except ProjectSourceIntelligenceError as exc:
         return _blocked(StepPlan, exc.code, exc.message)
@@ -623,11 +628,34 @@ def _typed_gate(gate):
         raise
 
 
-def _live_effect(root: Path, policy) -> dict:
-    provider = _provider(policy)
-    runtime, executable = provider.engine.identify(root)
-    provider._validated_version(runtime)
-    return _effect(policy, _image(root / TARGET), runtime, executable)
+def _live_effect(root: Path, policy, deadline, provider=None) -> dict:
+    """The provider identity is the CASE C BINDING (ADR 0082 §1): the whole
+    bound bundle chain derived from the configured command, never the shim
+    digest alone; an unreviewed shape refuses typed at planning."""
+    provider = provider or _provider(policy)
+    # CASE A IS NEVER EXECUTED, not even ``--version`` (Codex counter
+    # codex-c2-case-a-preflight-execution-counter): the runtime version is
+    # the one bound from the REVIEWED bundle metadata (package.json, pinned
+    # by the reviewed shape table); the broker's ``status`` must later report
+    # exactly it.
+    binding = provider.engine.provider_binding(deadline)
+    runtime = provider._validated_version(binding.version)
+    return _effect(policy, _image(root / TARGET), runtime, binding.identity)
+
+
+def require_protected_update_owner(expected: str) -> None:
+    """The composer's precondition BEFORE any source-intelligence custody:
+    this process is the protected owner recorded at its entry, still
+    non-dumpable, carrying the ORIGINAL reviewed plan identity."""
+    from literate_ai.project_source_index import ProjectSourceIntelligenceError
+    from literate_ai.protected_owner import require_protected_owner
+
+    try:
+        require_protected_owner(expected)
+    except ProjectSourceIntelligenceError as exc:
+        raise ProjectLayoutPlanError(
+            "source_intelligence_refused", f"{exc.code}: {exc.message}"
+        ) from exc
 
 
 def apply_source_intelligence(
@@ -648,6 +676,8 @@ def apply_source_intelligence(
 
 def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
     from literate_ai.projects import ProjectConfigurationStore
+    from literate_ai.protected_owner import require_protected_owner
+    from literate_ai.source_intelligence_broker import Deadline, require_support
 
     _require_update_custody(root)
     store = ProjectConfigurationStore(root)
@@ -664,7 +694,15 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
                 "reviewed no-op",
             )
         return {"owner": OWNER, "noop": True}
-    effect = _live_effect(root, policy) if _required(policy) else None
+    # ONE original budget, created BEFORE the applied revalidation (the full
+    # bundle re-binding) and passed as the SAME object to every later read,
+    # seal, provider command, transfer, witness and final check (Codex
+    # counter codex-c2-binding-deadline-plumbing-counter). The protected
+    # owner is checked first (cheap; before any custody of this step).
+    provider = _provider(policy)
+    require_protected_owner()
+    deadline = Deadline(provider.engine.timeout_seconds)
+    effect = _live_effect(root, policy, deadline, provider) if _required(policy) else None
     (expected,) = bound["effects"]
     if effect != expected or _identity(effect) != bound["plan_identity"]:
         _fail(
@@ -673,7 +711,8 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
             "reviewed plan; refused before it wrote",
         )
     identity = bound["plan_identity"]
-    provider = _provider(policy)
+    # Unsupported refuses here, before any execution and any custody.
+    require_support(deadline)
     litai = root / "litai"
     target = root / TARGET
     before = effect["before"]
@@ -700,13 +739,13 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
     with _held_journal(root, identity, effect, litai_node) as (journal, witnesses):
         return _apply_held(
             root, journal, witnesses, identity, effect, litai_node, provider,
-            store, snapshot, require_live, after_publication,
+            store, snapshot, require_live, after_publication, deadline,
         )
 
 
 def _apply_held(
     root, journal, witnesses, identity, effect, litai_node, provider,
-    store, snapshot, require_live, after_publication,
+    store, snapshot, require_live, after_publication, deadline,
 ) -> dict[str, Any]:
     from literate_ai._lock_order import acquiring
     from literate_ai.project_source_index import (
@@ -727,20 +766,6 @@ def _apply_held(
                 {"path": str(path), "node": list(node), "content": content.decode()},
             )
 
-    def shadow_record(record):
-        def issue(name, node, scratch, scratch_node):
-            _write_record(
-                journal / record,
-                {
-                    "name": name,
-                    "node": list(node),
-                    "scratch": scratch,
-                    "scratch_node": list(scratch_node),
-                },
-            )
-
-        return issue
-
     with ExitStack() as held:
         # Design §8.3: L6 after L2-contained; never the cache lifecycle lock.
         held.enter_context(acquiring("L6", litai / CODEGRAPH_WRITER_LOCK))
@@ -760,10 +785,14 @@ def _apply_held(
             journal / "stage",
             stage_node=area["stage"][:2],
             expected_before=None if before is None else before["identity"],
+            deadline=deadline,
+            expected_binding=effect["provider"]["executable_identity"],
             require_live=require_live,
-            record_shadow=shadow_record("build-shadow.json"),
             sealed_mode=0o644 if before is None else before["mode"],
         )
+        # The HELD read descriptor of the sealed node: kept through the
+        # publication, the check, the linearization re-read and the commit.
+        held.callback(os.close, staged.held_fd)
         if (
             staged.runtime_version != effect["provider"]["runtime_version"]
             or staged.executable_identity != effect["provider"]["executable_identity"]
@@ -780,6 +809,7 @@ def _apply_held(
             {"node": list(staged_node), "identity": staged.identity},
         )
         require_live()
+        deadline.require("publication")
         if before is not None:
             pre_node = _file_node(target)
             _write_record(journal / "retire-intent.json", {"node": list(pre_node)})
@@ -818,10 +848,23 @@ def _apply_held(
             journal / "inspect",
             stage_node=area["inspect"][:2],
             expected=staged.identity,
+            deadline=deadline,
+            expected_binding=effect["provider"]["executable_identity"],
             require_live=require_published,
-            record_shadow=shadow_record("check-shadow.json"),
         )
         require_published()
+        # LINEARIZATION (ADR 0082 §10), before the commit record: the
+        # published name must still be the sealed node and that node's bytes,
+        # re-read through the HELD descriptor, must be the acceptance digest.
+        # A mismatch refuses; the composer's canonical compensation moves the
+        # published node out by its recorded node (no unlink).
+        deadline.require("final publication checks")
+        if not _linearized(target, staged.held_fd, staged_node, staged.identity):
+            _fail(
+                "output_unauthentic",
+                "project.source_intelligence_output_unauthentic: the published "
+                "database is not the provider's sealed bytes",
+            )
     report = {
         "owner": OWNER,
         "path": TARGET,
@@ -838,8 +881,25 @@ def _apply_held(
             "file_count": checked.file_count,
         },
     }
+    deadline.require("commit")
     _write_record(journal / "applied.json", report)
     return {**report, "journal": str(journal)}
+
+
+def _linearized(target: Path, held_fd: int, node, identity: str) -> bool:
+    status = os.fstat(held_fd)
+    try:
+        named = os.stat(target, follow_symlinks=False)
+    except OSError:
+        return False
+    if (named.st_dev, named.st_ino) != (status.st_dev, status.st_ino) or (
+        status.st_dev, status.st_ino) != tuple(node[:2]):
+        return False
+    digest, offset = hashlib.sha256(), 0
+    while chunk := os.pread(held_fd, 1 << 20, offset):
+        digest.update(chunk)
+        offset += len(chunk)
+    return offset == status.st_size and "sha256:" + digest.hexdigest() == identity
 
 
 class _Plan:  # a minimal StepPlan stand-in for the no-op identity

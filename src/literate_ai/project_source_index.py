@@ -396,24 +396,22 @@ class StagedSourceIndex:
     node_count: int
     edge_count: int
     inventory_identity: str
-    shadow_node: tuple
+    shadow_node: tuple | None
     sealed_node: tuple | None = None
+    held_fd: int | None = None
+    run: dict | None = None
 
 
 # Owned staging, DESCRIPTOR-BOUND (Codex counters c2-owned-cleanup-counter.py
 # and c2-cleanup-final-rmdir-counter.py): every write of this owner inside its
 # stage happens relative to a held directory descriptor whose node was
 # verified BEFORE the operation; no path is re-resolved above a held
-# descriptor. NOTHING is ever removed: POSIX has no removal conditional on the
-# checked inode, so the finite owned shadow is PRESERVED in the owner's
-# journal and reported (its creation node recorded by the caller).
-# RECONCILE at integration with core-15's committed creating proof
-# (``project_layout_filesystem.create_witnessed_directory`` /
-# ``hold_witnessed_staging``, work/project-layout-001-core-15 @ 54b32bc19,
-# not on this branch): ``_make_held_directory`` creates an unpredictable
-# name and verifies the opened node (owner uid, 0700, empty, ``..`` is the
-# held parent) but is NOT a kernel creating witness; it must be replaced by
-# that interface.
+# descriptor. The stage itself is an area of core-15's held witnessed
+# journal (``hold_witnessed_staging``). Under the closed provider broker
+# (ADR 0082) there is NO shadow project and NO host scratch: the provider's
+# inputs are sealed memfds and its outputs broker-held memfds; the
+# user/mount-namespace isolation (refuted by Codex's namespace counters) is
+# RETIRED.
 
 _DIRECTORY_FLAGS = (
     os.O_RDONLY
@@ -466,23 +464,6 @@ def _require_named(parent_fd: int, name: str, descriptor: int) -> None:
         _staging_refused("an owned staging name no longer names the held node")
 
 
-def _make_held_directory(parent_fd: int, name: str) -> int:
-    os.mkdir(name, 0o700, dir_fd=parent_fd)
-    descriptor = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
-    opened = os.fstat(descriptor)
-    parent = os.fstat(parent_fd)
-    upward = os.stat("..", dir_fd=descriptor, follow_symlinks=False)
-    if (
-        (upward.st_dev, upward.st_ino) != (parent.st_dev, parent.st_ino)
-        or opened.st_uid != os.geteuid()
-        or stat.S_IMODE(opened.st_mode) & 0o077
-        or os.listdir(descriptor)
-    ):
-        os.close(descriptor)
-        _staging_refused("a created staging directory is not the owner's")
-    return descriptor
-
-
 def _write_held_file(
     parent_fd: int, name: str, content: bytes, mode: int = 0o600
 ) -> tuple[int, int]:
@@ -501,136 +482,131 @@ def _write_held_file(
         os.close(descriptor)
 
 
-# Provider ISOLATION (C2; Codex provider-path leads, landlock counters
-# c2-landlock-counter.py). The external provider (CodeGraph, an on-disk
-# builder with no stdout/in-memory mode) computes absolute paths and also
-# changes metadata, so neither a held working directory nor Landlock binds
-# its effects. It therefore runs in an UNPRIVILEGED private user + mount
-# namespace (``unshare(CLONE_NEWUSER|CLONE_NEWNS)``, identity uid/gid map):
-#
-# 1. all mounts are made private, a fresh tmpfs is mounted on the owner's
-#    held, empty ``scratch`` directory, then EVERY mount is made read-only
-#    recursively (``mount_setattr(AT_RECURSIVE, MOUNT_ATTR_RDONLY)``) and
-#    read-write is restored on that tmpfs alone. Host writes, chmod/chown,
-#    utime and xattr changes by the provider fail with EROFS: no host state
-#    (owned or foreign) can be modified by it, whatever names are swapped;
-# 2. a fixed wrapper copies the owner's held shadow (read through the
-#    inherited descriptor's magic link) into the tmpfs, runs the provider
-#    there, and returns its ``status`` JSON on stdout and the database
-#    bytes through a pipe the owner created (fd 3);
-# 3. the owner validates and seals the bytes and creates the output file
-#    itself, exclusively, relative to its held stage.
-#
-# The tmpfs is private to the namespace (the host ``scratch`` stays empty).
-# OPEN, C2 ON HOLD (Codex c2-namespace-remount-counter.py, reproduced): a
-# SAME-UID peer can open /proc/<pid>/ns/{user,mnt}, setns into this
-# namespace (its owner uid holds every capability there), clear RDONLY on an
-# inherited host mount and let the provider's next write reach host state.
-# The read-only host view is therefore NOT a proven prevention yet. Under
-# evaluation: locked mounts via a nested user namespace, non-dumpable
-# provider processes, and no host mounts at all (fresh tmpfs root, inputs
-# and outputs only through owner-held descriptors).
-
-_ISOLATION_WRAPPER = r"""
-import json, os, shutil, subprocess, sys
-config = json.loads(sys.argv[1])
-root = os.getcwd()
-project = os.path.join(root, "project")
-shutil.copytree("/proc/self/fd/%d" % config["shadow_fd"], project, symlinks=True)
-environment = dict(config["environment"], HOME=root, TMPDIR=root)
-def run(*arguments):
-    return subprocess.run(
-        [config["executable"], *arguments], cwd=project, env=environment,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=config["timeout"],
-    )
-def check(result, code):
-    if result.returncode:
-        sys.stderr.write(result.stderr.decode("utf-8", "replace")[-400:].replace("\n", " ") + "\n")
-        sys.exit(code)
-if config["operation"] == "sync":
-    check(run("sync", project, "--quiet"), 3)
-elif config["operation"] == "init":
-    check(run("init", project), 3)
-status = run("status", "--json", project)
-if status.returncode or len(status.stdout) > 1024 * 1024:
-    sys.exit(4)
-database = os.path.join(project, config["data"], "codegraph.db")
-for sidecar in (database + "-wal", database + "-journal"):
-    if os.path.exists(sidecar) and os.path.getsize(sidecar):
-        sys.exit(5)
-with open(database, "rb") as stream, os.fdopen(config["output_fd"], "wb") as pipe:
-    shutil.copyfileobj(stream, pipe)
-sys.stdout.write(json.dumps({"project": project, "status": status.stdout.decode()}))
-"""
+def _write_held_exact(
+    parent_fd: int, name: str, content: bytes, mode: int
+) -> tuple[tuple[int, int], int]:
+    """Create ``name`` exclusively relative to the held parent, write EXACTLY
+    (short writes looped), fsync, READ BACK the whole file through the
+    creating descriptor and require it equal ``content``; return the node and
+    a HELD read-only descriptor of that node (bound by node)."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    descriptor = os.open(name, flags, 0o600, dir_fd=parent_fd)
+    try:
+        if mode != 0o600:
+            os.fchmod(descriptor, mode)
+        view = memoryview(content)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                _staging_refused("the sealed output could not be written exactly")
+            view = view[written:]
+        os.fsync(descriptor)
+        chunks, offset = [], 0
+        while True:
+            chunk = os.pread(descriptor, 1 << 20, offset)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            offset += len(chunk)
+        if b"".join(chunks) != content:
+            _staging_refused("the sealed output reads back differently")
+        _require_named(parent_fd, name, descriptor)
+        opened = os.fstat(descriptor)
+        held = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+        status = os.fstat(held)
+        if (status.st_dev, status.st_ino) != (opened.st_dev, opened.st_ino):
+            os.close(held)
+            _staging_refused("the sealed output name no longer names the written node")
+        return (opened.st_dev, opened.st_ino), held
+    finally:
+        os.close(descriptor)
 
 
-def _confinement_unavailable(message: str) -> NoReturn:
-    raise ProjectSourceIntelligenceError(
-        "project.source_intelligence_confinement_unavailable", message
-    )
+_BROKER_PROJECT = "/proj"
+_BROKER_DATA = "/proj/litai"
+_BROKER_OUTPUTS = (
+    "codegraph.db",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+    "codegraph.db-journal",
+    "codegraph.lock",
+    ".gitignore",
+)
 
 
-def _isolation_preexec(scratch: str):
-    """Runs in the forked child before exec (see the section comment)."""
-    import ctypes
-    import struct
-
-    uid, gid = os.getuid(), os.getgid()
-    libc = ctypes.CDLL(None, use_errno=True)
-
-    def mount_setattr(path: bytes, flags: int, set_bits: int, clear_bits: int):
-        attribute = ctypes.create_string_buffer(
-            struct.pack("=QQQQ", set_bits, clear_bits, 0, 0)
-        )
-        return libc.syscall(442, -100, path, flags, attribute, 32)  # mount_setattr
-
-    def preexec():
-        try:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-            with open("/proc/self/setgroups", "w") as stream:
-                stream.write("deny")
-            with open("/proc/self/uid_map", "w") as stream:
-                stream.write(f"{uid} {uid} 1")
-            with open("/proc/self/gid_map", "w") as stream:
-                stream.write(f"{gid} {gid} 1")
-        except OSError:
-            os._exit(125)
-        target = scratch.encode()
-        if (
-            libc.mount(b"none", b"/", None, 0x4000 | 0x40000, None) != 0  # rprivate
-            or libc.mount(b"tmpfs", target, b"tmpfs", 0, b"mode=0700") != 0
-            or mount_setattr(b"/", 0x8000, 1, 0) != 0  # AT_RECURSIVE, RDONLY
-            or mount_setattr(target, 0, 0, 1) != 0  # this tmpfs read-write
-        ):
-            os._exit(125)
-        os.chdir(scratch)
-
-    return preexec
-
-
-def _read_regular_file(path: Path) -> bytes:
-    """Bytes of a direct regular file, opened without following a link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+def read_finite(
+    path,
+    *,
+    limit: int,
+    code: str,
+    deadline=None,
+    expected: tuple | None = None,
+    chunk: int = 1 << 20,
+) -> bytes:
+    """The finite held-descriptor reader (core-15 discipline; Codex counter
+    codex-c2-source-snapshot-fifo-deadline-counter): open NON-BLOCKING and
+    NO-FOLLOW (a FIFO or device swapped in can never block), require a
+    regular file and, when given, the ORIGINAL observation
+    ``(dev, ino, size)``; read EXACTLY the observed size in bounded chunks,
+    each charged to ``deadline``; a 1-byte growth probe must see EOF; a
+    closing fstat must equal the opening one. Anything else refuses ``code``."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_BINARY", 0)
+    if deadline is not None:
+        # BEFORE the open (Codex counter codex-c2-empty-input-expiry-counter):
+        # an expired budget never opens, and a zero-size input cannot succeed.
+        deadline.require("bounded input open")
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
-        raise ProjectSourceIntelligenceError(
-            "project.source_intelligence_database_changed",
-            "the live CodeGraph database is unavailable",
-        ) from exc
+        raise ProjectSourceIntelligenceError(code, f"a bounded input is unavailable: {path}") from exc
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ProjectSourceIntelligenceError(code, f"a bounded input is not a regular file: {path}")
+        if expected is not None and (opened.st_dev, opened.st_ino, opened.st_size) != tuple(expected):
+            raise ProjectSourceIntelligenceError(code, f"a bounded input was substituted: {path}")
+        size = opened.st_size
+        if size > limit:
             raise ProjectSourceIntelligenceError(
-                "project.source_intelligence_path_unsafe",
-                "the CodeGraph database must be a regular file",
+                "project.source_intelligence_snapshot_limit",
+                "a bounded input exceeded its configured limit",
             )
-        chunks = []
-        while chunk := os.read(descriptor, 1024 * 1024):
-            chunks.append(chunk)
+        chunks, read = [], 0
+        while read < size:
+            if deadline is not None:
+                deadline.require("bounded input read")
+            try:
+                data = os.read(descriptor, min(chunk, size - read))
+            except BlockingIOError as exc:
+                raise ProjectSourceIntelligenceError(code, f"a bounded input would block: {path}") from exc
+            if not data:
+                raise ProjectSourceIntelligenceError(code, f"a bounded input shrank while read: {path}")
+            chunks.append(data)
+            read += len(data)
+        if deadline is not None:
+            deadline.require("bounded input growth probe")
+        try:
+            grown = os.read(descriptor, 1)
+        except BlockingIOError:
+            grown = b"?"
+        closing = os.fstat(descriptor)
+        if grown or (closing.st_size, closing.st_mtime_ns, closing.st_ino) != (
+            opened.st_size, opened.st_mtime_ns, opened.st_ino
+        ):
+            raise ProjectSourceIntelligenceError(code, f"a bounded input changed while read: {path}")
+        if deadline is not None:
+            deadline.require("bounded input return")
         return b"".join(chunks)
     finally:
         os.close(descriptor)
+
+
+def _read_regular_file(path: Path, *, deadline=None, limit: int = _MAXIMUM_SNAPSHOT_BYTES) -> bytes:
+    """Bytes of a direct regular file (the live database pre-image) through
+    the finite non-blocking reader."""
+    return read_finite(
+        path, limit=limit, code="project.source_intelligence_database_changed", deadline=deadline
+    )
 
 
 class _ProjectIndexEngine(Protocol):
@@ -669,6 +645,7 @@ class _CodeGraphCommandEngine:
         self.metadata_directory = metadata_directory
         self._executable: Path | None = None
         self._executable_identity: str | None = None
+        self._binding = None
 
     def _selected_context_guard(self, project_root: Path):
         if self.metadata_directory == ".codegraph":
@@ -816,6 +793,35 @@ class _CodeGraphCommandEngine:
             )
         return version, self._require_executable_identity()
 
+    def provider_binding(self, deadline):
+        """The case C binding derived from the configured command (case A,
+        identity only; ``source_intelligence_binding``), freshly, under the
+        caller's ONE original ``deadline`` (required; never cached)."""
+        from literate_ai.source_intelligence_binding import derive_case_c
+
+        if deadline is None:
+            raise ValueError("the binding requires the operation's original deadline")
+        return derive_case_c(self.binary, deadline=deadline)
+
+    @staticmethod
+    def _case_c_environment() -> dict[str, str]:
+        """C2's environment WITHOUT PATH (no executable search path, no git)
+        plus the reviewed knobs; HOME/TMPDIR are virtual keys."""
+        return {
+            "CODEGRAPH_NO_DAEMON": "1",
+            "LC_ALL": "C.UTF-8",
+            "NO_COLOR": "1",
+            "CODEGRAPH_DIR": "litai",
+            "DO_NOT_TRACK": "1",
+            "CODEGRAPH_TELEMETRY": "0",
+            "CODEGRAPH_NO_WATCHDOG": "1",
+            "NODE_DISABLE_COMPILE_CACHE": "1",
+            "CODEGRAPH_NO_DOWNLOAD": "1",
+            "HOME": "/home",
+            "TMPDIR": "/tmp",
+            "CODEGRAPH_HOST_PPID": str(os.getpid()),
+        }
+
     def check_published(
         self,
         project_root: Path,
@@ -823,25 +829,22 @@ class _CodeGraphCommandEngine:
         *,
         stage_node,
         expected: str,
+        deadline,
+        expected_binding: str,
         require_live=lambda: None,
-        record_shadow=None,
     ) -> StagedSourceIndex:
-        """The REQUIRED maintenance check of the PUBLISHED database, in the
-        owner's own descriptor-bound staging (same shadow protocol as
-        ``build_staged``, no ``init``/``sync``, no output): the live
-        application source and the published bytes (``expected``) are copied
-        into a fresh shadow, the provider's ``status`` must report it current,
-        and the live source must be unchanged. Used instead of ``check()``'s
-        evidence-staging workspace because the real CodeGraph 1.6.x
-        ``status`` writes its data-directory ``.gitignore`` into the shadow,
-        which that workspace (correctly) refuses to dispose of."""
+        """The REQUIRED maintenance check of the PUBLISHED database under the
+        closed broker: the live source and the published bytes (``expected``)
+        are sealed, the provider's ``status`` must report them current, the
+        database must be unchanged and the live source unchanged."""
         return self.build_staged(
             project_root,
             stage,
             stage_node=stage_node,
             expected_before=expected,
+            deadline=deadline,
+            expected_binding=expected_binding,
             require_live=require_live,
-            record_shadow=record_shadow,
             _check_only=True,
         )
 
@@ -852,37 +855,28 @@ class _CodeGraphCommandEngine:
         *,
         stage_node,
         expected_before: str | None,
+        deadline,
+        expected_binding: str,
         require_live=lambda: None,
-        record_shadow=None,
         sealed_mode: int = 0o644,
         _check_only: bool = False,
     ) -> StagedSourceIndex:
-        """Run ``init``/``sync`` in a SHADOW project under ``stage`` (a
-        directory the calling owner created; ``stage_node`` is its recorded
-        ``(dev, ino)``), never at the live root.
+        """Run ``init``/``sync`` then ``status`` under the CLOSED PROVIDER
+        BROKER (ADR 0082; ``source_intelligence_broker``): no shadow project
+        and no host scratch exist. The bound case C bundle and the source
+        inventory are SEALED memfds written exactly and read back (the
+        identity is the digest of the actual sealed bytes); the pre-image (if
+        any) seeds an output memfd the same way; every provider command,
+        transfer and the shutdown witness are charged to ``deadline`` (the
+        step's ONE original deadline). Only after the witnessed shutdown are
+        the output bytes read; they are sealed in memory and written
+        EXCLUSIVELY relative to the held, node-bound ``stage`` (exact write,
+        read back) with a HELD read descriptor returned for the owner's
+        linearization re-read. Source and bundle currentness are re-proved
+        from the actual sealed bytes and the host before acceptance."""
+        from literate_ai import source_intelligence_broker as broker
+        from literate_ai.source_intelligence_binding import BUNDLE, derive_case_c, seal_binding
 
-        Every write of this owner inside the stage is DESCRIPTOR-BOUND: the
-        stage is opened no-follow and bound to ``stage_node`` before use; the
-        shadow, its directories and every copied source file are created
-        relative to held, verified directory descriptors (``openat``
-        exclusive, no-follow); the sealed output is created exclusively
-        relative to the held stage and re-bound by node after SQLite wrote
-        it; the shadow (an unpredictable name) is NEVER removed: it is
-        preserved in the owner's stage and its creation node is handed to
-        ``record_shadow(name, node)`` before anything is written into it. The
-        external
-        provider and SQLite address the shadow by PATH (a process boundary);
-        that path is re-bound to the held descriptors immediately before and
-        after each such use.
-
-        The source snapshot uses the same inventory and race checks as
-        ``capture``; when the live database exists its exact bytes
-        (``expected_before``) are copied in; the provider's own ``status``
-        must report the shadow current; the live source must be unchanged; the
-        result is a self-contained rollback-journal copy
-        (``stage/codegraph.db``: no SQLite sidecars on later read-only opens).
-        ``require_live`` is the calling owner's currentness check, run at each
-        boundary."""
         if self.metadata_directory != "litai":
             self._fail(
                 "project.source_intelligence_path_unsupported",
@@ -897,7 +891,21 @@ class _CodeGraphCommandEngine:
                 "the source-index stage must be owned framework staging",
             )
         database = root / self.metadata_directory / "codegraph.db"
-        runtime_version, executable_identity = self.preflight(root)
+        deadline.require("source-index preflight")
+        # Case A is identity-only and NEVER executed (no ``--version``): the
+        # runtime version is the reviewed bundle's bound version.
+        binding = self.provider_binding(deadline)
+        runtime_version = binding.version
+        if SemanticVersion.parse(runtime_version) < SemanticVersion.parse("1.6.0"):
+            self._fail(
+                "project.source_intelligence_version_unsupported",
+                "contained CodeGraph requires verified CODEGRAPH_DIR support from 1.6.0",
+            )
+        if binding.identity != expected_binding:
+            self._fail(
+                "project.source_intelligence_command_changed",
+                "the case C provider binding differs from the reviewed plan",
+            )
         require_current()
         require_live()
         self._require_safe_database(root, database, allow_missing=True)
@@ -911,91 +919,120 @@ class _CodeGraphCommandEngine:
                 "CodeGraph's data-directory exclusion aliases nested application source",
             )
         stage_fd = _open_bound_directory(None, stage, stage_node)
-        held: dict[str, int] = {}
+        sealed: list = []
+        namespace = outputs = None
+        held_fd = None
         try:
-            import secrets
-
-            shadow_name = "project-" + secrets.token_hex(8)
-            shadow_fd = _make_held_directory(stage_fd, shadow_name)
-            held[""] = shadow_fd
-            created = os.fstat(shadow_fd)
-            shadow_node = (created.st_dev, created.st_ino)
-            shadow = stage / shadow_name
-            # The held, EMPTY scratch: the provider namespace's tmpfs
-            # mountpoint (it stays empty on the host).
-            scratch_name = "ns-" + secrets.token_hex(8)
-            scratch_fd = _make_held_directory(stage_fd, scratch_name)
-            held["\0scratch"] = scratch_fd
-            made = os.fstat(scratch_fd)
-            if record_shadow is not None:
-                # The caller journals the PRESERVED shadow's and scratch's
-                # creation nodes before anything is written into them.
-                record_shadow(
-                    shadow_name,
-                    shadow_node,
-                    scratch_name,
-                    (made.st_dev, made.st_ino),
-                )
-
-            def bound_paths():
-                """The PATHs handed to the provider/SQLite still name the
-                held stage and shadow (immediately before and after use)."""
-                _require_named(stage_fd, shadow_name, shadow_fd)
-                for label, descriptor in (("stage", stage_fd), ("shadow", shadow_fd)):
-                    named = (stage if label == "stage" else shadow).lstat()
-                    opened = os.fstat(descriptor)
-                    if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
-                        _staging_refused(f"the {label} path no longer names the held node")
-
-            try:
-                held[self.metadata_directory] = _make_held_directory(
-                    shadow_fd, self.metadata_directory
-                )
-                inventory = self._copy_source_snapshot_held(root, held, source_paths)
-                if expected_before is not None:
-                    content = _read_regular_file(database)
-                    if "sha256:" + hashlib.sha256(content).hexdigest() != expected_before:
-                        self._fail(
-                            "project.source_intelligence_database_changed",
-                            "the live CodeGraph database is not the bound pre-image",
-                        )
-                    _write_held_file(held[self.metadata_directory], "codegraph.db", content)
-                require_current()
-                require_live()
-                operation = "sync" if expected_before is not None else "init"
-                if _check_only:
-                    operation = "check"
-                # The provider runs ISOLATED (private user + mount namespace,
-                # read-only host, private tmpfs on the held empty scratch);
-                # its output returns only through the owner's pipe.
-                bound_paths()
-                status, project_path, produced = self._run_isolated(
-                    shadow_fd, stage / scratch_name, operation
-                )
-                bound_paths()
-                snapshot = self._validated_snapshot(
-                    status,
-                    project_path=project_path,
-                    runtime_version=runtime_version,
-                    executable_identity=executable_identity,
-                    database_identity="staged",
-                )
-                require_current()
-                require_live()
-                self._require_source_unchanged(root, inventory)
-                sealed_node = None
-                if _check_only:
-                    identity = expected_before
-                else:
-                    identity, sealed_node = self._seal_bytes(
-                        stage_fd, produced, sealed_mode
+            deadline.require("sealing the provider inputs")
+            loader, bundle = seal_binding(binding, deadline)
+            sealed += [loader, *bundle.values()]
+            inputs, inventory = self._seal_source_snapshot(root, source_paths, deadline)
+            sealed += list(inputs.values())
+            outputs = broker.OutputStore((_BROKER_DATA,), _BROKER_OUTPUTS)
+            if expected_before is not None:
+                content = _read_regular_file(database, deadline=deadline, limit=self.maximum_snapshot_bytes)
+                if "sha256:" + hashlib.sha256(content).hexdigest() != expected_before:
+                    self._fail(
+                        "project.source_intelligence_database_changed",
+                        "the live CodeGraph database is not the bound pre-image",
                     )
-                    bound_paths()
-            finally:
-                # The shadow is PRESERVED (never removed; see above).
-                for name, descriptor in sorted(held.items(), reverse=True):
-                    if name:
-                        os.close(descriptor)
+                if outputs.seed(_BROKER_DATA + "/codegraph.db", content) != expected_before:
+                    self._fail(
+                        "project.source_intelligence_database_changed",
+                        "the bound pre-image did not read back exactly",
+                    )
+            namespace = broker.ProviderNamespace(
+                {**bundle, **inputs},
+                roots=(_BROKER_PROJECT, "/home", "/tmp", *binding.key_roots()),
+                output_directories=(_BROKER_DATA,),
+                links={"/proc/self/exe": BUNDLE + "/node"},
+                cwd=_BROKER_PROJECT,
+            )
+            require_current()
+            require_live()
+            operation = "sync" if expected_before is not None else "init"
+            if _check_only:
+                operation = "check"
+            commands = {
+                "sync": [("sync", _BROKER_PROJECT, "--quiet")],
+                "init": [("init", _BROKER_PROJECT)],
+                "check": [],
+            }[operation] + [("status", "--json", _BROKER_PROJECT)]
+            run = None
+            for command in commands:
+                run = broker.run_provider(
+                    namespace,
+                    outputs,
+                    loader=loader,
+                    argv=[*binding.argv_prefix, *command],
+                    environment=self._case_c_environment(),
+                    deadline=deadline,
+                )
+                if run.exit_status != 0:
+                    detail = run.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+                    self._fail(
+                        "project.source_intelligence_unhealthy",
+                        f"the brokered CodeGraph {command[0]} failed "
+                        f"(exit {run.exit_status}): {detail[0][:200]}",
+                    )
+            try:
+                status = json.loads(run.stdout)
+            except ValueError as exc:
+                raise ProjectSourceIntelligenceError(
+                    "project.source_intelligence_status_invalid",
+                    "the brokered CodeGraph status is not JSON",
+                ) from exc
+            if not isinstance(status, dict):
+                self._invalid_status("the CodeGraph status command did not return an object")
+            snapshot = self._validated_snapshot(
+                status,
+                project_path=Path(_BROKER_PROJECT),
+                runtime_version=runtime_version,
+                executable_identity=binding.identity,
+                database_identity="staged",
+            )
+            deadline.require("source and bundle currentness")
+            require_current()
+            require_live()
+            self._require_source_unchanged(root, inventory)
+            for item in binding.files:
+                if broker.sealed_digest(bundle[item.key]) != item.digest:
+                    self._fail("project.source_intelligence_command_changed", "a sealed bundle input changed")
+            if broker.sealed_digest(loader) != binding.loader.digest:
+                self._fail("project.source_intelligence_command_changed", "the sealed loader changed")
+            if derive_case_c(self.binary, deadline=deadline).identity != binding.identity:
+                self._fail(
+                    "project.source_intelligence_command_changed",
+                    "the configured CodeGraph chain changed during use",
+                )
+            if outputs.size(_BROKER_DATA + "/codegraph.db-wal"):
+                self._fail(
+                    "project.source_intelligence_unhealthy",
+                    "the provider left a non-empty SQLite write-ahead log",
+                )
+            produced = outputs.read(_BROKER_DATA + "/codegraph.db", self.maximum_snapshot_bytes)
+            if produced is None:
+                self._fail("project.source_intelligence_unhealthy", "the provider produced no database")
+            deadline.require("sealing the output")
+            sealed_node = None
+            if _check_only:
+                # The provider's own status may rewrite ITS seeded copy (the
+                # real 1.6.x CLI switches the journal header back to WAL); that
+                # copy is a discarded broker memfd. The PUBLISHED database is
+                # re-proved by the owner by node and digest (require_live).
+                identity = expected_before
+            else:
+                identity, sealed_node, held_fd = self._seal_bytes(stage_fd, produced, sealed_mode)
+            # The stage PATH the owner later publishes from must still name the
+            # HELD stage (an output-point swap of the stage refuses; the sealed
+            # node stays preserved in the held original, nothing is removed).
+            try:
+                named = os.stat(stage, follow_symlinks=False)
+            except OSError:
+                named = None
+            held = os.fstat(stage_fd)
+            if named is None or (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
+                _staging_refused("the source-index stage path no longer names the held stage")
             for name in ("codegraph.db-wal", "codegraph.db-shm", "codegraph.db-journal"):
                 try:
                     os.stat(name, dir_fd=stage_fd, follow_symlinks=False)
@@ -1005,33 +1042,98 @@ class _CodeGraphCommandEngine:
                     "project.source_intelligence_unhealthy",
                     "the sealed CodeGraph database kept a SQLite sidecar",
                 )
+        except BaseException:
+            if held_fd is not None:
+                os.close(held_fd)
+            raise
         finally:
-            if "" in held:
-                os.close(held[""])
+            if namespace is not None:
+                namespace.close()
+            if outputs is not None:
+                outputs.close()
+            for item in sealed:
+                try:
+                    os.close(item.fd)
+                except OSError:
+                    pass
             os.close(stage_fd)
         return StagedSourceIndex(
             stage / "codegraph.db",
             identity,
             runtime_version,
-            executable_identity,
+            binding.identity,
             operation,
             snapshot.file_count,
             snapshot.node_count,
             snapshot.edge_count,
             canonical_identity([list(row) for row in inventory]).uri,
-            shadow_node,
+            None,
             sealed_node,
+            held_fd,
+            {"counters": run.counters, "witness": run.witness, "identity": run.identity},
         )
+
+    def _seal_source_snapshot(self, root: Path, paths: tuple[str, ...], deadline):
+        """Each inventory file, opened without following links, sealed EXACTLY
+        into a memfd and read back; stable before/after or refused."""
+        from literate_ai.source_intelligence_broker import seal_exact
+
+        sealed: dict = {}
+        inventory: list[tuple[str, tuple[int, int, int, int], str]] = []
+        total = 0
+        try:
+            for relative in paths:
+                deadline.require("sealing the source snapshot")
+                source = root.joinpath(*PurePosixPath(relative).parts)
+                try:
+                    before = source.stat(follow_symlinks=False)
+                    resolved = source.resolve(strict=True)
+                except OSError as exc:
+                    raise ProjectSourceIntelligenceError(
+                        "project.source_intelligence_snapshot_changed",
+                        "the source snapshot changed while it was captured",
+                    ) from exc
+                if root not in resolved.parents or source.is_symlink() or not stat.S_ISREG(before.st_mode):
+                    self._fail(
+                        "project.source_intelligence_snapshot_unsafe",
+                        "the source snapshot contains an unsafe file",
+                    )
+                total += before.st_size
+                if total > self.maximum_snapshot_bytes or len(inventory) >= self.maximum_snapshot_files:
+                    self._snapshot_limit()
+                content = read_finite(
+                    source,
+                    limit=self.maximum_snapshot_bytes - total + before.st_size,
+                    code="project.source_intelligence_snapshot_changed",
+                    deadline=deadline,
+                    expected=(before.st_dev, before.st_ino, before.st_size),
+                )
+                after = source.stat(follow_symlinks=False)
+                stable = (before.st_mode, before.st_size, before.st_mtime_ns, before.st_ino)
+                if stable != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ino):
+                    self._fail(
+                        "project.source_intelligence_snapshot_changed",
+                        "the source snapshot changed while it was captured",
+                    )
+                item = seal_exact(_BROKER_PROJECT + "/" + relative, content, 0o444)
+                sealed[_BROKER_PROJECT + "/" + relative] = item
+                inventory.append((relative, stable, item.digest))
+        except BaseException:
+            for item in sealed.values():
+                os.close(item.fd)
+            raise
+        return sealed, tuple(inventory)
 
     def _seal_bytes(
         self, stage_fd: int, produced: bytes, mode: int
-    ) -> tuple[str, tuple[int, int]]:
+    ) -> tuple[str, tuple[int, int], int]:
         """The self-contained output WITHOUT any SQLite path (Codex counter
-        c2-sqlite-stage-swap-counter.py): the provider's database bytes (from
-        the owner's pipe; the wrapper refused a live ``-wal``) are normalised
-        to the rollback-journal header, rebuilt IN MEMORY (``deserialize`` ->
-        ``backup`` -> ``integrity_check`` -> ``serialize``) and written into
-        ``codegraph.db`` created EXCLUSIVELY relative to the held stage."""
+        c2-sqlite-stage-swap-counter.py): normalised to the rollback-journal
+        header, rebuilt IN MEMORY (``deserialize`` -> ``backup`` ->
+        ``integrity_check`` -> ``serialize``), written EXCLUSIVELY relative to
+        the held stage and READ BACK through the creating descriptor (the
+        bytes on disk must equal the sealed bytes). Returns the acceptance
+        digest, the node and a HELD read descriptor of that node."""
         raw = bytearray(produced)
         if len(raw) < 100 or raw[:16] != b"SQLite format 3\x00":
             self._fail(
@@ -1050,7 +1152,7 @@ class _CodeGraphCommandEngine:
                         "project.source_intelligence_unhealthy",
                         "the staged CodeGraph database failed its integrity check",
                     )
-                sealed = target.serialize()
+                sealed = bytes(target.serialize())
             finally:
                 source.close()
                 target.close()
@@ -1059,159 +1161,8 @@ class _CodeGraphCommandEngine:
                 "project.source_intelligence_unhealthy",
                 "the staged CodeGraph database could not be sealed",
             ) from exc
-        node = _write_held_file(stage_fd, "codegraph.db", bytes(sealed), mode)
-        return "sha256:" + hashlib.sha256(sealed).hexdigest(), node
-
-    def _run_isolated(
-        self, shadow_fd: int, scratch: Path, operation: str
-    ) -> tuple[Mapping[str, object], Path, bytes]:
-        """One isolated provider session (see the isolation section): returns
-        the provider's status, the project path it ran on (inside the
-        namespace) and the database bytes read from the owner's pipe."""
-        import sys
-
-        if not sys.platform.startswith("linux") or not hasattr(os, "unshare"):
-            _confinement_unavailable(
-                "isolated source-index builds need Linux user and mount namespaces"
-            )
-        executable = self._require_executable()
-        expected_identity = self._require_executable_identity()
-        environment = self._environment()
-        config = json.dumps(
-            {
-                "shadow_fd": shadow_fd,
-                "executable": str(executable),
-                "operation": operation,
-                "environment": environment,
-                "timeout": self.timeout_seconds,
-                "data": self.metadata_directory,
-            }
-        )
-        read_end, write_end = os.pipe()
-        config = json.dumps({**json.loads(config), "output_fd": write_end})
-        chunks: list[bytes] = []
-        overflow = threading.Event()
-
-        def drain():
-            total = 0
-            with os.fdopen(read_end, "rb") as stream:
-                while chunk := stream.read(1024 * 1024):
-                    total += len(chunk)
-                    if total > self.maximum_snapshot_bytes:
-                        overflow.set()
-                        continue
-                    chunks.append(chunk)
-
-        reader = threading.Thread(target=drain, daemon=True)
-        try:
-            process = subprocess.Popen(
-                (sys.executable, "-I", "-c", _ISOLATION_WRAPPER, config),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                pass_fds=(shadow_fd, write_end),
-                preexec_fn=_isolation_preexec(str(scratch)),
-                env={"PATH": environment.get("PATH", "")},
-            )
-        except OSError as exc:
-            os.close(read_end)
-            raise ProjectSourceIntelligenceError(
-                "project.source_intelligence_command_unavailable",
-                "the isolated source-index session could not start",
-            ) from exc
-        finally:
-            os.close(write_end)
-        reader.start()
-        try:
-            stdout, stderr = process.communicate(timeout=self.timeout_seconds + 30)
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.communicate()
-            raise ProjectSourceIntelligenceError(
-                "project.source_intelligence_command_timeout",
-                "the isolated CodeGraph session exceeded its timeout",
-            ) from exc
-        reader.join(timeout=30)
-        if process.returncode == 125:
-            _confinement_unavailable(
-                "unprivileged user and mount namespaces are unavailable here"
-            )
-        if process.returncode != 0 or overflow.is_set() or reader.is_alive():
-            detail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
-            self._fail(
-                "project.source_intelligence_unhealthy",
-                f"the isolated CodeGraph {operation} session failed "
-                f"(exit {process.returncode}): {detail[0][:200]}",
-            )
-        if self._require_executable_identity() != expected_identity:
-            self._fail(
-                "project.source_intelligence_command_changed",
-                "the CodeGraph executable changed during use",
-            )
-        try:
-            reply = json.loads(stdout)
-            status = json.loads(reply["status"])
-            project_path = Path(reply["project"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ProjectSourceIntelligenceError(
-                "project.source_intelligence_status_invalid",
-                "the isolated CodeGraph session returned no status",
-            ) from exc
-        if not isinstance(status, dict):
-            self._invalid_status("the CodeGraph status command did not return an object")
-        return status, project_path, b"".join(chunks)
-
-    def _copy_source_snapshot_held(
-        self, root: Path, held: dict[str, int], paths: tuple[str, ...]
-    ) -> tuple[tuple[str, tuple[int, int, int, int], str], ...]:
-        """``_copy_source_snapshot`` with every shadow write relative to held
-        directory descriptors (``held[""]`` is the shadow); intermediate
-        directories are created and held the same way."""
-        inventory: list[tuple[str, tuple[int, int, int, int], str]] = []
-        total_bytes = 0
-        for relative in paths:
-            parts = PurePosixPath(relative).parts
-            source = root.joinpath(*parts)
-            try:
-                before = source.stat(follow_symlinks=False)
-                resolved = source.resolve(strict=True)
-            except OSError as exc:
-                raise ProjectSourceIntelligenceError(
-                    "project.source_intelligence_snapshot_changed",
-                    "the source snapshot changed while it was captured",
-                ) from exc
-            if root not in resolved.parents or source.is_symlink() or not resolved.is_file():
-                self._fail(
-                    "project.source_intelligence_snapshot_unsafe",
-                    "the source snapshot contains an unsafe file",
-                )
-            total_bytes += before.st_size
-            if total_bytes > self.maximum_snapshot_bytes:
-                self._snapshot_limit()
-            parent = ""
-            for part in parts[:-1]:
-                child = part if not parent else f"{parent}/{part}"
-                if child not in held:
-                    held[child] = _make_held_directory(held[parent], part)
-                parent = child
-            try:
-                content = resolved.read_bytes()
-                _write_held_file(held[parent], parts[-1], content)
-                after = source.stat(follow_symlinks=False)
-            except OSError as exc:
-                raise ProjectSourceIntelligenceError(
-                    "project.source_intelligence_snapshot_changed",
-                    "the source snapshot changed while it was captured",
-                ) from exc
-            identity = "sha256:" + hashlib.sha256(content).hexdigest()
-            stable = (before.st_mode, before.st_size, before.st_mtime_ns, before.st_ino)
-            if stable != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ino):
-                self._fail(
-                    "project.source_intelligence_snapshot_changed",
-                    "the source snapshot changed while it was captured",
-                )
-            inventory.append((relative, stable, identity))
-        return tuple(inventory)
+        node, held = _write_held_exact(stage_fd, "codegraph.db", sealed, mode)
+        return "sha256:" + hashlib.sha256(sealed).hexdigest(), node, held
 
     @contextmanager
     def _status_workspace(self, root, require_current):
