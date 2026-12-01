@@ -25,10 +25,16 @@ What is proved, on a contained project with the real CodeGraph 1.6.2:
    its request and authority identities derive from that snapshot, the old
    well-formed result is refused and the matching result is accepted;
 3. the Q4b peer's raw by-path write either is carried in the consumed snapshot
-   bytes, or is refused for a database/custody cause only (attributed); a
-   PREFERRED ``unavailable`` fallback is recorded as such and never counted as a
-   current snapshot carrying the mutation;
+   bytes, or is refused for a database/custody cause only (code AND exact
+   production message, cause saved; a generic provider, unsupported-environment
+   or fallback failure never counts); a PREFERRED ``unavailable`` fallback is
+   counted only for a saved database cause and never as a current snapshot
+   carrying the mutation;
 4. a legitimate post-commit source edit is NOT refused.
+
+The peer mutations here are MODELED peer mutations (in-process SQLite and open
+writes), not a separate peer process; the native x86 harness cell drives a
+separate peer process against the P8 applied database.
 
 SEAMS (disclosed; an isolated binding-contract proof, NOT frozen full project
 or release evidence): ``plan_from_args`` returns one fixed plan dictionary; the
@@ -85,16 +91,71 @@ from literate_ai.contracts.projects import (
 
 MARK = b"FOREIGN-PEER-MARKER\n"  # the Q4b peer8 marker
 EVIDENCE = os.environ.get("C2_POSTLIN_EVIDENCE")
-# Database/custody causes only; setup classes (provider, version, path, context,
-# lifecycle_required) never count as detection.
-DATABASE_CAUSES = frozenset(
-    {
-        "project.source_intelligence_unhealthy",
-        "project.source_intelligence_database_changed",
-        "project.source_intelligence_snapshot_unsafe",
-        "project.source_intelligence_command_failed",
+# Database/custody causes ONLY, each bound to the exact production message its
+# refusal carries: the code AND the message are saved and both must match. The
+# generic provider failures (the brokered or configured "command failed", "the
+# provider produced no database", a reindex requirement), the unsupported
+# environment classes (provider, confinement, version, path, context,
+# lifecycle_required), source-snapshot changes and any PREFERRED fallback for
+# one of those NEVER count. ``None`` admits every message of that code: every
+# ``database_changed`` site is a change of the database itself.
+DATABASE_CAUSES = {
+    "project.source_intelligence_database_changed": None,
+    "project.source_intelligence_snapshot_unsafe": frozenset(
+        {
+            # source-index staging/scratch custody (never a source-file shape)
+            "an owned source-index staging directory is unavailable",
+            "an owned source-index staging directory was replaced",
+            "an owned staging node left its held parent",
+            "an owned staging name no longer names the held node",
+            "the sealed output could not be written exactly",
+            "the sealed output reads back differently",
+            "the sealed output name no longer names the written node",
+            "the source-index stage path no longer names the held stage",
+            "original source-index scratch custody changed; conflicting state retained",
+        }
+    ),
+    "project.source_intelligence_unhealthy": frozenset(
+        {
+            # the database's own SQLite shape, integrity, sidecars or snapshot
+            "the provider left a non-empty SQLite write-ahead log",
+            "the sealed CodeGraph database kept a SQLite sidecar",
+            "the provider's database is not an SQLite database",
+            "the staged CodeGraph database failed its integrity check",
+            "the staged CodeGraph database could not be sealed",
+            "the CodeGraph database has active daemon sidecars",
+            "the CodeGraph database could not be snapshotted safely",
+        }
+    ),
+}
+
+
+def database_cause(code: object, message: object) -> bool:
+    """True only for a database/custody refusal (code AND exact message)."""
+
+    if code not in DATABASE_CAUSES:
+        return False
+    messages = DATABASE_CAUSES[code]
+    return messages is None or message in messages
+
+
+def cause_record(exc: BaseException) -> dict[str, object]:
+    """The saved cause: code, message, chain and the classification."""
+
+    # A CliFailure counts only through the typed source-intelligence error it
+    # was raised from (same code); any other origin is never a database cause.
+    origin = exc
+    if isinstance(exc, CliFailure):
+        cause = exc.__cause__
+        typed = isinstance(cause, psi.ProjectSourceIntelligenceError)
+        origin = cause if typed and cause.code == exc.code else None
+    code, message = getattr(exc, "code", None), getattr(origin, "message", None)
+    return {
+        "code": code,
+        "message": message,
+        "cause_chain": _cause_chain(exc),
+        "database_cause": database_cause(code, message),
     }
-)
 
 
 def _pinned_codegraph():
@@ -208,6 +269,23 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         }
         self.rows.append(row)
         return row
+
+    @staticmethod
+    def observed_provider_failures(failures: list):
+        """OBSERVATION-ONLY: record (then re-raise unchanged) a provider failure
+        that the PREFERRED lifecycle route turns into an ``unavailable``
+        fallback, so the fallback's cause is saved, not inferred from its code."""
+
+        original = psi.CodeGraphProjectSourceIntelligence.sync
+
+        def sync(provider, root):
+            try:
+                return original(provider, root)
+            except psi.ProjectSourceIntelligenceError as exc:
+                failures.append(cause_record(exc))
+                raise
+
+        return patch.object(psi.CodeGraphProjectSourceIntelligence, "sync", sync)
 
     def request(self, label: str):
         """The REAL consumer route, with an OBSERVATION-ONLY snapshot seam.
@@ -359,30 +437,36 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
             stream.seek(200)
             stream.write(MARK)
         self.fingerprint("peer-pathwrite:written")
+        failures: list[dict[str, object]] = []
         try:
-            changed, snapshots = self.request("after-peer-pathwrite")
+            with self.observed_provider_failures(failures):
+                changed, snapshots = self.request("after-peer-pathwrite")
         except CliFailure as exc:
-            chain = _cause_chain(exc)
-            self.rows.append({"label": "after-peer-pathwrite", "refused": exc.code, "cause_chain": chain})
-            self.assertIn(exc.code, DATABASE_CAUSES, chain)
+            record = cause_record(exc)
+            self.rows.append(
+                {"label": "after-peer-pathwrite", "refused": exc.code, "cause": record}
+            )
+            self.assertTrue(record["database_cause"], record)
             return
-        reasons = {
-            psi._unavailable_lifecycle_index(
-                self.policy, SourceIntelligenceStage.SOURCE_GENERATION, code
-            )["database_identity"]: code
-            for code in DATABASE_CAUSES
-        }
-        if changed.source_index_identity.uri in reasons:
-            # PREFERRED fallback for a database cause: the index is "unavailable";
-            # recorded, never counted as a current snapshot carrying the mutation.
-            self.assertIs(self.MODE, SourceIntelligenceMode.PREFERRED)
+        if failures:
+            # A PREFERRED fallback: the provider failed and the index is
+            # "unavailable". It counts ONLY for a saved database/custody cause
+            # whose fallback identity is exactly the bound one, and is never
+            # counted as a current snapshot carrying the mutation.
+            (record,) = failures
             self.rows.append(
                 {
                     "label": "after-peer-pathwrite",
-                    "unavailable_fallback": reasons[changed.source_index_identity.uri],
+                    "unavailable_fallback": record,
                     "snapshots_observed": len(snapshots),
                 }
             )
+            self.assertIs(self.MODE, SourceIntelligenceMode.PREFERRED)
+            self.assertTrue(record["database_cause"], record)
+            fallback = psi._unavailable_lifecycle_index(
+                self.policy, SourceIntelligenceStage.SOURCE_GENERATION, record["code"]
+            )["database_identity"]
+            self.assertEqual(changed.source_index_identity.uri, fallback)
             self.assertNotEqual(changed.identity, first.identity)
             with self.assertRaises(ExecutionDispatchAdapterError):
                 self.dispatch(changed, old)
@@ -399,6 +483,68 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
             "def gamma(z):\n    return alpha(z)\n"
         )
         self.changed(first, old, "after-source-edit")
+
+
+UNHEALTHY = "project.source_intelligence_unhealthy"
+
+
+class DatabaseCauseAttributionTests(unittest.TestCase):
+    """The refusal attribution itself (no provider needed): only database or
+    custody causes count; generic, environment and fallback failures do not."""
+
+    def test_generic_and_environment_failures_never_count(self):
+        for code, message in (
+            ("project.source_intelligence_command_failed", "anything"),
+            (UNHEALTHY, "the CodeGraph sync command failed"),
+            (UNHEALTHY, "the CodeGraph status command failed"),
+            ("project.source_intelligence_unhealthy",
+             "the brokered CodeGraph sync failed (exit 1): boom"),
+            (UNHEALTHY, "the provider produced no database"),
+            ("project.source_intelligence_unhealthy",
+             "the CodeGraph index requires a compatible full rebuild"),
+            ("project.source_intelligence_snapshot_unsafe",
+             "the source snapshot contains an unsafe file"),
+            ("project.source_intelligence_confinement_unavailable", "unsupported"),
+            ("project.source_intelligence_provider_unsupported", "unsupported"),
+            ("project.source_intelligence_lifecycle_required", "required"),
+            ("project.source_intelligence_command_unavailable", "missing"),
+            ("project.source_intelligence_snapshot_changed",
+             "the source snapshot changed while it was captured"),
+        ):
+            with self.subTest(code=code, message=message):
+                self.assertFalse(database_cause(code, message))
+                failure = CliFailure(code, message)
+                self.assertFalse(cause_record(failure)["database_cause"])
+
+    def test_database_and_custody_causes_count_only_from_their_typed_origin(self):
+        error = psi.ProjectSourceIntelligenceError(
+            "project.source_intelligence_unhealthy",
+            "the staged CodeGraph database failed its integrity check",
+        )
+        self.assertTrue(cause_record(error)["database_cause"])
+        try:
+            try:
+                raise error
+            except psi.ProjectSourceIntelligenceError as exc:
+                raise CliFailure(exc.code, exc.message) from exc
+        except CliFailure as failure:
+            record = cause_record(failure)
+        self.assertTrue(record["database_cause"])
+        self.assertTrue(record["cause_chain"])
+        # The same code and message WITHOUT the typed origin does not count.
+        bare = CliFailure(error.code, error.message)
+        self.assertFalse(cause_record(bare)["database_cause"])
+        changed = "project.source_intelligence_database_changed"
+        self.assertTrue(database_cause(changed, "any database change"))
+
+    def test_every_admitted_message_is_a_production_message(self):
+        source = Path(psi.__file__).read_text(encoding="utf-8")
+        flat = " ".join(source.split()).replace('" "', "")
+        for code, messages in DATABASE_CAUSES.items():
+            self.assertIn(f'"{code}"', source)
+            for message in messages or ():
+                with self.subTest(message=message):
+                    self.assertIn(f'"{message}"', flat)
 
 
 class DispatchConsumerPostlinPreferredTests(DispatchConsumerPostlinTests):
