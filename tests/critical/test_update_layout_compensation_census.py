@@ -102,7 +102,14 @@ def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:
         relative = os.path.relpath(entry, root).replace(os.sep, "/")
         if relative in before:
             continue
-        case.assertEqual(Path(relative).parent.as_posix(), ROOT_COORDINATION, relative)
+        # Exactly inside the project's ACTUAL coordination container
+        # (``.git/...`` for a Git toplevel, ROOT_COORDINATION without Git).
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+
+        container = os.path.relpath(
+            layout_coordination(root).container, root
+        ).replace(os.sep, "/")
+        case.assertEqual(Path(relative).parent.as_posix(), container, relative)
         case.assertTrue((root / relative).is_dir(), relative)
         subtrees.add(relative)
     for row in result.get("retained_coordination") or []:
