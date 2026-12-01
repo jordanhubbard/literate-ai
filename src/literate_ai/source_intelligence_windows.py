@@ -219,28 +219,32 @@ def plan_launch(
             held.append(HeldInput(key, path, handle, identity))
             if ports.file_id(handle) != identity:
                 _refuse(UNAVAILABLE, f"a Windows broker input was substituted: {path}")
+        # The SID lookup and the plan construction follow the held opens, so
+        # they unwind them too (Codex receipt
+        # codex-c2-win32-repair-source-and-token-scope-review: user_sid()
+        # raising after the opens leaked every held input).
+        user = ports.user_sid()
+        return WindowsLaunchPlan(
+            argv=tuple(argv),
+            environment=tuple(sorted(environment.items())),
+            job_limits=JOB_LIMITS,
+            ui_limits=JOB_OBJECT_UILIMIT_ALL,
+            active_process_limit=1,
+            token={
+                "flags": DISABLE_MAX_PRIVILEGE,
+                "deny_only": [ADMINISTRATORS_SID],
+                "integrity": LOW_INTEGRITY_SID,
+                "app_container": None,  # PROPOSAL only (new SID; joinable by peers)
+            },
+            process_sddl=protected_object_sddl(user),
+            thread_sddl=protected_object_sddl(user, thread=True),
+            inherited=tuple(stdio) + tuple(item.handle for item in held),
+            inputs=tuple(held),
+        )
     except BaseException:
         for item in held:
             ports.close(item.handle)
         raise
-    user = ports.user_sid()
-    return WindowsLaunchPlan(
-        argv=tuple(argv),
-        environment=tuple(sorted(environment.items())),
-        job_limits=JOB_LIMITS,
-        ui_limits=JOB_OBJECT_UILIMIT_ALL,
-        active_process_limit=1,
-        token={
-            "flags": DISABLE_MAX_PRIVILEGE,
-            "deny_only": [ADMINISTRATORS_SID],
-            "integrity": LOW_INTEGRITY_SID,
-            "app_container": None,  # PROPOSAL only (new SID; joinable by peers)
-        },
-        process_sddl=protected_object_sddl(user),
-        thread_sddl=protected_object_sddl(user, thread=True),
-        inherited=tuple(stdio) + tuple(item.handle for item in held),
-        inputs=tuple(held),
-    )
 
 
 class WindowsBroker:

@@ -1320,6 +1320,9 @@ class Broker:
             self.deferred = [(t, d) for t, d in self.deferred if t != tid]
             if tid == self.leader:
                 self.exit_status = status
+                # Reaped BEFORE the original budget expired (not by the
+                # watchdog's kill): a later missing POLLHUP is an escape.
+                self._leader_reaped_in_time = not (self._expired.is_set() or self.deadline.expired())
             if self.busy == tid:
                 self._release(tid)
             return True
@@ -1967,6 +1970,16 @@ class Broker:
         self._finished.set()
         for drain in getattr(self, "_drains", ()):
             drain.join(self.deadline.remaining())
+        if (
+            getattr(self, "_leader_reaped_in_time", False)
+            and witness["pidfd_readable"]
+            and not witness["listener_pollhup"]
+        ):
+            # ADR 0082 §8 (P4 escape): the leader's thread group was reaped in
+            # time, yet a task still holding the filter outlived the whole
+            # witness wait. That is an unwitnessed shutdown, never a
+            # deadline, and no output is read.
+            _refuse(UNWITNESSED, "a filtered task outlived the reaped provider leader")
         if self._expired.is_set() or self.deadline.expired():
             _refuse(DEADLINE_EXPIRED, "the provider outlived the original source-intelligence deadline")
         if not (witness["pidfd_readable"] and witness["listener_pollhup"]):

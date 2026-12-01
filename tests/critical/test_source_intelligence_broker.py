@@ -243,6 +243,40 @@ class DeadlineTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
 
 
+@unittest.skipUnless(hasattr(__import__("select"), "poll"), "POSIX poll")
+class ShutdownClassificationTests(unittest.TestCase):
+    """ADR 0082 §8 / P4 escape: a leader reaped in time with a filtered task
+    still holding the listener is shutdown_unwitnessed (no output read), not a
+    deadline; a leader reaped only after expiry stays a deadline."""
+
+    def broker(self, reaped_in_time):
+        import threading
+
+        broker = sb.Broker.__new__(sb.Broker)
+        pid_r, pid_w = os.pipe()
+        os.write(pid_w, b"x")  # the pidfd stand-in: readable
+        lis_r, lis_w = os.pipe()  # the listener stand-in: never POLLHUP
+        for fd in (pid_r, pid_w, lis_r, lis_w):
+            self.addCleanup(os.close, fd)
+        broker.pidfd, broker.listener = pid_r, lis_r
+        broker.deadline = sb.Deadline(0.3)
+        broker._expired, broker._finished = threading.Event(), threading.Event()
+        broker._drains, broker.foreign_signals, broker.sticky = (), [], []
+        broker.exit_status = 0
+        broker._leader_reaped_in_time = reaped_in_time
+        return broker
+
+    def test_escape_after_a_timely_reap_is_unwitnessed(self):
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            self.broker(True)._conclude()
+        self.assertEqual(raised.exception.code, sb.UNWITNESSED)
+
+    def test_reap_after_expiry_stays_a_deadline(self):
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            self.broker(False)._conclude()
+        self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
+
+
 def _sealed(data=b"x"):
     return sb.seal_exact("t", data, 0o444)
 

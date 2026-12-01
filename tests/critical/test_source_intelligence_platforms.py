@@ -918,6 +918,21 @@ class WindowsDesignTests(unittest.TestCase):
         self.assertIsNone(plan.token["app_container"])
         self.assertFalse(plan.job_limits & win.FORBIDDEN_JOB_LIMITS)
 
+    def test_a_sid_lookup_failure_after_the_held_opens_releases_every_input(self):
+        """Codex receipt codex-c2-win32-repair-source-and-token-scope-review:
+        user_sid() raising AFTER the opens leaked every held input."""
+        ports = _WinPorts()
+
+        def broken():
+            raise OSError(1312, "no logon session")
+
+        ports.user_sid = broken
+        with self.assertRaises(OSError):
+            win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
+        opened = [e for e in ports.events if e[0] == "open_held"]
+        self.assertEqual(len(opened), 2)
+        self.assertEqual(sorted(ports.closed), sorted(ports.ids))
+
     def test_a_reparse_component_refuses_and_releases_every_held_input(self):
         ports = _WinPorts(reparse={self.root})
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
