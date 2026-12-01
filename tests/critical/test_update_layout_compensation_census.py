@@ -64,6 +64,78 @@ def secure_census(root: Path) -> dict:
     return result
 
 
+def require_own_retained_journal(root: Path, result: dict, relative: str) -> None:
+    """Admit ONE newly retained coordination entry only as this envelope's own.
+
+    - It is a direct child of the project's ACTUAL coordination container
+      (``layout_coordination(root).container``; ``.git`` for a Git toplevel,
+      ROOT_COORDINATION otherwise).
+    - ``compensated-update-<inode>``: decoded by the envelope owner's decoder
+      (``require_retired_compensated``: canonical identity, compensated
+      marker, inode named), AND its record identity, update plan identity and
+      recorded native node equal THIS result's envelope and the live
+      directory.
+    - the metadata owner's rolled-back journal (``rolled_back(<inode>)`` for
+      this scope): its inode is its name, ``_load_journal`` decodes it at the
+      metadata plan identity THIS envelope bound, it binds this project and
+      carries the rolled-back marker.
+    - anything else (e.g. ``update-stage-*``) is NOT exempted.
+
+    Raises AssertionError (or the owner's typed error) otherwise.
+    """
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_migration import (
+        _file,
+        _load_journal,
+        layout_coordination,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    coordination = layout_coordination(root)
+    container = os.path.relpath(coordination.container, root).replace(os.sep, "/")
+    path = root / relative
+    if Path(relative).parent.as_posix() != container or not path.is_dir():
+        raise AssertionError(f"not inside the coordination container: {relative}")
+    name = path.name
+    envelopes = [
+        Path(entry).name
+        for entry in result.get("retained") or ()
+        if Path(entry).parent == coordination.container
+        and Path(entry).name.startswith(COMPENSATED_PREFIX)
+    ]
+    if len(envelopes) != 1:
+        raise AssertionError(f"exactly one retained envelope is required: {envelopes}")
+    envelope = require_retired_compensated(coordination, root, envelopes[0])
+    envelope_directory = coordination.container / envelopes[0]
+    if (
+        envelope["identity"] != result.get("envelope_identity")
+        or envelope["update_plan_identity"] != result.get("update_plan_identity")
+        or envelope["state"] != "compensated"
+        or envelope.get("node") != list(directory_node(envelope_directory))
+    ):
+        raise AssertionError(f"retained envelope is not this update's: {envelopes[0]}")
+    if name == envelopes[0]:
+        return
+    if name != coordination.rolled_back(path.lstat().st_ino).name:
+        raise AssertionError(f"not this owner's retained journal: {relative}")
+    identities = [
+        step["plan_identity"]
+        for step in envelope["steps"]
+        if step["owner"] == "metadata"
+    ]
+    if len(identities) != 1:
+        raise AssertionError("the envelope binds no single metadata step")
+    _, intent = _load_journal(coordination, identities[0], path)
+    if (
+        intent["plan"]["project"] != str(root)
+        or _file(path / "rolled-back")[1] != b"rolled back\n"
+    ):
+        raise AssertionError(f"rolled-back journal does not bind this project: {name}")
+
+
 def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:
     """Paths that differ from ``before`` outside the REPORTED retained set
     (the exact-census contract; spec for content's helper, see the log).
@@ -103,14 +175,11 @@ def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:
         if relative in before:
             continue
         # Exactly inside the project's ACTUAL coordination container
-        # (``.git/...`` for a Git toplevel, ROOT_COORDINATION without Git).
-        from literate_ai.adapters.project_layout_migration import layout_coordination
-
-        container = os.path.relpath(
-            layout_coordination(root).container, root
-        ).replace(os.sep, "/")
-        case.assertEqual(Path(relative).parent.as_posix(), container, relative)
-        case.assertTrue((root / relative).is_dir(), relative)
+        # (``.git/...`` for a Git toplevel, ROOT_COORDINATION without Git),
+        # AND decoded by its owner as THIS envelope's own retained journal at
+        # its recorded native node (never a name/prefix waiver: a foreign
+        # ``compensated-update-*`` or ``rolled-back-*`` is refused).
+        require_own_retained_journal(root, result, relative)
         subtrees.add(relative)
     for row in result.get("retained_coordination") or []:
         for name in row.get("members", ()):
@@ -792,3 +861,128 @@ class RenewCompensationCensusTests(unittest.TestCase):
             "census differences outside the reported retained set",
         )
 
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX envelope fixture")
+class RetainedJournalAdmissionTests(unittest.TestCase):
+    """Short controls for ``require_own_retained_journal`` (Codex review of
+    int5-renew1): the census exempts a retained entry ONLY as this envelope's
+    own, decoded by its owner at its recorded node, inside the ACTUAL
+    coordination container (``.git`` for a Git toplevel, ROOT_COORDINATION
+    otherwise). A forged or foreign ``compensated-update-*`` is never
+    exempted. Real envelope owner (publish, mark, retire); no full update."""
+
+    def setUp(self):
+        import subprocess
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.subprocess = subprocess
+
+    def project(self, *, git: bool) -> Path:
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+
+        root = Path(self.temporary.name) / ("git" if git else "plain")
+        root.mkdir(mode=0o700)
+        root = root.resolve()
+        if git:
+            self.subprocess.run(
+                ["git", "init", "-q", str(root)], check=True, capture_output=True
+            )
+        else:
+            (root / ROOT_COORDINATION).mkdir(mode=0o700)
+        coordination = layout_coordination(root)
+        self.assertEqual(coordination.scope, "git-toplevel" if git else "no-git")
+        return root
+
+    def compensated(self, root: Path, plan_identity: str) -> dict:
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+        from literate_ai.adapters.project_layout_update_envelope import (
+            mark_envelope,
+            publish_envelope,
+            retire_compensated_envelope,
+        )
+
+        coordination = layout_coordination(root)
+        value = publish_envelope(
+            coordination,
+            {
+                "project": str(root),
+                "update_plan_identity": plan_identity,
+                "steps": [{"owner": "metadata", "plan_identity": "urn:test:m"}],
+                "pending_qualification": [],
+            },
+        )
+        mark_envelope(coordination, root, "compensated")
+        retained = retire_compensated_envelope(coordination, root)
+        return {
+            "status": "compensated",
+            "update_plan_identity": plan_identity,
+            "envelope_identity": value["identity"],
+            "retained": [retained],
+        }
+
+    def relative(self, root: Path, entry: str) -> str:
+        return os.path.relpath(entry, root).replace(os.sep, "/")
+
+    def test_git_toplevel_admits_its_own_envelope_in_dot_git_only(self):
+        root = self.project(git=True)
+        result = self.compensated(root, "urn:test:plan-git")
+        relative = self.relative(root, result["retained"][0])
+        self.assertTrue(relative.startswith(".git/compensated-update-"), relative)
+        require_own_retained_journal(root, result, relative)
+        # The rest of .git is NOT exempted by the census.
+        with self.assertRaises(AssertionError):
+            require_own_retained_journal(root, result, ".git/hooks")
+
+    def test_no_git_admits_its_own_envelope_in_the_root_coordinate(self):
+        root = self.project(git=False)
+        result = self.compensated(root, "urn:test:plan-plain")
+        relative = self.relative(root, result["retained"][0])
+        self.assertEqual(Path(relative).parent.as_posix(), ROOT_COORDINATION)
+        require_own_retained_journal(root, result, relative)
+
+    def test_forged_foreign_compensated_envelopes_are_never_exempted(self):
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+        from literate_ai.adapters.project_layout_update_envelope import (
+            COMPENSATED_PREFIX,
+        )
+
+        for git in (True, False):
+            with self.subTest(git=git):
+                root = self.project(git=git)
+                container = layout_coordination(root).container
+                result = self.compensated(root, f"urn:test:own-{git}")
+                own = self.relative(root, result["retained"][0])
+                before = secure_census(root)
+                # 1. a same-bytes COPY renamed to its own inode: the recorded
+                #    native node differs, so it is not this envelope.
+                staging = container / "forged-staging"
+                shutil.copytree(root / own, staging)
+                copy = container / f"{COMPENSATED_PREFIX}{staging.lstat().st_ino}"
+                staging.rename(copy)
+                forged = {**result, "retained": [str(copy)]}
+                with self.assertRaises((AssertionError, ProjectLayoutPlanError)):
+                    require_own_retained_journal(
+                        root, forged, self.relative(root, str(copy))
+                    )
+                # 2. a genuine compensated envelope of ANOTHER update listed
+                #    beside ours: two envelopes are refused, and alone it does
+                #    not bind this result's identities.
+                other = self.compensated(root, f"urn:test:foreign-{git}")
+                foreign = self.relative(root, other["retained"][0])
+                with self.assertRaises(AssertionError):
+                    require_own_retained_journal(
+                        root, {**result, "retained": [*result["retained"],
+                                                       *other["retained"]]},
+                        foreign,
+                    )
+                with self.assertRaises(AssertionError):
+                    require_own_retained_journal(
+                        root, {**result, "retained": other["retained"]}, foreign
+                    )
+                # 3. unreported foreign entries stay visible in the census.
+                delta = census_delta(self, root, before, result)
+                self.assertIn(self.relative(root, str(copy)), delta)
+                self.assertIn(foreign, delta)
+                self.assertNotIn(own, delta)
