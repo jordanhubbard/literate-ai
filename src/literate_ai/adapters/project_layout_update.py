@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import weakref
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
@@ -1080,11 +1081,21 @@ def apply_update_layout(
         # compensation inside this envelope (typed bounded refusal).
         locks.enter_context(enforced())
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))  # L1
-        locks.enter_context(  # L2-legacy (borrowed by the metadata owner)
-            hold_lifecycle_lock_coordinate(
-                _lifecycle_coordinate(root, root), operation="update.layout"
+        # Core-16: the L2-legacy coordinates THIS envelope creates, each with
+        # a creating witness (directories: core-15's witnessed stage then an
+        # exclusive publish; the lock file: O_CREAT|O_EXCL, receipt from the
+        # creating descriptor), bound to the descriptor the owner then holds.
+        created, receipt = _create_lifecycle_coordinate(root)
+        try:
+            owner = locks.enter_context(  # L2-legacy (borrowed by metadata)
+                hold_lifecycle_lock_coordinate(
+                    _lifecycle_coordinate(root, root), operation="update.layout"
+                )
             )
-        )
+            _require_held_receipt(owner, receipt)
+        finally:
+            if receipt is not None:
+                os.close(receipt)
         plan, issued_plan = _plan_update_layout(
             root, decisions, steps=steps, content=content
         )
@@ -1135,7 +1146,9 @@ def apply_update_layout(
                 issued_plan, framework_item, binding_item
             )
         coordination = layout_coordination(root)
-        _claim_container(coordination)
+        container = _claim_container(coordination)
+        if container is not None:
+            created[coordination.container.relative_to(root).as_posix()] = container
         declared = tuple(sorted(decisions.get("declare_application", ())))
         envelope = publish_envelope(
             coordination,
@@ -1150,6 +1163,11 @@ def apply_update_layout(
                 # while held: only these retire after release (durable, so a
                 # resumed finalization never claims a foreign replacement).
                 "lock_directories": _lock_directory_witness(root),
+                # Core-16: the root coordination THIS envelope created (its
+                # L2-legacy coordinate and the project-scoped container),
+                # with native node and security: compensation reports each
+                # as retained only while it is still that node.
+                "created_coordination": created,
                 # The exact reviewed aggregate the public result reports; a
                 # recovery restores it from here, never re-derives it.
                 "pending_qualification": list(plan["pending_qualification"]),
@@ -1223,7 +1241,12 @@ def apply_update_layout(
             ValueError,
         ) as exc:
             compensation = _compensate(
-                root, selected, plan, coordination, release=contained_lock.close
+                root,
+                selected,
+                plan,
+                coordination,
+                envelope,
+                release=contained_lock.close,
             )
             return _result(
                 plan,
@@ -1237,6 +1260,7 @@ def apply_update_layout(
                     "message": str(exc),
                 },
                 retained=compensation["retained"],
+                retained_coordination=compensation["retained_coordination"],
                 compensation=compensation["steps"],
             )
         mark_envelope(coordination, root, "committed")
@@ -1410,8 +1434,15 @@ def _retire_composer_locks(root: Path, plan: dict) -> list[dict]:
     return rows
 
 
-def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
-    """Reverse compensation through the owners' own recovery entry points."""
+def _compensate(
+    root, selected, plan, coordination, envelope, *, release=None
+) -> dict:
+    """Reverse compensation through the owners' own recovery entry points.
+
+    Core-16 (compensation census, design §6.5/§7.3): on ``compensated`` the
+    result lists every coordination endpoint this envelope CREATED and left
+    in place, each by its creating witness (``retained_coordination``), and
+    its path in ``retained``; nothing pre-existing or foreign is listed."""
     from literate_ai.adapters.project_layout_update_envelope import (
         mark_envelope,
         retire_compensated_envelope,
@@ -1452,7 +1483,230 @@ def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
         # evidence and is never deleted).
         retire_compensated_envelope(coordination, root)
     retained.extend(_retained_artifacts(coordination))
-    return {"complete": complete, "steps": rows, "retained": retained}
+    # Created coordination is reported ONLY in ``retained_coordination``:
+    # exact, non-recursive rows (``retained`` lists journals and envelopes,
+    # whose subtrees the owner decoders vouch for); never a directory prefix.
+    coordinates = (
+        _retained_coordination(root, coordination, envelope, plan, retained)
+        if complete
+        else []
+    )
+    return {
+        "complete": complete,
+        "steps": rows,
+        "retained": retained,
+        "retained_coordination": coordinates,
+    }
+
+
+def _create_lifecycle_coordinate(root: Path):
+    """Create the absent parts of the root L2-legacy coordinate WITH creating
+    witnesses; return ``(rows, descriptor)``.
+
+    Directories go through ``publish_witnessed_directory`` (core-15 witnessed
+    stage under the held parent, exclusive publish). The lock file is opened
+    ``O_CREAT|O_EXCL|O_NOFOLLOW`` relative to its held parent: success proves
+    THIS open created the inode, and its node and security are read from that
+    creating descriptor (kept open so the caller binds the owner's held
+    descriptor to it). Pre-existing parts are never claimed."""
+    from literate_ai.adapters.project_layout_migration import (
+        publish_witnessed_directory,
+    )
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    lock = _lifecycle_coordinate(root, root)
+    rows: dict = {}
+    for directory in (lock.parent.parent, lock.parent):
+        if not os.path.lexists(directory):
+            rows[directory.relative_to(root).as_posix()] = publish_witnessed_directory(
+                directory
+            )
+    if os.path.lexists(lock):
+        return rows, None
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        if os.name == "nt":  # pragma: no cover - native Windows only
+            descriptor = os.open(lock, flags, 0o600)
+        else:
+            parent = os.open(
+                lock.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+            try:
+                held = os.fstat(parent)
+                witnessed = rows.get(lock.parent.relative_to(root).as_posix())
+                if witnessed is not None and [held.st_dev, held.st_ino] != witnessed[
+                    "node"
+                ][:2]:
+                    _fail("recovery_conflict", "the lock directory was replaced")
+                descriptor = os.open(lock.name, flags, 0o600, dir_fd=parent)
+            finally:
+                os.close(parent)
+    except FileExistsError:
+        return rows, None  # another creator won: never claimed
+    try:
+        opened = os.fstat(descriptor)
+        if os.name == "nt":  # pragma: no cover - native Windows only
+            import msvcrt
+
+            security = native_security_identity_of_handle(
+                msvcrt.get_osfhandle(descriptor)
+            )
+        else:
+            security = native_security_identity_of_handle(descriptor)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    rows[lock.relative_to(root).as_posix()] = {
+        "kind": "file",
+        "node": [opened.st_dev, opened.st_ino, stat.S_IMODE(opened.st_mode)],
+        "security": security,
+    }
+    return rows, descriptor
+
+
+def _require_held_receipt(owner, receipt) -> None:
+    """The lifecycle owner's HELD descriptor is the node our creating
+    descriptor created (never a node substituted between the two opens)."""
+    if receipt is None:
+        return
+    from literate_ai.adapters.lifecycle_lock import held_lifecycle_descriptor
+
+    created, held = os.fstat(receipt), os.fstat(held_lifecycle_descriptor(owner))
+    if (created.st_dev, created.st_ino) != (held.st_dev, held.st_ino):
+        _fail(
+            "recovery_conflict",
+            "the held lifecycle lock is not the node this update created",
+        )
+
+
+def _children_reported(path: Path, reported: set, root: Path) -> list[str] | None:
+    """Sorted member names when EVERY member of ``path`` is itself a reported
+    row; ``None`` otherwise (a foreign member keeps the directory unreported,
+    so it stays visible to an exact census)."""
+    names = sorted(os.listdir(path))
+    prefix = path.relative_to(root).as_posix() + "/"
+    if all(prefix + name in reported for name in names):
+        return names
+    return None
+
+
+def _retained_coordination(
+    root, coordination, envelope, plan, retained=()
+) -> list[dict]:
+    """Created coordination endpoints left in place after compensation.
+
+    The composer's own (envelope ``created_coordination``, creating-witness
+    rows) and the metadata owner's root lock coordinates (its rolled-back
+    journal's lock custody). Each row is EXACT and non-recursive: listed only
+    while the live path IS the witnessed node with the witnessed security; a
+    directory row also names its ``members`` and is listed only when every
+    member is itself a reported row or (for the coordination container) a
+    retained journal/envelope its owner decoders admit. A replaced, changed,
+    pre-existing or foreign-populated coordinate is never listed."""
+    from literate_ai.adapters.project_layout_migration import (
+        _require_owned_container,
+        compensated_lock_coordinates,
+    )
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        _RECORD,
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    # The witness is the retired compensated envelope record that carries
+    # ``created_coordination`` (validated by the ONE envelope decoder).
+    record = None
+    if _exists(coordination.container):
+        for name in sorted(os.listdir(coordination.container)):
+            if not name.startswith(COMPENSATED_PREFIX):
+                continue
+            try:
+                value = require_retired_compensated(coordination, root, name)
+            except (ProjectLayoutPlanError, OSError):
+                continue
+            if value["identity"] == envelope["identity"]:
+                record = str(coordination.container / name / _RECORD)
+    if record is None:
+        return []
+    candidates = []
+    for relative, row in envelope.get("created_coordination", {}).items():
+        path = root / relative
+        if not os.path.lexists(path):
+            continue
+        node = path.lstat()
+        kind = "directory" if stat.S_ISDIR(node.st_mode) else "file"
+        if (
+            stat.S_ISLNK(node.st_mode)
+            or kind != row["kind"]
+            or [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)] != row["node"]
+            or native_security_identity(path) != row["security"]
+        ):
+            continue
+        candidates.append(
+            {
+                "path": relative,
+                "kind": kind,
+                "node": list(row["node"]),
+                "security": row["security"],
+                "owner": "composer",
+                "witness": record,
+            }
+        )
+    identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
+    if "metadata" in identities:
+        listed = {row["path"] for row in candidates}
+        candidates.extend(
+            row
+            for row in compensated_lock_coordinates(root, identities["metadata"])
+            if row["path"] not in listed
+        )
+    container = (
+        coordination.container.relative_to(root).as_posix()
+        if coordination.container.is_relative_to(root)
+        else None
+    )
+    journals = {
+        Path(entry).relative_to(root).as_posix()
+        for entry in retained
+        if Path(entry).is_relative_to(root)
+    }
+    # Files first, then directories deepest first: a directory is listed only
+    # when all its members are already listed (finite, exact membership).
+    reported: dict = {}
+    for row in sorted(
+        candidates,
+        key=lambda item: (item["kind"] == "directory", -item["path"].count("/")),
+    ):
+        if row["kind"] == "file":
+            reported[row["path"]] = row
+            continue
+        path = root / row["path"]
+        if row["path"] == container:
+            try:
+                _require_owned_container(coordination)
+            except (ProjectLayoutPlanError, OSError):
+                continue
+            members = sorted(os.listdir(path))
+            if not all(f"{container}/{name}" in journals for name in members):
+                continue
+        else:
+            members = _children_reported(path, set(reported), root)
+            if members is None:
+                continue
+        reported[row["path"]] = {**row, "members": members, "recursive": False}
+    return sorted(reported.values(), key=lambda row: row["path"])
 
 
 def _retained_artifacts(coordination) -> list[str]:
@@ -1584,12 +1838,16 @@ def recover_update_layout(
         if envelope["state"] == "compensated":
             # Crash between the compensated marker and retirement.
             retire_compensated_envelope(coordination, root)
+            coordinates = _retained_coordination(
+                root, coordination, envelope, plan, _retained_artifacts(coordination)
+            )
             return _result(
                 plan,
                 envelope,
                 [],
                 status="compensated",
                 retained=_retained_artifacts(coordination),
+                retained_coordination=coordinates,
                 **recorded,
             )
         locks.enter_context(
@@ -1597,13 +1855,14 @@ def recover_update_layout(
                 _lifecycle_coordinate(root, root), operation="update.recover"
             )
         )
-        compensation = _compensate(root, ordered, plan, coordination)
+        compensation = _compensate(root, ordered, plan, coordination, envelope)
         return _result(
             plan,
             envelope,
             [],
             status="compensated" if compensation["complete"] else "recovery_required",
             retained=compensation["retained"],
+            retained_coordination=compensation["retained_coordination"],
             compensation=compensation["steps"],
             **recorded,
         )

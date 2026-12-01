@@ -1535,6 +1535,11 @@ def _retire_idle_locks(
                 "retained": destination.name,
                 "kind": kind,
                 "node": _node(destination, kind) if state == "retired" else None,
+                # Core-16: the retired ORIGINAL's access control, bound so
+                # compensation can refuse a changed node BEFORE moving it back.
+                "security": native_security_identity(destination)
+                if state == "retired"
+                else None,
             }
         )
     return results
@@ -1988,6 +1993,131 @@ def applied_output_config(root: Path, expected: str) -> bool:
     return _exists(journal_path(Path(root).absolute(), expected))
 
 
+def _restore_retired_locks(
+    root: Path, journal: Path, intent: dict, namespace
+) -> list[str]:
+    """Move every idle lock node this owner retired BACK to its coordinate.
+
+    Core-16 (compensation census): the retirement moved ORIGINAL nodes (a
+    pre-existing ``.literate/repository-lineage.lock`` among them) into this
+    journal; leaving them there made the later metadata rollback create a
+    REPLACEMENT node at the old coordinate. Compensation is now the exact
+    inverse: each ``retired`` row of ``retired-locks.json`` (the node recorded
+    at retirement) moves back with the exclusive no-replace movers, in reverse
+    retirement order (directories before the files inside them), and must be
+    that node at its coordinate afterwards with unchanged access control.
+
+    Idempotent across a crash: a row whose node is already at its coordinate
+    is done. A coordinate occupied by another node, a retired node that was
+    replaced, or retired members without their record refuse typed; nothing
+    is overwritten, deleted or adopted.
+    """
+    locks = journal / _LOCKS
+    record = journal / "retired-locks.json"
+    if not _exists(record):
+        unrecorded = [
+            name
+            for name in (os.listdir(locks) if _exists(locks) else ())
+            if not name.startswith("codegraph-gate-")
+        ]
+        if unrecorded:
+            _fail(
+                "recovery_conflict",
+                "retired idle locks have no retirement record; their original "
+                "nodes cannot be restored: " + ", ".join(sorted(unrecorded)),
+            )
+        return []
+    if list(directory_node(locks)) != intent["locks_node"]:
+        _fail("recovery_conflict", "the lock retirement area was replaced")
+    from literate_ai.adapters.project_layout_migration import _file
+
+    try:
+        rows = json.loads(_file(record)[1])  # the residue decoder's reader
+    except ValueError as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "invalid retired lock record"
+        ) from exc
+    if type(rows) is not list or len(rows) > 2 * _MAX_LOCK_ENTRIES:
+        _fail("recovery_conflict", "invalid retired lock record")
+    planned = {
+        effect["path"]: effect
+        for effect in intent["plan"]["effects"]
+        if effect["kind"] in {"retire-lock", "retire-lock-directory"}
+    }
+    restored = []
+    for row in reversed(rows):
+        if type(row) is not dict or row.get("state") != "retired":
+            continue
+        path, kind, name = row.get("path"), row.get("kind"), row.get("retained")
+        if (
+            path not in planned
+            or kind not in {"file", "directory"}
+            or type(name) is not str
+            or "/" in name
+            or name in {"", ".", ".."}
+        ):
+            _fail("recovery_conflict", "invalid retired lock row")
+        node = _vector(row.get("node"))
+        retained, live = locks / name, root / path
+        # The ORIGINAL bound access control: recorded at retirement and, when
+        # the reviewed plan bound one, the plan's. Required on EVERY path,
+        # including the already-restored one (Codex restored-ACL counter).
+        bound = [row["security"]] if row.get("security") is not None else []
+        if "security" in planned[path]:
+            bound.append(planned[path]["security"])
+        if _exists(live):
+            if _node(live, kind) == node and not _exists(retained):
+                # Restored before a crash: the same node must still carry the
+                # bound security, else refuse and preserve it as it is.
+                if any(native_security_identity(live) != value for value in bound):
+                    _fail(
+                        "foreign_state",
+                        f"the restored original of {path} changed access "
+                        "control; it is preserved as found",
+                    )
+                continue
+            _fail(
+                "recovery_conflict",
+                f"{path} is occupied; its retired original node is kept in "
+                "the output/config journal",
+            )
+        if not _exists(retained) or _node(retained, kind) != node:
+            _fail(
+                "foreign_state",
+                f"the retired original of {path} was replaced or removed",
+            )
+        # BEFORE the move: the retired node's access control must still be
+        # the bound one (recorded at retirement; the reviewed plan's too when
+        # it bound one). A mismatch refuses with the node left where it is.
+        security = native_security_identity(retained)
+        if any(security != value for value in bound):
+            _fail(
+                "foreign_state",
+                f"the retired original of {path} changed access control; it "
+                "stays in the output/config journal",
+            )
+        require_safe_directory(live.parent)
+        mover = (
+            publish_directory_between_owned_parents_exclusive
+            if kind == "directory"
+            else move_file_between_owned_parents_exclusive
+        )
+        with _scope(namespace, retained, live):
+            mover(
+                retained,
+                live,
+                expected_source=tuple(node),
+                expected_source_parent=directory_node(locks),
+                expected_destination_parent=directory_node(live.parent),
+            )
+        flush_migration_directory(locks)
+        flush_migration_directory(live.parent)
+        if _node(live, kind) != node or native_security_identity(live) != security:
+            _fail("foreign_state", f"{path} changed while it was restored")
+        restored.append(path)
+    return restored
+
+
 def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
     """Move every still-owned node back by native identity (requires L1/L2).
 
@@ -2005,6 +2135,10 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
         _fail("recovery_conflict", "the output/config retirement area was replaced")
     restored, foreign = [], []
     with _custody(root) as namespace:
+        # The idle-lock retirement ran LAST in apply, so it is reversed FIRST:
+        # each retired node goes back to its original coordinate (core-16,
+        # compensation census; amends design §7.1's "not reversed" row).
+        restored.extend(_restore_retired_locks(root, journal, intent, namespace))
         for effect in reversed(intent["plan"]["effects"]):
             if effect["kind"] == "retire-directory":
                 retired = journal / _RETIRED / Path(effect["path"]).name
@@ -2025,7 +2159,7 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
                     _fail("foreign_state", f"{effect['path']} was replaced")
                 continue
             if effect["kind"] != "move":
-                continue  # idle-lock retirement is not reversed (design §7.1)
+                continue  # idle locks were restored above (_restore_retired_locks)
             source, target = root / effect["path"], root / effect["to"]
             at_source = (
                 _exists(source) and _node(source, effect["node_kind"]) == effect["node"]
