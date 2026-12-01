@@ -828,6 +828,50 @@ class SelectionEquivalenceContractTests(unittest.TestCase):
                 with self.assertRaises(ProjectLayoutPlanError):
                     t.transition_equivalence_data(forged)
 
+    def test_replaced_code_object_refuses(self):
+        """An equal COPY of the issued code (or any other code) installed on
+        the callback is not the issued authority: identity, not equality."""
+        with mock.patch.object(t, "_require_factory_transition", lambda o: None):
+            source = self._issued("source_current")
+            source.__code__ = t._ISSUED_CALLBACK_CODES["source_current"].replace()
+            self.assertIsNot(
+                source.__code__, t._ISSUED_CALLBACK_CODES["source_current"]
+            )
+            with self.assertRaises(ProjectLayoutPlanError):
+                t.transition_equivalence_data(
+                    self._transition(source, self._issued("destination_current"))
+                )
+
+    def test_changed_data_compares_unequal(self):
+        """Same root, changed input: any DATA field difference is unequal."""
+        from literate_ai.adapters import project_layout_catalog_continuation as c
+
+        with mock.patch.object(t, "_require_factory_transition", lambda o: None):
+            first = t.transition_equivalence_data(
+                self._transition(
+                    self._issued("source_current"), self._issued("destination_current")
+                )
+            )
+            changed = self._transition(
+                self._issued("source_current"), self._issued("destination_current")
+            )
+            object.__setattr__(changed, "records", {"c/a/component.lock.json": "x"})
+            self.assertNotEqual(
+                ledger.canonical(first),
+                ledger.canonical(t.transition_equivalence_data(changed)),
+            )
+        values = [f"v{i}" for i in range(len(c.SELECTION_DATA_FIELDS))]
+        base = c.selection_equivalence_data(c.CatalogContinuationSelection(*values))
+        for index in range(len(values)):
+            other = list(values)
+            other[index] = "changed"
+            self.assertNotEqual(
+                ledger.canonical(base),
+                ledger.canonical(
+                    c.selection_equivalence_data(c.CatalogContinuationSelection(*other))
+                ),
+            )
+
     def test_selection_data_without_endpoints(self):
         from literate_ai.adapters import project_layout_catalog_continuation as c
 
