@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from literate_ai.adapters.project_layout_filesystem import (
@@ -53,6 +54,7 @@ _STAGING = "staging"
 _MAX_STAGING = 8
 _MAX_BYTES = 1024 * 1024
 _MAX_HISTORY = 4096
+_ARCHIVED_ENVELOPE = re.compile(r"update-[0-9a-f]{64}")
 # A fully compensated envelope is retired from the canonical coordinate into
 # this owner's retained history beside it, named by its own native inode.
 COMPENSATED_PREFIX = "compensated-update-"
@@ -394,7 +396,14 @@ def find_archived_committed(
     history = Path(root) / "litai/.literate/history"
     if not os.path.isdir(history) or os.path.islink(history):
         return []
-    names = sorted(name for name in os.listdir(history) if name.startswith("update-"))
+    # Only the envelope archive coordinate form ``update-<64 hex>`` is a
+    # candidate: other producers archive into the same history directory
+    # (``update-locks-<digest>``, ``update-lock-directories-<digest>``) and
+    # those are not envelopes. Each candidate is still decoded and must sit
+    # at the coordinate its own identity names.
+    names = sorted(
+        name for name in os.listdir(history) if _ARCHIVED_ENVELOPE.fullmatch(name)
+    )
     if len(names) > _MAX_HISTORY:
         _fail("recovery_conflict", "layout history exceeds its bound")
     found = []
