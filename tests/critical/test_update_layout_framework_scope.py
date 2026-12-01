@@ -595,14 +595,19 @@ class FrameworkDirectoryBoundTests(_FrameworkScopeFixture):
         )
         # The stop member was never stat'ed: refused before the I/O.
         self.assertNotIn(stop.rsplit("/", 1)[-1], stats)
-        # Fresh native: closing reads after consumers used the bound refuse
-        # with the typed code, naming the bound.
-        with self.assertRaises(ProjectLayoutPlanError) as raised:
-            self.native(plan)
-        self.assertEqual(
-            raised.exception.code, "project.layout.reference_consumers_unresolved"
-        )
-        self.assertIn(str(observation._MAX_ENTRIES), raised.exception.message)
+        # Fresh native: the metadata capture runs inside the ledger, so the
+        # closing keys are already charged; the walk takes the same typed
+        # stop and the plan is BLOCKED by that row (never applicable).
+        live, _selection = self.native(plan)
+        self.assertFalse(live["applicable"])
+        live_rows = [
+            row
+            for row in live["required_owners"]
+            if row["path"].startswith("application-assets/")
+        ]
+        self.assertEqual(len(live_rows), 1, live["required_owners"])
+        self.assertEqual(len(self.ledger["charged"]), observation._MAX_ENTRIES)
+        self.assertEqual(self.ledger["exhausted"], [live_rows[0]["path"]])
 
 
 _MIB = 1024 * 1024
