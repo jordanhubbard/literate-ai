@@ -665,13 +665,20 @@ The refuted user and mount namespace isolation, the shadow project and the host 
 - **Focused production units** run with `pl-core-venv`: `test_source_intelligence_broker` and
   `test_update_layout_source_intelligence`. The protected journeys each run in their own protected owner.
   - **At `ba2fae9f1`:** 66 tests in 1051 s (log `96097072…`). 8 of the 10 protected native cases passed.
-    The 2 failures were test defects: a retained-DB coordinate, and a census helper.
+    The 2 failures are UNRESOLVED ASSERTION FAILURES:
+    - the linearization retained-DB path, likely a test-coordinate issue;
+    - the expiry whole-envelope census, which may still expose a real recovery defect until the secure census
+      passes on the union.
   - **At `0d814e4b0`:** the run was STOPPED-UNQUALIFIED as a development run, before the canonical census
     helper and the cascade race fix were in.
   - **At `8d103333f`:** only the short cascade controls ran. A full focused run is OWED, after Codex reviews
     the remaining test implementation.
   - **The whole-envelope canonical compensation census is OPEN on this branch.** int4's `census_delta`
     needs the composer's `retained_coordination` rows, which exist only on the integration branch.
+  - **The integration test patch is ACTIVE:** `codex-claude-review/c2-integration-census-patch/census.patch`,
+    sha256 `e72148fd…6bfa`, base `1a5f73609`.
+    - `git apply --check` returned rc 0 against the C2 base plus int4's census module.
+    - It must be qualified after the reviewed core merge.
 
 **Unmet (release-blocking, unchanged by this work):**
 
