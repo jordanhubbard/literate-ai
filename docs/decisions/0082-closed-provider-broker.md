@@ -1523,6 +1523,18 @@ unchanged; C2 stays on HOLD. No worker dispatch; `windows-11` is still MISALIGNE
    - **The manifest after this re-pin is `SHA256SUMS`
      `1ca63513620c09fb13f219229f4440c72dd071c6292f8b1c99b29c9192e83e11` (2854 files under `raw`, `raw-archive` and
      `scripts`, excluding `__pycache__`; `-c` OK).** No harness script changed.
+7. **After the re-pin (NOT in the union; no second re-pin).** Codex's pure-policy counter
+   (`B/codex-c2-win-candidate-c-policy-admission-counter.json`) found that `candidate_c_refusals` admitted three
+   plans: a World ACE added to the default DACL, a Users GA ACE added to the desktop, and an empty default DACL.
+   - **Repair.** It now admits ONLY the exact canonical plan, comparing the token AND the station/desktop whole.
+   - **Same-user gap (OPEN).** The default DACL and the station/desktop must grant the USER SID, which same-user
+     peers share. So provider-created named sections, events and IOCPs, and the desktop's `WRITE_DAC`, are NOT shown
+     protected; that needs native controls or mediation.
+   - **2c scope.** 2c must cover the selected-input opens and every namespace and IPC, not only the output SQLite
+     paths.
+   - **Pins and run.** C2 HEAD moves to the commit after `717e70b6d`, and `source_intelligence_windows` moves
+     `f0ded6ac` → `421af284`. The union P11 pin (`f0ded6ac`) does not cover HEAD. DEV5 ran 98 OK (2 skips);
+     its raw output is outside the union, in `tmp/c2-q5-raw-post/`.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
