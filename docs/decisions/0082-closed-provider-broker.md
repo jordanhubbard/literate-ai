@@ -2015,6 +2015,32 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
       child on the private desktop) and the W13 census for the API-set hosts, the transitive images, the
       KnownDlls list and IPC.
     - **Union.** The re-pin stays deferred.
+14. **Codex source findings on item 13, repaired at `5ed82b959`** (UNQUALIFIED; in-process tests only).
+    - **The phase-2 re-check was tautological.** `replace(bound, desktop=None)` always equalled the live plan, and
+      the plan's token dict is mutable. The repair:
+      - ONE central exact canonical check (`_canonical_reasons`) now runs in BOTH phases.
+      - Phase 1 admits the plan with `lpDesktop` unbound and keeps a DEEP COPY of it.
+      - Phase 2 runs after the witness and never creates a second station. It requires the live plan to still
+        equal that copy. It then builds the launch plan FROM the copy, with `lpDesktop` set to the witnessed value,
+        and re-runs the central check with `lpDesktop` required to equal it exactly.
+      - Memory-only mutations made during `create_private_desktop` (the token default DACL, the restricting
+        list, the token object SDDL, the flags, the process or thread SDDL, a pre-bound desktop) each refuse
+        before any job or child.
+      - The launch uses the deep copy, never the caller's dict.
+    - **The per-session slot was not atomic.** It is now CLAIMED atomically under a lock BEFORE the first Win32
+      call, and released on every failure path and at close (`PrivateDesktop.reservation`). A re-entrant run
+      while one is in flight refuses before any call. `CWF_CREATE_ONLY` still guards across processes.
+    - **Tests (in-process, `python -B`).** windows_nt: 90 run, OK. windows_bundle and platforms: 105 run, 2
+      skipped, OK. The focused suite is still OWED.
+    - **sha256.**
+
+      | File | sha256 |
+      |---|---|
+      | `source_intelligence_windows_nt` | `0bee4628f676195bc464cecf7239ca49c608d8a4fe56dcf83a29052bc45bcc92` |
+      | `source_intelligence_windows` | `8dd9aedda7c5b42cc16ab76f9032ce5982e6bc3776ebf5fc67de4737744ebc8b` |
+      | NT tests | `ce5d60eb…` |
+
+    - **Union.** The re-pin stays deferred.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
