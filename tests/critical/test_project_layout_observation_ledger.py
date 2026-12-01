@@ -597,6 +597,79 @@ class ExceptionCloneTests(unittest.TestCase):
         self.assertIsNone(record.observation(None))
 
 
+class CensusOutArgumentTests(unittest.TestCase):
+    """Codex real-input finding (journey1 S1 shape): observe_project_layout
+    re-passed ONE ``parent_census`` dict as the census out-argument of the
+    initial and the closing capture, so the closing capture's mutated
+    argument was a node already seen -> encoded=False -> metadata reuse was
+    never possible. The ledger rule stays; each capture owner call gets its
+    own census buffer and the DERIVE takes it over (also on refusal)."""
+
+    def setUp(self):
+        self.tree = {"d": ("a", "b"), "refuse": False}
+
+        @observed("model.capture")
+        def capture(root, *, census):
+            census["d"] = self.tree["d"]
+            if self.tree["refuse"]:
+                raise ValueError("capture refused after a partial census")
+            return {"nodes": len(self.tree["d"])}
+
+        self.capture = capture
+
+    def test_shared_out_dict_is_unobservable(self):
+        parent = {}
+
+        def derive():
+            for _ in range(2):  # initial and closing capture
+                parent.clear()
+                self.capture("r", census=parent)
+            return tuple(sorted(parent.items()))
+
+        with recording() as record:
+            value = derive()
+        self.assertIsNotNone(record._recorder.outcomes[0].encoded)
+        self.assertIsNone(record._recorder.outcomes[1].encoded)  # encoded=False
+        self.assertIsNone(record.observation(value))
+
+    def _fresh_buffer_derive(self, parent):
+        def capture():
+            parent.clear()
+            census = {}
+            try:
+                return self.capture("r", census=census)
+            finally:
+                parent.update(census)
+
+        def derive():
+            capture()
+            capture()
+            return tuple(sorted(parent.items()))
+
+        return derive
+
+    def test_fresh_buffer_is_observable_equal_and_detects_change(self):
+        derive = self._fresh_buffer_derive({})
+        holder = [None]
+        first = current_identity(holder, derive)
+        self.assertIsNotNone(holder[0])
+        self.assertTrue(observe_again(holder[0])[0])
+        self.assertEqual(current_identity(holder, derive), first)
+        self.tree["d"] = ("a", "b", "c")  # a real census change
+        self.assertFalse(observe_again(holder[0])[0])
+        self.assertEqual(current_identity(holder, derive), derive())
+        self.assertNotEqual(derive(), first)
+
+    def test_fresh_buffer_keeps_partial_census_on_refusal(self):
+        parent = {}
+        derive = self._fresh_buffer_derive(parent)
+        self.tree["refuse"] = True
+        with recording():
+            with self.assertRaises(ValueError):
+                derive()
+        self.assertEqual(parent, {"d": ("a", "b")})
+
+
 def _derive_plain():
     return _derive()
 

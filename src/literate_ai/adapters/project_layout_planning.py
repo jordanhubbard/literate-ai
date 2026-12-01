@@ -289,7 +289,6 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
     )
 
 
-
 def _require_selected_directory(selected: Path) -> None:
     """The selected start's directory custody (one read owner)."""
     require_safe_directory(selected if selected.is_dir() else selected.parent)
@@ -420,11 +419,7 @@ def _capture(
         if charge is not None and directory != root:
             charge(root, base[:-1])
         require_safe_directory(directory)
-        if (
-            charge is not None
-            and selected_scopes is not None
-            and directory != root
-        ):
+        if charge is not None and selected_scopes is not None and directory != root:
             # The nested Git-boundary probe is a real read: charged first.
             charge(root, directory.relative_to(root).as_posix() + "/.git")
         if (
@@ -906,13 +901,24 @@ def observe_project_layout(
 
     def capture():
         if legacy_scopes is not None:
+            # Each capture owner call fills its OWN empty census (the owner
+            # only writes it), then the DERIVE takes it over. Re-passing one
+            # dict across calls made every later capture's out-argument a
+            # node already seen in an earlier outcome: unobservable, so the
+            # metadata observation could never be reused. The takeover runs
+            # in ``finally``: a refused capture leaves exactly the partial
+            # census it always left.
             parent_census.clear()
-            return _capture(
-                root,
-                selected_scopes=legacy_scopes,
-                opaque_scopes=legacy_opaque,
-                census=parent_census,
-            )
+            census: dict[str, tuple[str, ...]] = {}
+            try:
+                return _capture(
+                    root,
+                    selected_scopes=legacy_scopes,
+                    opaque_scopes=legacy_opaque,
+                    census=census,
+                )
+            finally:
+                parent_census.update(census)
         if curated_scopes is not None:
             return _capture(
                 root, selected_scopes=curated_scopes, predecessor=predecessor
@@ -1063,7 +1069,10 @@ def observe_project_layout(
         owner_locks = _owner_call(
             "predecessor.admit_metadata_owner_locks",
             admit_metadata_owner_locks,
-            root, Path(lock_custody), observed, within=prefix or None
+            root,
+            Path(lock_custody),
+            observed,
+            within=prefix or None,
         )
 
     def block(path: str, owner: str, reason: str) -> None:
@@ -1106,9 +1115,7 @@ def observe_project_layout(
             observe_once=True,
         )
     else:
-        bases = _owner_call(
-            "update_merge.bases", UpdateBases, root, observe_once=True
-        )
+        bases = _owner_call("update_merge.bases", UpdateBases, root, observe_once=True)
     if bases.original != contents.get(bases_path):
         _fail("capture_changed", "update provenance changed during capture")
     catalog_bases = bases.scopes["catalog"]
@@ -1440,7 +1447,10 @@ def observe_project_layout(
         _owner_call(
             "predecessor.admit_metadata_owner_locks",
             admit_metadata_owner_locks,
-            root, Path(lock_custody), closing, within=prefix or None
+            root,
+            Path(lock_custody),
+            closing,
+            within=prefix or None,
         )
         != owner_locks
     ):
