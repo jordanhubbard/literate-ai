@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -459,3 +460,147 @@ class MetadataPreexistingLockTests(LegacyFixture):
         self.assertIn(_LINEAGE_LOCK, str(raised.exception))
         self.assertFalse(os.path.lexists(lineage))
         self.assertTrue((self.root / "litai").is_dir())  # nothing moved back
+
+
+def _foreign_acl(path: Path) -> None:
+    """A real POSIX access ACL with mask 0: same inode and mode 0600, but a
+    different native security identity (Codex restored-ACL counter)."""
+    import struct
+
+    entries = [
+        (1, 6, 0xFFFFFFFF),  # user::rw-
+        (2, 6, os.geteuid() + 111),  # user:<other>:rw-
+        (4, 0, 0xFFFFFFFF),  # group::---
+        (16, 0, 0xFFFFFFFF),  # mask::---
+        (32, 0, 0xFFFFFFFF),  # other::---
+    ]
+    acl = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, perm, uid) for tag, perm, uid in entries
+    )
+    os.setxattr(path, "system.posix_acl_access", acl)
+
+
+@unittest.skipUnless(hasattr(os, "setxattr"), "POSIX ACL counter")
+class RestoredSecurityCounters(unittest.TestCase):
+    """The ACTUAL ``_restore_retired_locks`` helper over a modelled journal
+    (not a full recovery): the bound security is required on the
+    already-restored path too, and a crash-resumed restore refuses an ACL
+    change made after the move, preserving the foreign state."""
+
+    def setUp(self):
+        from literate_ai.adapters import project_layout_output_owner as owner
+
+        self.owner = owner
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / ".literate").mkdir()
+        self.live = self.root / _LINEAGE_LOCK
+        self.live.write_bytes(b"\0")
+        self.live.chmod(0o600)
+        self.journal = self.root / "journal"
+        self.locks = self.journal / owner._LOCKS
+        self.locks.mkdir(parents=True)
+
+    def journal_for(self, node, security):
+        intent = {
+            "locks_node": list(self.owner.directory_node(self.locks)),
+            "plan": {
+                "effects": [
+                    {"kind": "retire-lock", "path": _LINEAGE_LOCK, "security": security}
+                ]
+            },
+        }
+        (self.journal / "retired-locks.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "state": "retired",
+                        "path": _LINEAGE_LOCK,
+                        "kind": "file",
+                        "retained": "00000-repository-lineage.lock",
+                        "node": node,
+                        "security": security,
+                    }
+                ]
+            )
+        )
+        return intent
+
+    def acl_or_skip(self, path):
+        try:
+            _foreign_acl(path)
+        except OSError as exc:  # pragma: no cover - filesystem without ACLs
+            self.skipTest(f"no POSIX ACL support: {exc}")
+
+    def test_already_restored_node_with_a_foreign_acl_refuses(self):
+        node = self.owner._node(self.live, "file")
+        intent = self.journal_for(node, native_security_identity(self.live))
+        self.acl_or_skip(self.live)
+        changed = native_security_identity(self.live)
+        self.assertEqual(self.owner._node(self.live, "file"), node)  # same node
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.owner._restore_retired_locks(self.root, self.journal, intent, None)
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assertEqual(native_security_identity(self.live), changed)  # preserved
+
+    def test_crash_resumed_restore_refuses_an_acl_changed_after_the_move(self):
+        retained = self.locks / "00000-repository-lineage.lock"
+        os.rename(self.live, retained)
+        node = self.owner._node(retained, "file")
+        intent = self.journal_for(node, native_security_identity(retained))
+        restored = self.owner._restore_retired_locks(
+            self.root, self.journal, intent, None
+        )
+        self.assertEqual(restored, [_LINEAGE_LOCK])  # the interrupted first run
+        self.assertEqual(self.owner._node(self.live, "file"), node)
+        self.acl_or_skip(self.live)
+        changed = native_security_identity(self.live)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.owner._restore_retired_locks(self.root, self.journal, intent, None)
+        self.assertEqual(raised.exception.code, "project.layout.foreign_state")
+        self.assertEqual(native_security_identity(self.live), changed)
+        self.assertEqual(self.owner._node(self.live, "file"), node)
+        # Control: the untouched journal re-run is idempotent.
+        os.removexattr(self.live, "system.posix_acl_access")
+        self.live.chmod(0o600)
+        self.assertEqual(
+            self.owner._restore_retired_locks(self.root, self.journal, intent, None),
+            [],
+        )
+
+
+@unittest.skipUnless(os.name == "posix", "witnessed stage counter")
+class WitnessedParentBindingCounter(unittest.TestCase):
+    """``publish_witnessed_directory`` binds the publication to the ORIGINAL
+    creating-parent witness: a parent changed after the creator returned
+    refuses typed, the witnessed stage is preserved and nothing is published."""
+
+    def test_parent_changed_after_creation_refuses(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_filesystem as filesystem
+        from literate_ai.adapters.project_layout_migration import (
+            publish_witnessed_directory,
+        )
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        parent = Path(temporary.name).resolve() / "shared"
+        parent.mkdir(mode=0o755)
+        parent.chmod(0o755)
+        real = filesystem.create_witnessed_stage
+        made = []
+
+        def then_change_parent(*args, **kwargs):
+            stage = real(*args, **kwargs)
+            made.append(stage)
+            parent.chmod(0o750)  # a recapture would silently accept this
+            return stage
+
+        with patch.object(filesystem, "create_witnessed_stage", then_change_parent):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                publish_witnessed_directory(parent / ".litai-locks")
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        self.assertFalse(os.path.lexists(parent / ".litai-locks"))
+        self.assertTrue(made[0].path.is_dir())  # the stage is preserved

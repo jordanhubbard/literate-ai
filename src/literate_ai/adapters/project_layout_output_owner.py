@@ -2059,9 +2059,23 @@ def _restore_retired_locks(
             _fail("recovery_conflict", "invalid retired lock row")
         node = _vector(row.get("node"))
         retained, live = locks / name, root / path
+        # The ORIGINAL bound access control: recorded at retirement and, when
+        # the reviewed plan bound one, the plan's. Required on EVERY path,
+        # including the already-restored one (Codex restored-ACL counter).
+        bound = [row["security"]] if row.get("security") is not None else []
+        if "security" in planned[path]:
+            bound.append(planned[path]["security"])
         if _exists(live):
             if _node(live, kind) == node and not _exists(retained):
-                continue  # restored before a crash
+                # Restored before a crash: the same node must still carry the
+                # bound security, else refuse and preserve it as it is.
+                if any(native_security_identity(live) != value for value in bound):
+                    _fail(
+                        "foreign_state",
+                        f"the restored original of {path} changed access "
+                        "control; it is preserved as found",
+                    )
+                continue
             _fail(
                 "recovery_conflict",
                 f"{path} is occupied; its retired original node is kept in "
@@ -2076,9 +2090,6 @@ def _restore_retired_locks(
         # the bound one (recorded at retirement; the reviewed plan's too when
         # it bound one). A mismatch refuses with the node left where it is.
         security = native_security_identity(retained)
-        bound = [row["security"]] if row.get("security") is not None else []
-        if "security" in planned[path]:
-            bound.append(planned[path]["security"])
         if any(security != value for value in bound):
             _fail(
                 "foreign_state",

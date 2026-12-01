@@ -249,7 +249,15 @@ def publish_witnessed_directory(path: Path) -> dict:
 
     path = Path(path)
     stage = create_witnessed_stage(path.parent, ".stage-")
-    parent = directory_node(path.parent)
+    # Bind the publication to the ORIGINAL creating-parent witness (node and
+    # security the creator held), never to a later recapture of the path.
+    parent = tuple(stage.parent_node)
+    if native_security_identity(path.parent) != stage.parent_security:
+        _fail(
+            "recovery_conflict",
+            f"the parent of {path.name} changed after the witnessed creation; "
+            "the stage is preserved",
+        )
     try:
         publish_directory_between_owned_parents_exclusive(
             stage.path,
@@ -267,7 +275,9 @@ def publish_witnessed_directory(path: Path) -> dict:
     _flush(path.parent)
     published = directory_node(path)
     if (
-        published[:2] != tuple(stage.node[:2])
+        tuple(directory_node(path.parent)) != parent
+        or native_security_identity(path.parent) != stage.parent_security
+        or published[:2] != tuple(stage.node[:2])
         or os.listdir(path)
         or native_security_identity(path) != stage.security
     ):
