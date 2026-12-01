@@ -142,8 +142,10 @@ STATUS = {
     "network confinement and a broker protected from birth are also open; input confinement is OPEN: "
     "restricting SIDs {RESTRICTED, Users, logon} with a RESTRICTED ACE on each held input are implemented "
     "UNQUALIFIED (mock/unit only), the restricting set still admits any object readable by Users or the "
-    "logon SID (native negative controls required), and the provider bundle grant refuses typed until "
-    "broker-held directory custody exists",
+    "logon SID (native negative controls required); a path-named provider bundle grant refuses typed, and "
+    "the broker-created, broker-held directory custody (stage_bundle: create relative to held handles, "
+    "inventory and grant by handle, per-entry deadline charge) is implemented UNQUALIFIED (mock + Linux "
+    "model only; the provider's by-path open of the held stage needs a native control)",
 }
 
 
@@ -197,6 +199,14 @@ class WindowsPorts(Protocol):
     def create_output(self, path: str, share: int, sddl: str | None) -> tuple[int, tuple]: ...
     def duplicate_into(self, process: int, handle: int, access: int) -> int: ...
     def read_held(self, handle: int, limit: int) -> bytes: ...
+    # Broker-CREATED, broker-HELD bundle custody (UNQUALIFIED; mock + Linux model only).
+    def create_stage_directory(self, parent: str, name: str, sddl: str) -> tuple[int, tuple]: ...
+    def create_directory_at(self, parent: int, name: str, sddl: str) -> tuple[int, tuple]: ...
+    def create_file_at(self, parent: int, name: str, data: bytes, sddl: str) -> tuple[int, tuple]: ...
+    def entry_info(self, handle: int) -> tuple[tuple, int]: ...
+    def enumerate_batch(self, directory: int, restart: bool, limit: int) -> list[tuple[str, tuple, int]]: ...
+    def grant_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
+    def revoke_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
 
 
 def _components(path: str) -> Iterable[str]:
@@ -243,7 +253,7 @@ def plan_launch(
     environment: dict[str, str],
     inputs: dict[str, str],
     stdio: tuple[int, int, int],
-    bundle: str | None = None,
+    bundle: "HeldBundle | str | None" = None,
 ) -> WindowsLaunchPlan:
     """Hold every input (reparse-free, share-read only, file-id bound) and
     build the exact launch plan. The restricted token gets the EXACT
@@ -257,19 +267,22 @@ def plan_launch(
     (Codex counter codex-c2-win32-private-bundle-redirection-counter), so it
     needs broker-CREATED, broker-HELD directory custody through inventory and
     grant, with the original deadline and a per-entry charge during
-    enumeration. That custody is NOT implemented.
+    enumeration. A ``HeldBundle`` from ``stage_bundle`` (that custody;
+    UNQUALIFIED, mock + Linux model only) is accepted; any path refuses.
 
     OPEN (Codex): the restricting set {RESTRICTED, Users, logon} does NOT
     limit reads to the selection; any object granting Users or the logon SID
     read passes the second access check too. Native negative controls
     (user-only, Users-read and logon-read objects outside the selection) are
     required before any input-confinement claim."""
-    if bundle is not None:
+    if bundle is not None and not isinstance(bundle, HeldBundle):
         _refuse(
             UNAVAILABLE,
-            "the Windows provider bundle grant needs broker-held directory custody "
-            "(not implemented; ADR 0082 §12)",
+            "the Windows provider bundle grant needs broker-held directory custody: "
+            "a path-named bundle is never granted (ADR 0082 §12; use stage_bundle)",
         )
+    if bundle is not None:
+        admit_bundle(ports, bundle)  # canonical admission BEFORE any input is opened
     held: list[HeldInput] = []
     try:
         for key, path in sorted(inputs.items()):
@@ -308,6 +321,326 @@ def plan_launch(
         for item in held:
             ports.close(item.handle)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Broker-CREATED, broker-HELD provider bundle custody (ADR 0082 §12; the repair
+# of Codex counter codex-c2-win32-private-bundle-redirection-counter).
+# UNQUALIFIED: mock ports and the Linux dir-fd model only; Win32Ports' native
+# methods are written and have NEVER EXECUTED; the production entry still
+# refuses typed. The broker never inventories or grants a pre-existing tree:
+#
+# - it CREATES the private stage directory itself (CREATE_NEW, protected DACL)
+#   and HOLDS its handle (share READ, no DELETE sharing) for the whole run;
+# - it creates every bundle directory and file RELATIVE TO A HELD PARENT HANDLE
+#   (no path re-resolution), copying bytes from the reviewed member list;
+# - every member is CHARGED against the ONE original deadline BEFORE it is
+#   created, and the entry count and total bytes are capped before the first
+#   create;
+# - the inventory is BY HANDLE: each held directory is enumerated in bounded
+#   batches; each entry is charged DURING enumeration (deadline + count, so a
+#   flood refuses at the first excess entry, never after materialising a
+#   list); it must be a created name, carry no reparse attribute and bind the
+#   created file id; every held handle re-reports its created id;
+# - each RESTRICTED read ACE is granted BY THE CREATED HANDLE on an entry the
+#   broker owns, and removed BY HANDLE on release.
+#
+# OPEN (not closed by this custody): the provider still opens the bundle BY
+# PATH, so the path from the volume root to the stage must resolve to the held
+# stage at the provider's open (native control owed); input confinement of the
+# restricting set, 2b network, 2c NT mediation and 2d a broker protected from
+# birth stay release blockers.
+
+BUNDLE_ENTRY_LIMIT = 20000
+BUNDLE_BYTE_LIMIT = 512 << 20
+BUNDLE_ENUMERATION_BATCH = 64
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+)
+_FORBIDDEN_NAME_CHARACTERS = frozenset('<>:"/\\|?*')
+
+
+def bundle_entry_sddl(user_sid: str) -> str:
+    """A PROTECTED, non-inheriting DACL for one created bundle entry.
+
+    The user SID gets ``FRFWFX`` (generic read/write/execute file rights) and
+    NOT ``FA``: ``FA`` includes WRITE_DAC and WRITE_OWNER (standard rights), and
+    an OWNER RIGHTS ACE only suppresses the owner's IMPLICIT rights, never an
+    explicit grant to the same SID (Codex receipt
+    codex-c2-win-held-bundle-admission-and-input-bound-counter). OWNER RIGHTS
+    gets ``RC`` only, so the owner's implicit WRITE_DAC is removed too. The
+    broker's own grant and revocation use its CREATING handle (WRITE_DAC
+    requested at creation). NOT CLAIMED PRIVATE: a native negative that a
+    same-user peer cannot WRITE_DAC/WRITE_OWNER (or make any other security
+    change) on a created entry is owed before any security-custody claim."""
+    return f"D:P(A;;RC;;;OW)(A;;FRFWFX;;;{user_sid})"
+
+
+def _portable_name(name) -> str:
+    if (
+        not isinstance(name, str)
+        or not name
+        or len(name) > 255
+        or name in {".", ".."}
+        or name[-1] in ". "
+        or any(ord(ch) < 32 or ch in _FORBIDDEN_NAME_CHARACTERS for ch in name)
+        or name.split(".")[0].upper() in _RESERVED_NAMES
+    ):
+        _refuse(UNAVAILABLE, f"a Windows bundle member name is not portable: {name!r}")
+    return name
+
+
+@dataclass(frozen=True)
+class BundleMember:
+    """One reviewed member: ``parts`` relative to the stage root."""
+
+    parts: tuple[str, ...]
+    kind: str  # "dir" | "file"
+    data: bytes = b""
+
+
+@dataclass(frozen=True)
+class HeldBundleEntry:
+    parts: tuple[str, ...]
+    kind: str
+    handle: int
+    file_id: tuple
+
+
+@dataclass(frozen=True)
+class HeldBundle:
+    """An ISSUED bundle custody. Its fields are immutable; whether it is live
+    is held ONLY in the module's private issuance registry (never on the
+    object), and ``admit_bundle`` re-derives everything before use."""
+
+    path: str
+    entries: tuple  # HeldBundleEntry, [0] is the stage root (parts == ())
+    receipt: str  # sha256 over the canonical issued record
+
+
+@dataclass
+class _Issued:
+    ports: object
+    deadline: object
+    receipt: str
+    granted: list
+    live: bool = True
+
+
+_ISSUED: dict[int, tuple] = {}  # id(bundle) -> (bundle, _Issued); identity-bound, never by value
+
+
+def _bundle_receipt(path: str, entries) -> str:
+    import hashlib
+    import json
+
+    record = {
+        "schema": "literate-ai/windows-held-bundle@1",
+        "path": path,
+        "entries": [
+            {"parts": list(e.parts), "kind": e.kind, "handle": e.handle, "file_id": list(e.file_id)}
+            for e in entries
+        ],
+    }
+    return "sha256:" + hashlib.sha256(
+        json.dumps(record, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _issued(ports, bundle) -> _Issued:
+    row = _ISSUED.get(id(bundle))
+    if (
+        type(bundle) is not HeldBundle
+        or row is None
+        or row[0] is not bundle
+        or row[1].ports is not ports
+        or not row[1].live
+        or type(bundle.entries) is not tuple
+        or not bundle.entries
+        or any(type(e) is not HeldBundleEntry for e in bundle.entries)
+        or bundle.receipt != row[1].receipt
+        or _bundle_receipt(bundle.path, bundle.entries) != row[1].receipt
+    ):
+        _refuse(
+            UNAVAILABLE,
+            "the Windows provider bundle is not a live custody issued by these ports "
+            "(forged, stale, released, substituted or foreign)",
+        )
+    return row[1]
+
+
+def admit_bundle(ports: WindowsPorts, bundle) -> HeldBundle:
+    """Canonical admission BEFORE launch: the exact issued object, from these
+    ports, live, under its ORIGINAL deadline, every entry granted by this
+    custody, and every held handle still reporting its created id."""
+    issued = _issued(ports, bundle)
+    issued.deadline.require("windows bundle admission")
+    if [id(e) for e in issued.granted] != [id(e) for e in bundle.entries]:
+        _refuse(UNAVAILABLE, "the Windows provider bundle custody is not completely granted")
+    for entry in bundle.entries:
+        file_id, attributes = ports.entry_info(entry.handle)
+        if file_id != entry.file_id or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+            _refuse(UNAVAILABLE, "a held Windows bundle entry changed identity before launch")
+    return bundle
+
+
+def _validated_members(members, entry_limit: int, byte_limit: int, deadline) -> tuple[BundleMember, ...]:
+    """Consume the member iterable LAZILY: the type, name, entry cap, byte cap
+    and the original deadline are enforced per member DURING consumption, so
+    at most ``entry_limit`` members are ever taken (refusal on the next)."""
+    accepted: list[BundleMember] = []
+    total, seen, directories = 0, set(), {()}
+    for member in members:
+        deadline.require("windows bundle members")
+        if len(accepted) + 2 > entry_limit:  # the stage root is one entry
+            _refuse(UNAVAILABLE, "the Windows bundle exceeds its entry limit (refused before any create)")
+        if (
+            type(member) is not BundleMember
+            or member.kind not in {"dir", "file"}
+            or type(member.parts) is not tuple
+            or type(member.data) is not bytes
+        ):
+            _refuse(UNAVAILABLE, "a Windows bundle member is malformed")
+        parts = tuple(_portable_name(part) for part in member.parts)
+        if not parts:
+            _refuse(UNAVAILABLE, "a Windows bundle member path is empty")
+        folded = tuple(part.casefold() for part in parts)
+        if folded in seen:
+            _refuse(UNAVAILABLE, f"a Windows bundle member is duplicated: {'/'.join(parts)}")
+        if folded[:-1] not in directories:
+            _refuse(UNAVAILABLE, f"a Windows bundle member precedes its directory: {'/'.join(parts)}")
+        if member.kind == "dir" and member.data:
+            _refuse(UNAVAILABLE, "a Windows bundle directory member carries data")
+        total += len(member.data)
+        if total > byte_limit:
+            _refuse(UNAVAILABLE, "the Windows bundle exceeds its byte limit (refused before any create)")
+        seen.add(folded)
+        if member.kind == "dir":
+            directories.add(folded)
+        accepted.append(member)
+    return tuple(accepted)
+
+
+def _inventory_by_handle(ports, path: str, entries: tuple, deadline, batch: int) -> None:
+    del path
+    children: dict[tuple, dict[str, HeldBundleEntry]] = {}
+    for entry in entries[1:]:
+        children.setdefault(entry.parts[:-1], {})[entry.parts[-1].casefold()] = entry
+    for directory in (e for e in entries if e.kind == "dir"):
+        expected = children.get(directory.parts, {})
+        seen: set[str] = set()
+        restart = True
+        while True:
+            deadline.require("windows bundle inventory batch")  # also covers dot-only batches
+            rows = ports.enumerate_batch(directory.handle, restart, batch)
+            restart = False
+            if not rows:
+                break
+            if len(rows) > batch:
+                _refuse(UNAVAILABLE, "a Windows bundle enumeration batch exceeded its bound")
+            for name, file_id, attributes in rows:
+                if name in {".", ".."}:
+                    continue
+                deadline.require("windows bundle inventory")  # charged DURING enumeration
+                key = name.casefold() if isinstance(name, str) else name
+                if key in seen or len(seen) >= len(expected):
+                    _refuse(UNAVAILABLE, f"a Windows bundle directory holds a foreign entry: {name!r}")
+                seen.add(key)
+                child = expected.get(key)
+                if child is None:
+                    _refuse(UNAVAILABLE, f"a Windows bundle directory holds an unknown entry: {name!r}")
+                if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                    _refuse(UNAVAILABLE, f"a Windows bundle entry is a reparse point: {name!r}")
+                if file_id != child.file_id:
+                    _refuse(UNAVAILABLE, f"a Windows bundle entry was replaced: {name!r}")
+        if seen != set(expected):
+            _refuse(UNAVAILABLE, "a Windows bundle directory lost a created entry")
+    for entry in entries:
+        deadline.require("windows bundle identity")
+        file_id, attributes = ports.entry_info(entry.handle)
+        if file_id != entry.file_id or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+            _refuse(UNAVAILABLE, "a held Windows bundle entry changed identity")
+
+
+def stage_bundle(
+    ports: WindowsPorts,
+    parent: str,
+    name: str,
+    members,
+    deadline,
+    *,
+    entry_limit: int = BUNDLE_ENTRY_LIMIT,
+    byte_limit: int = BUNDLE_BYTE_LIMIT,
+    batch: int = BUNDLE_ENUMERATION_BATCH,
+) -> HeldBundle:
+    """Create, hold, inventory (by handle) and grant the provider bundle, and
+    ISSUE it (bound to these ports and this original deadline).
+
+    UNQUALIFIED (mock + Linux model only). Any failure releases every grant
+    (by handle) and every handle already taken, then re-raises."""
+    if batch <= 0 or entry_limit <= 0 or byte_limit < 0:
+        raise ValueError("bundle limits must be positive")
+    _portable_name(name)
+    members = _validated_members(members, entry_limit, byte_limit, deadline)
+    deadline.require("windows bundle stage")
+    sddl = bundle_entry_sddl(ports.user_sid())
+    entries: list[HeldBundleEntry] = []
+    granted: list[HeldBundleEntry] = []
+    try:
+        handle, file_id = ports.create_stage_directory(parent, name, sddl)
+        entries.append(HeldBundleEntry((), "dir", handle, file_id))
+        held = {(): entries[0]}
+        identities = {file_id}
+        for member in members:
+            deadline.require("windows bundle create")  # charged BEFORE each create
+            above = held[tuple(p.casefold() for p in member.parts[:-1])]
+            if member.kind == "dir":
+                handle, file_id = ports.create_directory_at(above.handle, member.parts[-1], sddl)
+            else:
+                handle, file_id = ports.create_file_at(above.handle, member.parts[-1], member.data, sddl)
+            entry = HeldBundleEntry(member.parts, member.kind, handle, file_id)
+            entries.append(entry)
+            if file_id in identities:
+                _refuse(UNAVAILABLE, "two Windows bundle entries share one file id")
+            identities.add(file_id)
+            held[tuple(p.casefold() for p in member.parts)] = entry
+        path = os.path.join(parent, name)
+        _inventory_by_handle(ports, path, tuple(entries), deadline, batch)
+        for entry in entries:  # ONLY entries the broker created and holds
+            deadline.require("windows bundle grant")
+            ports.grant_restricted_by_handle(entry.handle, entry.file_id)
+            granted.append(entry)
+        bundle = HeldBundle(path, tuple(entries), _bundle_receipt(path, entries))
+        _ISSUED[id(bundle)] = (bundle, _Issued(ports, deadline, bundle.receipt, granted))
+        return bundle
+    except BaseException:
+        _release(ports, entries, granted)
+        raise
+
+
+def _release(ports, entries, granted) -> None:
+    failures = []
+    for entry in reversed(granted):
+        try:
+            ports.revoke_restricted_by_handle(entry.handle, entry.file_id)
+        except OSError as exc:
+            failures.append(f"{'/'.join(entry.parts) or '.'}: {exc}")
+    granted.clear()
+    for entry in reversed(entries):
+        ports.close(entry.handle)
+    if failures:
+        _refuse(UNAVAILABLE, "a Windows bundle grant could not be removed by handle: " + "; ".join(failures))
+
+
+def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
+    """Remove every grant BY HANDLE (reverse order), then close every held
+    handle (deepest first), and retire the issuance. Only the issuing ports
+    may release a live issued bundle. A failed revocation is reported typed
+    after every handle is closed; the stage is retained, never deleted by name."""
+    issued = _issued(ports, bundle)
+    issued.live = False
+    _ISSUED.pop(id(bundle), None)
+    _release(ports, list(bundle.entries), issued.granted)
 
 
 # ---------------------------------------------------------------------------
@@ -769,6 +1102,183 @@ class Win32Ports:  # pragma: no cover - Windows only
                 if pointer is not None and pointer.value:
                     self.LocalFree(pointer)
             self.CloseHandle(handle)
+
+    # ------------------------------------------- bundle custody (NEVER EXECUTED)
+    FILE_CREATE = 2
+    FILE_DIRECTORY_FILE = 0x1
+    FILE_NON_DIRECTORY_FILE = 0x40
+    FILE_SYNCHRONOUS_IO_NONALERT = 0x20
+    FILE_OPEN_REPARSE_POINT_OPTION = 0x00200000
+    OBJ_CASE_INSENSITIVE = 0x40
+    FILE_LIST_DIRECTORY = 0x1
+    FILE_TRAVERSE = 0x20
+    FILE_READ_ATTRIBUTES = 0x80
+    SYNCHRONIZE_ACCESS = 0x00100000
+    FILE_ATTRIBUTE_TAG_INFO = 9
+    FILE_ID_EXTD_DIRECTORY_INFO = 19
+    FILE_ID_EXTD_DIRECTORY_RESTART_INFO = 20
+    ERROR_NO_MORE_FILES = 18
+    REVOKE_ACCESS = 4
+
+    def _nt(self):
+        """ntdll is loaded lazily (fake-DLL unit tests never reach it)."""
+        if getattr(self, "_ntdll", None) is None:
+            c = self.c
+            nt = c.WinDLL("ntdll")
+            self.NtCreateFile = nt.NtCreateFile
+            self.NtCreateFile.restype = c.c_int32
+            self.NtCreateFile.argtypes = [c.POINTER(c.c_void_p), c.c_uint32, c.c_void_p, c.c_void_p, c.c_void_p,
+                                          c.c_uint32, c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p, c.c_uint32]
+            self.RtlNtStatusToDosError = nt.RtlNtStatusToDosError
+            self.RtlNtStatusToDosError.restype, self.RtlNtStatusToDosError.argtypes = c.c_uint32, [c.c_int32]
+            k32 = c.WinDLL("kernel32", use_last_error=True)
+            self.WriteFile = k32.WriteFile
+            self.WriteFile.restype = c.c_int32
+            self.WriteFile.argtypes = [c.c_void_p, c.c_void_p, c.c_uint32, c.POINTER(c.c_uint32), c.c_void_p]
+            self._ntdll = nt
+        return self._ntdll
+
+    def _nt_create(self, root, name: str, *, directory: bool, sddl: str) -> int:
+        """CREATE_NEW one node RELATIVE to ``root`` (or an absolute NT path when
+        ``root`` is None), reparse points never followed, share READ only (no
+        DELETE sharing: the held node cannot be renamed or deleted), with a
+        protected DACL, and WRITE_DAC on the creating handle."""
+        c = self.c
+        self._nt()
+
+        class UNICODE_STRING(c.Structure):
+            _fields_ = [("Length", c.c_uint16), ("MaximumLength", c.c_uint16), ("Buffer", c.c_wchar_p)]
+
+        class OBJECT_ATTRIBUTES(c.Structure):
+            _fields_ = [("Length", c.c_uint32), ("RootDirectory", c.c_void_p), ("ObjectName", c.POINTER(UNICODE_STRING)),
+                        ("Attributes", c.c_uint32), ("SecurityDescriptor", c.c_void_p),
+                        ("SecurityQualityOfService", c.c_void_p)]
+
+        class IO_STATUS_BLOCK(c.Structure):
+            _fields_ = [("Status", c.c_void_p), ("Information", c.c_size_t)]
+
+        buffer = c.create_unicode_buffer(name)
+        text = UNICODE_STRING(len(name) * 2, len(name) * 2 + 2, c.cast(buffer, c.c_wchar_p))
+        descriptor = c.c_void_p()
+        self._check(self.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, self.SDDL_REVISION_1, c.byref(descriptor), None), "ConvertStringSecurityDescriptorToSecurityDescriptorW")
+        try:
+            attributes = OBJECT_ATTRIBUTES(c.sizeof(OBJECT_ATTRIBUTES), root, c.pointer(text), self.OBJ_CASE_INSENSITIVE,
+                                           descriptor, None)
+            access = self.READ_CONTROL | self.WRITE_DAC | self.SYNCHRONIZE_ACCESS | self.FILE_READ_ATTRIBUTES
+            access |= (self.FILE_LIST_DIRECTORY | self.FILE_TRAVERSE) if directory else (self.GENERIC_READ | 0x40000000)
+            options = self.FILE_SYNCHRONOUS_IO_NONALERT | self.FILE_OPEN_REPARSE_POINT_OPTION
+            options |= self.FILE_DIRECTORY_FILE if directory else self.FILE_NON_DIRECTORY_FILE
+            handle, status_block = c.c_void_p(), IO_STATUS_BLOCK()
+            status = self.NtCreateFile(c.byref(handle), access, c.byref(attributes), c.byref(status_block), None, 0,
+                                       FILE_SHARE_READ, self.FILE_CREATE, options, None, 0)
+            if status < 0:
+                code = self.RtlNtStatusToDosError(status)
+                raise OSError(code, f"NtCreateFile({name}) NTSTATUS {status & 0xFFFFFFFF:#x}")
+            return self._handle(handle, f"NtCreateFile({name})")
+        finally:
+            self.LocalFree(descriptor)
+
+    def _created(self, handle: int) -> tuple[int, tuple]:
+        try:
+            identity, attributes = self.entry_info(handle)
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError(4390, "a created bundle node is a reparse point")
+            return handle, identity
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+
+    def create_stage_directory(self, parent: str, name: str, sddl: str):
+        path = "\\??\\" + os.path.join(os.path.abspath(parent), name)
+        return self._created(self._nt_create(None, path, directory=True, sddl=sddl))
+
+    def create_directory_at(self, parent: int, name: str, sddl: str):
+        return self._created(self._nt_create(parent, name, directory=True, sddl=sddl))
+
+    def create_file_at(self, parent: int, name: str, data: bytes, sddl: str):
+        c = self.c
+        handle = self._nt_create(parent, name, directory=False, sddl=sddl)
+        try:
+            view, written = memoryview(data), c.c_uint32()
+            while view:
+                chunk = bytes(view[: 1 << 20])
+                self._check(self.WriteFile(handle, chunk, len(chunk), c.byref(written), None), "WriteFile")
+                if written.value == 0:
+                    raise OSError(29, "WriteFile wrote nothing")
+                view = view[written.value:]
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+        return self._created(handle)
+
+    def entry_info(self, handle: int):
+        c = self.c
+        tag = (c.c_uint32 * 2)()  # FILE_ATTRIBUTE_TAG_INFO: FileAttributes, ReparseTag
+        self._check(self.GetFileInformationByHandleEx(handle, self.FILE_ATTRIBUTE_TAG_INFO, tag, c.sizeof(tag)),
+                    "GetFileInformationByHandleEx(tag)")
+        return self.file_id(handle), tag[0]
+
+    def enumerate_batch(self, directory: int, restart: bool, limit: int):
+        """At most ``limit`` FILE_ID_EXTD_DIR_INFO rows of a HELD directory
+        handle: (name, (volume serial, 128-bit file id), attributes)."""
+        c = self.c
+        volume = self.file_id(directory)[0]
+        buffer = c.create_string_buffer(max(1, limit) * (88 + 2 * 256))
+        kind = self.FILE_ID_EXTD_DIRECTORY_RESTART_INFO if restart else self.FILE_ID_EXTD_DIRECTORY_INFO
+        if not self.GetFileInformationByHandleEx(directory, kind, buffer, len(buffer)):
+            code = c.get_last_error()
+            if code == self.ERROR_NO_MORE_FILES:
+                return []
+            raise OSError(code, "GetFileInformationByHandleEx(directory)")
+        rows, offset, raw = [], 0, buffer.raw
+        while True:
+            following = int.from_bytes(raw[offset:offset + 4], "little")
+            attributes = int.from_bytes(raw[offset + 56:offset + 60], "little")
+            length = int.from_bytes(raw[offset + 60:offset + 64], "little")
+            identity = raw[offset + 72:offset + 88].hex()
+            name = raw[offset + 88:offset + 88 + length].decode("utf-16-le")
+            rows.append((name, (volume, identity), attributes))
+            if not following:
+                return rows
+            offset += following
+
+    def _restricted_ace(self, handle: int, expected, mode: int) -> None:
+        c = self.c
+        if self.file_id(handle) != expected:
+            raise OSError(1, "the ACE target is not the held bundle entry")
+        sid = self._sid(RESTRICTED_SID)
+        old, descriptor, acl = c.c_void_p(), c.c_void_p(), c.c_void_p()
+        try:
+            status = self.GetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION, None, None,
+                                          c.byref(old), None, c.byref(descriptor))
+            if status:
+                raise OSError(status, "GetSecurityInfo(bundle)")
+            access = self.S.EXPLICIT_ACCESS_W()
+            access.grfAccessPermissions = FILE_GENERIC_READ | (self.FILE_TRAVERSE if mode == self.GRANT_ACCESS else 0)
+            access.grfAccessMode = mode
+            access.grfInheritance = self.NO_INHERITANCE
+            access.Trustee.TrusteeForm, access.Trustee.TrusteeType = self.TRUSTEE_IS_SID, self.TRUSTEE_IS_WELL_KNOWN_GROUP
+            access.Trustee.ptstrName = sid.value
+            status = self.SetEntriesInAclW(1, c.byref(access), old, c.byref(acl))
+            if status:
+                raise OSError(status, "SetEntriesInAclW(bundle)")
+            status = self.SetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
+                                          None, None, acl, None)
+            if status:
+                raise OSError(status, "SetSecurityInfo(bundle)")
+        finally:
+            for pointer in (acl, descriptor, sid):
+                if pointer is not None and pointer.value:
+                    self.LocalFree(pointer)
+
+    def grant_restricted_by_handle(self, handle: int, expected) -> None:
+        """ONE non-inherited RESTRICTED read ACE on a broker-CREATED entry, by
+        its creating handle (opened with WRITE_DAC at creation); no path."""
+        self._restricted_ace(handle, expected, self.GRANT_ACCESS)
+
+    def revoke_restricted_by_handle(self, handle: int, expected) -> None:
+        self._restricted_ace(handle, expected, self.REVOKE_ACCESS)
 
     def lstat(self, path: str):
         return os.lstat(path)
