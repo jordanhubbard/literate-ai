@@ -1,13 +1,14 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
-- Status (current as of batch Q5, 2026-12-01): Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux
+- Status (current as of batch Q6, 2026-12-01): Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux
   aarch64 under review.
   - **Linux x86_64:** EVERY native cell has executed through a test-only qualification entry. That includes the P5
     full table, the P4 escape and the real-core-15 P8 rows, in Q3b at `bcb70f6e6`. Q4b at `487d21622` adds the
     contained check under SQLite stage/writer custody; Codex accepted it NARROWLY, as ordinary Case A, dumpable 1.
     The profile stays UNQUALIFIED (`X86_64.qualified` False). Q5 (DEV, aarch64) CLOSED the postlin consumer
-    binding at COMPONENT scope only (the dispatch consumer binds the consumed snapshot; Codex); the native x86/P8
-    form on the same applied DB, the final frozen union and review stay OPEN.
+    binding at COMPONENT scope only (the dispatch consumer binds the consumed snapshot; Codex). Q6 at `bb9447500`
+    runs that binding NATIVELY on x86_64 on the SAME applied P8 database, with a SEPARATE peer process (verifier
+    PASS, 50/50; Codex review PENDING; QUALIFYING false).
   - **Windows:** the Win32 ports have executed natively, and the output-object component (W9) passes. Output
     authenticity (NT mediation), input confinement (2a is mock-only and still admits Users- and logon-readable
     objects; Q5 adds the UNWIRED design candidate (c)), network confinement and a broker protected from birth are
@@ -731,7 +732,7 @@ stays OPEN. A typed refusal is never completion.
 | Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED. Production entries refuse typed. The TEST-ONLY qualification entry EXECUTED this policy natively (Q1/Q2, Q3b; the strict verifier reports 0 failures and OPEN). Originally compiled and unit-tested only | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. Originally it had never executed natively (HISTORICAL; now executed through the test-only entry, see the native-cells row). In production, `require_support` and `Broker.launch` still refuse typed `confinement_unavailable` before any probe or stage. |
 | Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED; the production entry refuses typed. The test-only entry executed it natively in the P8 rows (Q3b) | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
-| Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. Q4b at `487d21622`: the contained check under SQLite stage/writer custody returns on the unchanged DB natively (PASS, 1 OPEN). UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batches Q3 and Q4". Postlin: CLOSED at component scope in Q5 (DEV aarch64, dispatch consumer); native x86/P8 on the same applied DB OPEN. |
+| Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. Q4b at `487d21622`: the contained check under SQLite stage/writer custody returns on the unchanged DB natively (PASS, 1 OPEN). UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batches Q3 and Q4". Postlin: CLOSED at component scope in Q5 (DEV aarch64, dispatch consumer); Q6 ran the native x86/P8 dispatch cell on the same applied DB (separate peer process; verifier PASS; Codex review PENDING; UNQUALIFIED). |
 | Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), network confinement (loopback succeeds natively), a broker protected from birth. Input confinement is OPEN: restricting SIDs {RESTRICTED, Users, logon} + a RESTRICTED ACE per held input are implemented in Q4 (UNQUALIFIED, mock only; Q3 native showed RestrictedSids 0 before it), the set still admits Users- and logon-readable objects. Q5: a PATH-named bundle grant still refuses typed; broker-CREATED, broker-HELD bundle custody (`stage_bundle`, issued + admitted) is IMPLEMENTED, UNQUALIFIED (mock + Linux model; Win32 methods NEVER EXECUTED); input-confinement candidate (c) is DESIGN + planning, NOT WIRED. PRODUCTION refuses typed (no Windows entry has executed any Q5 code) | See "Native qualification batch Q3". The broker never reads a by-path output. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
@@ -1536,12 +1537,63 @@ unchanged; C2 stays on HOLD. No worker dispatch; `windows-11` is still MISALIGNE
      `f0ded6ac` → `421af284`. The union P11 pin (`f0ded6ac`) does not cover HEAD. DEV5 ran 98 OK (2 skips);
      its raw output is outside the union, in `tmp/c2-q5-raw-post/`.
 
+**Batch Q6 (2026-12-01): native x86 dispatch-consumer binding on the P8 applied database.** Nothing is
+qualified. `X86_64.qualified` and both `SUPPORTED_ARCHITECTURES` tuples are unchanged; C2 stays on HOLD. No
+Windows work: `windows-11` is still MISALIGNED and was not touched, and no Windows source changed.
+
+1. **Refusal attribution narrowed (test only; `bb9447500`).** `test_source_index_dispatch_consumer_binding.py`
+   no longer counts the generic `project.source_intelligence_command_failed` (production never raises it), and
+   no longer counts a code alone. A refusal counts only when its code AND its exact production message are a
+   database or custody cause:
+   - `database_changed` (every site is a change of the database itself);
+   - the staging/scratch-custody messages of `snapshot_unsafe` (never a source-file shape);
+   - the database's own SQLite shape, integrity, sidecar or snapshot messages of `unhealthy`.
+   A `CliFailure` counts only through the typed `ProjectSourceIntelligenceError` it was raised from. The generic
+   "command failed" provider failures, "produced no database", a reindex requirement, the unsupported-environment
+   classes, source-snapshot changes and a fallback for any of these NEVER count. A PREFERRED `unavailable`
+   fallback is attributed from the SAVED provider failure (an observation-only `sync` wrapper that re-raises
+   unchanged), never inferred from its code. Three provider-free tests cover the attribution, including a drift
+   guard that every admitted message is a production message. The module's peer mutations are stated as MODELED
+   (in-process).
+2. **Native x86 cell (`ubuntu-26.04-x86-nvidia`, aligned by `litai worker align --all`; workspace
+   `c2q-x86-q6`; frozen candidate `bb9447500`, clean).** `x86q.py p8real postlin` keeps the P8 postlin flow and
+   verdict unchanged (`POSTLIN-PARTIAL-NEXT-OPERATION-OPEN`: the contained check does not bind the committed
+   identity). It then runs the dispatch consumer on the SAME applied database, exactly as the P8 post-commit
+   peer write left it (raw sha256 equal before and after setup):
+   - the REAL `create_execution_dispatch_request` binds EXACTLY the consumed snapshot (returned identity ==
+     independent sha256 of the snapshot bytes == `source_index_identity`), and the matching result of the
+     round-tripped request is ACCEPTED;
+   - a SEPARATE peer PROCESS (`peer8.py sqlmark`, a sibling of the protected owner, neither its parent nor its
+     child) commits one SQLite marker row on the live database path;
+   - the next request binds a NEW snapshot, request and authority identity; the bound snapshot independently
+     carries the peer's row; the OLD result is REFUSED (`execution.dispatcher_request_mismatch`); the matching
+     result is ACCEPTED. No provider failure and no fallback occurred.
+   - **Runtime provenance (Codex, before the freeze).** The configured Case A runtime is the reviewed chain: the
+     cell's own `derive_case_c` binding is bound under the workspace prefix and is IDENTICAL to ccheck's (identity,
+     loader, launcher, every file row), and every one of the 1321 regular members of the reviewed linux-x64 tgz
+     `42da3e08` equals the active runtime tree. A version string plus a shim digest is not relied on.
+   - **Seams and setup (disclosed).** The fixture seam; a FICTIONAL fixed `plan_from_args` plan; an implicit local
+     worker; a local handler returning a prepared result; observation-only snapshot and `sync` wrappers. SETUP:
+     the P8 fixture configures only the project-maintenance stage, so the manifest's source-generation stage is set
+     to REQUIRED and `components/app` is created; the database is not touched by the setup.
+3. **Pins.** The verifier requires ONE 12-module pin across the cells, equal to the frozen local pin: the Q4b nine
+   (including `adapters/evidence_staging.py` `db07abeb`), plus `cli/execution_workers.py` `3ac934de`,
+   `adapters/execution_dispatch.py` `e8f907c6` and `contracts/execution_dispatch.py` `8f9e1abf` (where
+   `request.identity` and `authority_identity` are implemented). `source_intelligence_windows` is `421af284`.
+   The proof module `926f7630` equals the frozen module.
+4. **Native result.** p8real-postlin rc 0 (peer rc 0), ccheck rc 0, the custody units OK, and the dispatch proof
+   module natively 11 run / 30.327 s / OK with NO skips (REQUIRED and PREFERRED real-CodeGraph classes; its eight
+   evidence files re-derived). The strict verifier: 50/50 assertions PASS, 0 failures, exit 2 because of two OPEN
+   items (the contained-check postlin item above, and Codex review of this cell). QUALIFYING is false.
+5. **Not claimed.** No qualification, no published-1.3.1 journey and no full-union or release claim. The Q5 first
+   dispatch run (`c553a3a12`) stays on record as INVALID control evidence.
+
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64: Codex review of Q3b and Q4b; the postlin currentness NATIVELY (Q5 CLOSED the consumer binding at
-  COMPONENT scope only, DEV aarch64, through the dispatch consumer; still owed: native x86/P8 on the same applied DB
-  and the final frozen union; never a refusal of legitimate post-commit edits); the full source-intelligence module
+- Linux x86_64: Codex review of Q3b, Q4b and Q6; the postlin currentness NATIVELY (Q5 CLOSED the consumer binding
+  at COMPONENT scope only, DEV aarch64, through the dispatch consumer; Q6 ran it natively on x86 on the same applied
+  P8 database with a separate peer process, UNREVIEWED; never a refusal of legitimate post-commit edits); the full source-intelligence module
   natively on the Q4 lock-fix candidate; then the reviewed flag flip and the protected step journeys;
 - the compensation lineage-lock defect: fixed on the C2 branch by cherry-picking core-16 `ab439129d`; the
   canonical strict census helper is still to be integrated with the final core union (no prefix waiver);
