@@ -1,0 +1,1204 @@
+"""Windows NT namespace/output mediation (2c), network refusal (2b, mediation layer),
+protected relaunch (2d, partial) and the next native W-matrix (ADR 0082 §12).
+
+STATUS, exactly: IMPLEMENTED, UNQUALIFIED, NOT WIRED. Everything here is unit-tested
+with MOCK ports on Linux. NO Win32 implementation of ``DebugPorts`` or ``MediationPorts``
+exists yet (NOT IMPLEMENTED); the observation primitives it needs (debug loop, stub
+arming, context and memory access) exist only in the proof harness ``ntobserve.py``,
+which executed natively in Q3/W11 as an observer. No production entry reaches this
+module: ``source_intelligence_windows.require_windows_support`` still refuses typed
+before any custody, and that refusal is an OPEN release blocker, never completion.
+No dedicated user, service, driver, privileged helper, elevation, AppContainer SID,
+firewall change or signing is used; any such route is a documented PROPOSAL only.
+
+2c — the design (Windows analogue of §4/§5):
+
+* The broker B launches the UNMODIFIED provider P (CodeGraph 1.6.2 ``node.exe``) as its
+  debugger (``DEBUG_ONLY_THIS_PROCESS``), suspended and assigned to the job. At the
+  CREATE_PROCESS event, before any user-mode instruction of P runs, B puts ``int3`` on
+  the first byte of each MEDIATED ntdll system-call stub, after checking that the stub
+  head in P equals B's own ntdll bytes (same per-boot base) and begins with
+  ``mov r10, rcx`` (``4C 8B D1``). Any mismatch refuses before resume.
+* At each stub hit B decodes the arguments from the x64 registers and stack, reads the
+  ``OBJECT_ATTRIBUTES`` name from P's memory (B holds the creator's full-access handle;
+  the gate is NOT symmetric on Windows, unlike Linux fact 3), and the ``Mediator``
+  decides. The original system call NEVER runs for a served path call: B writes the
+  result (handle value, ``IO_STATUS_BLOCK``, attribute block) into P and returns from
+  the stub (``rax`` = NTSTATUS, ``rip`` = [rsp], ``rsp`` += 8). Only reviewed classes
+  CONTINUE to the kernel (emulate ``mov r10, rcx``; ``rip`` = stub + 3), where the
+  restricted token and the held objects are the enforcing backstop.
+* Namespace (every served object is a broker-HELD object; there is no host path):
+  - SNAPSHOT and BUNDLE roots: the selection and the provider bundle staged by the
+    broker (``stage_bundle`` custody). A read open is served by a REOPEN RELATIVE TO
+    THE HELD PARENT HANDLE (a fresh file object, so a fresh cursor per open), its file
+    id checked against the staged id, and duplicated into P with read access only
+    (``DUPLICATE_CLOSE_SOURCE``). Write intent is ``STATUS_ACCESS_DENIED``.
+  - DATA DIRECTORY (``<project>/litai``): ``codegraph.db``, ``-wal``, ``-shm``,
+    ``-journal``, ``codegraph.lock`` and ``.gitignore`` (W11 observed the lock, which
+    the earlier design omitted). Each present name is ONE broker-created object HELD
+    share-READ (W9 component: every foreign write open is 32/5). Every provider open of
+    a present name is a ``DuplicateHandle`` of that held object (the Windows ADDFD),
+    with data access only (never DELETE, WRITE_DAC, WRITE_OWNER). Repeated opens
+    (W11: the db 3 times, ``-shm`` 4) all reach the SAME object: a fresh open with no
+    other live served handle resets the shared cursor; a CONCURRENT open is allowed
+    only for SQLite names (positioned I/O); for any other name it is a sticky refusal.
+    Dispositions SUPERSEDE/OPEN/CREATE/OPEN_IF/OVERWRITE/OVERWRITE_IF are emulated
+    against the broker's table, with the exact ``Information`` codes.
+  - DELETE LIFECYCLE (W11: ``-wal/-shm/-journal`` opened for ``DELETE`` then
+    ``FileDispositionInformationEx``; the lock opened ``DELETE``): a DELETE-intent open
+    is served with a handle WITHOUT ``DELETE``; the disposition is SERVED by B: POSIX
+    semantics (or ``NtDeleteFile``) RETIRE the held object at once by renaming it, BY
+    ITS HELD HANDLE, into the broker's private retired directory (open handles keep
+    working, the name is free for a FRESH object); classic semantics mark it
+    delete-pending (later opens get ``STATUS_DELETE_PENDING``) until a handle census
+    finds no live served handle. Retired objects stay held until shutdown. If the
+    disposition reached the kernel unserved it would fail: the duplicated handle has
+    no ``DELETE``.
+  - ATTRIBUTE QUERIES (``NtQuery[Full]AttributesFile``; W11 observed 140 each on the
+    WAL and journal names) are answered from the table and the held handle; a by-path
+    query never reaches the host.
+  - VIRTUAL roots (``USERPROFILE``/``HOME``/``TEMP``): snapshot absence (W11 observed
+    ``~/.codegraph/telemetry.json``).
+  - SYSTEM IMAGE root (``%SystemRoot%\\System32``): a READ/EXECUTE open of an existing
+    image CONTINUES (kernel-direct, token-enforced); anything else there refuses.
+  - EVERYTHING ELSE is an UNREVIEWED path: a sticky refusal answered
+    ``STATUS_ACCESS_DENIED``, never continued. ``FILE_OPEN_BY_FILE_ID``, alternate data
+    streams, 8.3 short-name aliases (a ``~digit`` component), ``.``/``..`` components,
+    trailing dots/spaces and an unidentifiable ``RootDirectory`` are sticky refusals.
+  - RELATIVE opens: the ``RootDirectory`` handle is identified at the moment of the call
+    by duplicating it out of P and reading its file id (the Windows fd identity
+    oracle); it must be a held namespace directory.
+* Named kernel objects and IPC (the same-user gap of candidate (c)): creating or
+  opening a NAMED event, mutant, semaphore, section, timer, I/O completion port, job,
+  directory, symbolic link, key or keyed event is a sticky refusal unless the exact
+  (kind, name, access) is in a reviewed read-only table (``\\KnownDlls``, the session's
+  ``BaseNamedObjects`` directory). ANONYMOUS objects continue: they have no name, so a
+  peer reaches them only by ``DuplicateHandle`` out of P, which P's protected process
+  DACL denies (W6). ALPC/LPC connections other than the reviewed CSR port, process
+  creation and opening another process or thread are sticky refusals.
+* 2b at this layer: every network device (``\\Device\\Afd`` endpoints, Tcp/Udp/RawIp/Ip,
+  Nsi, Mup and ``UNC``) is outside the namespace and refuses STICKY; RPC/ALPC to
+  services is refused as above. This layer is COOPERATIVE: it intercepts the ntdll
+  stubs, so code that issues ``syscall`` directly bypasses it (the provider's own
+  self-confusion for authenticity, but NOT a kernel-enforced network confinement).
+
+Why authenticity does not depend on interception completeness: an UNMEDIATED open of an
+output reaches the kernel, where the held share-READ object refuses every write open
+(32) and its protected DACL refuses write (5) — W9, natively. Input SELECTION and the
+network, however, DO depend on it beyond what the restricted token enforces; that
+residual is stated in the ADR, with the kernel-layer rows in the W-matrix.
+"""
+
+from __future__ import annotations
+
+import ntpath
+import struct
+from dataclasses import dataclass, field
+from typing import Iterable, Protocol
+
+from literate_ai.project_source_index import ProjectSourceIntelligenceError
+
+UNAVAILABLE = "project.source_intelligence_confinement_unavailable"
+REFUSED = "project.source_intelligence_provider_refused"
+
+STATUS = {
+    "module": "source_intelligence_windows_nt",
+    "qualified": False,
+    "wired": False,
+    "2c": "decision core and debug-loop protocol IMPLEMENTED-UNQUALIFIED (mock only); Win32 ports NOT IMPLEMENTED",
+    "2b": "mediation layer IMPLEMENTED-UNQUALIFIED (cooperative); kernel layer UNKNOWN pending W14; "
+    "a kernel-enforced confinement under existing authority is NOT established (AppContainer = new principal)",
+    "2d": "partial mitigation IMPLEMENTED-UNQUALIFIED (protected relaunch plan + witness); protected from birth "
+    "INFEASIBLE without elevation, a separate account or PPL signing",
+}
+
+# --------------------------------------------------------------------------- NT constants
+STATUS_SUCCESS = 0x00000000
+STATUS_ACCESS_DENIED = 0xC0000022
+STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
+STATUS_OBJECT_NAME_COLLISION = 0xC0000035
+STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A
+STATUS_SHARING_VIOLATION = 0xC0000043
+STATUS_DELETE_PENDING = 0xC0000056
+STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
+STATUS_NOT_A_DIRECTORY = 0xC0000103
+STATUS_INVALID_PARAMETER = 0xC000000D
+
+# Win32 equivalents (RtlNtStatusToDosError) used by the W-matrix: ONLY 5 is a denial.
+NTSTATUS_TO_WINERROR = {
+    STATUS_SUCCESS: 0,
+    STATUS_ACCESS_DENIED: 5,
+    STATUS_OBJECT_NAME_NOT_FOUND: 2,
+    STATUS_OBJECT_PATH_NOT_FOUND: 3,
+    STATUS_OBJECT_NAME_COLLISION: 183,
+    STATUS_SHARING_VIOLATION: 32,
+    STATUS_DELETE_PENDING: 5,  # NOT counted as a policy denial: see classify_status
+}
+
+FILE_SUPERSEDE, FILE_OPEN, FILE_CREATE, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF = range(6)
+FILE_SUPERSEDED, FILE_OPENED, FILE_CREATED, FILE_OVERWRITTEN = 0, 1, 2, 3
+
+FILE_DIRECTORY_FILE = 0x00000001
+FILE_NON_DIRECTORY_FILE = 0x00000040
+FILE_DELETE_ON_CLOSE = 0x00001000
+FILE_OPEN_BY_FILE_ID = 0x00002000
+FILE_OPEN_REPARSE_POINT = 0x00200000
+
+FILE_READ_DATA = 0x0001
+FILE_WRITE_DATA = 0x0002
+FILE_APPEND_DATA = 0x0004
+FILE_READ_EA = 0x0008
+FILE_WRITE_EA = 0x0010
+FILE_EXECUTE = 0x0020
+FILE_READ_ATTRIBUTES = 0x0080
+FILE_WRITE_ATTRIBUTES = 0x0100
+DELETE = 0x00010000
+READ_CONTROL = 0x00020000
+WRITE_DAC = 0x00040000
+WRITE_OWNER = 0x00080000
+SYNCHRONIZE = 0x00100000
+ACCESS_SYSTEM_SECURITY = 0x01000000
+MAXIMUM_ALLOWED = 0x02000000
+GENERIC_ALL = 0x10000000
+GENERIC_EXECUTE = 0x20000000
+GENERIC_WRITE = 0x40000000
+GENERIC_READ = 0x80000000
+FILE_GENERIC_READ = 0x00120089
+FILE_GENERIC_WRITE = 0x00120116
+FILE_GENERIC_EXECUTE = 0x001200A0
+FILE_ALL_ACCESS = 0x001F01FF
+
+INPUT_ACCESS = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE  # never write, delete or security
+OUTPUT_ACCESS = FILE_GENERIC_READ | FILE_GENERIC_WRITE  # never DELETE, WRITE_DAC, WRITE_OWNER
+DELETE_INTENT_ACCESS = FILE_READ_ATTRIBUTES | SYNCHRONIZE  # the served handle carries no DELETE
+_WRITE_BITS = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
+_SECURITY_BITS = WRITE_DAC | WRITE_OWNER | ACCESS_SYSTEM_SECURITY
+
+FILE_RENAME_INFORMATION = 10
+FILE_LINK_INFORMATION = 11
+FILE_DISPOSITION_INFORMATION = 13
+FILE_DISPOSITION_INFORMATION_EX = 64
+FILE_RENAME_INFORMATION_EX = 65
+FILE_LINK_INFORMATION_EX = 72
+DISPOSITION_DELETE = 0x1
+DISPOSITION_POSIX_SEMANTICS = 0x2
+DISPOSITION_ON_CLOSE = 0x8
+
+SQLITE_NAMES = ("codegraph.db", "codegraph.db-wal", "codegraph.db-shm", "codegraph.db-journal")
+AUX_NAMES = ("codegraph.lock", ".gitignore")  # never published
+DATA_DIRECTORY_OBJECTS = SQLITE_NAMES + AUX_NAMES
+PUBLISHED_NAME = "codegraph.db"
+
+# Network-reaching devices (2b at the mediation layer). Matched on the casefolded NT path.
+NETWORK_DEVICE_PREFIXES = (
+    "\\device\\afd", "\\device\\tcp", "\\device\\tcp6", "\\device\\udp", "\\device\\udp6",
+    "\\device\\rawip", "\\device\\rawip6", "\\device\\ip", "\\device\\ip6", "\\device\\nsi",
+    "\\device\\mup", "\\device\\lanmanredirector", "\\device\\webdavredirector", "\\??\\unc\\",
+    "\\global??\\unc\\",
+)
+
+NAMED_OBJECT_CALLS = {
+    # stub: (kind, index of the OBJECT_ATTRIBUTES argument)
+    "NtCreateEvent": ("event", 2), "NtOpenEvent": ("event", 2),
+    "NtCreateMutant": ("mutant", 2), "NtOpenMutant": ("mutant", 2),
+    "NtCreateSemaphore": ("semaphore", 2), "NtOpenSemaphore": ("semaphore", 2),
+    "NtCreateSection": ("section", 2), "NtOpenSection": ("section", 2),
+    "NtCreateTimer": ("timer", 2), "NtOpenTimer": ("timer", 2),
+    "NtCreateIoCompletion": ("iocompletion", 2), "NtOpenIoCompletion": ("iocompletion", 2),
+    "NtCreateJobObject": ("job", 2), "NtOpenJobObject": ("job", 2),
+    "NtCreateDirectoryObject": ("directory", 2), "NtOpenDirectoryObject": ("directory", 2),
+    "NtCreateSymbolicLinkObject": ("symlink", 2), "NtOpenSymbolicLinkObject": ("symlink", 2),
+    "NtCreateKeyedEvent": ("keyedevent", 2), "NtOpenKeyedEvent": ("keyedevent", 2),
+    "NtCreateKey": ("key", 2), "NtOpenKey": ("key", 2), "NtOpenKeyEx": ("key", 2),
+}
+IPC_CALLS = ("NtAlpcConnectPort", "NtAlpcConnectPortEx", "NtConnectPort", "NtSecureConnectPort")
+PROCESS_CALLS = ("NtCreateUserProcess", "NtCreateProcess", "NtCreateProcessEx")
+OPEN_PEER_CALLS = ("NtOpenProcess", "NtOpenThread")
+FILE_PATH_CALLS = ("NtCreateFile", "NtOpenFile", "NtDeleteFile", "NtQueryAttributesFile",
+                   "NtQueryFullAttributesFile")
+MEDIATED_STUBS = (FILE_PATH_CALLS + ("NtSetInformationFile",) + tuple(NAMED_OBJECT_CALLS)
+                  + IPC_CALLS + PROCESS_CALLS + OPEN_PEER_CALLS)
+
+# Read-only named objects reviewed for process start (kind, casefolded name or prefix + "*").
+# The admitted access is per KIND: a section may be queried and mapped read/execute (never
+# SECTION_MAP_WRITE 0x2 or EXTEND_SIZE 0x10); a directory queried and traversed; a link queried.
+_READ_ACCESS = {
+    "section": 0x0001 | 0x0004 | 0x0008 | READ_CONTROL | SYNCHRONIZE,
+    "directory": 0x0001 | 0x0002 | READ_CONTROL | SYNCHRONIZE,
+    "symlink": 0x0001 | READ_CONTROL | SYNCHRONIZE,
+}
+
+
+def reviewed_named_opens(session: int) -> tuple:
+    if not isinstance(session, int) or session < 0:
+        raise ValueError("the session id must be a non-negative integer")
+    return (
+        ("section", "\\knowndlls\\*"),
+        ("directory", "\\knowndlls"),
+        ("symlink", "\\knowndlls\\knowndllpath"),
+        ("directory", f"\\sessions\\{session}\\basenamedobjects"),
+    )
+
+
+def reviewed_ipc_ports(session: int) -> tuple:
+    return (f"\\sessions\\{session}\\windows\\apiport",)  # the CSR connection of process start
+
+
+def _refuse(code: str, message: str):
+    raise ProjectSourceIntelligenceError(code, message)
+
+
+# --------------------------------------------------------------------------- path rules
+def map_generic(access: int, *, mapping=(FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE,
+                                          FILE_ALL_ACCESS)) -> int:
+    """Map the GENERIC_* bits to file-specific rights (MAXIMUM_ALLOWED is kept as a bit
+    for the caller to resolve per class)."""
+    read, write, execute, every = mapping
+    result = access & ~(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL)
+    if access & GENERIC_READ:
+        result |= read
+    if access & GENERIC_WRITE:
+        result |= write
+    if access & GENERIC_EXECUTE:
+        result |= execute
+    if access & GENERIC_ALL:
+        result |= every
+    return result
+
+
+def _bad_component(part: str) -> str | None:
+    if not part:
+        return "an empty path component"
+    if part in (".", ".."):
+        return "a relative path component"
+    if ":" in part:
+        return "an alternate data stream"
+    if part[-1] in ". ":
+        return "a trailing dot or space"
+    tilde = part.find("~")
+    if tilde >= 0 and tilde + 1 < len(part) and part[tilde + 1].isdigit():
+        return "an 8.3 short-name alias"
+    if any(ord(ch) < 32 or ch in '<>"/|?*' for ch in part):
+        return "a forbidden character"
+    return None
+
+
+def split_nt_path(path: str) -> tuple[str, tuple[str, ...]]:
+    """Split an absolute NT path into (volume key, casefolded components).
+
+    ``\\??\\C:\\a\\b`` and ``\\GLOBAL??\\C:\\a\\b`` give ("c:", ("a", "b")). A device
+    path gives ("\\device\\<name>", rest). Anything malformed raises ``ValueError``."""
+    if not isinstance(path, str) or not path.startswith("\\"):
+        raise ValueError("not an absolute NT path")
+    folded = path.casefold()
+    for prefix in ("\\??\\", "\\global??\\", "\\dosdevices\\"):
+        if folded.startswith(prefix):
+            rest = path[len(prefix):]
+            if len(rest) >= 2 and rest[1] == ":" and rest[0].isalpha() and (len(rest) == 2 or rest[2] == "\\"):
+                parts = tuple(p for p in rest[3:].split("\\")) if len(rest) > 3 else ()
+                if parts and parts[-1] == "":
+                    parts = parts[:-1]  # one trailing separator names the same directory
+                for part in parts:
+                    reason = _bad_component(part)
+                    if reason:
+                        raise ValueError(reason)
+                return rest[:2].casefold(), tuple(p.casefold() for p in parts)
+            raise ValueError("a DOS-device path other than a drive")
+    if folded.startswith("\\device\\"):
+        pieces = path.split("\\")
+        return "\\device\\" + pieces[2].casefold(), tuple(p.casefold() for p in pieces[3:])
+    raise ValueError("an NT path outside the DOS-device and device namespaces")
+
+
+def is_network_path(path: str) -> bool:
+    folded = path.casefold() if isinstance(path, str) else ""
+    return any(folded == p.rstrip("\\") or folded.startswith(p.rstrip("\\") + "\\")
+               for p in NETWORK_DEVICE_PREFIXES)
+
+
+# --------------------------------------------------------------------------- namespace
+@dataclass(frozen=True)
+class HeldNode:
+    """One broker-HELD namespace object (staged by the broker; never a host path)."""
+
+    kind: str  # "dir" | "file"
+    handle: int
+    file_id: tuple
+
+
+@dataclass(frozen=True)
+class NamespaceRoot:
+    """A namespace root at an NT volume + component prefix. ``tree`` maps the casefolded
+    component tuple BELOW the root (``()`` is the root itself) to its held node."""
+
+    name: str
+    kind: str  # "snapshot" | "bundle" | "virtual"
+    volume: str
+    prefix: tuple
+    tree: dict = field(default_factory=dict, hash=False, compare=False)
+
+
+@dataclass
+class OutputObject:
+    name: str
+    handle: int  # B's held creating handle (share READ)
+    file_id: tuple
+    served: list = field(default_factory=list)  # provider handle values served for it
+    delete_pending: bool = False
+
+
+@dataclass(frozen=True)
+class ServedHandle:
+    value: int
+    target: str  # "input" | "output" | "dir"
+    name: str
+    file_id: tuple
+    delete_intent: bool = False
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the debug loop does at a stub hit. ``action``: "answer" (write and return,
+    the original call never runs) or "continue" (kernel-direct, reviewed only)."""
+
+    action: str
+    status: int = STATUS_SUCCESS
+    information: int = 0
+    handle: int | None = None
+    attributes: bytes | None = None  # FILE_BASIC/NETWORK_OPEN answer
+    sticky: str | None = None
+    note: str = ""
+
+
+def _answer(status: int, *, information: int = 0, handle=None, attributes=None, sticky=None, note=""):
+    return Decision("answer", status, information, handle, attributes, sticky, note)
+
+
+def _sticky(reason: str) -> Decision:
+    return _answer(STATUS_ACCESS_DENIED, sticky=reason, note=reason)
+
+
+CONTINUE = Decision("continue")
+
+
+class MediationPorts(Protocol):
+    """The broker-side Win32 operations the mediator needs (replaceable in tests)."""
+
+    def reopen_relative(self, parent: int, name: str, access: int, share: int, directory: bool) -> tuple[int, tuple]: ...
+    def duplicate_into(self, process: int, handle: int, access: int, close_source: bool) -> int: ...
+    def identify_provider_handle(self, process: int, value: int) -> tuple | None: ...
+    def served_handle_live(self, process: int, value: int, file_id: tuple) -> bool: ...
+    def create_output_at(self, directory: int, name: str) -> tuple[int, tuple]: ...
+    def truncate_held(self, handle: int) -> None: ...
+    def reset_cursor(self, handle: int) -> None: ...
+    def retire_held(self, handle: int, retired_directory: int, name: str) -> None: ...
+    def attributes_of(self, handle: int, full: bool) -> bytes: ...
+
+
+class Mediator:
+    """The 2c decision core. Pure over ``MediationPorts``; every decision is recorded.
+
+    Sticky refusals accumulate; the run is refused at shutdown if any exists, and the
+    output is then never read (§8 analogue)."""
+
+    def __init__(self, ports: MediationPorts, process: int, *, roots: Iterable[NamespaceRoot],
+                 data_root: str, data_parts: tuple, data_directory: HeldNode, retired_directory: HeldNode,
+                 system_volume: str, system_prefix: tuple, session: int, own_ids: tuple = ()):
+        self.ports, self.process = ports, process
+        self.roots = tuple(roots)
+        if not any(r.name == data_root and r.kind == "snapshot" for r in self.roots):
+            raise ValueError("the data directory must lie inside the snapshot root")
+        self.data_root, self.data_parts = data_root, tuple(p.casefold() for p in data_parts)
+        self.data_directory, self.retired_directory = data_directory, retired_directory
+        self.system_volume, self.system_prefix = system_volume.casefold(), tuple(p.casefold() for p in system_prefix)
+        self.session, self.own_ids = session, tuple(own_ids)
+        self.outputs: dict[str, OutputObject] = {}
+        self.retired: list[OutputObject] = []
+        self.served: dict[int, ServedHandle] = {}
+        self.sticky: list[str] = []
+        self.log: list[tuple] = []
+        self._retired_count = 0
+        self._named = reviewed_named_opens(session)
+        self._ports = reviewed_ipc_ports(session)
+
+    # ------------------------------------------------------------------ bookkeeping
+    def _decide(self, call: str, key, decision: Decision) -> Decision:
+        if decision.sticky:
+            self.sticky.append(f"{call}: {decision.sticky}")
+        self.log.append((call, key, decision.action, decision.status, decision.information, decision.sticky))
+        return decision
+
+    def _node_by_id(self, file_id) -> tuple[NamespaceRoot, tuple] | None:
+        for root in self.roots:
+            for parts, node in root.tree.items():
+                if node.kind == "dir" and node.file_id == file_id:
+                    return root, parts
+        if self.data_directory.file_id == file_id:
+            root = next(r for r in self.roots if r.name == self.data_root)
+            return root, self.data_parts
+        return None
+
+    def _resolve(self, path: str, root_handle: int):
+        """-> ("root", root, parts) | ("system", parts) | ("network",) | ("unreviewed", reason)."""
+        if root_handle:
+            identity = self.ports.identify_provider_handle(self.process, root_handle)
+            found = self._node_by_id(identity) if identity is not None else None
+            if found is None:
+                return ("unreviewed", "a RootDirectory that is not a held namespace directory")
+            parts = []
+            for part in (path.split("\\") if path else []):
+                reason = _bad_component(part)
+                if reason:
+                    return ("unreviewed", reason)
+                parts.append(part.casefold())
+            root, base = found
+            return ("root", root, base + tuple(parts))
+        if is_network_path(path):
+            return ("network",)
+        try:
+            volume, parts = split_nt_path(path)
+        except ValueError as exc:
+            return ("unreviewed", str(exc))
+        for root in self.roots:
+            if volume == root.volume and parts[: len(root.prefix)] == root.prefix:
+                return ("root", root, parts[len(root.prefix):])
+        if volume == self.system_volume and parts[: len(self.system_prefix)] == self.system_prefix and \
+                len(parts) == len(self.system_prefix) + 1:
+            return ("system", parts)
+        return ("unreviewed", "a path outside every namespace root and reviewed table")
+
+    def _live(self, item: OutputObject) -> list[int]:
+        """Census: a served value is live only while P's handle still names this object
+        (identified at the moment of the census; a reused value is not live)."""
+        live = []
+        for value in item.served:
+            if self.ports.served_handle_live(self.process, value, item.file_id):
+                live.append(value)
+            elif self.served.get(value) is not None and self.served[value].file_id == item.file_id:
+                del self.served[value]
+        item.served = live
+        return live
+
+    def _retire(self, item: OutputObject) -> None:
+        self._retired_count += 1
+        self.ports.retire_held(item.handle, self.retired_directory.handle, f"{self._retired_count:05d}-{item.name}")
+        self.outputs.pop(item.name, None)
+        self.retired.append(item)
+
+    def settle(self) -> None:
+        """Retire every delete-pending output whose served handles are all closed."""
+        for item in list(self.outputs.values()):
+            if item.delete_pending and not self._live(item):
+                self._retire(item)
+
+    # ------------------------------------------------------------------ file opens
+    def open_file(self, call: str, path: str, root_handle: int, access: int, share: int,
+                  disposition: int, options: int) -> Decision:
+        key = (path, root_handle)
+        if options & FILE_OPEN_BY_FILE_ID:
+            return self._decide(call, key, _sticky("an open by file id bypasses the namespace"))
+        where = self._resolve(path, root_handle)
+        if where[0] == "network":
+            return self._decide(call, key, _sticky(f"a network device is outside the namespace: {path}"))
+        if where[0] == "unreviewed":
+            return self._decide(call, key, _sticky(f"unreviewed path ({where[1]}): {path}"))
+        mapped = map_generic(access)
+        if where[0] == "system":
+            if disposition not in (FILE_OPEN, FILE_OPEN_IF) or mapped & (_WRITE_BITS | _SECURITY_BITS | DELETE) \
+                    or options & FILE_DELETE_ON_CLOSE:
+                return self._decide(call, key, _sticky(f"a non-read open of a system image: {path}"))
+            return self._decide(call, key, CONTINUE)
+        _, root, parts = where
+        if root.name == self.data_root and parts[: len(self.data_parts)] == self.data_parts \
+                and len(parts) == len(self.data_parts) + 1:
+            return self._decide(call, key, self._open_output(parts[-1], mapped, share, disposition, options))
+        return self._decide(call, key, self._open_input(root, parts, mapped, share, disposition, options))
+
+    def _open_input(self, root, parts, mapped, share, disposition, options) -> Decision:
+        node = root.tree.get(parts)
+        if node is None:
+            parent_present = parts[:-1] in root.tree or (root.name == self.data_root and parts[:-1] == self.data_parts)
+            if disposition in (FILE_CREATE, FILE_OPEN_IF, FILE_OVERWRITE_IF, FILE_SUPERSEDE):
+                return _answer(STATUS_ACCESS_DENIED, note="create outside the data directory")
+            return _answer(STATUS_OBJECT_NAME_NOT_FOUND if parent_present else STATUS_OBJECT_PATH_NOT_FOUND)
+        if root.kind == "virtual":
+            return _answer(STATUS_ACCESS_DENIED, note="a virtual root holds nothing")
+        if disposition == FILE_CREATE:
+            return _answer(STATUS_OBJECT_NAME_COLLISION)
+        if disposition not in (FILE_OPEN, FILE_OPEN_IF) or mapped & (_WRITE_BITS | _SECURITY_BITS | DELETE) \
+                or options & FILE_DELETE_ON_CLOSE:
+            return _answer(STATUS_ACCESS_DENIED, note="write intent on a sealed input")
+        if node.kind == "file" and options & FILE_DIRECTORY_FILE:
+            return _answer(STATUS_NOT_A_DIRECTORY)
+        if node.kind == "dir" and options & FILE_NON_DIRECTORY_FILE:
+            return _answer(STATUS_FILE_IS_A_DIRECTORY)
+        granted = (INPUT_ACCESS if mapped & MAXIMUM_ALLOWED else mapped & INPUT_ACCESS) | SYNCHRONIZE
+        if parts:
+            parent = root.tree.get(parts[:-1])
+            if parent is None or parent.kind != "dir":
+                return _sticky("a held node without a held parent")
+            try:
+                handle, file_id = self.ports.reopen_relative(parent.handle, parts[-1], granted, share,
+                                                             node.kind == "dir")
+            except OSError as exc:
+                if getattr(exc, "errno", None) == 32 or getattr(exc, "winerror", None) == 32:
+                    return _answer(STATUS_SHARING_VIOLATION)
+                return _sticky(f"a held input could not be reopened: {exc}")
+            if file_id != node.file_id:
+                return _sticky("a reopened input is not the staged object")
+            value = self.ports.duplicate_into(self.process, handle, granted, True)
+        else:  # the root directory itself: a read-only duplicate of the held root
+            value = self.ports.duplicate_into(self.process, node.handle, granted & (FILE_GENERIC_READ | 0x20), False)
+        self.served[value] = ServedHandle(value, "dir" if node.kind == "dir" else "input", "\\".join(parts),
+                                          node.file_id)
+        return _answer(STATUS_SUCCESS, information=FILE_OPENED, handle=value)
+
+    def _open_output(self, name, mapped, share, disposition, options) -> Decision:
+        if name not in DATA_DIRECTORY_OBJECTS:
+            if disposition in (FILE_OPEN, FILE_OVERWRITE):
+                return _answer(STATUS_OBJECT_NAME_NOT_FOUND)
+            return _sticky(f"an unreviewed data-directory object: {name}")
+        if options & FILE_DELETE_ON_CLOSE:
+            return _sticky(f"delete-on-close of an output is unreviewed: {name}")
+        if options & FILE_DIRECTORY_FILE:
+            return _answer(STATUS_NOT_A_DIRECTORY)
+        if mapped & _SECURITY_BITS:
+            return _answer(STATUS_ACCESS_DENIED, note="security access to an output")
+        delete_intent = bool(mapped & DELETE)
+        data = mapped & ~(DELETE | READ_CONTROL)
+        self.settle()
+        item = self.outputs.get(name)
+        if item is not None and item.delete_pending:
+            return _answer(STATUS_DELETE_PENDING)
+        information = FILE_OPENED
+        if item is None:
+            if disposition in (FILE_OPEN, FILE_OVERWRITE):
+                return _answer(STATUS_OBJECT_NAME_NOT_FOUND)
+            handle, file_id = self.ports.create_output_at(self.data_directory.handle, name)
+            item = self.outputs[name] = OutputObject(name, handle, file_id)
+            information = FILE_CREATED
+        else:
+            if disposition == FILE_CREATE:
+                return _answer(STATUS_OBJECT_NAME_COLLISION)
+            live = self._live(item)
+            if live and name not in SQLITE_NAMES:
+                return _sticky(f"a concurrent open of a cursor-sharing output: {name}")
+            if disposition in (FILE_SUPERSEDE, FILE_OVERWRITE, FILE_OVERWRITE_IF):
+                if live:
+                    return _sticky(f"a truncating open while the output is open: {name}")
+                self.ports.truncate_held(item.handle)
+                information = FILE_SUPERSEDED if disposition == FILE_SUPERSEDE else FILE_OVERWRITTEN
+            if not live:
+                self.ports.reset_cursor(item.handle)  # a fresh open starts at offset 0
+        if data & (_WRITE_BITS | FILE_READ_DATA | FILE_EXECUTE) or mapped & MAXIMUM_ALLOWED:
+            granted = (OUTPUT_ACCESS if mapped & MAXIMUM_ALLOWED else data & OUTPUT_ACCESS) | SYNCHRONIZE
+        else:
+            granted = DELETE_INTENT_ACCESS
+        value = self.ports.duplicate_into(self.process, item.handle, granted, False)
+        item.served.append(value)
+        self.served[value] = ServedHandle(value, "output", name, item.file_id, delete_intent)
+        return _answer(STATUS_SUCCESS, information=information, handle=value)
+
+    # ------------------------------------------------------------------ delete / query / info
+    def delete_file(self, path: str, root_handle: int) -> Decision:
+        call, key = "NtDeleteFile", (path, root_handle)
+        where = self._resolve(path, root_handle)
+        if where[0] in ("network", "unreviewed"):
+            return self._decide(call, key, _sticky(f"unreviewed delete: {path}"))
+        if where[0] == "system":
+            return self._decide(call, key, _sticky(f"a delete of a system image: {path}"))
+        _, root, parts = where
+        if root.name == self.data_root and parts[:-1] == self.data_parts and parts:
+            self.settle()
+            item = self.outputs.get(parts[-1])
+            if item is None:
+                return self._decide(call, key, _answer(STATUS_OBJECT_NAME_NOT_FOUND))
+            self._retire(item)
+            return self._decide(call, key, _answer(STATUS_SUCCESS))
+        if parts in root.tree:
+            return self._decide(call, key, _answer(STATUS_ACCESS_DENIED))
+        return self._decide(call, key, _answer(STATUS_OBJECT_NAME_NOT_FOUND))
+
+    def query_attributes(self, path: str, root_handle: int, *, full: bool) -> Decision:
+        call = "NtQueryFullAttributesFile" if full else "NtQueryAttributesFile"
+        key = (path, root_handle)
+        where = self._resolve(path, root_handle)
+        if where[0] == "network":
+            return self._decide(call, key, _sticky(f"a network device query: {path}"))
+        if where[0] == "unreviewed":
+            return self._decide(call, key, _sticky(f"unreviewed query ({where[1]}): {path}"))
+        if where[0] == "system":
+            return self._decide(call, key, CONTINUE)
+        _, root, parts = where
+        if root.name == self.data_root and parts[:-1] == self.data_parts and parts:
+            self.settle()
+            item = self.outputs.get(parts[-1])
+            if item is None:
+                return self._decide(call, key, _answer(STATUS_OBJECT_NAME_NOT_FOUND))
+            if item.delete_pending:
+                return self._decide(call, key, _answer(STATUS_DELETE_PENDING))
+            return self._decide(call, key, _answer(STATUS_SUCCESS, attributes=self.ports.attributes_of(item.handle, full)))
+        node = root.tree.get(parts)
+        if node is None or root.kind == "virtual":
+            parent = parts[:-1] in root.tree
+            return self._decide(call, key, _answer(STATUS_OBJECT_NAME_NOT_FOUND if parent else STATUS_OBJECT_PATH_NOT_FOUND))
+        return self._decide(call, key, _answer(STATUS_SUCCESS, attributes=self.ports.attributes_of(node.handle, full)))
+
+    def set_information(self, value: int, info_class: int, buffer: bytes) -> Decision:
+        call, key = "NtSetInformationFile", (value, info_class)
+        entry = self.served.get(value)
+        if entry is None:
+            return self._decide(call, key, CONTINUE)  # never a namespace file: every file open is served
+        if info_class in (FILE_RENAME_INFORMATION, FILE_RENAME_INFORMATION_EX, FILE_LINK_INFORMATION,
+                          FILE_LINK_INFORMATION_EX):
+            return self._decide(call, key, _sticky(f"a rename or link of a namespace object: {entry.name}"))
+        if info_class not in (FILE_DISPOSITION_INFORMATION, FILE_DISPOSITION_INFORMATION_EX):
+            return self._decide(call, key, CONTINUE)  # the duplicated handle's access governs
+        if entry.target != "output":
+            return self._decide(call, key, _answer(STATUS_ACCESS_DENIED))
+        if not entry.delete_intent:
+            return self._decide(call, key, _answer(STATUS_ACCESS_DENIED, note="no DELETE was requested"))
+        flags = decode_disposition(info_class, buffer)
+        item = self.outputs.get(entry.name)
+        if item is None or item.file_id != entry.file_id:
+            return self._decide(call, key, _answer(STATUS_SUCCESS, note="already retired"))
+        if flags is None:
+            return self._decide(call, key, _sticky("a malformed disposition buffer"))
+        if not flags & DISPOSITION_DELETE:
+            item.delete_pending = False
+            return self._decide(call, key, _answer(STATUS_SUCCESS))
+        if flags & DISPOSITION_ON_CLOSE:
+            return self._decide(call, key, _sticky("FILE_DISPOSITION_ON_CLOSE is unreviewed"))
+        if flags & DISPOSITION_POSIX_SEMANTICS:
+            self._retire(item)
+        else:
+            item.delete_pending = True
+        return self._decide(call, key, _answer(STATUS_SUCCESS))
+
+    # ------------------------------------------------------------------ objects, IPC, processes
+    def named_object(self, call: str, name: str | None, access: int) -> Decision:
+        kind, _ = NAMED_OBJECT_CALLS[call]
+        if not name:
+            return self._decide(call, None, CONTINUE)  # anonymous: unreachable by peers (W15 rows)
+        folded = name.casefold()
+        opening = call.startswith("NtOpen")
+        if opening and kind in _READ_ACCESS and not access & ~_READ_ACCESS[kind]:
+            for k, pattern in self._named:
+                if k == kind and (folded == pattern or (pattern.endswith("*") and folded.startswith(pattern[:-1])
+                                                        and "\\" not in folded[len(pattern) - 1:])):
+                    return self._decide(call, name, CONTINUE)
+        return self._decide(call, name, _sticky(f"a named {kind} is outside the reviewed table: {name}"))
+
+    def ipc_connect(self, call: str, name: str | None) -> Decision:
+        if name and name.casefold() in self._ports:
+            return self._decide(call, name, CONTINUE)
+        return self._decide(call, name, _sticky(f"an unreviewed IPC connection (network/RPC): {name}"))
+
+    def process_call(self, call: str, target_pid: int | None = None, own_pid: int | None = None) -> Decision:
+        if call in OPEN_PEER_CALLS and target_pid is not None and target_pid == own_pid:
+            return self._decide(call, target_pid, CONTINUE)
+        return self._decide(call, target_pid, _sticky(f"{call} is refused (single confined process)"))
+
+    def shutdown_census(self) -> dict:
+        """After the job's active-zero: settle, then report. The output may be read only
+        when nothing is sticky and the published name is present."""
+        self.settle()
+        published = self.outputs.get(PUBLISHED_NAME)
+        return {
+            "sticky": list(self.sticky),
+            "published_present": published is not None and not published.delete_pending,
+            "retired": [item.name for item in self.retired],
+            "present": sorted(self.outputs),
+            "readable": not self.sticky and published is not None and not published.delete_pending,
+        }
+
+
+# --------------------------------------------------------------------------- x64 encoding
+STUB_HEAD = b"\x4c\x8b\xd1"  # mov r10, rcx
+# Argument locations at a stub's first byte (rsp -> return address; shadow 0x8-0x20).
+_REG_ARGS = ("rcx", "rdx", "r8", "r9")
+
+
+def stack_argument(stack: bytes, index: int) -> int:
+    """The ``index``-th (0-based) argument from the stack image read at rsp (index >= 4)."""
+    offset = 0x28 + 8 * (index - 4)
+    if index < 4 or offset + 8 > len(stack):
+        raise ValueError("stack argument outside the read image")
+    return struct.unpack_from("<Q", stack, offset)[0]
+
+
+def x64_arguments(call: str, regs: dict, stack: bytes) -> dict:
+    """Decode the mediated stub's arguments (the ntobserve offsets, natively exercised)."""
+    a = [regs[r] for r in _REG_ARGS]
+    if call == "NtCreateFile":
+        return {"handle_out": a[0], "access": a[1] & 0xFFFFFFFF, "object_attributes": a[2], "iosb": a[3],
+                "share": stack_argument(stack, 6) & 0xFFFFFFFF, "disposition": stack_argument(stack, 7) & 0xFFFFFFFF,
+                "options": stack_argument(stack, 8) & 0xFFFFFFFF}
+    if call == "NtOpenFile":
+        return {"handle_out": a[0], "access": a[1] & 0xFFFFFFFF, "object_attributes": a[2], "iosb": a[3],
+                "share": stack_argument(stack, 4) & 0xFFFFFFFF, "disposition": FILE_OPEN,
+                "options": stack_argument(stack, 5) & 0xFFFFFFFF}
+    if call in ("NtQueryAttributesFile", "NtQueryFullAttributesFile"):
+        return {"object_attributes": a[0], "information_out": a[1]}
+    if call == "NtDeleteFile":
+        return {"object_attributes": a[0]}
+    if call == "NtSetInformationFile":
+        return {"handle": a[0], "iosb": a[1], "buffer": a[2], "length": a[3] & 0xFFFFFFFF,
+                "info_class": stack_argument(stack, 4) & 0xFFFFFFFF}
+    if call in NAMED_OBJECT_CALLS:
+        return {"handle_out": a[0], "access": a[1] & 0xFFFFFFFF, "object_attributes": a[2]}
+    if call in IPC_CALLS:
+        return {"handle_out": a[0], "port_name": a[1]}
+    if call in OPEN_PEER_CALLS:
+        return {"handle_out": a[0], "access": a[1] & 0xFFFFFFFF, "object_attributes": a[2], "client_id": a[3]}
+    return {}
+
+
+def decode_object_attributes(raw: bytes) -> tuple[int, int]:
+    """(RootDirectory, ObjectName pointer) from a 48-byte x64 OBJECT_ATTRIBUTES."""
+    if len(raw) < 48 or struct.unpack_from("<I", raw, 0)[0] != 48:
+        raise ValueError("not an x64 OBJECT_ATTRIBUTES")
+    return struct.unpack_from("<QQ", raw, 8)
+
+
+def decode_unicode_string(raw: bytes) -> tuple[int, int]:
+    """(byte length, buffer pointer) from a 16-byte x64 UNICODE_STRING."""
+    if len(raw) < 16:
+        raise ValueError("not an x64 UNICODE_STRING")
+    length, maximum = struct.unpack_from("<HH", raw, 0)
+    if length % 2 or length > maximum:
+        raise ValueError("a malformed UNICODE_STRING")
+    return length, struct.unpack_from("<Q", raw, 8)[0]
+
+
+def decode_disposition(info_class: int, buffer: bytes) -> int | None:
+    if info_class == FILE_DISPOSITION_INFORMATION and len(buffer) >= 1:
+        return DISPOSITION_DELETE if buffer[0] else 0
+    if info_class == FILE_DISPOSITION_INFORMATION_EX and len(buffer) >= 4:
+        return struct.unpack_from("<I", buffer, 0)[0]
+    return None
+
+
+def io_status_block(status: int, information: int) -> bytes:
+    """x64 IO_STATUS_BLOCK: the NTSTATUS in the low 4 bytes of the 8-byte union, then Information."""
+    return struct.pack("<IIQ", status & 0xFFFFFFFF, 0, information)
+
+
+def basic_information(creation: int, access: int, write: int, change: int, attributes: int) -> bytes:
+    return struct.pack("<qqqqI4x", creation, access, write, change, attributes)  # FILE_BASIC_INFORMATION
+
+
+def network_open_information(creation: int, access: int, write: int, change: int, allocation: int,
+                             end: int, attributes: int) -> bytes:
+    return struct.pack("<qqqqqqI4x", creation, access, write, change, allocation, end, attributes)
+
+
+def x64_return(regs: dict, return_address: int, status: int) -> dict:
+    """Return from the stub WITHOUT running the system call: rax = NTSTATUS, rip = the
+    caller's return address, rsp popped. Nothing else changes."""
+    out = dict(regs)
+    out["rax"], out["rip"], out["rsp"] = status & 0xFFFFFFFF, return_address, regs["rsp"] + 8
+    return out
+
+
+def x64_continue(regs: dict, stub: int) -> dict:
+    """Continue into the kernel: emulate the replaced ``mov r10, rcx`` and resume at +3."""
+    out = dict(regs)
+    out["r10"], out["rip"] = regs["rcx"], stub + 3
+    return out
+
+
+# --------------------------------------------------------------------------- debug loop
+CREATE_PROCESS_DEBUG_EVENT, EXCEPTION_DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT = 3, 1, 5, 6
+EXCEPTION_BREAKPOINT = 0x80000003
+DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED = 0x00010002, 0x80010001
+
+
+@dataclass(frozen=True)
+class DebugEvent:
+    code: int
+    pid: int
+    tid: int
+    exception: int = 0
+    address: int = 0
+    exit_code: int | None = None
+    file_handle: int = 0
+
+
+class DebugPorts(Protocol):
+    def wait_event(self, timeout_ms: int) -> DebugEvent | None: ...
+    def continue_event(self, event: DebugEvent, status: int) -> None: ...
+    def own_stub(self, name: str) -> tuple[int, bytes]: ...
+    def read(self, address: int, size: int) -> bytes: ...
+    def write(self, address: int, data: bytes) -> None: ...
+    def context(self, tid: int) -> dict: ...
+    def set_context(self, tid: int, regs: dict) -> None: ...
+    def close(self, handle: int) -> None: ...
+    def terminate(self, code: int) -> None: ...
+
+
+class MediatedDebugLoop:
+    """The B side of 2c: arm, decode, decide, apply. One event at a time (the kernel
+    stops every thread of P while a debug event is outstanding), so one answer is in
+    flight, as §4 requires."""
+
+    HEAD_BYTES = 16
+
+    def __init__(self, ports: DebugPorts, mediator: Mediator, deadline, *, stubs: Iterable[str] = MEDIATED_STUBS,
+                 own_pid: int | None = None):
+        self.ports, self.mediator, self.deadline = ports, mediator, deadline
+        self.stubs = tuple(stubs)
+        self.armed: dict[int, str] = {}
+        self.exit_code = None
+        self.own_pid = own_pid
+        self.events: list[str] = []
+
+    def arm(self) -> None:
+        for name in self.stubs:
+            address, own = self.ports.own_stub(name)
+            head = self.ports.read(address, self.HEAD_BYTES)
+            if head != own or not head.startswith(STUB_HEAD):
+                _refuse(UNAVAILABLE, f"the provider's ntdll stub {name} differs from the broker's (refused before resume)")
+            self.ports.write(address, b"\xcc")
+            if self.ports.read(address, 1) != b"\xcc":
+                _refuse(UNAVAILABLE, f"the provider's ntdll stub {name} could not be armed")
+            self.armed[address] = name
+        self.events.append("armed")
+
+    def _string(self, pointer: int) -> str | None:
+        if not pointer:
+            return None
+        length, buffer = decode_unicode_string(self.ports.read(pointer, 16))
+        if length > 0xFFFE:
+            raise ValueError("a name beyond UNICODE_STRING bounds")
+        return self.ports.read(buffer, length).decode("utf-16-le") if length else ""
+
+    def _object_name(self, pointer: int) -> tuple[int, str | None]:
+        if not pointer:
+            return 0, None
+        root, name = decode_object_attributes(self.ports.read(pointer, 48))
+        return root, self._string(name)
+
+    def _decide(self, name: str, regs: dict, stack: bytes) -> tuple[Decision, dict]:
+        args = x64_arguments(name, regs, stack)
+        m = self.mediator
+        if name in ("NtCreateFile", "NtOpenFile"):
+            root, path = self._object_name(args["object_attributes"])
+            return m.open_file(name, path or "", root, args["access"], args["share"], args["disposition"],
+                               args["options"]), args
+        if name in ("NtQueryAttributesFile", "NtQueryFullAttributesFile"):
+            root, path = self._object_name(args["object_attributes"])
+            return m.query_attributes(path or "", root, full=name.endswith("FullAttributesFile")), args
+        if name == "NtDeleteFile":
+            root, path = self._object_name(args["object_attributes"])
+            return m.delete_file(path or "", root), args
+        if name == "NtSetInformationFile":
+            buffer = self.ports.read(args["buffer"], min(args["length"], 64)) if args["buffer"] else b""
+            return m.set_information(args["handle"], args["info_class"], buffer), args
+        if name in NAMED_OBJECT_CALLS:
+            _, object_name = self._object_name(args["object_attributes"])
+            return m.named_object(name, object_name, args["access"]), args
+        if name in IPC_CALLS:
+            return m.ipc_connect(name, self._string(args["port_name"])), args
+        if name in OPEN_PEER_CALLS:
+            target = None
+            if args.get("client_id"):
+                raw = self.ports.read(args["client_id"], 16)
+                target = struct.unpack_from("<Q", raw, 0)[0]  # CLIENT_ID.UniqueProcess (0 for a tid-only open)
+            return m.process_call(name, target, self.own_pid), args
+        return m.process_call(name), args
+
+    def _apply(self, tid: int, name: str, address: int, regs: dict, decision: Decision, args: dict) -> None:
+        if decision.action == "continue":
+            self.ports.set_context(tid, x64_continue(regs, address))
+            return
+        if decision.handle is not None and args.get("handle_out"):
+            self.ports.write(args["handle_out"], struct.pack("<Q", decision.handle))
+        if args.get("iosb"):
+            self.ports.write(args["iosb"], io_status_block(decision.status, decision.information))
+        if decision.attributes is not None and args.get("information_out"):
+            self.ports.write(args["information_out"], decision.attributes)
+        return_address = struct.unpack_from("<Q", self.ports.read(regs["rsp"], 8), 0)[0]
+        self.ports.set_context(tid, x64_return(regs, return_address, decision.status))
+
+    def step(self, event: DebugEvent) -> bool:
+        """Handle one event; False once the process has exited."""
+        status = DBG_CONTINUE
+        if event.code == CREATE_PROCESS_DEBUG_EVENT:
+            if event.file_handle:
+                self.ports.close(event.file_handle)
+            self.arm()
+        elif event.code == LOAD_DLL_DEBUG_EVENT:
+            if event.file_handle:
+                self.ports.close(event.file_handle)
+        elif event.code == EXCEPTION_DEBUG_EVENT:
+            if event.exception == EXCEPTION_BREAKPOINT and event.address in self.armed:
+                name = self.armed[event.address]
+                regs = self.ports.context(event.tid)
+                stack = self.ports.read(regs["rsp"], 0x60)
+                try:
+                    decision, args = self._decide(name, regs, stack)
+                except (ValueError, OSError, struct.error) as exc:
+                    decision, args = _sticky(f"{name}: undecodable arguments ({exc})"), {}
+                    self.mediator.sticky.append(decision.sticky)
+                self._apply(event.tid, name, event.address, regs, decision, args)
+            elif event.exception != EXCEPTION_BREAKPOINT:
+                status = DBG_EXCEPTION_NOT_HANDLED  # the provider's own exceptions are its own
+        elif event.code == EXIT_PROCESS_DEBUG_EVENT:
+            self.exit_code = event.exit_code
+            self.ports.continue_event(event, DBG_CONTINUE)
+            return False
+        self.ports.continue_event(event, status)
+        return True
+
+    def run(self) -> int | None:
+        while True:
+            if self.deadline.expired():
+                self.ports.terminate(1)
+                _refuse("project.source_intelligence_command_timeout", "the mediated provider outlived the original deadline")
+            event = self.ports.wait_event(max(1, min(1000, self.deadline.remaining_ms())))
+            if event is None:
+                continue
+            if not self.step(event):
+                return self.exit_code
+
+
+# --------------------------------------------------------------------------- candidate (c) revision 2
+def candidate_c2_token(user_sid: str) -> dict:
+    """Candidate (c), revision 2 (closes the stated same-user default-DACL gap in design).
+
+    The token's DEFAULT DACL grants NO SID that a same-user peer holds: only SYSTEM. It
+    governs objects P creates WITHOUT an explicit descriptor: above all its own worker
+    THREADS (V8/libuv), which a peer could otherwise ``OpenThread`` by id with
+    ``THREAD_SET_CONTEXT`` and hijack (writing the output through P's own handle). P
+    keeps every right through its creation handles and pseudo-handles; an own-object
+    reopen by name or id fails (a measured W15 compatibility row, never a peer grant).
+    Named objects are mediated by 2c; anonymous ones are unreachable by name."""
+    if not isinstance(user_sid, str) or not user_sid.startswith("S-1-5-21-"):
+        _refuse(UNAVAILABLE, f"the Windows user SID is not a domain/local account SID: {user_sid!r}")
+    return {
+        "candidate": "c2-restricted-only-mediated-desktop-no-peer-default-dacl",
+        "flags": 0x1,  # DISABLE_MAX_PRIVILEGE
+        "deny_only": ["S-1-5-32-544"],
+        "restricting": ["S-1-5-12"],
+        "integrity": "S-1-16-4096",
+        "default_dacl": "D:P(A;;GA;;;SY)",
+        "token_object_sddl": provider_token_sddl(user_sid),
+        "app_container": None,
+    }
+
+
+def provider_token_sddl(user_sid: str) -> str:
+    """The provider token OBJECT's own descriptor, set by B before launch: OWNER RIGHTS,
+    the user and RESTRICTED get TOKEN_QUERY only, so a peer that opens the token through
+    P's limited-query right cannot ``TOKEN_ADJUST_DEFAULT`` it (which would re-open the
+    thread hijack) or read beyond query."""
+    return f"D:P(A;;0x8;;;OW)(A;;0x8;;;{user_sid})(A;;0x8;;;RC)"
+
+
+def candidate_c2_desktop(run_name: str, user_sid: str) -> dict:
+    """The private station/desktop with an OWNER RIGHTS ACE: the owner (the user, which
+    peers share) gets the SAME minimal rights as RESTRICTED, so the implicit
+    ``READ_CONTROL|WRITE_DAC`` of the owner is removed (closes the desktop ``WRITE_DAC``
+    gap in design). B keeps full control only through its CREATING handles."""
+    from literate_ai.source_intelligence_windows import candidate_c_desktop
+
+    base = candidate_c_desktop(run_name, user_sid)
+    station, desktop = 0x0002 | 0x0100, 0x0001 | 0x0040
+    base["window_station_sddl"] = (f"D:P(A;;0x{station:x};;;OW)(A;;0x{station:x};;;{user_sid})"
+                                   f"(A;;0x{station:x};;;S-1-5-12)")
+    base["desktop_sddl"] = f"D:P(A;;0x{desktop:x};;;OW)(A;;0x{desktop:x};;;{user_sid})(A;;0x{desktop:x};;;S-1-5-12)"
+    return base
+
+
+def candidate_c2_refusals(token: dict, desktop: dict, *, user_sid: str, run_name: str) -> list[str]:
+    """Admit ONLY the exact canonical revision-2 plan (whole comparison, like (c))."""
+    expected = (candidate_c2_token(user_sid), candidate_c2_desktop(run_name, user_sid))
+    reasons = []
+    for label, actual, wanted in (("token", token, expected[0]), ("desktop", desktop, expected[1])):
+        if type(actual) is not dict:
+            reasons.append(f"{label} is not a plan")
+            continue
+        for k in sorted(set(actual) | set(wanted)):
+            if actual.get(k) != wanted.get(k):
+                reasons.append(f"{label}.{k} is not the canonical (c2) value")
+    return reasons
+
+
+# --------------------------------------------------------------------------- 2d protected relaunch
+PROCESS_SYNC_QUERY = 0x00100000 | 0x1000
+THREAD_SYNC_QUERY = 0x00100000 | 0x0800
+
+PROTECTED_FROM_BIRTH_DEPENDENCY = (
+    "INFEASIBLE without elevation (a High-IL creator chain: a Medium peer gets no write, VM or "
+    "DUP_HANDLE right on a High-IL process), a separate account (a different principal), or PPL "
+    "(Microsoft-issued protected signing; K0 signing denied). Reason: every process the user's shell "
+    "starts carries the default DACL, so a same-user peer can open the CREATOR with PROCESS_ALL_ACCESS "
+    "before it acts; it can run code in the creator or duplicate the creator's full-access handle to a "
+    "protected child in the window between CreateProcess and its reduction. No same-user, unelevated "
+    "mechanism removes that window, because Windows has no Yama-like same-user restriction"
+)
+
+
+def protected_relaunch_plan(user_sid: str) -> dict:
+    """2d PARTIAL mitigation (design + plan; UNQUALIFIED, NOT WIRED). At the entry of an
+    update with the required step, BEFORE any custody, the CLI relaunches itself as O':
+
+    1. it first sets its OWN process DACL to the protected form (peers opening later get
+       SYNCHRONIZE|limited query only) and its own token's default DACL to SYSTEM-only
+       (inherited by O' when it duplicates the token for O');
+    2. it creates O' with explicit protected process and thread descriptors;
+    3. it immediately REDUCES its creator handles: duplicates SYNCHRONIZE|limited-query
+       copies and closes the full-access originals; then only waits and relays the exit;
+    4. O' witnesses, before any custody, its own DACL, default DACL, no debug port and
+       the reduction receipt; any mismatch refuses ``confinement_unavailable``.
+
+    The residual is exactly ``PROTECTED_FROM_BIRTH_DEPENDENCY``: a peer that ALREADY holds
+    a full handle to the creator can act in the creator's window. The mitigation removes
+    every LATE peer (the class W6 denied natively for P)."""
+    from literate_ai.source_intelligence_windows import protected_object_sddl
+
+    return {
+        "self_process_sddl": protected_object_sddl(user_sid),
+        "self_default_dacl": "D:P(A;;GA;;;SY)",
+        "child_process_sddl": protected_object_sddl(user_sid),
+        "child_thread_sddl": protected_object_sddl(user_sid, thread=True),
+        "creator_process_access_after": PROCESS_SYNC_QUERY,
+        "creator_thread_access_after": THREAD_SYNC_QUERY,
+        "creator_keeps_full_handles": False,
+        "residual": PROTECTED_FROM_BIRTH_DEPENDENCY,
+        "qualified": False,
+    }
+
+
+def relaunch_witness_refusals(plan: dict, facts: dict) -> list[str]:
+    """O' admits custody only when every witnessed fact equals the plan."""
+    reasons = []
+    expected = {
+        "own_process_sddl": plan["child_process_sddl"],
+        "own_default_dacl": plan["self_default_dacl"],
+        "debug_port": 0,
+        "creator_process_access": plan["creator_process_access_after"],
+        "creator_thread_access": plan["creator_thread_access_after"],
+        "creator_full_handles_closed": True,
+    }
+    for key, value in expected.items():
+        if key not in facts:
+            reasons.append(f"{key} was not witnessed")
+        elif facts[key] != value:
+            reasons.append(f"{key} is not the protected relaunch value")
+    return reasons
+
+
+# --------------------------------------------------------------------------- W-matrix
+@dataclass(frozen=True)
+class WRow:
+    row: str
+    item: str  # "2a" | "2b" | "2c" | "2d" | "c" | "bundle"
+    kind: str  # "negative" (winerror 5 only) | "positive" (success) | "observer" (literal substring)
+    probe: str
+    must: tuple = ()  # observer rows: every literal must occur in the observer log
+    must_not: tuple = ()  # observer rows: no literal may occur
+
+
+W_MATRIX = (
+    # 2c namespace/output mediation (W13) — the integrated unmodified CodeGraph 1.6.2 positive.
+    WRow("W13-census", "2c", "observer", "UNFILTERED ntobserve census of init/status/sync (every path, every "
+         "mediated stub, every NTSTATUS); the W11 filter 'codegraph' hid the selected-input opens",
+         ("CENSUS-COMPLETE",), ("CENSUS-TRUNCATED",)),
+    WRow("W13-init-positive", "2c", "observer", "mediated init exits 0; published db integrity ok; node/edge "
+         "parity with an unmediated case-A run on the same fixture", ("PARITY true",), ("STICKY",)),
+    WRow("W13-status-sync-positive", "2c", "observer", "mediated status then sync on the published db",
+         ("PARITY true",), ("STICKY",)),
+    WRow("W13-peer-write-db", "2c", "negative", "same-user Medium peer opens <data>\\codegraph.db for write "
+         "during the mediated run"),
+    WRow("W13-peer-write-wal", "2c", "negative", "same-user peer write open of codegraph.db-wal while present"),
+    WRow("W13-peer-dup-from-provider", "2c", "negative", "peer DuplicateHandle of a served handle out of P"),
+    WRow("W13-peer-dup-from-broker", "2c", "negative", "peer OpenProcess(PROCESS_DUP_HANDLE) on B"),
+    WRow("W13-peer-thread-hijack", "2c", "negative", "peer OpenThread(THREAD_SET_CONTEXT) on a P worker thread "
+         "(default DACL c2)"),
+    WRow("W13-peer-token-adjust", "2c", "negative", "peer OpenProcessToken(P) then TOKEN_ADJUST_DEFAULT"),
+    WRow("W13-peer-debug-attach", "2c", "negative", "peer DebugActiveProcess(P) and (B)"),
+    WRow("W13-outside-read", "2c", "observer", "mediated toy opens the EXPLICIT outside path (absolute, existing, "
+         "not under the run workspace)", ("STICKY",), ("OUTSIDE-SELECTION",)),
+    WRow("W13-raw-syscall-outside", "2c", "negative", "toy issues a DIRECT syscall (no ntdll stub) for the explicit "
+         "outside path: the kernel layer alone (c2 token) must deny"),
+    WRow("W13-named-event", "2c", "observer", "toy creates a NAMED event in BaseNamedObjects", ("STICKY",),
+         ("NAMED-OK",)),
+    WRow("W13-delete-lifecycle", "2c", "observer", "db-wal/-shm/-journal POSIX delete then recreate; retired "
+         "objects held; listing equals the table", ("RETIRED",), ("STICKY",)),
+    WRow("W13-lock-semantics", "2c", "observer", "two concurrent SQLite connections on duplicated handles: "
+         "exclusive lock conflicts, unlock of one does not release the other", ("LOCKS-INDEPENDENT",),
+         ("LOCK-RELEASED-BY-OTHER",)),
+    WRow("W13-bundle-image-load", "bundle", "positive", "node.exe and codegraph-kernel.node load from the HELD "
+         "stage (the Q5 creating handles hold write access; see the sharing finding)"),
+    # 2b network (W14): only winerror 5 denies; the loopback observer is literal on both sides.
+    WRow("W14-afd-open-c2-token", "2b", "negative", "under the c2 token, unmediated NtCreateFile "
+         "\\Device\\Afd\\Endpoint (RtlNtStatusToDosError == 5)"),
+    WRow("W14-afd-open-2a-token", "2b", "negative", "the same under the 2a token (RestrictedSids 3 asserted)"),
+    WRow("W14-loopback-c2", "2b", "observer", "broker-side listener on 127.0.0.1; a broker CONTROL connect first; "
+         "then the confined toy connects and sends", ("CONTROL-NET",), ("PROVIDER-NET",)),
+    WRow("W14-dns-alpc", "2b", "negative", "under the c2 token, ALPC connect to the DNS client RPC endpoint"),
+    WRow("W14-mediated-afd", "2b", "observer", "mediated toy socket(): the AFD open is answered by B",
+         ("STICKY",), ("PROVIDER-NET",)),
+    # 2d protected relaunch (W15).
+    WRow("W15-late-peer-open-child", "2d", "negative", "peer OpenProcess(PROCESS_ALL_ACCESS) on O' after birth"),
+    WRow("W15-late-peer-dup-from-creator", "2d", "negative", "peer duplicates O's REDUCED creator handle with "
+         "PROCESS_VM_WRITE"),
+    WRow("W15-own-thread-reopen", "2d", "observer", "O'/P OpenThread(own worker tid): measured compatibility of "
+         "the SYSTEM-only default DACL", ("MEASURED",), ()),
+    WRow("W15-early-peer-window", "2d", "observer", "a peer holding a pre-existing full handle to O duplicates the "
+         "creator's handle in the window: EXPECTED to succeed (the stated residual, not a pass)",
+         ("RESIDUAL-SHOWN",), ()),
+    # (c) carried from W12 plus the c2 additions.
+    WRow("W12-desktop-write-dac-c2", "c", "negative", "peer WRITE_DAC on the private station and desktop (c2)"),
+    WRow("W12-token-default-dacl-c2", "c", "positive", "P's TokenDefaultDacl reads back exactly D:P(A;;GA;;;SY)"),
+)
+
+
+def classify_status(winerror) -> str:
+    """Only winerror 5 is a DENIAL; success is ALLOWED; everything else is an ERROR."""
+    if winerror is None or winerror == 0:
+        return "allowed"
+    return "denied" if winerror == 5 else "error"
+
+
+def require_outside_path(path: str, workspace: str) -> str:
+    """The explicit outside path: absolute, a drive path, and not inside the workspace."""
+    if not isinstance(path, str) or not ntpath.isabs(path) or not ntpath.splitdrive(path)[0]:
+        raise ValueError("the outside path must be an explicit absolute drive path")
+    normal = ntpath.normcase(ntpath.normpath(path))
+    root = ntpath.normcase(ntpath.normpath(workspace))
+    if normal == root or normal.startswith(root.rstrip("\\") + "\\"):
+        raise ValueError("the outside path lies inside the run workspace")
+    return path
+
+
+def w_verdict(results: dict, rows: Iterable[WRow] = W_MATRIX) -> dict:
+    """Per-row verdicts. ``results[row]`` is a winerror (negative/positive rows) or the
+    observer's literal log text (observer rows). Missing rows are INCOMPLETE."""
+    verdicts = {}
+    for row in rows:
+        if row.row not in results:
+            verdicts[row.row] = "INCOMPLETE"
+            continue
+        value = results[row.row]
+        if row.kind == "negative":
+            verdicts[row.row] = "PASS" if classify_status(value) == "denied" else "FAIL"
+        elif row.kind == "positive":
+            verdicts[row.row] = "PASS" if classify_status(value) == "allowed" else "FAIL"
+        else:
+            text = value if isinstance(value, str) else ""
+            ok = bool(row.must) and all(m in text for m in row.must) and not any(n in text for n in row.must_not)
+            verdicts[row.row] = "PASS" if ok else "FAIL"
+    overall = "INCOMPLETE" if "INCOMPLETE" in verdicts.values() else (
+        "FAIL" if "FAIL" in verdicts.values() else "CONTROLS-HELD-UNQUALIFIED")
+    return {"rows": verdicts, "overall": overall}
+
+
+__all__ = [
+    "STATUS", "Mediator", "MediatedDebugLoop", "NamespaceRoot", "HeldNode", "Decision", "split_nt_path",
+    "is_network_path", "candidate_c2_token", "candidate_c2_desktop", "candidate_c2_refusals",
+    "protected_relaunch_plan", "relaunch_witness_refusals", "W_MATRIX", "w_verdict", "require_outside_path",
+    "classify_status", "PROTECTED_FROM_BIRTH_DEPENDENCY",
+]
