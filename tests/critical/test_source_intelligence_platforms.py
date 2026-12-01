@@ -1176,3 +1176,58 @@ class DarwinStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class Win32UserSidTests(unittest.TestCase):
+    """Found natively on windows-11 (DEV): user_sid referenced an undefined
+    name; driven here through fake DLLs."""
+
+    def test_user_sid_reads_the_token_user_and_frees_the_string(self):
+        import ctypes
+
+        log = []
+
+        dll = _FakeDLL(log, {})
+        ports = win.Win32Ports(dll, dll)
+
+        def get_token_information(token, kind, buffer, size, returned):
+            if buffer is None:
+                returned._obj.value = 16
+                return 0
+            return 1
+
+        def to_string(sid, text):
+            text._obj.value = "S-1-5-21-9"
+            return 1
+
+        ports.GetTokenInformation = get_token_information
+        ports.ConvertSidToStringSidW = to_string
+        ports.LocalFree = lambda pointer: log.append(("LocalFree", (pointer,)))
+        self.assertEqual(ports.user_sid(), "S-1-5-21-9")
+        self.assertIn("LocalFree", [name for name, _a in log])
+        self.assertIn("CloseHandle", [name for name, _a in log])
+
+
+class Win32HandleListTests(unittest.TestCase):
+    """Found natively on windows-11 (DEV): a shared stdout/stderr handle made
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST invalid (ERROR_INVALID_PARAMETER)."""
+
+    def test_the_handle_list_holds_each_handle_once(self):
+        import ctypes
+
+        log = []
+        dll = _FakeDLL(log, {})
+        ports = win.Win32Ports(dll, dll)
+        seen = []
+        real = ports.UpdateProcThreadAttribute
+
+        def update(attributes, flags, kind, value, size, previous, returned):
+            seen.append(size // ctypes.sizeof(ctypes.c_void_p))
+            return real(attributes, flags, kind, value, size, previous, returned)
+
+        ports.UpdateProcThreadAttribute = update
+        plan = win.WindowsLaunchPlan(("node",), (), win.JOB_LIMITS, 0xFF, 1, {}, "O:S-1D:P", "O:S-1D:P", (11, 12, 12, 21))
+        ports.create_suspended(plan, 99)
+        self.assertEqual(seen, [3])
+        inherit = [a[0] for n, a in log if n == "SetHandleInformation" and a[2] == ports.HANDLE_FLAG_INHERIT]
+        self.assertEqual(inherit, [11, 12, 21])

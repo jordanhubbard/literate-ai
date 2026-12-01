@@ -508,7 +508,7 @@ class Win32Ports:  # pragma: no cover - Windows only
             buffer = c.create_string_buffer(size.value)
             self._check(self.GetTokenInformation(token, self.TOKEN_USER, buffer, size, c.byref(size)), "GetTokenInformation")
             user = c.cast(buffer, c.POINTER(self.S.SID_AND_ATTRIBUTES)).contents
-            text = LPWSTR()
+            text = c.c_wchar_p()
             self._check(self.ConvertSidToStringSidW(user.Sid, c.byref(text)), "ConvertSidToStringSidW")
             try:
                 return text.value
@@ -625,7 +625,10 @@ class Win32Ports:  # pragma: no cover - Windows only
         self._check(self.InitializeProcThreadAttributeList(attribute_list, 1, 0, c.byref(size)), "InitializeProcThreadAttributeList")
         made_inheritable, descriptors = [], []
         try:
-            handles = (c.c_void_p * len(plan.inherited))(*plan.inherited)
+            # HANDLE_LIST rejects duplicates (ERROR_INVALID_PARAMETER, found
+            # natively: stdout and stderr may share one pipe handle).
+            unique = tuple(dict.fromkeys(plan.inherited))
+            handles = (c.c_void_p * len(unique))(*unique)
             self._check(self.UpdateProcThreadAttribute(attribute_list, 0, self.HANDLE_LIST, handles, c.sizeof(handles),
                                                        None, None), "UpdateProcThreadAttribute(HANDLE_LIST)")
             process_sa, process_sd = self._attributes(plan.process_sddl)
@@ -642,7 +645,7 @@ class Win32Ports:  # pragma: no cover - Windows only
             information = self.S.PROCESS_INFORMATION()
             # PROC_THREAD_ATTRIBUTE_HANDLE_LIST requires INHERITABLE handles:
             # grant inheritance to exactly the allowlist, only for this call.
-            for handle in plan.inherited:
+            for handle in unique:
                 self._check(self.SetHandleInformation(handle, self.HANDLE_FLAG_INHERIT, self.HANDLE_FLAG_INHERIT),
                             "SetHandleInformation(inherit)")
                 made_inheritable.append(handle)
