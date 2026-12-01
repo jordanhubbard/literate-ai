@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from literate_ai import projects
@@ -538,10 +538,15 @@ def _preserve_copy_security(source, staged, mode):
 
 
 def _stage_payload(path, content, mode, wanted):
-    from literate_ai.adapters.project_layout_filesystem import write_secured_copy
+    from literate_ai.adapters.project_layout_filesystem import (
+        DirectoryCreationCustodyError,
+        write_secured_copy,
+    )
 
     try:
         node, security = write_secured_copy(path, content, mode, wanted)
+    except DirectoryCreationCustodyError:
+        raise  # typed custody refusal, never relabelled
     except (OSError, ValueError, AttributeError) as exc:
         _fail(
             "framework copy cannot be created with its required access control "
@@ -604,109 +609,121 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
     )
     if os.path.lexists(destination):
         _fail("original framework intent is already pending")
-    with native._parent_scope(namespace, destination.parent):
-        incoming = Path(
-            tempfile.mkdtemp(prefix=".framework-placement-", dir=destination.parent)
-        )
-    for name in _DIRECTORIES:
-        with native._parent_scope(namespace, incoming):
-            (incoming / name).mkdir(mode=0o700)
-    payload_security = {}
-    for index, (source, row) in enumerate(entries.items()):
-        row["slot"] = f"{index:05d}"
-        if row["from"] is None:
-            row["node"] = None
-        else:
-            node, content, mode = filesystem._file(root / source)
-            if (
-                content != selection.original_contents[source]
-                or filesystem._identity(content) != row["from"]
-                or mode != row["mode"]
-            ):
-                _fail("original framework input changed before intent")
-            if node != list(selection.observations[source]["stamp"][:3]):
-                _fail("original framework native input changed")
-            row["node"] = node
-        row["security"] = (
-            None if row["from"] is None else native_security_identity(root / source)
-        )
-        replacement = selection.rewritten_contents[row["destination"]]
-        if filesystem._identity(replacement) != row["to"]:
-            _fail("original selected replacement changed")
-        # A fresh COPY keeps the original's complete access-control policy,
-        # applied and witnessed through the CREATING descriptor (never a
-        # later path re-capture); a substitute or differing policy refuses
-        # before publication.
-        row["after_node"], payload_security[row["slot"]] = _stage_payload(
-            incoming / "after" / row["slot"],
-            replacement,
-            row["mode"],
-            None
-            if row["from"] is None
-            else _expected_copy_security(
-                native_security_identity(root / source), row["mode"]
-            ),
-        )
     from literate_ai.adapters.project_layout_filesystem import (
         create_witnessed_directory,
+        hold_witnessed_staging,
+        require_stage_bound,
     )
 
-    witnessed = {"directories": {}, "coordination": {}}
-    for row in created.values():
-        staged = incoming / "directories" / row["slot"]
-        with native._parent_scope(namespace, staged.parent):
-            node, security = create_witnessed_directory(staged, row["mode"])
-        row["node"] = list(node)
-        witnessed["directories"][row["slot"]] = security
-    coordination = native._stage_coordination(
-        root, incoming, components, witnessed["coordination"]
-    )
-    intent = {
-        "schema": _SCHEMA,
-        "bound": bound,
-        "plan": plan,
-        "entries": entries,
-        "original_directories": original,
-        "new_directories": created,
-        "components": components,
-        "coordination": coordination,
-        "source_coordination": native._source_coordination(
-            root, components, coordination
-        ),
-        "journal_node": list(directory_node(incoming)),
-        "journal_directories": {
-            name: list(directory_node(incoming / name)) for name in _DIRECTORIES
-        },
-        "journal_security": {
-            ".": native_security_identity(incoming),
-            **{
-                name: native_security_identity(incoming / name) for name in _DIRECTORIES
+    # The top stage sits under the SHARED journal parent: the name-filtered
+    # shared-parent creating witness (not mkdtemp). The stage and its areas
+    # stay HELD by descriptor until the intent is written: every staged write
+    # below (payload copies, created directories, coordination, intent) is
+    # created RELATIVE TO the held descriptors, never by re-resolving the
+    # path; the path is bound to the witnessed nodes before first use and
+    # before the journal node is recorded. Released before publication.
+    with ExitStack() as held_stage:
+        with native._parent_scope(namespace, destination.parent):
+            incoming, _held_parent, stage_witnesses = held_stage.enter_context(
+                hold_witnessed_staging(
+                    destination.parent, ".framework-placement-", _DIRECTORIES
+                )
+            )
+        require_stage_bound(incoming, stage_witnesses)
+        payload_security = {}
+        for index, (source, row) in enumerate(entries.items()):
+            row["slot"] = f"{index:05d}"
+            if row["from"] is None:
+                row["node"] = None
+            else:
+                node, content, mode = filesystem._file(root / source)
+                if (
+                    content != selection.original_contents[source]
+                    or filesystem._identity(content) != row["from"]
+                    or mode != row["mode"]
+                ):
+                    _fail("original framework input changed before intent")
+                if node != list(selection.observations[source]["stamp"][:3]):
+                    _fail("original framework native input changed")
+                row["node"] = node
+            row["security"] = (
+                None if row["from"] is None else native_security_identity(root / source)
+            )
+            replacement = selection.rewritten_contents[row["destination"]]
+            if filesystem._identity(replacement) != row["to"]:
+                _fail("original selected replacement changed")
+            # A fresh COPY keeps the original's complete access-control policy,
+            # applied and witnessed through the CREATING descriptor (never a
+            # later path re-capture); a substitute or differing policy refuses
+            # before publication.
+            row["after_node"], payload_security[row["slot"]] = _stage_payload(
+                incoming / "after" / row["slot"],
+                replacement,
+                row["mode"],
+                None
+                if row["from"] is None
+                else _expected_copy_security(
+                    native_security_identity(root / source), row["mode"]
+                ),
+            )
+        witnessed = {"directories": {}, "coordination": {}}
+        for row in created.values():
+            staged = incoming / "directories" / row["slot"]
+            with native._parent_scope(namespace, staged.parent):
+                node, security = create_witnessed_directory(staged, row["mode"])
+            row["node"] = list(node)
+            witnessed["directories"][row["slot"]] = security
+        coordination = native._stage_coordination(
+            root, incoming, components, witnessed["coordination"]
+        )
+        # The journal node recorded below must be the WITNESSED stage.
+        require_stage_bound(incoming, stage_witnesses)
+        intent = {
+            "schema": _SCHEMA,
+            "bound": bound,
+            "plan": plan,
+            "entries": entries,
+            "original_directories": original,
+            "new_directories": created,
+            "components": components,
+            "coordination": coordination,
+            "source_coordination": native._source_coordination(
+                root, components, coordination
+            ),
+            # The HELD stage's creation witnesses, never a path re-capture:
+            # a late path substitution cannot be recorded as the journal.
+            "journal_node": list(stage_witnesses["."][0]),
+            "journal_directories": {
+                name: list(stage_witnesses[name][0]) for name in _DIRECTORIES
             },
-        },
-        # v4: the creation-time security witness of every node the owner
-        # creates in its private staging (payload copies, created directories,
-        # fresh coordination), taken in that unpublished 0700 staging right
-        # after creation; retained residue is admitted only against these.
-        "witnesses": _creation_witnesses(
-            payload_security, created, coordination, witnessed
-        ),
-    }
-    _guard(root, plan, lease, namespace)
-    require_current_observed_framework_selection(selection)
+            "journal_security": {
+                ".": stage_witnesses["."][1],
+                **{name: stage_witnesses[name][1] for name in _DIRECTORIES},
+            },
+            # v4: the creation-time security witness of every node the owner
+            # creates in its private staging (payload copies, created directories,
+            # fresh coordination), taken in that unpublished 0700 staging right
+            # after creation; retained residue is admitted only against these.
+            "witnesses": _creation_witnesses(
+                payload_security, created, coordination, witnessed
+            ),
+        }
+        _guard(root, plan, lease, namespace)
+        require_current_observed_framework_selection(selection)
 
-    def build(node, security):
-        # The intent binds its OWN creating descriptor's witness.
-        intent["intent_node"] = node
-        intent["intent_security"] = security
-        document = {**intent, "identity": canonical_identity(intent).uri}
-        encoded = canonical_json_bytes(document) + b"\n"
-        if len(encoded) > 16 * 1024 * 1024:
-            _fail("framework intent exceeds the original metadata byte bound")
-        return encoded
+        def build(node, security):
+            # The intent binds its OWN creating descriptor's witness.
+            intent["intent_node"] = node
+            intent["intent_security"] = security
+            document = {**intent, "identity": canonical_identity(intent).uri}
+            encoded = canonical_json_bytes(document) + b"\n"
+            if len(encoded) > 16 * 1024 * 1024:
+                _fail("framework intent exceeds the original metadata byte bound")
+            return encoded
 
-    filesystem._write_witnessed(incoming / "intent.json", build)
-    for directory, _, _ in os.walk(incoming, topdown=False):
-        filesystem._flush(Path(directory))
+        filesystem._write_witnessed(incoming / "intent.json", build)
+        for directory, _, _ in os.walk(incoming, topdown=False):
+            filesystem._flush(Path(directory))
     from literate_ai.adapters.exclusive_directory import (
         publish_directory_between_owned_parents_exclusive,
     )

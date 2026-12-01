@@ -11,7 +11,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import types
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -1197,10 +1196,12 @@ def _witness_slots(intent):
     }
 
 
-def _creation_witnesses(incoming, intent, payload_security, created=None):
+def _creation_witnesses(stage_witnesses, intent, payload_security, created=None):
     # Every area's witness is the CREATING descriptor's/held handle's
     # (``after`` payloads, ``history`` copies, ``directories``, fresh
     # ``coordination``), recorded by ``_stage``; never a path re-capture.
+    # ``journal_security`` likewise comes from the held stage's creation
+    # witnesses (``hold_witnessed_staging``), never from the path.
     created = created or {}
     slots = _witness_slots(intent)
     for area, names in slots.items():
@@ -1208,9 +1209,9 @@ def _creation_witnesses(incoming, intent, payload_security, created=None):
             _fail("recovery_conflict", f"catalog {area} creation witness missing")
     return {
         "journal_security": {
-            ".": _security(incoming),
+            ".": stage_witnesses["."][1],
             **{
-                name: _security(incoming / name)
+                name: stage_witnesses[name][1]
                 for name in _journal_directories(_JOURNAL_V3)
             },
         },
@@ -1261,113 +1262,129 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
         _fail("recovery_pending", "catalog continuation already retains intent")
     # No automatic recursive cleanup: an interrupted/colliding private stage is
     # retained for inspection, never confused with authority to delete originals.
-    with _parent_scope(namespace, destination.parent):
-        incoming = Path(
-            tempfile.mkdtemp(prefix=".catalog-placement-", dir=destination.parent)
-        )
-    for name in _journal_directories(_JOURNAL):
-        with _parent_scope(namespace, incoming):
-            (incoming / name).mkdir(mode=0o700)
-    payload_security = {}
-    for ordinal, (source, entry) in enumerate(entries.items()):
-        owner._require_worktree_members(root, (source, entry["destination"]))
-        node, content, mode = owner._file(root / source)
-        if (
-            node != _observed_node(selection, source, directory=False)
-            or owner._identity(content) != entry["from"]
-            or mode != entry["mode"]
-            or content != selection.original_contents[source]
-        ):
-            _fail("plan_stale", "catalog source differs from original observation")
-        replacement = selection.rewritten_contents.get(source, content)
-        if (
-            type(replacement) is not bytes
-            or owner._identity(replacement) != entry["to"]
-        ):
-            _fail("plan_stale", "catalog replacement differs from selected plan")
-        if entry["destination"] != source and os.path.lexists(
-            root / entry["destination"]
-        ):
-            _fail("target_occupied", "catalog destination appeared after review")
-        slot = f"{ordinal:05d}"
-        # S6 constraint 4 (Codex): a fresh COPY or rewrite keeps the original's
-        # COMPLETE security identity (owner/group/ACL), applied and witnessed
-        # through the CREATING descriptor; refused before publication otherwise.
-        from literate_ai.adapters.project_layout_framework_transaction import (
-            _expected_copy_security,
-            _stage_payload,
-        )
-
-        after_node, payload_security[slot] = _stage_payload(
-            incoming / "after" / slot,
-            replacement,
-            mode,
-            _expected_copy_security(_security(root / source), mode),
-        )
-        entry.update(node=node, slot=slot, after_node=after_node)
     from literate_ai.adapters.project_layout_filesystem import (
         create_witnessed_directory,
+        hold_witnessed_staging,
+        require_stage_bound,
     )
 
-    created = {"directories": {}, "coordination": {}, "history": {}}
-    for row in new.values():
-        staged = incoming / "directories" / row["slot"]
-        with _parent_scope(namespace, staged.parent):
-            node, security = create_witnessed_directory(staged, row["mode"])
-        row["node"] = list(node)
-        created["directories"][row["slot"]] = security
-    _guard(root, plan)
-    for coordinate, node in original.items():
-        if list(directory_node(root / coordinate)) != node:
-            _fail("plan_stale", "catalog source parent changed before intent")
-    coordination = _stage_coordination(
-        root, incoming, components, created["coordination"]
-    )
-    history = _stage_history(incoming, witnesses, entries, created["history"])
-    intent = {
-        "schema": _JOURNAL if bound is None else _JOURNAL_V3,
-        **({} if bound is None else {"bound": bound}),
-        "coordination": coordination,
-        "history": history,
-        "source_coordination": _source_coordination(root, components, coordination),
-        "plan": plan,
-        "entries": entries,
-        "components": components,
-        "original_directories": original,
-        "new_directories": new,
-        "journal_node": list(directory_node(incoming)),
-        "journal_directories": {
-            name: list(directory_node(incoming / name))
-            for name in _journal_directories(_JOURNAL)
-        },
-    }
-    if bound is not None:
-        # v3: the creation-time security witness of the journal, its areas
-        # and every node the owner creates in its unpublished 0700 staging.
-        intent.update(
-            _creation_witnesses(incoming, intent, payload_security, created)
-        )
-    if bound is None:
-        intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
-        owner._write(
-            incoming / "intent.json",
-            canonical_json_bytes(catalog_intent_wire(intent)) + b"\n",
-        )
-        intent.pop("identity")
-    else:
-        # v3 binds its OWN creating descriptor's witness of ``intent.json``.
+    # Shared journal parent: name-filtered shared-parent creating witness for
+    # the top stage. The stage and its areas stay HELD by descriptor until the
+    # intent is written: every staged write below (payloads, directories,
+    # coordination, history, intent) is created RELATIVE TO the held
+    # descriptors, never by re-resolving the path; the path is bound to the
+    # witnessed nodes before first use and before the journal node is
+    # recorded. Released before the journal is moved into place.
+    with ExitStack() as held_stage:
+        with _parent_scope(namespace, destination.parent):
+            incoming, _held_parent, stage_witnesses = held_stage.enter_context(
+                hold_witnessed_staging(
+                    destination.parent,
+                    ".catalog-placement-",
+                    _journal_directories(_JOURNAL),
+                )
+            )
+        require_stage_bound(incoming, stage_witnesses)
+        payload_security = {}
+        for ordinal, (source, entry) in enumerate(entries.items()):
+            owner._require_worktree_members(root, (source, entry["destination"]))
+            node, content, mode = owner._file(root / source)
+            if (
+                node != _observed_node(selection, source, directory=False)
+                or owner._identity(content) != entry["from"]
+                or mode != entry["mode"]
+                or content != selection.original_contents[source]
+            ):
+                _fail("plan_stale", "catalog source differs from original observation")
+            replacement = selection.rewritten_contents.get(source, content)
+            if (
+                type(replacement) is not bytes
+                or owner._identity(replacement) != entry["to"]
+            ):
+                _fail("plan_stale", "catalog replacement differs from selected plan")
+            if entry["destination"] != source and os.path.lexists(
+                root / entry["destination"]
+            ):
+                _fail("target_occupied", "catalog destination appeared after review")
+            slot = f"{ordinal:05d}"
+            # S6 constraint 4 (Codex): a fresh COPY or rewrite keeps the original's
+            # COMPLETE security identity (owner/group/ACL), applied and witnessed
+            # through the CREATING descriptor; refused before publication otherwise.
+            from literate_ai.adapters.project_layout_framework_transaction import (
+                _expected_copy_security,
+                _stage_payload,
+            )
 
-        def build(node, security):
-            intent.pop("identity", None)
-            intent["intent_node"] = node
-            intent["intent_security"] = security
+            after_node, payload_security[slot] = _stage_payload(
+                incoming / "after" / slot,
+                replacement,
+                mode,
+                _expected_copy_security(_security(root / source), mode),
+            )
+            entry.update(node=node, slot=slot, after_node=after_node)
+        created = {"directories": {}, "coordination": {}, "history": {}}
+        for row in new.values():
+            staged = incoming / "directories" / row["slot"]
+            with _parent_scope(namespace, staged.parent):
+                node, security = create_witnessed_directory(staged, row["mode"])
+            row["node"] = list(node)
+            created["directories"][row["slot"]] = security
+        _guard(root, plan)
+        for coordinate, node in original.items():
+            if list(directory_node(root / coordinate)) != node:
+                _fail("plan_stale", "catalog source parent changed before intent")
+        coordination = _stage_coordination(
+            root, incoming, components, created["coordination"]
+        )
+        history = _stage_history(incoming, witnesses, entries, created["history"])
+        # The journal node recorded below must be the WITNESSED stage.
+        require_stage_bound(incoming, stage_witnesses)
+        intent = {
+            "schema": _JOURNAL if bound is None else _JOURNAL_V3,
+            **({} if bound is None else {"bound": bound}),
+            "coordination": coordination,
+            "history": history,
+            "source_coordination": _source_coordination(root, components, coordination),
+            "plan": plan,
+            "entries": entries,
+            "components": components,
+            "original_directories": original,
+            "new_directories": new,
+            # The HELD stage's creation witnesses, never a path re-capture:
+            # a late path substitution cannot be recorded as the journal.
+            "journal_node": list(stage_witnesses["."][0]),
+            "journal_directories": {
+                name: list(stage_witnesses[name][0])
+                for name in _journal_directories(_JOURNAL)
+            },
+        }
+        if bound is not None:
+            # v3: the creation-time security witness of the journal, its areas
+            # and every node the owner creates in its unpublished 0700 staging.
+            intent.update(
+                _creation_witnesses(stage_witnesses, intent, payload_security, created)
+            )
+        if bound is None:
             intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
-            return canonical_json_bytes(catalog_intent_wire(intent)) + b"\n"
+            owner._write(
+                incoming / "intent.json",
+                canonical_json_bytes(catalog_intent_wire(intent)) + b"\n",
+            )
+            intent.pop("identity")
+        else:
+            # v3 binds its OWN creating descriptor's witness of ``intent.json``.
 
-        owner._write_witnessed(incoming / "intent.json", build)
-        intent.pop("identity")
-    for directory, _, _ in os.walk(incoming, topdown=False):
-        owner._flush(Path(directory))
+            def build(node, security):
+                intent.pop("identity", None)
+                intent["intent_node"] = node
+                intent["intent_security"] = security
+                intent["identity"] = canonical_identity(catalog_intent_wire(intent)).uri
+                return canonical_json_bytes(catalog_intent_wire(intent)) + b"\n"
+
+            owner._write_witnessed(incoming / "intent.json", build)
+            intent.pop("identity")
+        for directory, _, _ in os.walk(incoming, topdown=False):
+            owner._flush(Path(directory))
     _move_directory(incoming, destination, intent["journal_node"], namespace)
     _guard_journal(root, destination, intent)
     return destination, intent
