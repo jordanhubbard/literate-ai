@@ -1,7 +1,8 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
-- Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review (see "Production
-  status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
+- Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review. The Linux x86_64
+  profile and the Windows design are IMPLEMENTED but UNQUALIFIED, and macOS is BLOCKED; each refuses typed
+  before execution (see "Per-platform implementation status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
   acceptance, nothing is a platform waiver, and root must review the exact production source first.
 - Date: 2026-11-30
 - Decision owners: directing user and literate-ai maintainers
@@ -512,6 +513,9 @@ is **release-blocking** until that platform's positive is proven. It is never co
   P10 compiles the F1, and an exhaustive interpreter checks it: 2373 rows, 0 mismatches. The same
   interpreter, run against the LIVE aarch64 F1, matches the expectation model. **Not executed.** No x86_64
   host is authorized here, so the x86_64 positive (P2–P9 on x86_64) stays unmet.
+  The PRODUCTION profile (`source_intelligence_arch.X86_64`, binding and protected owner) now implements these
+  tables and conventions; see "Per-platform implementation status". It is compiled and unit-tested only, and
+  it refuses typed before execution.
 - **macOS: positive design candidate, unproven, release-blocking.** The mechanism is a launcher-applied
   deny-default Seatbelt profile (`sandbox_init`):
   - file reads only on a per-run private copy of the snapshot and of the bound bundle;
@@ -647,14 +651,15 @@ The refuted user and mount namespace isolation, the shadow project and the host 
   - `ba2fae9f1` is the owner;
   - `2a5f84b03`, `0d814e4b0` and `8d103333f` are test-harness repairs only. The production source hashes
     are unchanged.
-- **Pinned production sources:**
+- **Pinned production sources** (SUPERSEDED by the platform batch pins below):
   - broker `2a0424a8`;
   - binding `13e94c17`;
   - protected owner `cfa121b6`;
   - `project_source_index` `5e2055be`;
   - step `ed180009`.
 - **Union proof pass.** `c2b-proofs/scripts/run_all.sh` returned rc 0 in 62.8 s (log `cf329b40…`). The fresh
-  manifest `SHA256SUMS` is `4b6312c131affb9e81daa002d2e5876bb26a929a0aa716c9845c677ba1901ea1` (326 files). The previous raw tree is archived as
+  manifest `SHA256SUMS` is `4b6312c131affb9e81daa002d2e5876bb26a929a0aa716c9845c677ba1901ea1` (326 files;
+  superseded by `6308b943…7cf2`, see "Platform batch commits and pins"). The previous raw tree is archived as
   `raw-archive/union3-a07ccdf8`.
   - It re-pins the proofs to the production source through the new **P11**: the PRODUCTION modules run
     inside a real protected owner re-exec, with ONE original deadline.
@@ -680,11 +685,95 @@ The refuted user and mount namespace isolation, the shadow project and the host 
     - `git apply --check` returned rc 0 against the C2 base plus int4's census module.
     - It must be qualified after the reviewed core merge.
 
-**Unmet (release-blocking, unchanged by this work):**
+**Step reader and residue decoder repairs (2026-12-01).** Both are Codex counters on step `ed180009`; Codex
+CLOSED both narrowly at step `61d0ef05` (`B/codex-c2-step-budget-and-retired-shadow-repair-replay.json`).
+
+- Every applied, pre-image, published, held-final and record read of the step is the finite reader
+  (`read_finite`): the budget is checked before the open, the open is `O_NONBLOCK|O_NOFOLLOW`, the read is
+  bounded by the observed size and the limit, and a growth probe and a closing identity check must hold.
+  Inside apply the budget is the ONE original one. Planning uses its own budget. Recovery, archive and residue
+  admission each get a fresh finite budget (`_RECOVERY_SECONDS`), never a reused or expired apply budget.
+- `_linearized` is finite: a per-chunk deadline, a size bound and a growth probe on the held descriptor, plus
+  a closing identity check.
+- The retired prototype's `build-shadow.json` and `check-shadow.json` carry NO authority. Their presence
+  refuses residue admission, and nothing under a named node is waived.
+- The deadline-identity recorder now records the archive and recovery intervals. Codex closed the recorder
+  boundary at test commit `aae7f7150`.
+- Step sha256: `ed18000934446db3870337af974c97f96e8538eda41de7ec1908ae116d908bd1` →
+  `61d0ef05b1393e90b69f1c2284e5969b8e17974d78d922ff3ecd4b7bce8a43d4`. This invalidates ONLY the old P11 step
+  pin. The P11 positive for the broker, binding and protected owner stands at its recorded pins until the one
+  union re-pin.
+
+**Per-platform implementation status (2026-12-01).** Codex's readiness clarification applies: in binding
+`13e94c17`, `PACKAGES` and `REVIEWED_SHAPES` cover ONLY aarch64 CodeGraph 1.6.2, and `_ld_cache` hardcoded the
+aarch64 flags. The platform batch therefore adds IMPLEMENTATION, not qualification. Every native positive
+stays OPEN. A typed refusal is never completion.
+
+| Cell | Status | Exact reason |
+|---|---|---|
+| Linux aarch64 | IMPLEMENTED; native P2–P11 executed; release acceptance on HOLD | Root's review of the exact source, the whole-envelope census (integration patch), scale and the published-1.3.1 journeys are still open. |
+| Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED (compiled and unit-tested only) | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. It has never executed natively. `require_support` and `Broker.launch` refuse typed `confinement_unavailable` before any probe or stage. |
+| Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE UNREVIEWED | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
+| Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
+| Linux x86_64: native P2–P9 | NOT EXECUTED | No x86_64 worker is available, and no dispatch is authorized. |
+| Windows | DESIGN plus gated implementation, UNQUALIFIED; output authenticity BLOCKED | `source_intelligence_windows`. **Confinement:** a job object with kill-on-close, an active-process limit of 1, no breakaway and UI limits, under a restricted low-integrity copy of the caller's token. There is no AppContainer by default: that would be a new SID, joinable by peers, so it is a proposal only. **Process custody:** a protected process and thread DACL with an `OWNER RIGHTS` ACE that removes implicit `WRITE_DAC`. **Handle custody:** held `FILE_SHARE_READ` inputs bound by file id, with an exact inherited-handle allowlist. **Reparse policy:** every component goes through `stat_is_link_or_reparse`. **Launch:** suspended, assigned to the job before resume. **Shutdown:** the job completion port's active-zero within the original deadline. The ordering and refusal invariants are unit-tested with mocks. **Blocked:** the provider writes its outputs BY PATH, and any DACL that lets it write must grant the caller's user SID, which a same-user peer holds. A conditional ACE on the AppContainer does not help, because a peer can join the AppContainer. The production entry refuses typed before any custody. No native Windows run has happened. |
+| macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
+
+The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
+refactor: `c2-platform-logs/aarch64-policy-{before,after}.json`, pinned in
+`tests/critical/test_source_intelligence_platforms.py`.
+
+**Platform batch commits and pins.** All are on `work/project-layout-001-content-c2` and none is pushed:
+
+- `1ddb2e4a9` is the step reader repair; `aae7f7150` is the recorder boundary; `c305c991a` is the platforms.
+- sha256 changes:
+  - broker `2a0424a8…113b` → `ca9b1031e60c7fb9ebc71844cc5fb41d77adb9d4bec692db49663fd4b4e83987`;
+  - binding `13e94c17…43df` → `1573a364a12e52d2ef8876d206c489a095cde13cd0d4b3500c54c511159a314b`;
+  - protected owner `cfa121b6…3a09` → `1d27043494f15b8bdee126a01089aae652a66c6c002fbb4ee464db7fef7034aa`;
+  - `project_source_index` `5e2055be…76e8` → `173ba9a5ebb71a5c6aa0ef0b03c15217e2f9e43b047c62b439245ffc70fe3275`;
+  - step `ed180009…8bd1` → `61d0ef05…43d4`.
+- New modules:
+  - `source_intelligence_arch` `bf71b858…a396`;
+  - `source_intelligence_windows` `bbc0dfae…818d`;
+  - `source_intelligence_darwin` `47be5aab…0dfe`.
+- **Focused units** run with `pl-core-venv`, excluding only the protected native runner: 119 tests in 211.8 s,
+  OK, with 10 skips (log `c2-platform-logs/units-platform-2.log`, `9802fe7c…72aa`). The 10 skips are the
+  protected-entry discovery guards. The 17-minute protected native suite was NOT run, and no census rerun was
+  made.
+- **The ONE union re-pin.**
+  - `c2b-proofs/scripts/run_all.sh` returned rc 0 in 62.8 s (`raw/union-pass.log`).
+  - P11 now also pins the three new modules (`p11_production.py` and `run_all.sh` were edited for this, so their
+    old-manifest entries mismatch, which is disclosed).
+  - The previous raw tree is archived as `raw-archive/union4-4b6312c1`, together with its manifest copy.
+  - The new manifest `SHA256SUMS` is `6308b94389ea88fc9b94e73a3928c0db6c621c4054451300f7e41517cad17cf2` (392
+    files; `-c` OK).
+  - Each result was checked individually:
+    - **P11:** plain PARITY true at 15/19 = 15/19, and git PARITY true at 18/24 = 18/24, at the new pins
+      (`raw/p11/source-pin.txt`, HEAD `c305c991a`).
+    - **P9:** unchanged.
+    - **P3:** the control accepts foreign bytes; the protected run accepts only the provider's own bytes; the
+      foreign signal refuses.
+    - **P4:** the tail case reads the output; the escape case is unwitnessed and never read; the deadline case
+      refuses.
+    - **P7:** protected and alias leave the host unchanged; the control changes it.
+    - **P8:** the control accepts forged bytes; the protected run is authentic; the path write is refused at
+      linearization and compensated; the post-linearization write is detected.
+    - **P10:** OK, with 0 mismatches.
+  - P3–P10 are HARNESS proofs; only P11 runs the production modules.
+- **Census patch.** `census.patch` `e72148fd…6bfa` still passes `git apply --check` with rc 0 against C2
+  `c305c991a`, plus int4 `5ff4fa375`'s `test_update_layout_compensation_census.py` (`7eaa4b22…`) copied
+  read-only. One hunk applies at an offset of 42 lines. It is NOT applied, and it remains the active
+  integration obligation.
+
+**Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64 execution;
-- macOS and Windows positive mechanisms;
+- Linux x86_64: reviewed CodeGraph x86_64 bundle bytes (the profile is unreviewed) and native execution of
+  P2–P9 (the implementation is unqualified);
+- Windows: a same-user output-authenticity mechanism (BLOCKED) and native qualification of the unqualified
+  design;
+- macOS: directory creating custody (BLOCKED: C1 and C7 refuted, C6 on hold), output authenticity, the
+  Darwin bundle binding and launcher (not implemented);
 - scale and full-repository qualification;
 - the published-1.3.1 and native full-release journeys;
 - independent review of the union pass.
