@@ -1131,9 +1131,13 @@ class LocalEditDispositionTests(_Journey):
         self.assertIsNone(alive())
         self.assertNotIn(key, module._ISSUED_PLANS)
 
-    def test_drifted_contained_bytes_refuse_before_any_write(self):
-        """Apply re-verifies the disposition against the moved bytes at the
-        contained coordinate: drift is ``closure_changed`` before any write."""
+    def test_drifted_predecessor_bytes_refuse_before_any_write(self):
+        """PREDECESSOR-DRIFT / COMPONENT evidence only: with the metadata
+        owner alone applied, the bytes the disposition was computed from are
+        still at the old root coordinate, and drift there is
+        ``closure_changed`` before any write. NOT integration of the
+        post-framework contained bytes at ``litai/<path>``: that drift needs
+        the real composite journey after the core merge (open acceptance)."""
         self.base(conflict=False)
         step = self.step(validator=lambda root: None)
         planned = self.planned(step)
