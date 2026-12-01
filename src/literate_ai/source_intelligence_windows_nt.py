@@ -234,8 +234,7 @@ _READ_ACCESS = {
 def reviewed_named_opens(session: int) -> tuple:
     if not isinstance(session, int) or session < 0:
         raise ValueError("the session id must be a non-negative integer")
-    return (
-        ("section", "\\knowndlls\\*"),
+    return tuple(("section", f"\\knowndlls\\{name}") for name in sorted(SYSTEM32_REVIEWED_DIRECT_IMPORTS)) + (
         ("directory", "\\knowndlls"),
         ("symlink", "\\knowndlls\\knowndllpath"),
         ("directory", f"\\sessions\\{session}\\basenamedobjects"),
@@ -264,6 +263,41 @@ SYSTEM32_REVIEWED_DIRECT_IMPORTS = frozenset({
     "user32.dll", "userenv.dll", "winmm.dll", "ws2_32.dll",  # node.exe b3094d0b
     "bcryptprimitives.dll", "ntdll.dll", "vcruntime140.dll",  # codegraph-kernel.node 45ece7c1
 })
+
+
+# API-set names imported by the reviewed images (codegraph-kernel.node 45ece7c1). They are resolved
+# by the TARGET's API-set schema inside the loader, never by a System32 file open, so they are not
+# file permissions; their host DLLs are OWED NATIVELY (W13 census), never guessed.
+SYSTEM32_API_SET_IMPORTS = frozenset({
+    "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll", "api-ms-win-crt-math-l1-1-0.dll",
+    "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "api-ms-win-crt-string-l1-1-0.dll",
+})
+
+# The dependency AUTHORITY, exact for what is derivable OFFLINE from the reviewed images. Every
+# "owed-natively" row is a fail-closed refusal until the W13 census is reviewed.
+DEPENDENCY_AUTHORITY = (
+    ("system32-direct", "reviewed", "PE import tables of node.exe b3094d0b and codegraph-kernel.node 45ece7c1 "
+     "(registry-verified win32-x64 1.6.2 tgz 2d971d24), parsed as data"),
+    ("api-sets", "owed-natively", "the six API-set names are listed; their host DLLs come from the target's "
+     "API-set schema (W13 census); no file permission is granted for them"),
+    ("knowndlls", "reviewed", "\\KnownDlls sections ONLY for the reviewed direct names (no wildcard); the "
+     "KnownDlls list itself is the target's registry and is owed natively"),
+    ("system32-transitive", "owed-natively", "the system DLL images are not available offline, so their imports "
+     "cannot be parsed; every transitive image is a sticky refusal until the W13 census is reviewed"),
+    ("ipc", "reviewed", "the session CSR ApiPort for process start only; every other ALPC/LPC/RPC port is a sticky "
+     "refusal and owed natively"),
+)
+
+
+def system32_authority_from_images(images: Iterable[bytes]) -> dict:
+    """The offline-derivable authority from the reviewed images: direct System32 names and
+    API-set names (separately). Equal to the constants for the reviewed tgz (opt-in test)."""
+    direct, api_sets = set(), set()
+    for image in images:
+        imports = pe_direct_imports(image)
+        for name in imports["import"] + imports["delay"]:
+            (api_sets if name.startswith(("api-ms-win-", "ext-ms-win-")) else direct).add(name)
+    return {"direct": frozenset(direct), "api_sets": frozenset(api_sets)}
 
 
 def pe_direct_imports(data: bytes) -> dict:
@@ -1141,6 +1175,10 @@ def candidate_c2_desktop(run_name: str, user_sid: str) -> dict:
     base["window_station_sddl"] = (f"D:P(A;;0x{station:x};;;OW)(A;;0x{station:x};;;{user_sid})"
                                    f"(A;;0x{station:x};;;S-1-5-12)")
     base["desktop_sddl"] = f"D:P(A;;0x{desktop:x};;;OW)(A;;0x{desktop:x};;;{user_sid})(A;;0x{desktop:x};;;S-1-5-12)"
+    # The station NAME is system-assigned (NULL; a name is Administrators-only), so lpDesktop is
+    # UNBOUND here and bound into the plan only from the witnessed name (two-phase check).
+    base["window_station"] = None
+    base["lp_desktop"] = None
     return base
 
 
@@ -1745,7 +1783,7 @@ class MediatedWindowsBroker:
             (plan.active_process_limit == 1, "active-process limit"),
             (plan.process_sddl == protected_object_sddl(user), "process SDDL"),
             (plan.thread_sddl == protected_object_sddl(user, thread=True), "thread SDDL"),
-            (plan.desktop == desktop["lp_desktop"], "lpDesktop (the private c2 desktop)"),
+            (plan.desktop is None, "lpDesktop (phase 1: unbound until the private desktop is witnessed)"),
             (plan.creation_flags == DEBUG_ONLY_THIS_PROCESS | desktop["creation_flags"], "creation flags"),
             (len(plan.inherited) == 3 and set(plan.inherited) == set(plan.inherited[:3]) and not plan.inputs,
              "inheritance (stdio only; inputs are served by 2c)"),
@@ -1755,15 +1793,32 @@ class MediatedWindowsBroker:
             _refuse(UNAVAILABLE, "the mediated launch plan is not the canonical c2 plan: " + "; ".join(reasons))
         return desktop
 
+    def _bind_desktop(self, desktop_spec: dict, created) -> None:
+        """PHASE 2, after the private desktop is created and witnessed and BEFORE any job or child:
+        lpDesktop is formed ONLY from the witnessed system-assigned station name, bound into a new
+        plan that differs from the phase-1 plan in nothing else, and that plan is re-checked."""
+        import dataclasses
+
+        from literate_ai.source_intelligence_windows import system_station_name_ok
+
+        if not created.witness or not all(created.witness.values()) \
+                or not system_station_name_ok(created.station_name):
+            _refuse(UNAVAILABLE, "the private c2 desktop was not witnessed as planned")
+        expected = f"{created.station_name}\\{desktop_spec['desktop']}"
+        if created.lp_desktop != expected:
+            _refuse(UNAVAILABLE, "the private c2 desktop's lpDesktop is not formed from its witnessed station name")
+        bound = dataclasses.replace(self.plan, desktop=expected)
+        if dataclasses.replace(bound, desktop=None) != self.plan:
+            _refuse(UNAVAILABLE, "phase-2 binding changed more than lpDesktop")
+        self.plan = bound
+
     def run(self):
         desktop_spec = self._check_plan()
         ports, plan = self.ports, self.plan
         self.deadline.require("windows mediated launch")
-        self.desktop = ports.create_private_desktop(desktop_spec)  # created + witnessed, never opened
+        self.desktop = ports.create_private_desktop(desktop_spec)  # created (NULL name) + witnessed, never opened
         try:
-            if self.desktop.lp_desktop != plan.desktop or not self.desktop.witness \
-                    or not all(self.desktop.witness.values()):
-                _refuse(UNAVAILABLE, "the private c2 desktop was not witnessed as planned")
+            self._bind_desktop(desktop_spec, self.desktop)
             self.events.append("desktop")
             self._launch()
         finally:

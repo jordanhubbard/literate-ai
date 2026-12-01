@@ -189,12 +189,33 @@ class WindowsLaunchPlan:
 @dataclass(frozen=True)
 class PrivateDesktop:
     """A broker-CREATED private window station + desktop (c2), held for the run. ``witness`` is
-    the native read-back (names, exact DACL bytes, protected control) made at creation."""
+    the native read-back (names, exact DACL bytes, protected control) made at creation;
+    ``station_name`` is the SYSTEM-ASSIGNED name read back by handle (UOI_NAME), and
+    ``lp_desktop`` = "<station_name>\\<desktop>" is bound into the plan only after it."""
 
     lp_desktop: str
     station: int
     desktop: int
     witness: dict = field(default_factory=dict, compare=False, hash=False)
+    station_name: str = ""
+
+
+# The NAMED station path: CreateWindowStationW documents a NAME as Administrators-only, so it
+# stays REFUSED until natively qualified unelevated (W12-station-named-unelevated). Never flipped
+# by inference.
+NAMED_STATION_QUALIFIED = False
+# One mediated run per logon session: CWF_CREATE_ONLY refuses a second same-session station across
+# processes (the system forms ONE name per logon session); this guard refuses a second one inside
+# this process BEFORE any call.
+_LIVE_PRIVATE_STATIONS: set = set()
+
+
+def system_station_name_ok(name) -> bool:
+    """A witnessed system-assigned station name: non-empty text, at most 256 characters, no
+    backslash (it is joined into lpDesktop) and no control character. Its exact system format is
+    undocumented and is NOT asserted (a native row records it)."""
+    return (isinstance(name, str) and 0 < len(name) <= 256 and "\\" not in name
+            and not any(ord(ch) < 32 for ch in name))
 
 
 class WindowsPorts(Protocol):
@@ -1961,22 +1982,25 @@ class Win32Ports:  # pragma: no cover - Windows only
             self.LocalFree(descriptor)
 
     def create_private_desktop(self, spec: dict) -> PrivateDesktop:
-        """CREATE (never open) the per-run window station (CWF_CREATE_ONLY) and its desktop with
-        the c2 protected descriptors, then WITNESS them: names, exact DACL bytes and the protected
-        flag read back by handle. CreateDesktopW creates in the CALLER's window station, so the
-        process station is switched to the new one only around that call and always restored.
-        Any mismatch closes both and raises. NEVER EXECUTED.
+        """CREATE (never open) the per-run window station and its desktop with the c2 protected
+        descriptors, then WITNESS them. NEVER EXECUTED.
 
-        STATION NAME (OPEN, Codex): the CreateWindowStationW documentation states that only
-        Administrators may pass a station NAME; this path passes ``spec["window_station"]``, so it
-        is expected to fail unelevated and needs native unelevated qualification
-        (W12-station-named-unelevated). Design response, NOT implemented: pass NULL, so the system
-        forms the name from the caller's logon session; keep CWF_CREATE_ONLY (a pre-existing
-        same-session station, a concurrent run or a peer's, refuses: denial of service only, never
-        attach); WITNESS the assigned name through UOI_NAME and bind ``lpDesktop`` =
-        "<witnessed name>\\provider" into the plan AFTER creation and BEFORE CreateProcessAsUserW
-        (a two-phase plan check). The name is predictable per logon session, so peer opens remain
-        governed by the unchanged protected DACL. Only one mediated run per logon session at once."""
+        - The station NAME is NULL (``spec["window_station"] is None``): the system forms it from
+          the caller's logon session. A named spec is REFUSED before any call while
+          ``NAMED_STATION_QUALIFIED`` is False (Administrators-only per the documentation).
+        - ``CWF_CREATE_ONLY`` is kept: if the same-session station already exists (a concurrent
+          run or a peer's), creation FAILS (denial of service only); it is never attached.
+        - A second private desktop in this process is refused before any call (one mediated run
+          per logon session).
+        - CreateDesktopW creates in the CALLER's station, so the process station is switched only
+          around that call and always restored.
+        - Witness by handle: the assigned station name (UOI_NAME, ``system_station_name_ok``),
+          the desktop name, exact DACL bytes and the protected flag of both. ``lp_desktop`` is
+          formed ONLY from the witnessed name. Any mismatch closes both and raises."""
+        if spec.get("window_station") is not None and not NAMED_STATION_QUALIFIED:
+            raise OSError(5, "a NAMED window station is Administrators-only and not natively qualified unelevated")
+        if _LIVE_PRIVATE_STATIONS:
+            raise OSError(170, "a private c2 desktop is already live: one mediated run per logon session")
         u = self._user32()
         station_sa, station_sd = self._attributes(spec["window_station_sddl"])
         desktop_sa, desktop_sd = self._attributes(spec["desktop_sddl"])
@@ -1985,19 +2009,21 @@ class Win32Ports:  # pragma: no cover - Windows only
             original = u.GetProcessWindowStation()
             if not original:
                 self._fail("GetProcessWindowStation")
-            station = self._handle(u.CreateWindowStationW(spec["window_station"], self.CWF_CREATE_ONLY,
+            station = self._handle(u.CreateWindowStationW(spec.get("window_station"), self.CWF_CREATE_ONLY,
                                                           self.STATION_ACCESS, self.c.byref(station_sa)),
-                                   "CreateWindowStationW")
+                                   "CreateWindowStationW(NULL name, CWF_CREATE_ONLY)")
             self._check(u.SetProcessWindowStation(station), "SetProcessWindowStation(private)")
             try:
                 desktop = self._handle(u.CreateDesktopW(spec["desktop"], None, None, 0, self.DESKTOP_ACCESS,
                                                         self.c.byref(desktop_sa)), "CreateDesktopW")
             finally:
                 self._check(u.SetProcessWindowStation(original), "SetProcessWindowStation(restore)")
+            station_name = self._object_name(station)
             station_acl, station_protected = self._window_object_dacl(station)
             desktop_acl, desktop_protected = self._window_object_dacl(desktop)
             witness = {
-                "station_name": self._object_name(station) == spec["window_station"],
+                "station_name": system_station_name_ok(station_name) and (
+                    spec.get("window_station") is None or station_name == spec["window_station"]),
                 "desktop_name": self._object_name(desktop) == spec["desktop"],
                 "station_dacl": station_acl == self._expected_acl(spec["window_station_sddl"]),
                 "desktop_dacl": desktop_acl == self._expected_acl(spec["desktop_sddl"]),
@@ -2006,7 +2032,9 @@ class Win32Ports:  # pragma: no cover - Windows only
             }
             if not all(witness.values()):
                 raise OSError(1, f"the private desktop did not read back: {witness}")
-            return PrivateDesktop(spec["lp_desktop"], station, desktop, witness)
+            created = PrivateDesktop(f"{station_name}\\{spec['desktop']}", station, desktop, witness, station_name)
+            _LIVE_PRIVATE_STATIONS.add(station)
+            return created
         except BaseException:
             if desktop is not None:
                 u.CloseDesktop(desktop)
@@ -2019,8 +2047,11 @@ class Win32Ports:  # pragma: no cover - Windows only
 
     def close_private_desktop(self, desktop: PrivateDesktop) -> None:
         u = self._user32()
-        u.CloseDesktop(desktop.desktop)
-        u.CloseWindowStation(desktop.station)
+        try:
+            u.CloseDesktop(desktop.desktop)
+            u.CloseWindowStation(desktop.station)
+        finally:
+            _LIVE_PRIVATE_STATIONS.discard(desktop.station)
 
     CREATE_NEW = 1
     FILE_ATTRIBUTE_NORMAL = 0x80

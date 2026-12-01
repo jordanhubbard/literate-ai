@@ -755,6 +755,24 @@ class System32Table(unittest.TestCase):
             struct.pack_into("<I", data, optional + 112 + 8 * 13, rva(dly))
         return bytes(data)
 
+    def test_knowndlls_are_exact_reviewed_names_not_a_wildcard(self):
+        m, _ = make_mediator()
+        self.assertEqual(m.named_object("NtOpenSection", "\\KnownDlls\\kernel32.dll", 0xD).action, "continue")
+        self.assertIsNotNone(m.named_object("NtOpenSection", "\\KnownDlls\\kernelbase.dll", 0xD).sticky)  # transitive: owed
+        self.assertIsNotNone(m.named_object("NtOpenSection", "\\KnownDlls\\ucrtbase.dll", 0xD).sticky)  # api-set host: owed
+        sections = [n for k, n in nt.reviewed_named_opens(1) if k == "section"]
+        self.assertEqual(sorted(sections), sorted(f"\\knowndlls\\{n}" for n in nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS))
+        self.assertFalse(any(n.endswith("*") for _, n in nt.reviewed_named_opens(1)))
+
+    def test_dependency_authority_rows(self):
+        rows = {name: status for name, status, _ in nt.DEPENDENCY_AUTHORITY}
+        self.assertEqual(rows, {"system32-direct": "reviewed", "api-sets": "owed-natively", "knowndlls": "reviewed",
+                                "system32-transitive": "owed-natively", "ipc": "reviewed"})
+        self.assertFalse(nt.SYSTEM32_API_SET_IMPORTS & nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS)
+        m, _ = make_mediator()
+        for name in sorted(nt.SYSTEM32_API_SET_IMPORTS):  # never a file permission
+            self.assertIsNotNone(open_(m, f"\\??\\C:\\Windows\\System32\\{name}", 0x100021, 5, nt.FILE_OPEN, 0x60).sticky)
+
     def test_pe_direct_imports_parse_bytes(self):
         image = self._pe(["KERNEL32.dll", "api-ms-win-crt-heap-l1-1-0.dll"], delay=["USER32.dll"])
         self.assertEqual(nt.pe_direct_imports(image), {"import": ["kernel32.dll", "api-ms-win-crt-heap-l1-1-0.dll"],
@@ -779,6 +797,8 @@ class System32Table(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest()[:8], digest)
                 images.append(data)
         self.assertEqual(nt.system32_table_from_images(images), nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS)
+        self.assertEqual(nt.system32_authority_from_images(images),
+                         {"direct": nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS, "api_sets": nt.SYSTEM32_API_SET_IMPORTS})
 
 
 class _Fn:
@@ -976,9 +996,11 @@ class _BrokerPorts:
         self.witness = witness
 
     def create_private_desktop(self, spec):
-        self.events.append(("desktop", spec["lp_desktop"]))
+        self.events.append(("desktop", spec["window_station"], spec["lp_desktop"]))
         witness = self.witness if self.witness is not None else {"station_dacl": True, "desktop_dacl": True}
-        return win.PrivateDesktop(spec["lp_desktop"], 0x501, 0x601, witness)
+        name = getattr(self, "station_name", "Service-0x0-3e7$")
+        lp = getattr(self, "lp_override", f"{name}\\{spec['desktop']}")
+        return win.PrivateDesktop(lp, 0x501, 0x601, witness, name)
 
     def close_private_desktop(self, desktop):
         self.events.append(("close-desktop", desktop.station, desktop.desktop))
@@ -1024,7 +1046,7 @@ class WiredBroker(unittest.TestCase):
                       active_process_limit=1, token=nt.candidate_c2_token(USER),
                       process_sddl=win.protected_object_sddl(USER), thread_sddl=win.protected_object_sddl(USER, thread=True),
                       inherited=(11, 12, 13), creation_flags=win.DEBUG_ONLY_THIS_PROCESS | desktop["creation_flags"],
-                      desktop=desktop["lp_desktop"])
+                      desktop=None)  # phase 1: bound only from the witnessed station name
         fields.update(changes)
         return win.WindowsLaunchPlan(**fields)
 
@@ -1045,7 +1067,8 @@ class WiredBroker(unittest.TestCase):
         self.assertEqual(caught.exception.code, nt.UNAVAILABLE)  # 2d: never read, never accepted
         self.assertEqual(broker.events, ["desktop", "job", "token", "suspended-debugged", "assigned", "resumed",
                                          "exited-0", "active-zero"])
-        self.assertEqual(ports.events[0], ("desktop", "litai-si-r1\\provider"))
+        self.assertEqual(ports.events[0], ("desktop", None, None))  # NULL station name, lpDesktop unbound
+        self.assertEqual(broker.plan.desktop, "Service-0x0-3e7$\\provider")  # phase 2: from the witness
         self.assertEqual(ports.events[3], ("create", win.MEDIATED_CREATION_FLAGS))
         self.assertEqual(ports.events[2], ("token", nt.DEFAULT_DACL_NO_PEER))
         self.assertEqual(ports.events[-1], ("close-desktop", 0x501, 0x601))
@@ -1069,13 +1092,26 @@ class WiredBroker(unittest.TestCase):
                         {"ui_limits": 0}, {"active_process_limit": 2},
                         {"process_sddl": ""}, {"thread_sddl": ""}, {"process_sddl": user_only},
                         {"thread_sddl": win.protected_object_sddl(USER)},  # the process form on a thread
-                        {"desktop": None}, {"desktop": "WinSta0\\Default"}, {"desktop": "litai-si-r2\\provider"}):
+                        {"desktop": "WinSta0\\Default"}, {"desktop": "litai-si-r1\\provider"},
+                        {"desktop": "Service-0x0-3e7$\\provider"}):  # any pre-bound lpDesktop refuses in phase 1
             ports = _BrokerPorts()
             broker, _, _ = self.run_broker(ports, [], self.plan(**changes))
             with self.assertRaises(ProjectSourceIntelligenceError) as caught:
                 broker.run()
             self.assertEqual(caught.exception.code, nt.UNAVAILABLE)
             self.assertEqual(ports.events, [], changes)  # no desktop, job, token or child
+
+    def test_phase_two_binds_only_the_witnessed_name(self):
+        for attribute, value in (("station_name", "bad\\name"), ("station_name", ""),
+                                 ("lp_override", "WinSta0\\Default")):
+            ports = _BrokerPorts()
+            setattr(ports, attribute, value)
+            broker, _, _ = self.run_broker(ports, [])
+            with self.assertRaises(ProjectSourceIntelligenceError):
+                broker.run()
+            self.assertNotIn("job", ports.events, (attribute, value))
+            self.assertEqual(ports.events[-1], ("close-desktop", 0x501, 0x601))
+            self.assertIsNone(broker.plan.desktop)  # never bound
 
     def test_an_unwitnessed_desktop_refuses_and_is_closed(self):
         ports = _BrokerPorts(witness={"station_dacl": True, "desktop_dacl": False})
@@ -1106,7 +1142,9 @@ class FakeKernel:
     Every fake security descriptor is a buffer whose first 8 bytes are an id; its "ACL" is the
     ACL header plus the SDDL bytes, so exact ACL-byte comparisons are meaningful."""
 
-    def __init__(self, ignore_default_dacl=False, tamper_desktop=False, fail_create_desktop=False):
+    def __init__(self, ignore_default_dacl=False, tamper_desktop=False, fail_create_desktop=False,
+                 existing_session_station=False):
+        self.existing_session_station = existing_session_station
         import ctypes
 
         self.c = ctypes
@@ -1263,7 +1301,12 @@ class FakeKernel:
         return handle
 
     def CreateWindowStationW(self, name, flags, access, attributes):
-        self.station_flags = flags
+        self.station_flags, self.station_requested_name = flags, name
+        if name is None:
+            if self.existing_session_station and flags & 0x1:  # CWF_CREATE_ONLY: never attach
+                self.denied.append(("CreateWindowStationW-exists", None, flags))
+                return 0
+            name = "Service-0x0-3e7$"  # the system forms ONE name per logon session
         self.rights[0x501] = access
         return self._window_object(0x501, attributes, name)
 
@@ -1306,6 +1349,10 @@ class _KernelDll:
 
 class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
     """The REAL Win32Ports methods with every Win32 call recorded at a fake-DLL boundary."""
+
+    def setUp(self):
+        win._LIVE_PRIVATE_STATIONS.clear()
+        self.addCleanup(win._LIVE_PRIVATE_STATIONS.clear)
 
     def ports(self, **kernel_options):
         kernel = FakeKernel(**kernel_options)
@@ -1351,7 +1398,9 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
         ports, kernel = self.ports()
         spec = nt.candidate_c2_desktop("r1", USER)
         desktop = ports.create_private_desktop(spec)
-        self.assertEqual((desktop.lp_desktop, desktop.station, desktop.desktop), ("litai-si-r1\\provider", 0x501, 0x601))
+        self.assertIsNone(kernel.station_requested_name)  # NULL: the system assigns the name
+        self.assertEqual((desktop.lp_desktop, desktop.station, desktop.desktop, desktop.station_name),
+                         ("Service-0x0-3e7$\\provider", 0x501, 0x601, "Service-0x0-3e7$"))
         self.assertTrue(all(desktop.witness.values()))
         self.assertEqual(kernel.station_flags, ports.CWF_CREATE_ONLY)  # never attach to an existing station
         switches = [args[0] for n, args in kernel.log if n == "SetProcessWindowStation"]
@@ -1414,6 +1463,42 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
         self.assertEqual(kernel.denied[0][0], "SetTokenInformation")
         self.assertFalse(kernel._has(0x999, 0x40, "DuplicateHandle"))  # an unknown handle holds no right
 
+    def test_named_station_is_refused_before_any_call(self):
+        ports, kernel = self.ports()
+        spec = dict(nt.candidate_c2_desktop("r1", USER), window_station="litai-si-r1")
+        self.assertFalse(win.NAMED_STATION_QUALIFIED)
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(spec)
+        self.assertEqual(kernel.log, [])
+
+    def test_an_existing_same_session_station_refuses_and_is_never_attached(self):
+        ports, kernel = self.ports(existing_session_station=True)
+        ports.c = type("C", (), {**{k: getattr(ports.c, k) for k in dir(ports.c) if not k.startswith("_")},
+                                 "get_last_error": staticmethod(lambda: 5)})
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(kernel.station_flags, ports.CWF_CREATE_ONLY)
+        self.assertNotIn("CreateDesktopW", self.names(kernel))
+        self.assertNotIn("SetProcessWindowStation", self.names(kernel))
+        self.assertEqual(kernel.station, 0x111)
+        self.assertEqual(win._LIVE_PRIVATE_STATIONS, set())
+
+    def test_one_mediated_run_per_logon_session_in_this_process(self):
+        ports, kernel = self.ports()
+        first = ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        calls = len(kernel.log)
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r2", USER))
+        self.assertEqual(len(kernel.log), calls)  # refused before any call
+        ports.close_private_desktop(first)
+        self.assertEqual(win._LIVE_PRIVATE_STATIONS, set())
+        ports.create_private_desktop(nt.candidate_c2_desktop("r2", USER))  # free again after close
+
+    def test_a_witnessed_station_name_must_be_joinable(self):
+        for name, ok in (("Service-0x0-3e7$", True), ("", False), ("a\\b", False), ("x\x01", False),
+                         ("n" * 257, False), (None, False)):
+            self.assertEqual(win.system_station_name_ok(name), ok, name)
+
     def test_a_tampered_desktop_dacl_refuses_and_closes_both(self):
         ports, kernel = self.ports(tamper_desktop=True)
         with self.assertRaises(OSError):
@@ -1443,9 +1528,10 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
             return 1
 
         ports.CreateProcessAsUserW = create
-        plan = WiredBroker().plan(creation_flags=win.MEDIATED_CREATION_FLAGS | 0x10)  # + CREATE_NEW_CONSOLE
+        plan = WiredBroker().plan(creation_flags=win.MEDIATED_CREATION_FLAGS | 0x10,  # + CREATE_NEW_CONSOLE
+                                  desktop="Service-0x0-3e7$\\provider")  # a phase-2 bound plan
         ports.create_suspended(plan, 0x71)
-        self.assertEqual(captured["desktop"], "litai-si-r1\\provider")
+        self.assertEqual(captured["desktop"], "Service-0x0-3e7$\\provider")
         self.assertEqual(captured["flags"] & 0x10, 0)  # an unlisted flag never passes
         self.assertEqual(captured["flags"] & win.MEDIATED_CREATION_FLAGS, win.MEDIATED_CREATION_FLAGS)
 
