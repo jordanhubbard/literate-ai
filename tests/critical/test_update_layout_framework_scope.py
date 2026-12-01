@@ -1029,5 +1029,72 @@ class DirEntryTypeFallbackTests(unittest.TestCase):
         self.assertNotIn(rows[0]["path"].rsplit("/", 1)[-1], stats)
 
 
+class RawReadBoundTests(unittest.TestCase):
+    """Codex buffered-read counter at the UNDERLYING read(2) level: the leaf
+    read helpers request at most the observed size plus ONE growth-probe
+    byte, and a leaf that grows after its observation is refused without
+    reading past that reservation (no buffered read-ahead)."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.leaf = self.root / "candidate.bin"
+        self.leaf.write_bytes(b"x" * 100)
+        self.cursor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.cursor)
+
+    def grown_read(self, call):
+        before = self.leaf.stat()
+        node = (before.st_dev, before.st_ino)
+        real_read, real_fstat = os.read, os.fstat
+        requests, returned, grown = [], [], []
+
+        def read(descriptor, count):
+            value = real_fstat(descriptor)
+            mine = (value.st_dev, value.st_ino) == node
+            if mine and not grown:
+                grown.append(True)
+                with self.leaf.open("ab") as stream:  # same inode, grows
+                    stream.write(b"y" * 32668)
+            data = real_read(descriptor, count)
+            if mine:
+                requests.append(count)
+                returned.append(len(data))
+            return data
+
+        def buffered(*_args, **_kwargs):
+            raise AssertionError("buffered leaf read (read-ahead past reservation)")
+
+        with patch.object(os, "read", read), patch.object(os, "fdopen", buffered):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                call(before)
+        self.assertTrue(grown)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_source_changed"
+        )
+        self.assertIn("grew", raised.exception.message)
+        self.assertLessEqual(sum(requests), before.st_size + 1, requests)
+        self.assertLessEqual(sum(returned), before.st_size + 1, returned)
+        self.assertEqual(requests[-1], 1)  # the single growth probe
+
+    def test_read_never_reads_past_the_reservation(self):
+        self.grown_read(
+            lambda before: observation._read(
+                self.cursor, self.leaf.name, self.leaf, before
+            )
+        )
+
+    def test_scan_never_reads_past_the_reservation(self):
+        import re
+
+        pattern = re.compile(re.escape(b"docs/user/project-layout.md"))
+        self.grown_read(
+            lambda before: observation._scan(
+                self.cursor, self.leaf.name, self.leaf, before, pattern
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

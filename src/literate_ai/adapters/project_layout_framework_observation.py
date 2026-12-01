@@ -396,10 +396,21 @@ def _read(cursor, name, path, before):
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(before):
             _fail("source leaf changed while opening")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            # At most the observed size plus one growth-probe byte (never
-            # beyond ``_MAX_FILE + 1``); growth or shrink refuses below.
-            content = stream.read(min(before.st_size, _MAX_FILE) + 1)
+        # Unbuffered, exact requests on the descriptor: every read(2) asks
+        # for at most what remains of the observed size (never beyond
+        # ``_MAX_FILE``), then ONE charged one-byte growth probe. A buffered
+        # stream would read ahead past the reservation before refusing.
+        limit = min(before.st_size, _MAX_FILE)
+        chunks, seen = [], 0
+        while seen < limit:
+            chunk = os.read(descriptor, min(1024 * 1024, limit - seen))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            seen += len(chunk)
+        if seen == limit and os.read(descriptor, 1):
+            _fail("source leaf grew while reading")
+        content = b"".join(chunks)
         if (
             len(content) != before.st_size
             or _stamp(os.fstat(descriptor)) != _stamp(before)
