@@ -866,6 +866,7 @@ class NestedChargeOwnerTests(unittest.TestCase):
         self.assertEqual(len(outer["charged"]), observation._MAX_ENTRIES)
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX directory-descriptor walk")
 class DirEntryTypeFallbackTests(unittest.TestCase):
     """DT_UNKNOWN fallback (network filesystems): a DirEntry type query may
     stat. The walk never asks a DirEntry for a type; every consumer-side
@@ -1029,6 +1030,7 @@ class DirEntryTypeFallbackTests(unittest.TestCase):
         self.assertNotIn(rows[0]["path"].rsplit("/", 1)[-1], stats)
 
 
+@unittest.skipUnless(hasattr(os, "O_DIRECTORY"), "POSIX directory descriptors")
 class RawReadBoundTests(unittest.TestCase):
     """Codex buffered-read counter at the UNDERLYING read(2) level: the leaf
     read helpers request at most the observed size plus ONE growth-probe
