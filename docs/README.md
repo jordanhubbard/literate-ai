@@ -145,6 +145,7 @@ lists the per-project fields and their defaults.
 - [Proposed inactive development evidence for the bound roadmap unit](decisions/0078-inactive-development-evidence.md)
 - [Same-execution native-input mediation, observation only](decisions/0079-native-input-mediation.md)
 - [Accepted admitted-source continuation in the admitting command](decisions/0080-admitted-source-continuation.md)
+- [Proposed covered semantic composition for project documentation](decisions/0081-covered-semantic-composition.md)
 - [User-directed work loop](architecture/user-directed-work-loop.md)
 - [Project release protocol](architecture/project-releases.md)
 - [Skill architecture](architecture/skills.md)
