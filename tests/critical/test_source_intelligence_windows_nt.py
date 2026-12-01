@@ -1115,6 +1115,20 @@ class FakeKernel:
         self.ignore_default_dacl, self.tamper_desktop, self.fail_create_desktop = (
             ignore_default_dacl, tamper_desktop, fail_create_desktop)
         self.window_objects, self.station = {}, 0x111
+        # The rights EACH handle was opened with; every security, query, creation and duplication
+        # call below checks them (Codex access-mask counter). 0x111 = the caller's own station.
+        self.rights = {0x111: 0x37F}
+        self.denied = []
+
+    def _h(self, handle):
+        return handle.value if hasattr(handle, "value") else handle
+
+    def _has(self, handle, needed, call):
+        granted = self.rights.get(self._h(handle), 0)
+        if granted & needed != needed:
+            self.denied.append((call, self._h(handle), needed))
+            return False
+        return True
 
     def _acl(self, text):
         payload = text.encode()
@@ -1169,16 +1183,22 @@ class FakeKernel:
         return self.c.string_at(address, size)
 
     def SetTokenInformation(self, token, kind, info, size):
+        if not self._has(token, 0x80, "SetTokenInformation"):  # TOKEN_ADJUST_DEFAULT (default DACL and IL)
+            return 0
         if kind == 6 and not self.ignore_default_dacl:
             self.token_default[token] = self._acl_bytes_at(info._obj.value)
         return 1
 
     def SetKernelObjectSecurity(self, token, information, descriptor):
+        if not self._has(token, 0x00040000, "SetKernelObjectSecurity"):  # WRITE_DAC
+            return 0
         acl_address = self.sds[self._key(descriptor)][0]
         self.token_object[token] = (self._acl_bytes_at(acl_address), bool(information & 0x80000000))
         return 1
 
     def GetTokenInformation(self, token, kind, buffer, size, returned):
+        if not self._has(token, 0x8, "GetTokenInformation"):  # TOKEN_QUERY
+            return 0
         if buffer is None:
             self._set(returned, 8)
             return 0
@@ -1188,6 +1208,8 @@ class FakeKernel:
         return 1
 
     def GetKernelObjectSecurity(self, token, information, buffer, size, needed):
+        if not self._has(token, 0x00020000, "GetKernelObjectSecurity"):  # READ_CONTROL
+            return 0
         if buffer is None:
             self._set(needed, 64)
             return 0
@@ -1198,14 +1220,23 @@ class FakeKernel:
 
     def OpenProcessToken(self, process, access, out):
         self._set(out, 0x70)
+        self.rights[0x70] = access
         return 1
 
     def CreateRestrictedToken(self, own, flags, denied, deny, privileges, privilege_list, count, restricting, out):
         self._set(out, 0x71)
+        self.rights[0x71] = self.rights.get(self._h(own), 0)  # the same access as the source handle
+        return 1
+
+    def DuplicateHandle(self, source_process, source, target_process, target, access, inherit, options):
+        if not self._has(source_process, 0x40, "DuplicateHandle"):  # PROCESS_DUP_HANDLE
+            return 0
         return 1
 
     def GetSecurityInfo(self, handle, kind, information, owner, group, dacl, sacl, descriptor):
-        acl_bytes, protected = self.window_objects[handle]
+        if information & 0x4 and not self._has(handle, 0x00020000, "GetSecurityInfo"):  # DACL needs READ_CONTROL
+            return 5
+        acl_bytes, protected = self.window_objects[self._h(handle)]
         acl = self._acl_from_bytes(acl_bytes)
         self._set(dacl, self.c.addressof(acl))
         self._set(descriptor, self.c.addressof(self._sd(acl_bytes, protected)))
@@ -1233,14 +1264,27 @@ class FakeKernel:
 
     def CreateWindowStationW(self, name, flags, access, attributes):
         self.station_flags = flags
+        self.rights[0x501] = access
         return self._window_object(0x501, attributes, name)
 
     def CreateDesktopW(self, name, device, mode, flags, access, attributes):
-        if self.fail_create_desktop:
+        if self.fail_create_desktop or not self._has(self.station, 0x8, "CreateDesktopW"):  # WINSTA_CREATEDESKTOP
             return 0
+        # CreateDesktopW's OWN documented prerequisites on the requested mask: DESKTOP_CREATEWINDOW,
+        # and READOBJECTS|WRITEOBJECTS whenever READ_CONTROL, WRITE_DAC or WRITE_OWNER is requested.
+        own = 0x2 | (0x1 | 0x80 if access & (0x00020000 | 0x00040000 | 0x00080000) else 0)
+        if access & own != own:
+            self.denied.append(("CreateDesktopW-own", access, own))
+            return 0
+        self.rights[0x601] = access
         return self._window_object(0x601, attributes, name)
 
     def GetUserObjectInformationW(self, handle, index, buffer, size, needed):
+        # UOI_NAME: WINSTA_READATTRIBUTES on a station, DESKTOP_READOBJECTS on a desktop
+        # (the broker's documented assumption; a native row confirms it).
+        if not self._has(handle, 0x2 if self._h(handle) == 0x501 else 0x1, "GetUserObjectInformationW"):
+            self._set(needed, 0)
+            return 0
         encoded = self.names[handle].encode("utf-16-le") + b"\0\0"
         if buffer is None:
             self._set(needed, len(encoded))
@@ -1315,6 +1359,60 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
         self.assertEqual(kernel.station, 0x111)
         ports.close_private_desktop(desktop)
         self.assertEqual([n for n in self.names(kernel) if n.startswith("Close")][-2:], ["CloseDesktop", "CloseWindowStation"])
+
+    def test_codex_counter_first_desktop_repair_mask_is_refused_by_createdesktopw(self):
+        ports, kernel = self.ports()
+        ports.DESKTOP_ACCESS = 0x00020001
+        ports.c = type("C", (), {**{k: getattr(ports.c, k) for k in dir(ports.c) if not k.startswith("_")},
+                                 "get_last_error": staticmethod(lambda: 5)})
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(kernel.denied, [("CreateDesktopW-own", 0x00020001, 0x2 | 0x1 | 0x80)])
+        self.assertEqual(kernel.station, 0x111)
+
+    def test_codex_counter_old_station_mask_has_no_read_control(self):
+        """WINSTA_ALL_ACCESS 0x37F carries no READ_CONTROL, so the DACL read-back fails (5)."""
+        ports, kernel = self.ports()
+        ports.STATION_ACCESS = 0x37F
+        with self.assertRaises(OSError) as caught:
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(caught.exception.errno, 5)
+        self.assertEqual(kernel.denied, [("GetSecurityInfo", 0x501, 0x00020000)])
+        self.assertEqual(kernel.station, 0x111)
+        self.assertIn("CloseWindowStation", self.names(kernel))
+
+    def test_the_requested_rights_are_exactly_what_the_later_calls_need(self):
+        ports, kernel = self.ports()
+        ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(kernel.denied, [])
+        self.assertEqual(kernel.rights[0x501], 0x00020000 | 0x2 | 0x8)  # READ_CONTROL, READATTRIBUTES, CREATEDESKTOP
+        # the documented minimal desktop set: READ_CONTROL + CREATEWINDOW + READOBJECTS|WRITEOBJECTS
+        self.assertEqual(kernel.rights[0x601], 0x00020000 | 0x2 | 0x1 | 0x80)
+        for handle in (0x501, 0x601):
+            self.assertFalse(kernel.rights[handle] & (0x00040000 | 0x00080000))  # no WRITE_DAC / WRITE_OWNER
+        ports.restricted_token(nt.candidate_c2_token(USER))
+        self.assertEqual(kernel.denied, [])
+
+    def test_each_missing_right_is_refused_at_the_boundary(self):
+        for attribute, value in (("STATION_ACCESS", 0x00020000 | 0x2), ("DESKTOP_ACCESS", 0x00020000),
+                                 ("STATION_ACCESS", 0x00020000 | 0x8),
+                                 ("DESKTOP_ACCESS", 0x00020000 | 0x1),  # Codex: the first repair's mask
+                                 ("DESKTOP_ACCESS", 0x00020000 | 0x2 | 0x1),  # no WRITEOBJECTS with READ_CONTROL
+                                 ("DESKTOP_ACCESS", 0x2 | 0x1 | 0x80)):  # no READ_CONTROL: the read-back fails
+            ports, kernel = self.ports()
+            ports.c = type("C", (), {**{k: getattr(ports.c, k) for k in dir(ports.c) if not k.startswith("_")},
+                                     "get_last_error": staticmethod(lambda: 5)})
+            setattr(ports, attribute, value)
+            with self.assertRaises(OSError):
+                ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+            self.assertTrue(kernel.denied, (attribute, value))
+            self.assertEqual(kernel.station, 0x111)
+        ports, kernel = self.ports()
+        ports.TOKEN_ALL_ACCESS = 0xF01FF & ~0x80  # no TOKEN_ADJUST_DEFAULT
+        with self.assertRaises(OSError):
+            ports.restricted_token(nt.candidate_c2_token(USER))
+        self.assertEqual(kernel.denied[0][0], "SetTokenInformation")
+        self.assertFalse(kernel._has(0x999, 0x40, "DuplicateHandle"))  # an unknown handle holds no right
 
     def test_a_tampered_desktop_dacl_refuses_and_closes_both(self):
         ports, kernel = self.ports(tamper_desktop=True)

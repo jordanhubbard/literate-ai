@@ -1308,6 +1308,19 @@ W_MATRIX = (
          "creator's handle in the window: EXPECTED to succeed (the stated residual, not a pass)",
          ("RESIDUAL-SHOWN",), ()),
     # (c) carried from W12 plus the c2 additions.
+    # The c2 station name (Codex: CreateWindowStationW documents a NAME as Administrators-only).
+    WRow("W12-station-named-unelevated", "c", "observer", "UNELEVATED broker: CreateWindowStationW with the c2 "
+         "name and CWF_CREATE_ONLY; records the literal result (the documented expectation is a failure, so the "
+         "named path is NOT usable unelevated unless this row shows otherwise)",
+         ("STATION-NAMED-ATTEMPTED", "STATION-NAMED-FINISHED"), (), ()),
+    WRow("W12-station-unnamed-unelevated", "c", "observer", "UNELEVATED broker: CreateWindowStationW(NULL, "
+         "CWF_CREATE_ONLY) then CreateDesktopW, UOI_NAME witness, DACL read-back, and the confined child started "
+         "on <witnessed>\\provider (the design response; not implemented)",
+         ("STATION-UNNAMED-CREATED", "STATION-NAME-WITNESSED", "DESKTOP-DACL-READBACK-OK", "CHILD-ON-PRIVATE-DESKTOP"),
+         ("STATION-ATTACHED-EXISTING",), ()),
+    WRow("W12-desktop-broker-mask", "c", "observer", "CreateDesktopW natively with exactly DESKTOP_ACCESS "
+         "(READ_CONTROL|CREATEWINDOW|READOBJECTS|WRITEOBJECTS), then GetSecurityInfo(DACL) and UOI_NAME on it",
+         ("DESKTOP-CREATED", "DESKTOP-DACL-READBACK-OK", "DESKTOP-NAME-OK"), ("DESKTOP-CREATE-FAILED",), ()),
     WRow("W12-desktop-write-dac-c2", "c", "negative", "peer WRITE_DAC on the private station and desktop (c2)"),
     WRow("W12-token-default-dacl-c2", "c", "observer", "P's TokenDefaultDacl reads back exactly the SDDL of "
          "DEFAULT_DACL_NO_PEER (printed as one token)", ("DEFAULT-DACL-READ",), (),

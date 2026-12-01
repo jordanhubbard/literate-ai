@@ -1825,8 +1825,19 @@ class Win32Ports:  # pragma: no cover - Windows only
     SE_WINDOW_OBJECT = 7
     UOI_NAME = 2
     CWF_CREATE_ONLY = 0x1  # never attach to an existing (possibly peer-created) station
-    WINSTA_ALL = 0x37F
-    DESKTOP_GENERIC_ALL = 0x10000000
+    # The broker's OWN handle rights, exactly what its later calls need (Codex access-mask counter:
+    # WINSTA_ALL_ACCESS 0x37F has no standard rights, and GetSecurityInfo needs READ_CONTROL on the
+    # handle). Station: READ_CONTROL (GetSecurityInfo DACL read-back), WINSTA_READATTRIBUTES 0x2
+    # (GetUserObjectInformationW UOI_NAME), WINSTA_CREATEDESKTOP 0x8 (CreateDesktopW in it).
+    # Desktop (CreateDesktopW's OWN documented prerequisites, Codex): DESKTOP_CREATEWINDOW 0x2 is
+    # required, and requesting READ_CONTROL (as the DACL read-back must) requires BOTH
+    # DESKTOP_READOBJECTS 0x1 and DESKTOP_WRITEOBJECTS 0x80; READOBJECTS also serves UOI_NAME.
+    # No WRITE_DAC: the broker never rewrites either DACL after creation (the descriptor is set at
+    # creation). CreateWindowStationW documents no mandatory right beyond what its consumers need.
+    # These are the BROKER's own handles; the PEER DACLs (candidate_c2_desktop) are unchanged.
+    READ_CONTROL_RIGHT = 0x00020000
+    STATION_ACCESS = READ_CONTROL_RIGHT | 0x0002 | 0x0008
+    DESKTOP_ACCESS = READ_CONTROL_RIGHT | 0x0002 | 0x0001 | 0x0080
 
     def _sd_from_sddl(self, sddl: str):
         c = self.c
@@ -1954,7 +1965,18 @@ class Win32Ports:  # pragma: no cover - Windows only
         the c2 protected descriptors, then WITNESS them: names, exact DACL bytes and the protected
         flag read back by handle. CreateDesktopW creates in the CALLER's window station, so the
         process station is switched to the new one only around that call and always restored.
-        Any mismatch closes both and raises. NEVER EXECUTED."""
+        Any mismatch closes both and raises. NEVER EXECUTED.
+
+        STATION NAME (OPEN, Codex): the CreateWindowStationW documentation states that only
+        Administrators may pass a station NAME; this path passes ``spec["window_station"]``, so it
+        is expected to fail unelevated and needs native unelevated qualification
+        (W12-station-named-unelevated). Design response, NOT implemented: pass NULL, so the system
+        forms the name from the caller's logon session; keep CWF_CREATE_ONLY (a pre-existing
+        same-session station, a concurrent run or a peer's, refuses: denial of service only, never
+        attach); WITNESS the assigned name through UOI_NAME and bind ``lpDesktop`` =
+        "<witnessed name>\\provider" into the plan AFTER creation and BEFORE CreateProcessAsUserW
+        (a two-phase plan check). The name is predictable per logon session, so peer opens remain
+        governed by the unchanged protected DACL. Only one mediated run per logon session at once."""
         u = self._user32()
         station_sa, station_sd = self._attributes(spec["window_station_sddl"])
         desktop_sa, desktop_sd = self._attributes(spec["desktop_sddl"])
@@ -1963,11 +1985,12 @@ class Win32Ports:  # pragma: no cover - Windows only
             original = u.GetProcessWindowStation()
             if not original:
                 self._fail("GetProcessWindowStation")
-            station = self._handle(u.CreateWindowStationW(spec["window_station"], self.CWF_CREATE_ONLY, self.WINSTA_ALL,
-                                                          self.c.byref(station_sa)), "CreateWindowStationW")
+            station = self._handle(u.CreateWindowStationW(spec["window_station"], self.CWF_CREATE_ONLY,
+                                                          self.STATION_ACCESS, self.c.byref(station_sa)),
+                                   "CreateWindowStationW")
             self._check(u.SetProcessWindowStation(station), "SetProcessWindowStation(private)")
             try:
-                desktop = self._handle(u.CreateDesktopW(spec["desktop"], None, None, 0, self.DESKTOP_GENERIC_ALL,
+                desktop = self._handle(u.CreateDesktopW(spec["desktop"], None, None, 0, self.DESKTOP_ACCESS,
                                                         self.c.byref(desktop_sa)), "CreateDesktopW")
             finally:
                 self._check(u.SetProcessWindowStation(original), "SetProcessWindowStation(restore)")
