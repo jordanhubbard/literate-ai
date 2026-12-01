@@ -968,6 +968,48 @@ class DirEntryTypeFallbackTests(unittest.TestCase):
         self.assertIn((root, "app/d1/d1f3.bin"), state["candidates"])
         self.assertIn((root, "scope/doc.md"), state["charged"])
 
+    def test_prior_candidate_turned_directory_needs_a_framework_slot(self):
+        """Codex promotion-boundary counter: a candidate charged by a first
+        capture is replaced by a directory while the framework class is
+        full. The re-stat in the next capture of the SAME operation needs a
+        framework slot, so it is refused typed BEFORE the stat and nothing is
+        promoted past 8192."""
+        candidate = self.root / "app" / "d0" / "candidate.bin"
+        candidate.write_bytes(b"")
+        value = os.lstat(self.root)
+        expected = (value.st_dev, value.st_ino, value.st_mode)
+        arguments = {
+            "owner_scopes": (("scope",), ()),
+            "consumer_literals": ("scope/doc.md",),
+        }
+        key = (str(self.root), "app/d0/candidate.bin")
+        with observation.framework_read_budget() as state:
+            observation._capture_bound_source_scope(self.root, expected, **arguments)
+            self.assertIn(key, state["candidates"])
+            state["charged"].update(
+                ("modelled", str(index))
+                for index in range(observation._MAX_ENTRIES - len(state["charged"]))
+            )
+            candidate.unlink()
+            candidate.mkdir()
+            stats = []
+            original = observation._named
+
+            def named(cursor, name):
+                stats.append(name)
+                return original(cursor, name)
+
+            with patch.object(observation, "_named", named):
+                result = observation._capture_bound_source_scope(
+                    self.root, expected, **arguments
+                )
+            self.assertEqual(len(state["charged"]), observation._MAX_ENTRIES)
+            self.assertNotIn(key, state["charged"])
+            self.assertNotIn("candidate.bin", stats)
+        rows = [row for row in result[2] if row["kind"] == "unresolved-consumer"]
+        self.assertTrue(rows, result[2])
+        self.assertIn("no room for a possible directory", rows[0]["reason"])
+
     def test_candidate_cap_refuses_before_stating_beyond_it(self):
         with patch.object(observation, "_MAX_CANDIDATES", 3):
             result, state, events = self.capture()

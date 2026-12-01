@@ -852,8 +852,11 @@ def _capture_bound_source_scope(
         provisionally as a candidate; ``promote`` moves an actual directory
         to the framework class (never both, never twice)."""
         key = (str(root), path)
-        if key in charged or key in candidate_keys:
-            return True
+        if key in charged:
+            return True  # already a framework-class directory: free
+        # EVERY untyped stat, a re-stat of a prior candidate included, needs
+        # a free framework slot: the node may have become a directory, and
+        # promotion must never exceed the bound. Refused before the stat.
         if len(charged) >= _MAX_ENTRIES:
             stop(
                 path,
@@ -862,6 +865,8 @@ def _capture_bound_source_scope(
                 exhausted,
             )
             return False
+        if key in candidate_keys:
+            return True
         if len(candidate_keys) >= _MAX_CANDIDATES:
             stop(
                 path,
@@ -876,6 +881,8 @@ def _capture_bound_source_scope(
     def promote(path):
         key = (str(root), path)
         if key in candidate_keys:
+            if len(charged) >= _MAX_ENTRIES:  # unreachable after admission
+                _fail("bounded source read set exceeded")
             candidate_keys.discard(key)
             charged.add(key)
 
