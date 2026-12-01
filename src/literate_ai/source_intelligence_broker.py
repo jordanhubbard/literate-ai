@@ -599,6 +599,31 @@ def require_support(deadline: Deadline, *, simulate=None, qualification_grant: o
     return facts
 
 
+DESCRIPTOR_HEADROOM = 256
+
+
+def reserve_descriptors(count: int) -> None:
+    """Every sealed input is a HELD memfd, so a bound bundle (1318 ``lib/``
+    files on x86_64) plus the snapshot can exceed a default RLIMIT_NOFILE soft
+    limit of 1024 (found natively on the x86_64 worker: EMFILE while sealing).
+    Raise only THIS process's soft limit, within its existing hard limit; a
+    hard limit that cannot hold the inputs is a typed refusal before any
+    execution. No host limit is changed and nothing falls back."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    needed = len(os.listdir("/proc/self/fd")) + int(count) + DESCRIPTOR_HEADROOM
+    if soft == resource.RLIM_INFINITY or needed <= soft:
+        return
+    if hard != resource.RLIM_INFINITY and needed > hard:
+        _refuse(
+            UNAVAILABLE,
+            f"the sealed provider inputs need {needed} descriptors but the RLIMIT_NOFILE hard "
+            f"limit is {hard} (no host limit is changed; an open blocker for this host)",
+        )
+    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+
+
 def _fd_open(fd: int) -> bool:
     try:
         os.fstat(fd)
@@ -1973,6 +1998,7 @@ __all__ = [
     "compile_f2",
     "policy_identity",
     "require_support",
+    "reserve_descriptors",
     "run_provider",
     "seal_exact",
     "sealed_digest",

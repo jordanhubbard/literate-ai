@@ -251,3 +251,48 @@ class NumericSealConstantsTests(unittest.TestCase):
             ]
             self.assertEqual(used, [], name)
         self.assertEqual((sb.F_ADD_SEALS, sb.F_GET_SEALS, po._F_ADD_SEALS), (1033, 1034, 1033))
+
+
+@unittest.skipUnless(sb.sys.platform.startswith("linux"), "POSIX resource limits")
+class DescriptorReservationTests(unittest.TestCase):
+    """Found natively: sealing the x86_64 bundle (1318 lib/ files) hit EMFILE
+    under a default soft RLIMIT_NOFILE of 1024."""
+
+    def _child(self, body) -> int:
+        import os as _os
+
+        pid = _os.fork()
+        if pid == 0:  # pragma: no cover - child
+            code = 1
+            try:
+                code = body()
+            finally:
+                _os._exit(code)
+        return _os.waitstatus_to_exitcode(_os.waitpid(pid, 0)[1])
+
+    def test_sealing_more_inputs_than_a_default_soft_limit_succeeds_within_the_hard_limit(self):
+        import resource
+
+        def body():
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            if hard != resource.RLIM_INFINITY and hard < 4096:
+                return 0
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
+            sb.reserve_descriptors(1500)
+            held = [sb.seal_exact(f"/x/{i}", b"x", 0o444) for i in range(1500)]
+            return 0 if len(held) == 1500 and resource.getrlimit(resource.RLIMIT_NOFILE)[1] == hard else 2
+
+        self.assertEqual(self._child(body), 0)
+
+    def test_an_insufficient_hard_limit_refuses_typed_before_sealing(self):
+        import resource
+
+        def body():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (512, 512))  # irreversible: child only
+            try:
+                sb.reserve_descriptors(1500)
+            except ProjectSourceIntelligenceError as exc:
+                return 0 if exc.code == UNAVAILABLE and "hard" in str(exc) else 3
+            return 4
+
+        self.assertEqual(self._child(body), 0)

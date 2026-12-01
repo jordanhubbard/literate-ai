@@ -480,8 +480,9 @@ def _derive(command, search_path, machine) -> CaseCBinding:
 def seal_binding(binding: CaseCBinding, deadline=None):
     """Seal every bound file from its ACTUAL bytes (exact write, read back,
     bound digest required). Returns ``(loader, {key: SealedObject})``."""
-    from literate_ai.source_intelligence_broker import seal_exact
+    from literate_ai.source_intelligence_broker import reserve_descriptors, seal_exact
 
+    reserve_descriptors(len(binding.files) + 1)
     sealed = {}
     try:
         for item in binding.files:

@@ -1100,8 +1100,9 @@ class _CodeGraphCommandEngine:
     def _seal_source_snapshot(self, root: Path, paths: tuple[str, ...], deadline):
         """Each inventory file, opened without following links, sealed EXACTLY
         into a memfd and read back; stable before/after or refused."""
-        from literate_ai.source_intelligence_broker import seal_exact
+        from literate_ai.source_intelligence_broker import reserve_descriptors, seal_exact
 
+        reserve_descriptors(len(paths))
         sealed: dict = {}
         inventory: list[tuple[str, tuple[int, int, int, int], str]] = []
         total = 0
