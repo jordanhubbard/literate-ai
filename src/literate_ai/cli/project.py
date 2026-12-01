@@ -1410,6 +1410,10 @@ def documentation_review_from_args(args) -> dict[str, Any]:
     while no composition profile is reviewed.
     """
 
+    from literate_ai.adapters.documentation_authority_run import (
+        configured_composition_profile,
+        production_composed_runner,
+    )
     from literate_ai.adapters.documentation_composition import (
         documentation_review_route,
     )
@@ -1424,16 +1428,25 @@ def documentation_review_from_args(args) -> dict[str, Any]:
         purpose = propagate_operation_purpose(purpose)
     except OperationPurposeError as exc:
         raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
-    if documentation_review_route(purpose).composed:
+    route = documentation_review_route(
+        purpose, profile_hint=configured_composition_profile
+    )
+    # ONE operation deadline, created at route entry, for every composed phase.
+    composed = production_composed_runner() if route.composed else None
+    if composed is not None and getattr(args, "record", False):
         raise CliFailure(
             "project.documentation_composition_unavailable",
-            "the composed documentation route is not built; refusing rather "
-            "than reporting a canonical result as composed",
+            "recording authority stays canonical; refusing the composed route",
         )
     try:
         selected = Path(args.path)
         if not getattr(args, "record", False):
-            review = FilesystemProjectValidationAdapter().documentation_review(selected)
+            adapter = FilesystemProjectValidationAdapter()
+            review = (
+                adapter.documentation_review(selected)
+                if composed is None
+                else adapter.documentation_review(selected, composed=composed)
+            )
             if (
                 getattr(args, "require_current", False)
                 and review.get("state") != "current"

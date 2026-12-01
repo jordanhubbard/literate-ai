@@ -58,7 +58,6 @@ from literate_ai.contracts.documentation_composition import (
     APPROVED_COMPOSITION_CONTRACTS,
     APPROVED_COMPOSITION_TCB,
     COMPOSITION_PROFILE,
-    COMPOSITION_SHARED_COORDINATES,
     COMPOSITION_TCB_MODULES,
     DOCUMENTATION_COORDINATE,
     REVIEWED_COMPOSITION_PROFILES,
@@ -69,7 +68,7 @@ from literate_ai.operation_purpose import OperationPurpose, reuse_route_permitte
 
 from .documentation_stamps import StampCatalog, verify_stamp_catalog
 
-IO_KINDS = ("open", "read", "list", "stat", "catalog", "launch", "sign")
+IO_KINDS = ("open", "read", "list", "stat", "catalog", "launch", "sign", "verify")
 IO_PHASES = (
     "selection",
     "decision",
@@ -173,6 +172,51 @@ class IoLedger:
                 result[event.kind] += 1
         return result
 
+    def measured(
+        self, participant: str, phase: str | None = None, *, prefix: str = ""
+    ) -> dict[str, int | None]:
+        """Counts of the operation meter's ACTUAL events (``os:`` coordinates).
+
+        ``read`` is the attributed byte total, EXCLUDING the meter's own
+        labelled cost (``observer_overhead``). It is None (UNAVAILABLE, never a
+        usable 0) when any segment was unmeasured, and always None for a
+        ``prefix`` query: the aggregate read names no path, so it cannot be
+        attributed to one. ``prefix`` keeps only path events under it.
+        """
+
+        result: dict[str, int | None] = {kind: 0 for kind in IO_KINDS}
+        unavailable = bool(prefix)
+        for event in self._events:
+            if (
+                event.participant != participant
+                or phase not in (None, event.phase)
+                or not event.coordinate.startswith("os:")
+            ):
+                continue
+            if event.kind == "read":
+                if event.coordinate == "os:unmeasured":
+                    unavailable = True
+                elif event.coordinate.startswith("os:aggregate"):
+                    result["read"] += event.amount
+                continue
+            if prefix and not event.coordinate[3:].startswith(prefix):
+                continue
+            result[event.kind] += 1
+        if unavailable:
+            result["read"] = None
+        return result
+
+    def observer_overhead(self, participant: str, phase: str | None = None) -> int:
+        """The meter's own labelled read cost (kept apart from ``measured``)."""
+
+        return sum(
+            event.amount
+            for event in self._events
+            if event.participant == participant
+            and phase in (None, event.phase)
+            and event.coordinate == "os:observer-overhead"
+        )
+
     def input_opens(self, participant: str, phase: str) -> tuple[IoEvent, ...]:
         return tuple(
             event
@@ -231,6 +275,9 @@ class ParticipantOutcome(_NotCopyable):
     status: str
     shared: tuple[tuple[str, str], ...]
     source: str
+    # Coordinates this participant pinned that EVERY participant must also
+    # have pinned (they lie inside the other's declared inputs).
+    required: tuple[str, ...] = ()
 
     def facts(self) -> tuple:
         return (
@@ -241,6 +288,7 @@ class ParticipantOutcome(_NotCopyable):
             self.status,
             self.shared,
             self.source,
+            self.required,
         )
 
 
@@ -386,6 +434,7 @@ class OperationResourceScope(_NotCopyable):
         status: str,
         shared: Mapping[str, str],
         source: str,
+        required: tuple[str, ...] = (),
     ) -> ParticipantOutcome:
         """Issue ONE outcome per participant, for a derived pin still held."""
 
@@ -398,8 +447,17 @@ class OperationResourceScope(_NotCopyable):
             raise CompositionUnknown("pin_not_derived")
         if status not in ("pass", "fail") or source not in ("run", "reuse"):
             raise CompositionUnknown("outcome_invalid")
-        if set(shared) != set(COMPOSITION_SHARED_COORDINATES):
-            raise CompositionUnknown("shared_coordinates_incomplete")
+        # The participant's shared-input snapshot: every project input
+        # coordinate it pinned, by content identity (absent is "absent").
+        if not isinstance(shared, Mapping) or any(
+            type(key) is not str or not key or type(value) is not str or not value
+            for key, value in shared.items()
+        ):
+            raise CompositionUnknown("shared_coordinates_invalid")
+        if type(required) is not tuple or any(
+            type(item) is not str or item not in shared for item in required
+        ):
+            raise CompositionUnknown("shared_required_invalid")
         outcome = ParticipantOutcome(
             self.operation,
             participant,
@@ -408,6 +466,7 @@ class OperationResourceScope(_NotCopyable):
             status,
             tuple(sorted(shared.items())),
             source,
+            tuple(sorted(set(required))),
         )
         self._outcomes[participant] = (outcome, outcome.facts())
         return outcome
@@ -518,15 +577,44 @@ def compose_participant_outcomes(
     for name in PARTICIPANTS:
         if admitted[name].consumer_contract != consumer_contracts[name]:
             raise CompositionUnknown("outcome_contract_mismatch")
-    shared = admitted[PARTICIPANTS[0]].shared
-    if any(admitted[name].shared != shared for name in PARTICIPANTS):
-        raise CompositionUnknown("composition-snapshot-mismatch:shared")
+    # COMPLETE shared coverage. A coordinate a participant marks REQUIRED lies
+    # inside every other participant's declared inputs, so each must name it:
+    # an omission is Unknown, never an agreement. An absence ("absent") agrees
+    # only with an absence or an omission. Every coordinate BOTH name must be
+    # equal, and an empty intersection never composes.
     failed = next((n for n in PARTICIPANTS if admitted[n].status == "fail"), None)
+    if failed is not None:
+        # A participant FAIL is the verdict (never replaced): no agreement is
+        # claimed, so no snapshot is compared; the final linearization still
+        # rechecks every original capability before it is accepted.
+        return scope._issue_composition(
+            status="fail",
+            participants=tuple((name, admitted[name].pin) for name in PARTICIPANTS),
+            shared=(),
+            verdict_from=failed,
+        )
+    snapshots = [dict(admitted[name].shared) for name in PARTICIPANTS]
+    required = sorted({key for name in PARTICIPANTS for key in admitted[name].required})
+    for key in required:
+        values = [item.get(key) for item in snapshots]
+        present = [value for value in values if value not in (None, "absent")]
+        if "absent" in values:
+            if present:
+                raise CompositionUnknown("composition-snapshot-mismatch:shared")
+            continue
+        if None in values:
+            raise CompositionUnknown(f"composition-snapshot-incomplete:{key}")
+    common = sorted(set(snapshots[0]).intersection(*snapshots[1:]))
+    if any(item[key] != snapshots[0][key] for item in snapshots for key in common):
+        raise CompositionUnknown("composition-snapshot-mismatch:shared")
+    if not [key for key in common if snapshots[0][key] != "absent"]:
+        raise CompositionUnknown("composition-snapshot-empty")
+    shared = tuple((key, snapshots[0][key]) for key in common)
     return scope._issue_composition(
-        status="fail" if failed else "pass",
+        status="pass",
         participants=tuple((name, admitted[name].pin) for name in PARTICIPANTS),
         shared=shared,
-        verdict_from=failed,
+        verdict_from=None,
     )
 
 
@@ -551,17 +639,28 @@ def prepublication_boundary(
     return scope._permit
 
 
-def _module_digest(name: str) -> str:
+def _module_digest(
+    name: str, record: Callable[[str, str, int], None] | None = None
+) -> str:
+    """The digest of a TCB module's CURRENT bytes; the open and read are charged."""
+
     import importlib.util
 
     spec = importlib.util.find_spec(name)
     if spec is None or not spec.origin:
         raise CompositionUnknown("composition-contract-unreviewed")
     with open(spec.origin, "rb") as handle:
-        return "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+        if record is not None:
+            record("open", f"tcb:{name}", 0)
+        content = handle.read()
+    if record is not None:
+        record("read", f"tcb:{name}", len(content))
+    return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
-def composition_contract_approved() -> bool:
+def composition_contract_approved(
+    record: Callable[[str, str, int], None] | None = None,
+) -> bool:
     """The exact ``C_C`` approval: contract identity, profile and TCB bytes.
 
     True only when the composition contract identity is in
@@ -580,7 +679,8 @@ def composition_contract_approved() -> bool:
     ):
         return False
     return all(
-        _module_digest(name) == digest for name, digest in APPROVED_COMPOSITION_TCB
+        _module_digest(name, record) == digest
+        for name, digest in APPROVED_COMPOSITION_TCB
     )
 
 
@@ -600,7 +700,7 @@ def final_linearization(
         raise CompositionUnknown("scope_invalid")
     composition = scope._admit_composition(composition)
     scope.recheck("final")
-    if not composition_contract_approved():
+    if not composition_contract_approved(scope.ledger.recorder(COMPOSITION, "final")):
         raise CompositionUnknown("composition-contract-unreviewed")
     accepted = Accepted(composition)
     scope._require_live()

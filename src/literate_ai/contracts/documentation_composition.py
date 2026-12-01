@@ -54,7 +54,25 @@ STAMP_ROLES = {
     "runtime": ("kind", "device", "inode", "size", "mtime_ns", "ctime_ns"),
 }
 FULL_STAMP_ROLES = frozenset({"content", "listing", "definition", "unit"})
+# Every role that compares a timestamp is subject to the racy margin; the
+# runtime role compares size, mtime and ctime, so it is racy-checked too.
+STAMP_RACY_ROLES = FULL_STAMP_ROLES | {"runtime"}
 STAMP_ANCHORS = ("project", "unit", "runtime")
+# Stamp ELIGIBILITY (Codex source condition 1). Equal stamps imply unchanged
+# bytes only on a LOCAL, block-device-backed filesystem whose in-kernel inode
+# is the authority for stat (no attribute cache), whose ctime is set by the
+# kernel on every data, metadata and directory-entry change, and whose
+# timestamp granularity is at most 1 s (ext4 with 128-byte inodes stores whole
+# seconds; larger ext4 inodes and xfs store nanoseconds taken from the coarse
+# kernel clock). The 2 s racy margin is set against exactly that bound.
+# Anything else is INELIGIBLE and the participant RUNs:
+# * every other type, including network (nfs, cifs, 9p), FUSE (fuse.*),
+#   overlay, squashfs, tmpfs and btrfs;
+# * any anonymous device (major 0), whose number a later mount can reuse;
+# * a device the mount table names with two types, or does not name;
+# * a host without a readable Linux mount table.
+STAMP_ELIGIBLE_FILESYSTEMS = ("ext4", "xfs")
+STAMP_MOUNT_TABLE = "/proc/self/mountinfo"
 
 STAMP_CURRENTNESS_CONTRACT = (
     "capture: inside the observer's ONE capability lifetime, after the final "
@@ -74,6 +92,18 @@ STAMP_CURRENTNESS_CONTRACT = (
     "entry is NOT current; it opens, reads and lists nothing",
     "a ctime cannot be set by an unprivileged writer; resetting the wall "
     "clock or a privileged raw-device write is a stated residual",
+    "eligibility: at capture every stamped device must be a non-anonymous "
+    "block device that the mount table names once, with a type in "
+    "STAMP_ELIGIBLE_FILESYSTEMS; the device-to-type map is part of the "
+    "catalog; verification refuses a catalog naming any other type or a "
+    "stamped device the map omits, and every stamp compares the device; a "
+    "different filesystem later mounted on the SAME block device number is a "
+    "stated residual",
+    "racy: every role that compares a timestamp (STAMP_RACY_ROLES, the runtime "
+    "role included) is racy within the margin; a racy catalog is unusable",
+    "binding: a catalog decides nothing by itself; it is reached only as the "
+    "signed manifests object of the exact P_D pin's verified evidence graph, "
+    "and a raw or self-hashed catalog is never a SKIP",
 )
 
 # --- C_D: the documentation-graph consumer contract -------------------------
@@ -106,6 +136,9 @@ def documentation_consumer_contract_document() -> dict[str, object]:
             "schema": STAMP_CATALOG_SCHEMA,
             "racy_margin_ns": STAMP_RACY_MARGIN_NS,
             "roles": {name: list(fields) for name, fields in STAMP_ROLES.items()},
+            "racy_roles": sorted(STAMP_RACY_ROLES),
+            "eligible_filesystems": list(STAMP_ELIGIBLE_FILESYSTEMS),
+            "mount_table": STAMP_MOUNT_TABLE,
             "anchors": list(STAMP_ANCHORS),
             "contract": list(STAMP_CURRENTNESS_CONTRACT),
         },
@@ -176,6 +209,12 @@ def composition_contract_document() -> dict[str, object]:
             [COMPOSITION_COORDINATE, DOCUMENTATION_COORDINATE],
         ],
         "shared_coordinates": list(COMPOSITION_SHARED_COORDINATES),
+        "shared_snapshot": "each participant's outcome names every project "
+        "input coordinate it pinned (the held closure labels roadmap:, "
+        "layout: and documentation:, normalised to the relative path) with its "
+        "content identity; every coordinate BOTH name must be equal, else "
+        "composition-snapshot-mismatch; the named shared coordinates are the "
+        "ones expected in that intersection",
         "execution": {
             "kind": "in-process",
             "entry": COMPOSITION_ENTRY,
@@ -280,7 +319,10 @@ __all__ = [
     "STAMP_ANCHORS",
     "STAMP_CATALOG_SCHEMA",
     "STAMP_CURRENTNESS_CONTRACT",
+    "STAMP_ELIGIBLE_FILESYSTEMS",
+    "STAMP_MOUNT_TABLE",
     "STAMP_RACY_MARGIN_NS",
+    "STAMP_RACY_ROLES",
     "STAMP_ROLES",
     "composition_contract_document",
     "composition_contract_identity",

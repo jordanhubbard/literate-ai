@@ -5,8 +5,9 @@
   The direction is accepted for the documentation consumer. The graph-core
   extraction, the read and list port and the fresh-only unit are built. The
   operation-purpose guard is built and active. The per-contract core, the
-  resource scope, the exact `C_D` and `C_C` contracts and the stamp-catalog
-  `P_D` selection are built INACTIVE (see Implementation status). Reuse is
+  resource scope, the exact `C_D` and `C_C` contracts, the stamp-catalog
+  `P_D` selection and a PARTIAL composed operation are built INACTIVE (see
+  Implementation status, including its open gaps). Reuse is
   NOT approved. This ADR grants no reuse, SKIP, signing activation, key,
   trust or acceptance, and it closes no row.
 - Date: 2026-12-01
@@ -655,19 +656,76 @@ Built in this batch:
    `adapters/documentation_stamps.py`, plus capture inside the observer
    (`stamp_catalog=True`; no production caller).
 
+Built in the piece-6 batch (PARTIAL; inactive; NOT complete):
+
+8. **Composed operation, wired to the real owners.**
+   `adapters/documentation_authority_run.py` runs `P_R`, `P_D` and `P_C`
+   inside ONE `composed_operation` (`_exclusive`) and ONE
+   `OperationResourceScope`, under ONE `DevelopmentEvidenceDeadline` from
+   route entry. Every decision is the owner's `_ConsumptionSession`
+   (`decide_in_operation`) and every run is the owner's producer body
+   (`produce_in_operation`), with the participant's pin shape. Those two
+   entries take NO gate: the owner always uses its production gates. Only
+   registered shapes are accepted, and `C_D` and `C_C` are NOT registered,
+   so in source every `P_D` and `P_C` decision is RUN, nothing of theirs is
+   published, and the final linearization refuses
+   (`composition-contract-unreviewed`). A participant FAIL is the verdict.
+9. **Publication seam.** The producer calls an observation's
+   `publication_guard` (only `P_C` has one) after every mutable callback, gate,
+   configuration and trust recheck, immediately before the original final
+   deadline and the single rename; it is the full pre-publication boundary.
+10. **Catalog storage.** `P_D`'s manifests object (M) holds its closure
+    inputs and the stamp catalog, so the catalog is signed in the exact pin's
+    graph. A selection hint keyed by (repository, `C_D`, target, project
+    root) points to the pin. The zero-child `P_D` decision rebuilds the
+    documents from its OWN S and M objects and reaches a SKIP only after the
+    owner verified the complete signed graph; a raw or self-hashed catalog
+    never decides.
+11. **Stamp eligibility and runtime racy.** Only ext4 and xfs on a
+    non-anonymous block device named once by the mount table are eligible;
+    everything else (network, FUSE, overlay, tmpfs, btrfs, unknown) is RUN.
+    The runtime role is racy-checked. The mount-table open and read are
+    charged.
+12. **Complete shared coverage.** A participant marks every coordinate it
+    pinned inside the other's declared inputs as REQUIRED; an omission is
+    `composition-snapshot-incomplete`, a disagreement is
+    `composition-snapshot-mismatch`, and an empty intersection never
+    composes.
+13. **Caller route.** `documentation-review` passes the composed runner to
+    `_documentation_catalog` through a typed context variable;
+    `--record` stays canonical. The configuration hint reads nothing and
+    returns no profile, so the route stays canonical.
+14. **Operation meter.** `adapters/operation_meter.py` charges this
+    process's audit events (open, listing, launch), a `/proc/self/io` delta
+    and the actual Ed25519 sign and verify calls, by participant and phase,
+    within the limits its docstring states (no child-process I/O, process-wide
+    read attribution, observer overhead included). It is NOT a universal
+    all-I/O measurement.
+
+Measured but NOT met (open gaps):
+
+- **Sibling open by the configuration owner.** Every configuration load
+  (ADR 0078 release-signer isolation) opens the project definition and
+  `P_R`'s release policy, including during `P_D`'s selection. So the
+  no-unrelated-sibling-open obligation is NOT met.
+- **`P_R` is not zero-child.** The composed `P_R` decision uses the
+  unmediated bound observation, which launches the bound child every time.
+  The mediated zero-child roadmap selection is not wired here.
+- **The documentation unit is not natively mediated.** Its runtime and its
+  link-target metadata stay residuals (`documentation-unit-runtime-not-mediated`,
+  `documentation-link-target-metadata-unheld`).
+- **Real-owner controls are failing.** The real-owner counter, control and
+  deadline classes failed their first DEV/targeted run (7 failed) and are
+  committed SKIPPED with that reason. They are not evidence.
+
 Still required:
 
-- **Composed run.** The composed decision and run wired to
-  `_ConsumptionSession` and `produce_development_evidence` for `C_D` and
-  `C_C`.
-- **Catalog storage.** The production stamp-catalog storage in the evidence
-  graph.
-- **Signer instances.** They are not created; no key exists.
-- **Bound, mediated and zero-child execution of the documentation unit.**
-- **Piece 6.** The counter through the real caller route under labelled TEST
-  trust, and the remaining controls (substitution, interruption, concurrent
-  producers, and deadline expiry in each composed phase).
-- **Reviews.** Exact source and counter review of everything above.
+- Wire the real mediated and zero-child participants, and close the
+  configuration-owner sibling-open gap.
+- Make the real-owner counter and the substitution, interruption,
+  concurrent-producer, publication-seam and per-phase expiry controls pass.
+- Signer instances: none are created, and no key exists.
+- Exact source and counter review of everything above.
 
 The work is batched: one union re-pin of the driver and documentation
 authority, then one focused qualification per batch.

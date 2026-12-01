@@ -657,13 +657,13 @@ class ResourceScopeTests(unittest.TestCase):
             lambda: scope.derive(contract.ROADMAP_COORDINATE, "sha256:b"),
         )
         self.assertUnknown(
-            "shared_coordinates_incomplete",
+            "shared_coordinates_invalid",
             lambda: scope.issue(
                 participant=contract.ROADMAP_COORDINATE,
                 consumer_contract="C_R",
                 pin="sha256:a",
                 status="pass",
-                shared={},
+                shared={"goal-manifest": ""},
                 source="run",
             ),
         )

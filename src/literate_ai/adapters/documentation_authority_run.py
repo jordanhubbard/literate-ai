@@ -1,0 +1,1341 @@
+"""INACTIVE composed run of the documentation-authority composition (ADR 0081).
+
+One composed operation decides and runs ``P_R`` (the bound roadmap unit),
+``P_D`` (the documentation-graph unit) and ``P_C`` (their composition) through
+the EXISTING evidence owners:
+
+* every decision is the owner's ``_ConsumptionSession`` (``_decide_once``) and
+  every run is the owner's producer body (``_produce_in_operation``), with the
+  per-contract pin shape of that participant. Only REGISTERED shapes are
+  accepted, and ``C_D`` and ``C_C`` are NOT registered, so in production every
+  ``P_D`` and ``P_C`` decision is RUN and nothing of theirs is published;
+* everything runs inside ONE ``_exclusive`` scope and ONE
+  :class:`OperationResourceScope`, with ONE :class:`DevelopmentEvidenceDeadline`
+  created by the caller at route entry and shared by every phase;
+* each participant's ORIGINAL capability (the roadmap observation's held
+  state, the documentation unit's held closure, or the stamp catalog a
+  zero-child ``P_D`` decision verified) is adopted by the scope, never copied,
+  and held through the final linearization, then released on every unwind;
+* a participant FAIL stays the verdict; nothing is retried and no fallback
+  starts after any execution began.
+
+``P_D`` is decided first by the stamp catalog (``select_documentation_participant``):
+the candidate is reached through the producer's untrusted selection hint, the
+index entry and the participant's OWN retained CAS objects (``catalog`` I/O).
+The catalog is the signed manifests object of exactly that pin, so the decision
+only reaches a SKIP after the owner verified the complete signed graph that
+holds it; a raw or self-hashed catalog never decides anything.
+
+The composition (``C_C``) runs in process over the two owner-issued outcomes.
+Its publication goes through the producer, whose last owned local check before
+the single index rename is :func:`prepublication_boundary`; acceptance happens
+only at :func:`final_linearization`, whose approval sets are EMPTY. So this
+module never accepts anything in production: the result is Unknown
+(``composition-contract-unreviewed``) and the caller never reports it as a
+verdict. Labelled TEST trust in the tests patches those sets inside the test.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import sys
+import time
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from literate_ai.application.pinned_test_dispatch import (
+    DispatchAction,
+    Pin,
+    PinKind,
+    pin_closure_identity,
+    pin_plan_identity,
+)
+from literate_ai.contracts import (
+    ProjectTestEvidence,
+    ProjectTestReceipt,
+    ProjectTestSummary,
+    TestedPinBinding,
+    VersionedContentRef,
+    canonical_identity,
+)
+from literate_ai.contracts.documentation_composition import (
+    COMPOSITION_COORDINATE,
+    COMPOSITION_TCB_MODULES,
+    DOCUMENTATION_COORDINATE,
+    ROADMAP_COORDINATE,
+    composition_contract_document,
+    documentation_consumer_contract_document,
+)
+from literate_ai.contracts.identity import ContentIdentity, canonical_json_bytes
+
+from . import development_evidence as owner
+from .development_evidence_configuration import load_development_evidence_configuration
+from .documentation_composition import (
+    CompositionUnknown,
+    IoLedger,
+    OperationResourceScope,
+    OwnedStampCandidate,
+    compose_participant_outcomes,
+    final_linearization,
+    prepublication_boundary,
+    select_documentation_participant,
+)
+from .documentation_stamps import (
+    StampCatalog,
+    StampUnavailable,
+    verify_stamp_catalog,
+)
+from .operation_meter import charge
+
+DOCUMENTATION_SUBJECT_SCHEMA = "literate-ai/documentation-unit-subject@1"
+DOCUMENTATION_MANIFESTS_SCHEMA = "literate-ai/documentation-unit-closures@1"
+DOCUMENTATION_TARGET_SCHEMA = "literate-ai/documentation-unit-target@1"
+DOCUMENTATION_SELECTION_SCHEMA = "literate-ai/documentation-stamp-selection@1"
+COMPOSITION_SUBJECT_SCHEMA = "literate-ai/documentation-authority-subject@1"
+COMPOSITION_MANIFESTS_SCHEMA = "literate-ai/documentation-authority-tcb@1"
+FAIL_VERDICT_SCHEMA = "literate-ai/participant-fail-verdict@1"
+# The documentation unit's own residuals, kept in every document it signs: its
+# runtime is NOT natively mediated, and link-target metadata is observed by
+# pathname (stamped, not held). The production gate adds the S4c natives too.
+DOCUMENTATION_UNIT_RESIDUALS = frozenset(
+    {
+        "documentation-unit-runtime-not-mediated",
+        "documentation-link-target-metadata-unheld",
+    }
+)
+COMPOSITION_RESIDUALS_KEPT = frozenset({"composition-participant-residual"})
+# Unknown reasons at a genuinely unsupported boundary BEFORE any execution:
+# only these may let the caller fall back canonically, inside the original
+# remaining budget.
+UNSUPPORTED_BEFORE_EXECUTION = frozenset(
+    {"documentation_composition.platform_unsupported"}
+)
+_SHARED_PREFIXES = ("documentation", "roadmap", "layout")
+
+
+def _digest(content: bytes) -> ContentIdentity:
+    return canonical_identity({"sha256": hashlib.sha256(content).hexdigest()})
+
+
+def documentation_consumer_identity() -> ContentIdentity:
+    return canonical_identity(documentation_consumer_contract_document())
+
+
+def composition_consumer_identity() -> ContentIdentity:
+    return canonical_identity(composition_contract_document())
+
+
+def documentation_target_identity(executable: str) -> ContentIdentity:
+    """``T`` for the documentation unit: computed with NO child and no open."""
+
+    if type(executable) is not str or not os.path.isabs(executable):
+        raise CompositionUnknown("runtime_executable_unknown")
+    return canonical_identity(
+        {
+            "schema": DOCUMENTATION_TARGET_SCHEMA,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+            "runtime_executable": os.path.realpath(executable),
+        }
+    )
+
+
+def documentation_selection_key(
+    *,
+    repository: str,
+    consumer_contract: ContentIdentity,
+    target: ContentIdentity,
+    project_root: str,
+) -> ContentIdentity:
+    """The selection key of ``P_D``'s owned stamp-catalog pointer."""
+
+    return canonical_identity(
+        {
+            "schema": DOCUMENTATION_SELECTION_SCHEMA,
+            "repository": repository,
+            "consumer_contract": consumer_contract.uri,
+            "target": target.uri,
+            "project_root": os.path.abspath(project_root),
+        }
+    )
+
+
+def documentation_selection_hint(documents, configuration):
+    """The producer's hint for a ``C_D`` publication, or None without a catalog.
+
+    Untrusted routing only; the consumer still verifies the complete signed
+    graph whose manifests object holds the catalog.
+    """
+
+    from .mediated_input_selection import selection_hint_bytes
+
+    manifests = json.loads(documents.manifests_bytes)
+    if manifests.get("stamp_catalog") is None:
+        return None
+    key = documentation_selection_key(
+        repository=configuration.repository,
+        consumer_contract=documents.consumer_contract,
+        target=documents.target,
+        project_root=manifests["project_root"],
+    )
+    pin = documents.pin
+    return key, selection_hint_bytes(key, pin.identity, pin_plan_identity(pin))
+
+
+# --- Documents ----------------------------------------------------------------
+
+
+def _receipt_and_binding(
+    pin: Pin,
+    contract: ContentIdentity,
+    *,
+    project_id: str,
+    revision: ContentIdentity,
+    subject: ContentIdentity,
+    suite: str,
+):
+    plan = pin_plan_identity(pin)
+    binding = TestedPinBinding(
+        contract,
+        "pin",
+        pin.identity,
+        pin.identity,
+        pin.kind.value,
+        pin.coordinate,
+        plan,
+        project_id,
+        revision,
+        (),
+        None,
+        None,
+        contract,
+        None,
+        None,
+        (),
+        (),
+        "unknown",
+    )
+    receipt = ProjectTestReceipt(
+        project_id,
+        revision,
+        pin.identity,
+        VersionedContentRef("test-suite", suite, "1.0.0", contract),
+        "passed",
+        ProjectTestSummary(total=1, passed=1, failed=0, skipped=0),
+        canonical_identity({"contract": contract.uri, "pin": pin.identity.uri}),
+        tuple(
+            sorted(
+                (
+                    ProjectTestEvidence("lifecycle-plan", plan),
+                    ProjectTestEvidence("test-report", subject),
+                    ProjectTestEvidence("test-runner", contract),
+                    ProjectTestEvidence("tested-pin-binding", binding.identity),
+                ),
+                key=lambda item: (item.kind, item.identity.uri),
+            )
+        ),
+    )
+    return receipt, binding
+
+
+def _documents(
+    pin: Pin,
+    contract: ContentIdentity,
+    target: ContentIdentity,
+    *,
+    project_id: str,
+    revision: ContentIdentity,
+    subject_bytes: bytes,
+    manifests_bytes: bytes,
+    journal_bytes: bytes | None,
+    residuals: frozenset[str],
+    suite: str,
+) -> owner.BoundUnitDocuments:
+    receipt, binding = _receipt_and_binding(
+        pin,
+        contract,
+        project_id=project_id,
+        revision=revision,
+        subject=_digest(subject_bytes),
+        suite=suite,
+    )
+    return owner.BoundUnitDocuments(
+        pin,
+        receipt,
+        binding,
+        canonical_json_bytes(receipt.to_dict()),
+        canonical_json_bytes(binding.to_dict()),
+        manifests_bytes,
+        subject_bytes,
+        journal_bytes,
+        contract,
+        target,
+        residuals,
+    )
+
+
+def documentation_pin(
+    data_closure_identity: str, subject_bytes: bytes, target: ContentIdentity
+) -> Pin:
+    """``P_D``: the exact pinned bytes, the typed outcome and the runtime."""
+
+    contract = documentation_consumer_identity()
+    return Pin(
+        pin_closure_identity(
+            kind=PinKind.DOCUMENTATION_AUTHORITY,
+            coordinate=DOCUMENTATION_COORDINATE,
+            own_identity=contract,
+            dependencies=(
+                ContentIdentity.parse_uri(data_closure_identity),
+                _digest(subject_bytes),
+                target,
+            ),
+        ),
+        PinKind.DOCUMENTATION_AUTHORITY,
+        DOCUMENTATION_COORDINATE,
+        (DOCUMENTATION_COORDINATE,),
+        (DOCUMENTATION_COORDINATE,),
+        own_identity=contract,
+    )
+
+
+def _snapshot(inputs) -> dict[str, str]:
+    """Shared-input snapshot: relative coordinate -> content identity."""
+
+    snapshot: dict[str, str] = {}
+    for labels, identity in inputs:
+        for label in labels:
+            prefix, _, path = str(label).partition(":")
+            if prefix not in _SHARED_PREFIXES or not path:
+                continue
+            if snapshot.setdefault(path, identity) != identity:
+                raise CompositionUnknown("shared_snapshot_conflict")
+    return snapshot
+
+
+def documentation_subject_bytes(observation) -> bytes:
+    return canonical_json_bytes(
+        {
+            "schema": DOCUMENTATION_SUBJECT_SCHEMA,
+            "unit_contract": observation.contract_identity,
+            "outcome": observation.outcome.to_dict(),
+            "runtime": observation.runtime,
+        }
+    )
+
+
+def documentation_manifests_bytes(observation, project_root: Path) -> bytes:
+    catalog = observation.stamp_catalog
+    return canonical_json_bytes(
+        {
+            "schema": DOCUMENTATION_MANIFESTS_SCHEMA,
+            "project_root": os.path.abspath(project_root),
+            "data": {
+                "identity": observation.data_closure_identity,
+                "inputs": [
+                    [list(labels), ident] for labels, ident in observation.inputs
+                ],
+            },
+            "stamp_catalog": None if catalog is None else catalog.to_document(),
+        }
+    )
+
+
+def documentation_documents(
+    subject_bytes: bytes,
+    manifests_bytes: bytes,
+    *,
+    project_id: str,
+    target: ContentIdentity,
+    journal_bytes: bytes | None,
+) -> tuple[Pin, owner.BoundUnitDocuments]:
+    """The ONE construction of ``P_D``'s R/B/M/S/J, run and zero-child alike."""
+
+    manifests = json.loads(manifests_bytes)
+    data = manifests["data"]["identity"]
+    pin = documentation_pin(data, subject_bytes, target)
+    return pin, _documents(
+        pin,
+        documentation_consumer_identity(),
+        target,
+        project_id=project_id,
+        revision=canonical_identity({"documentation_closure": data}),
+        subject_bytes=subject_bytes,
+        manifests_bytes=manifests_bytes,
+        journal_bytes=journal_bytes,
+        residuals=DOCUMENTATION_UNIT_RESIDUALS,
+        suite="documentation-graph-unit",
+    )
+
+
+def composition_pin(participants: tuple[Pin, Pin]) -> Pin:
+    """``P_C``: the ``pin_from_composition`` fold with ``C_C`` as own identity."""
+
+    contract = composition_consumer_identity()
+    ordered = tuple(
+        sorted((item.identity for item in participants), key=lambda i: i.uri)
+    )
+    return Pin(
+        pin_closure_identity(
+            kind=PinKind.COMPOSITION,
+            coordinate=COMPOSITION_COORDINATE,
+            own_identity=contract,
+            dependencies=ordered,
+        ),
+        PinKind.COMPOSITION,
+        COMPOSITION_COORDINATE,
+        (COMPOSITION_COORDINATE,),
+        (COMPOSITION_COORDINATE,),
+        own_identity=contract,
+        participants=ordered,
+    )
+
+
+def _tcb_document(ledger: IoLedger) -> bytes:
+    """``P_C``'s M: the TCB module digests; every open and read is charged."""
+
+    from .documentation_composition import _module_digest
+
+    record = ledger.recorder("composition", "composition")
+    return canonical_json_bytes(
+        {
+            "schema": COMPOSITION_MANIFESTS_SCHEMA,
+            "tcb": [
+                [name, _module_digest(name, record)] for name in COMPOSITION_TCB_MODULES
+            ],
+        }
+    )
+
+
+def documentation_scope(project) -> tuple[str, ...]:
+    """``P_D``'s declared input scope, relative: documentation roots and skill."""
+
+    root = Path(os.path.abspath(project.root))
+    scope = []
+    for item in (*project.roots("documentation"), project.agent_skill):
+        relative = os.path.relpath(os.path.abspath(item), root)
+        if relative == ".." or relative.startswith("../"):
+            continue
+        scope.append("" if relative == "." else relative.replace(os.sep, "/"))
+    return tuple(scope)
+
+
+def _within(path: str, scope: tuple[str, ...]) -> bool:
+    return any(
+        not prefix or path == prefix or path.startswith(prefix + "/")
+        for prefix in scope
+    )
+
+
+# --- Held participant capabilities ------------------------------------------
+
+
+class _Held:
+    """ONE participant's original capability, adopted by the scope by identity.
+
+    It is attached exactly once (the original); a second attach refuses. The
+    scope rechecks it and releases it (with every stack it owns) once.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._check: Callable[[], None] | None = None
+        self._releases: list[Callable[[], None]] = []
+        self._released = False
+
+    def attach(self, check: Callable[[], None]) -> None:
+        if self._check is not None:
+            raise CompositionUnknown("capability_replacement_refused")
+        self._check = check
+
+    def own(self, release: Callable[[], None]) -> None:
+        if self._released:
+            release()
+            raise CompositionUnknown("capability_released")
+        self._releases.append(release)
+
+    def require_unchanged(self) -> None:
+        if self._released or self._check is None:
+            raise CompositionUnknown(f"capability_absent:{self.name}")
+        self._check()
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        failures = []
+        for release in reversed(self._releases):
+            try:
+                release()
+            except Exception as exc:  # noqa: BLE001 - release every resource
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+
+
+class _StampCapability:
+    """``P_D``'s zero-child capability: its signed catalog, verified by lstat."""
+
+    def __init__(self, catalog: StampCatalog, anchors, ledger: IoLedger) -> None:
+        self.catalog = catalog
+        self.anchors = dict(anchors)
+        self.ledger = ledger
+
+    def verify(self, phase: str) -> None:
+        verdict = verify_stamp_catalog(
+            self.catalog,
+            self.anchors,
+            record=self.ledger.recorder(DOCUMENTATION_COORDINATE, phase),
+        )
+        if not verdict.current:
+            raise owner.DevelopmentEvidenceUnknown(f"stamp:{verdict.reason}")
+
+
+class _CatalogObservation:
+    """Zero-child ``P_D`` observation for the owner's consumption session.
+
+    Its documents are reconstructed from the participant's OWN signed S and M
+    objects (the same construction a producer uses); the owner then requires
+    the index entry to name exactly these objects and verifies the complete
+    signed graph. Currentness is the stamp catalog of that M: stat only.
+    """
+
+    def __init__(self, documents, outcome, capability: _StampCapability) -> None:
+        self.documents = documents
+        self.result = outcome
+        self._capability = capability
+
+    def recheck_subject(self, *, deadline) -> None:
+        deadline.remaining()
+        self._capability.verify("decision")
+
+    def require_current(self) -> None:
+        self._capability.verify("currentness")
+
+
+class _RunObservation:
+    """``P_D`` RUN observation: the documentation unit's ORIGINAL held closure."""
+
+    def __init__(self, documents, outcome, closure) -> None:
+        self.documents = documents
+        self.result = outcome
+        self._closure = closure
+
+    def recheck_subject(self, *, deadline) -> None:
+        deadline.remaining()
+        self._closure.require_unchanged()
+
+    def require_current(self) -> None:
+        self._closure.require_unchanged()
+
+
+class _CompositionObservation:
+    """``P_C`` observation for the owner's session and producer.
+
+    ``require_current`` (the owner's local checks) re-admits the live scope's
+    exact composition record and, outside an observation pass, also runs the
+    full boundary. The REAL publication seam is ``publication_guard``: the
+    producer calls it after every mutable callback, gate, configuration and
+    trust recheck, immediately before the original final deadline and the
+    single index rename. It refuses a mixed composition and rechecks every
+    held participant capability, so an already-mixed composition is never
+    published.
+    """
+
+    def __init__(self, documents, scope, composition) -> None:
+        self.documents = documents
+        self.result = composition
+        self._scope = scope
+        self._composition = composition
+        self.guards = 0
+
+    def _check(self) -> None:
+        from literate_ai.projects import _PROJECT_OBSERVATION_PASS
+
+        if _PROJECT_OBSERVATION_PASS.get() is not None:
+            # Inside P_C's own (empty) pass a participant's held observation
+            # refuses a foreign pass; admission only. The boundary follows.
+            self._scope._admit_composition(self._composition)
+            return
+        prepublication_boundary(self._scope, self._composition)
+
+    def recheck_subject(self, *, deadline) -> None:
+        deadline.remaining()
+        self._check()
+
+    def require_current(self) -> None:
+        self._check()
+
+    def publication_guard(self) -> None:
+        prepublication_boundary(self._scope, self._composition)
+        self.guards += 1
+
+
+# --- Results --------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ComposedDocumentationResult:
+    """The composed operation's outcome. Only ``accepted`` is ever a verdict."""
+
+    accepted: bool
+    verdict: str | None
+    reason: str | None
+    executed: bool
+    ledger: IoLedger
+    sources: Mapping[str, str] = field(default_factory=dict)
+    published: tuple[str, ...] = ()
+    documentation: Any = None
+    roadmap: Any = None
+    verdict_from: str | None = None
+
+    @property
+    def unsupported_before_execution(self) -> bool:
+        return (not self.executed) and self.reason in UNSUPPORTED_BEFORE_EXECUTION
+
+
+@dataclass(slots=True)
+class _Progress:
+    executed: bool = False
+    sources: dict[str, str] = field(default_factory=dict)
+    published: list[str] = field(default_factory=list)
+    documentation: Any = None
+    roadmap: Any = None
+
+
+def _status(result) -> str | None:
+    status = getattr(result, "status", None)
+    return status if status in ("pass", "fail") else None
+
+
+def _fail_pin(participant: str, result) -> str:
+    """A FAIL verdict's operation-local pin: never published or reused."""
+
+    return canonical_identity(
+        {
+            "schema": FAIL_VERDICT_SCHEMA,
+            "participant": participant,
+            "result": result.to_dict(),
+        }
+    ).uri
+
+
+def run_composed_documentation_authority(
+    project,
+    *,
+    project_id: str,
+    deadline: owner.DevelopmentEvidenceDeadline,
+    roadmap_observe: owner.BoundUnitObserver,
+    roadmap_run_unit: owner.BoundUnitObserver,
+    runtime_executable: str | None = None,
+    documentation_toolchain=None,
+    configuration_path: Path | None = None,
+    clock: Callable[[], float] = time.time,
+    revision: Callable[..., str] = owner.git_revision,
+    load_configuration: Callable[..., Any] = load_development_evidence_configuration,
+    ledger: IoLedger | None = None,
+    hooks: Mapping[str, Callable[[], None]] | None = None,
+) -> ComposedDocumentationResult:
+    """ONE composed decision-and-run operation under ONE original deadline.
+
+    Never raises an expected failure: every Unknown is a result with a
+    distinct code and ``accepted=False``. Unexpected errors propagate after
+    every held capability is released.
+    """
+
+    ledger = IoLedger() if ledger is None else ledger
+    hooks = dict(hooks or {})
+    progress = _Progress()
+
+    def unknown(code: str) -> ComposedDocumentationResult:
+        return ComposedDocumentationResult(
+            False,
+            None,
+            code,
+            progress.executed,
+            ledger,
+            dict(progress.sources),
+            tuple(progress.published),
+            progress.documentation,
+            progress.roadmap,
+        )
+
+    if type(deadline) is not owner.DevelopmentEvidenceDeadline:
+        raise TypeError("deadline must be the operation's DevelopmentEvidenceDeadline")
+    if owner._ACTIVE.get():
+        return unknown("development_evidence.reentrant")
+    if not (sys.platform == "linux" and os.name == "posix"):
+        return unknown("documentation_composition.platform_unsupported")
+    try:
+        deadline.remaining()
+    except owner.DevelopmentEvidenceUnknown as exc:
+        return unknown(exc.code)
+    common = dict(
+        project_id=project_id,
+        project_root=Path(project.root),
+        configuration_path=configuration_path,
+        clock=clock,
+        monotonic=deadline.clock,
+        load_configuration=load_configuration,
+        deadline=deadline,
+    )
+    try:
+        with owner.composed_operation(), OperationResourceScope(ledger=ledger) as scope:
+            result = _operate(
+                scope,
+                project,
+                common=common,
+                deadline=deadline,
+                roadmap_observe=roadmap_observe,
+                roadmap_run_unit=roadmap_run_unit,
+                runtime_executable=runtime_executable or sys.executable,
+                documentation_toolchain=documentation_toolchain,
+                revision=revision,
+                ledger=ledger,
+                hooks=hooks,
+                progress=progress,
+            )
+    except CompositionUnknown as exc:
+        return unknown(exc.code)
+    except owner.DevelopmentEvidenceUnknown as exc:
+        return unknown(exc.code)
+    return result
+
+
+def _charged(meter, participant, phase, function, /, *args, **kwargs):
+    """Run ONE owner step with its actual I/O charged to (participant, phase)."""
+
+    with charge(meter, participant, phase):
+        return function(*args, **kwargs)
+
+
+def _hook(hooks, name: str) -> None:
+    hooks.get(name, lambda: None)()
+
+
+def _roadmap(
+    scope,
+    *,
+    inputs_scope,
+    common,
+    roadmap_observe,
+    roadmap_run_unit,
+    revision,
+    ledger,
+    hooks,
+    progress,
+):
+    """Decide ``P_R`` through the session; on a miss run it through the producer."""
+
+    from .roadmap_unit import roadmap_bound_unit_consumer_identity
+
+    held = scope.adopt(ROADMAP_COORDINATE, _Held(ROADMAP_COORDINATE))
+    seen: list = []
+
+    def observe(deadline, handoff):
+        observation = roadmap_observe(deadline, handoff)
+        seen.append(observation)
+        return observation
+
+    stack, operation = ExitStack(), ExitStack()
+    try:
+        decision = _charged(
+            ledger,
+            ROADMAP_COORDINATE,
+            "decision",
+            owner.decide_in_operation,
+            shape=owner.ROADMAP_PIN_SHAPE,
+            stack=stack,
+            operation=operation,
+            observe=observe,
+            **common,
+        )
+    except BaseException as exc:
+        owner._release_under(exc, stack, operation)
+        raise
+    closed = owner._release(stack)
+    if decision.action is DispatchAction.SKIP and closed is None:
+        observation = seen[-1]
+        held.own(operation.close)
+        held.attach(observation.require_current)
+        progress.sources[ROADMAP_COORDINATE] = "reuse"
+        documents = observation.documents
+        result = observation.result
+    else:
+        failure = owner._release(operation)
+        if closed is not None and not owner._expected(closed):
+            raise closed
+        if failure is not None and not owner._expected(failure):
+            raise failure
+        _hook(hooks, "roadmap_before_run")
+        ran: list = []
+        run_stack = ExitStack()
+        held.own(run_stack.close)
+
+        def run_unit(deadline, handoff):
+            progress.executed = True
+            observation = roadmap_run_unit(deadline, handoff)
+            ran.append(observation)
+            return observation
+
+        production = _charged(
+            ledger,
+            ROADMAP_COORDINATE,
+            "runtime",
+            owner.produce_in_operation,
+            shape=owner.ROADMAP_PIN_SHAPE,
+            operation=run_stack,
+            run_unit=run_unit,
+            revision=revision,
+            **common,
+        )
+        if production.published:
+            progress.published.append(ROADMAP_COORDINATE)
+        if not ran:
+            raise CompositionUnknown(f"participant_unknown:roadmap:{production.reason}")
+        observation = ran[-1]
+        held.attach(observation.require_current)
+        progress.sources[ROADMAP_COORDINATE] = "run"
+        documents = production.documents
+        result = production.result
+    progress.roadmap = result
+    status = _status(result)
+    if status is None:
+        raise CompositionUnknown("participant_unknown:roadmap")
+    if status == "pass":
+        if documents is None:
+            documents = owner._require_documents(
+                getattr(observation, "documents", None)
+            )
+        pin = documents.pin.identity.uri
+        contract = documents.consumer_contract.uri
+        manifests = json.loads(documents.manifests_bytes)
+        data = manifests.get("data") or {}
+        inputs = [
+            (tuple(item["labels"]), item["content_identity"])
+            for item in data.get("inputs", ())
+        ] + [(tuple(item["labels"]), "absent") for item in data.get("absences", ())]
+        pin_object = documents.pin
+    else:
+        pin = _fail_pin(ROADMAP_COORDINATE, result)
+        contract = roadmap_bound_unit_consumer_identity().uri
+        inputs, pin_object = (), None
+    scope.derive(ROADMAP_COORDINATE, pin)
+    snapshot = _snapshot(inputs)
+    outcome = scope.issue(
+        participant=ROADMAP_COORDINATE,
+        consumer_contract=contract,
+        pin=pin,
+        status=status,
+        shared=snapshot,
+        source=progress.sources[ROADMAP_COORDINATE],
+        # Every coordinate P_R pinned inside P_D's declared inputs must be in
+        # P_D's snapshot too: complete coverage, never an omitted agreement.
+        required=tuple(key for key in snapshot if _within(key, inputs_scope)),
+    )
+    return outcome, contract, pin_object
+
+
+def _documentation_candidate(project, *, common, target, anchors, ledger):
+    """Reach ``P_D``'s owned catalog: hint, index entry, own CAS objects."""
+
+    from .development_evidence_store import (
+        DevelopmentEvidenceIndexEntry,
+        read_index_entry,
+    )
+    from .evidence_storage import FileSystemEvidenceStore
+    from .mediated_input_selection import _parse_hint, read_selection_hint
+
+    contract = documentation_consumer_identity()
+    configuration = common["load_configuration"](
+        role="consumer",
+        project_id=common["project_id"],
+        project_root=Path(project.root),
+        workflow=contract,
+        target=target,
+        path=common["configuration_path"],
+    )
+    ledger.record(
+        DOCUMENTATION_COORDINATE, "selection", "catalog", "trust-configuration"
+    )
+    if configuration is None:
+        return None, None
+    key = documentation_selection_key(
+        repository=configuration.repository,
+        consumer_contract=contract,
+        target=target,
+        project_root=str(project.root),
+    )
+    raw = read_selection_hint(configuration.index_root, key)
+    ledger.record(DOCUMENTATION_COORDINATE, "selection", "catalog", "selection-hint")
+    if raw is None:
+        return None, None
+    pin_identity, plan_identity = _parse_hint(raw, key)
+    entry_bytes = read_index_entry(
+        configuration.index_root, pin_identity, plan_identity
+    )
+    ledger.record(DOCUMENTATION_COORDINATE, "selection", "catalog", "index-entry")
+    if entry_bytes is None:
+        return None, None
+    entry = DevelopmentEvidenceIndexEntry.from_bytes(entry_bytes)
+    store = FileSystemEvidenceStore(configuration.store_root)
+    hinted = entry.object_map
+    subject_bytes = store.get_bytes(hinted["observation"])
+    manifests_bytes = store.get_bytes(hinted["manifests"])
+    for name in ("observation", "manifests"):
+        ledger.record(DOCUMENTATION_COORDINATE, "selection", "catalog", f"cas:{name}")
+    try:
+        catalog_document = json.loads(manifests_bytes)["stamp_catalog"]
+        catalog = StampCatalog.from_document(catalog_document)
+    except (ValueError, KeyError, TypeError, StampUnavailable):
+        return None, None
+    pin, documents = documentation_documents(
+        subject_bytes,
+        manifests_bytes,
+        project_id=common["project_id"],
+        target=target,
+        journal_bytes=None,
+    )
+    if pin.identity != pin_identity or pin_plan_identity(pin) != plan_identity:
+        return None, None
+    return OwnedStampCandidate(pin.identity.uri, catalog, catalog.identity), documents
+
+
+def _documentation(
+    scope,
+    project,
+    *,
+    common,
+    deadline,
+    runtime_executable,
+    toolchain,
+    revision,
+    ledger,
+    hooks,
+    progress,
+):
+    from .documentation_unit import (
+        DocumentationOutcome,
+        observe_project_documentation_unit,
+    )
+    from .roadmap_unit import _package_root
+
+    held = scope.adopt(DOCUMENTATION_COORDINATE, _Held(DOCUMENTATION_COORDINATE))
+    target = documentation_target_identity(runtime_executable)
+    anchors = {
+        "project": Path(project.root),
+        "unit": _package_root(),
+        "runtime": Path("/"),
+    }
+    try:
+        candidate, candidate_documents = _charged(
+            ledger,
+            DOCUMENTATION_COORDINATE,
+            "selection",
+            _documentation_candidate,
+            project,
+            common=common,
+            target=target,
+            anchors=anchors,
+            ledger=ledger,
+        )
+    except Exception as exc:
+        # A missing, unsafe, corrupt or substituted pointer, entry or object is
+        # a miss (RUN), never a decision; programming errors propagate.
+        if not owner._expected(exc) and not isinstance(exc, ValueError | KeyError):
+            raise
+        candidate, candidate_documents = None, None
+    selection = _charged(
+        ledger,
+        DOCUMENTATION_COORDINATE,
+        "selection",
+        select_documentation_participant,
+        candidate,
+        anchors,
+        ledger=ledger,
+    )
+    documents = result = None
+    if selection.action == "reuse_candidate":
+        capability = _StampCapability(candidate.catalog, anchors, ledger)
+        subject = json.loads(candidate_documents.subject_bytes)
+        outcome = DocumentationOutcome(**subject["outcome"])
+        observation = _CatalogObservation(candidate_documents, outcome, capability)
+        stack, operation = ExitStack(), ExitStack()
+        try:
+            decision = _charged(
+                ledger,
+                DOCUMENTATION_COORDINATE,
+                "decision",
+                owner.decide_in_operation,
+                stack=stack,
+                operation=operation,
+                observe=lambda _deadline, _handoff: observation,
+                shape=owner.DOCUMENTATION_PIN_SHAPE,
+                **common,
+            )
+        except BaseException as exc:
+            owner._release_under(exc, stack, operation)
+            raise
+        closed = owner._release(stack)
+        if decision.action is DispatchAction.SKIP and closed is None:
+            held.own(operation.close)
+            held.attach(lambda: capability.verify("currentness"))
+            progress.sources[DOCUMENTATION_COORDINATE] = "reuse"
+            documents, result = candidate_documents, outcome
+        else:
+            failure = owner._release(operation)
+            for item in (closed, failure):
+                if item is not None and not owner._expected(item):
+                    raise item
+    if documents is None:
+        _hook(hooks, "documentation_before_run")
+        ran: list = []
+        run_stack = ExitStack()
+        held.own(run_stack.close)
+
+        def adopt(closure) -> None:
+            held.own(closure.release)
+            held.attach(closure.require_unchanged)
+
+        def run_unit(unit_deadline, _handoff):
+            progress.executed = True
+            observed = observe_project_documentation_unit(
+                project,
+                toolchain=toolchain,
+                timeout_seconds=max(
+                    unit_deadline.monotonic - unit_deadline.clock(), 1e-9
+                ),
+                clock=unit_deadline.clock,
+                deadline_monotonic=unit_deadline.monotonic,
+                stamp_catalog=True,
+                adopt=adopt,
+            )
+            ran.append(observed)
+            built = None
+            if not observed.unknown:
+                if (
+                    observed.outcome.status == "pass"
+                    and documentation_target_identity(
+                        getattr(toolchain, "runtime_executable", None)
+                        or runtime_executable
+                    )
+                    != target
+                ):
+                    raise owner.DevelopmentEvidenceUnknown("runtime_target_changed")
+                _pin, built = documentation_documents(
+                    documentation_subject_bytes(observed),
+                    documentation_manifests_bytes(observed, Path(project.root)),
+                    project_id=common["project_id"],
+                    target=target,
+                    journal_bytes=canonical_json_bytes(
+                        {"child_runs": observed.child_runs, "io": len(observed.io)}
+                    ),
+                )
+            run_unit.built = built
+            documents_for_owner = (
+                built
+                if observed.outcome is not None and observed.outcome.status == "pass"
+                else None
+            )
+            return _RunObservation(documents_for_owner, observed.outcome, held)
+
+        run_unit.built = None
+        production = _charged(
+            ledger,
+            DOCUMENTATION_COORDINATE,
+            "runtime",
+            owner.produce_in_operation,
+            shape=owner.DOCUMENTATION_PIN_SHAPE,
+            operation=run_stack,
+            run_unit=run_unit,
+            revision=revision,
+            **common,
+        )
+        if production.published:
+            progress.published.append(DOCUMENTATION_COORDINATE)
+        if not ran:
+            raise CompositionUnknown(
+                f"participant_unknown:documentation:{production.reason}"
+            )
+        observed = ran[-1]
+        if observed.unknown:
+            reason = observed.reason or "unknown"
+            if reason == "deadline_expired":
+                raise owner.DevelopmentEvidenceUnknown("deadline_expired")
+            raise CompositionUnknown(f"participant_unknown:documentation:{reason}")
+        progress.sources[DOCUMENTATION_COORDINATE] = "run"
+        result = observed.outcome
+        documents = run_unit.built
+        inputs = observed.inputs
+    else:
+        manifests = json.loads(documents.manifests_bytes)
+        inputs = [
+            (tuple(labels), ident) for labels, ident in manifests["data"]["inputs"]
+        ]
+    progress.documentation = result
+    status = _status(result)
+    if status is None:
+        raise CompositionUnknown("participant_unknown:documentation")
+    pin = (
+        documents.pin.identity.uri
+        if status == "pass"
+        else _fail_pin(DOCUMENTATION_COORDINATE, result)
+    )
+    scope.derive(DOCUMENTATION_COORDINATE, pin)
+    outcome = scope.issue(
+        participant=DOCUMENTATION_COORDINATE,
+        consumer_contract=documentation_consumer_identity().uri,
+        pin=pin,
+        status=status,
+        shared=_snapshot(inputs),
+        source=progress.sources[DOCUMENTATION_COORDINATE],
+    )
+    return outcome, documents.pin if status == "pass" else None
+
+
+def _operate(
+    scope,
+    project,
+    *,
+    common,
+    deadline,
+    roadmap_observe,
+    roadmap_run_unit,
+    runtime_executable,
+    documentation_toolchain,
+    revision,
+    ledger,
+    hooks,
+    progress,
+) -> ComposedDocumentationResult:
+    roadmap_outcome, roadmap_contract, roadmap_pin = _roadmap(
+        scope,
+        inputs_scope=documentation_scope(project),
+        common=common,
+        roadmap_observe=roadmap_observe,
+        roadmap_run_unit=roadmap_run_unit,
+        revision=revision,
+        ledger=ledger,
+        hooks=hooks,
+        progress=progress,
+    )
+    _hook(hooks, "after_roadmap")
+    deadline.remaining()
+    documentation_outcome, documentation_pin_object = _documentation(
+        scope,
+        project,
+        common=common,
+        deadline=deadline,
+        runtime_executable=runtime_executable,
+        toolchain=documentation_toolchain,
+        revision=revision,
+        ledger=ledger,
+        hooks=hooks,
+        progress=progress,
+    )
+    _hook(hooks, "after_documentation")
+    deadline.remaining()
+    composition = _charged(
+        ledger,
+        "composition",
+        "composition",
+        compose_participant_outcomes,
+        scope,
+        {
+            ROADMAP_COORDINATE: roadmap_outcome,
+            DOCUMENTATION_COORDINATE: documentation_outcome,
+        },
+        consumer_contracts={
+            ROADMAP_COORDINATE: roadmap_contract,
+            DOCUMENTATION_COORDINATE: documentation_consumer_identity().uri,
+        },
+    )
+    _hook(hooks, "after_compose")
+    deadline.remaining()
+    if composition.status == "pass":
+        _publish_composition(
+            scope,
+            composition,
+            (roadmap_pin, documentation_pin_object),
+            common=common,
+            revision=revision,
+            ledger=ledger,
+            hooks=hooks,
+            progress=progress,
+        )
+    _hook(hooks, "before_final")
+    accepted = _charged(
+        ledger,
+        "composition",
+        "final",
+        final_linearization,
+        scope,
+        composition,
+        remaining=lambda: deadline.monotonic - deadline.clock(),
+    )
+    verdict = accepted.composition.status
+    return ComposedDocumentationResult(
+        True,
+        verdict,
+        None,
+        progress.executed,
+        ledger,
+        dict(progress.sources),
+        tuple(progress.published),
+        progress.documentation,
+        progress.roadmap,
+        accepted.composition.verdict_from,
+    )
+
+
+def _publish_composition(
+    scope, composition, pins, *, common, revision, ledger, hooks, progress
+):
+    """Decide ``P_C``; on a miss publish it through the producer (PASS only)."""
+
+    pin = composition_pin(pins)
+    contract = composition_consumer_identity()
+    subject = canonical_json_bytes(
+        {
+            "schema": COMPOSITION_SUBJECT_SCHEMA,
+            "contract": contract.uri,
+            "status": composition.status,
+            "participants": [list(item) for item in composition.participants],
+            "shared": [list(item) for item in composition.shared],
+        }
+    )
+    target = canonical_identity(
+        {"composition_target": [item.uri for item in pin.participants]}
+    )
+
+    def documents(journal):
+        return _documents(
+            pin,
+            contract,
+            target,
+            project_id=common["project_id"],
+            revision=canonical_identity({"composition": pin.identity.uri}),
+            subject_bytes=subject,
+            manifests_bytes=tcb,
+            journal_bytes=journal,
+            residuals=COMPOSITION_RESIDUALS_KEPT,
+            suite="documentation-authority-composition",
+        )
+
+    tcb = _charged(ledger, "composition", "composition", _tcb_document, ledger)
+    observation = _CompositionObservation(documents(None), scope, composition)
+    stack, operation = ExitStack(), ExitStack()
+    try:
+        decision = _charged(
+            ledger,
+            "composition",
+            "decision",
+            owner.decide_in_operation,
+            stack=stack,
+            operation=operation,
+            observe=lambda _deadline, _handoff: observation,
+            shape=owner.COMPOSITION_PIN_SHAPE,
+            **common,
+        )
+    except BaseException as exc:
+        owner._release_under(exc, stack, operation)
+        raise
+    for item in (owner._release(stack), owner._release(operation)):
+        if item is not None and not owner._expected(item):
+            raise item
+    if decision.action is DispatchAction.SKIP:
+        progress.sources[COMPOSITION_COORDINATE] = "reuse"
+        return
+    progress.sources[COMPOSITION_COORDINATE] = "run"
+    _hook(hooks, "composition_before_publication")
+    publishing = _CompositionObservation(
+        documents(canonical_json_bytes({"in_process": True})), scope, composition
+    )
+    production = _charged(
+        ledger,
+        "composition",
+        "prepublication",
+        owner.produce_in_operation,
+        shape=owner.COMPOSITION_PIN_SHAPE,
+        operation=None,
+        run_unit=lambda _deadline, _handoff: publishing,
+        revision=revision,
+        **common,
+    )
+    if production.published:
+        progress.published.append(COMPOSITION_COORDINATE)
+    _hook(hooks, "after_composition_publication")
+
+
+def configured_composition_profile() -> str | None:
+    """The operator's composition-profile hint: NONE exists.
+
+    The development-evidence configuration schema has no composition-profile
+    field, and adding one is an explicit schema change that is not authorized
+    here, so no configuration is read and the route stays canonical. Tests
+    that show the composed route patch this hint inside the test.
+    """
+
+    return None
+
+
+class _ProductionComposedRunner:
+    """The composed route's runner: ONE deadline, created at route entry."""
+
+    def __init__(self, deadline: owner.DevelopmentEvidenceDeadline) -> None:
+        self.deadline = deadline
+
+    def fallback_permitted(self) -> bool:
+        try:
+            self.deadline.remaining()
+        except owner.DevelopmentEvidenceUnknown:
+            return False
+        return True
+
+    def __call__(self, project) -> ComposedDocumentationResult:
+        from . import roadmap_unit_bridge as bridges
+
+        bridge = bridges.BoundUnitBridge(Path(project.root))
+        return run_composed_documentation_authority(
+            project,
+            project_id=project.definition.project_id,
+            deadline=self.deadline,
+            roadmap_observe=bridge.observe,
+            roadmap_run_unit=bridge.run_unit,
+        )
+
+
+def production_composed_runner(
+    deadline: owner.DevelopmentEvidenceDeadline | None = None,
+) -> _ProductionComposedRunner:
+    from .roadmap_unit import DEFAULT_UNIT_TIMEOUT_SECONDS
+
+    return _ProductionComposedRunner(
+        owner.DevelopmentEvidenceDeadline(DEFAULT_UNIT_TIMEOUT_SECONDS)
+        if deadline is None
+        else deadline
+    )
+
+
+__all__ = [
+    "ComposedDocumentationResult",
+    "configured_composition_profile",
+    "production_composed_runner",
+    "DOCUMENTATION_UNIT_RESIDUALS",
+    "UNSUPPORTED_BEFORE_EXECUTION",
+    "composition_consumer_identity",
+    "composition_pin",
+    "documentation_consumer_identity",
+    "documentation_documents",
+    "documentation_pin",
+    "documentation_selection_hint",
+    "documentation_selection_key",
+    "documentation_target_identity",
+    "run_composed_documentation_authority",
+]

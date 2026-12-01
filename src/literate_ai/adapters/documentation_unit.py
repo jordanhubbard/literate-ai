@@ -244,6 +244,10 @@ class DocumentationUnitObservation:
     # Present only when requested and the outcome is a PASS (ADR 0081): the
     # no-open currentness witness of exactly this observation's inputs.
     stamp_catalog: object = None
+    # The held closure's (labels, content identity) inputs, read from the
+    # ORIGINAL closure before its hand-off: the participant's shared-input
+    # snapshot for the composition (ADR 0081). Empty when Unknown.
+    inputs: tuple[tuple[tuple[str, ...], str], ...] = ()
 
     @property
     def unknown(self) -> bool:
@@ -360,6 +364,7 @@ def observe_project_documentation_unit(
     clock: Callable[[], float] = time.monotonic,
     deadline_monotonic: float | None = None,
     stamp_catalog: bool = False,
+    adopt: Callable[[object], None] | None = None,
 ) -> DocumentationUnitObservation:
     """Run the documentation unit fresh over a loaded project, or Unknown.
 
@@ -367,6 +372,12 @@ def observe_project_documentation_unit(
     captures the stamp catalog of a PASS inside this same lifetime, between
     two successful rechecks of the held closure and two re-observations of
     every served resolution.
+
+    ``adopt`` (ADR 0081 composed operation, inactive) receives the ORIGINAL
+    held closure of an observed result before the final expiry check; the
+    operation's resource scope then holds and releases it, and this function
+    does not. Without ``adopt``, or for any Unknown, the closure is released
+    here on every unwind path.
 
     One capability lifetime: the closure (files, absences and held directory
     descriptors) is created here, stays open through the unit runs and the
@@ -400,6 +411,7 @@ def observe_project_documentation_unit(
         )
 
     root = Path(os.path.abspath(project.root))
+    adopted = False
     closure = PinnedInputClosure(
         maximum_files=DEFAULT_MAXIMUM_DOCUMENTATION_FILES + 1,
         maximum_file_bytes=DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES,
@@ -587,13 +599,23 @@ def observe_project_documentation_unit(
             io=tuple(io),
             runtime=dict(result.get("runtime") or {}),
             stamp_catalog=catalog,
+            inputs=tuple(
+                (tuple(item["labels"]), item["content_identity"])
+                for item in closure.to_dict()["inputs"]
+            ),
             **values,
         )
+        if adopt is not None:
+            # The same object, never a copy: the scope's final linearization
+            # rechecks exactly this capability, then releases it.
+            adopt(closure)
+            adopted = True
         if deadline - clock() <= 0:
             return unknown("deadline_expired", **values)
         return observed
     finally:
-        closure.release()
+        if not adopted:
+            closure.release()
 
 
 def _capture_stamp_catalog(
