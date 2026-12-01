@@ -61,10 +61,13 @@ historical recovery (rev10 §3.1 lists one). Its bootstrap role is taken by the
 host anchors in S, which are independent of every project-held record; the
 completion record binds the attempt, H and the metadata-recovery journal.
 
-NOT IMPLEMENTED (typed, never success): the fresh full update V on a
-protected-retention root (A3-A5, C1) needs the successor owners' discovery
-and placement changed; it refuses ``historical_retained_update_owners`` at
-detection and at metadata planning, before any write.
+The fresh update V on a PROTECTING root: ``project_layout_historical_
+retention`` (Q re-validation, A4 exact-row exclusion, A5 disjointness with
+the child-set rule, the A3 coordinate and classification, V's witnessed
+history directory, no anchor retirement). Detection reports the root LEGACY
+with protected retention; V's metadata planning refuses
+``historical_retained_update_owners`` after A3's checks, at the issued
+predecessor contract (see that module and ``UNRESOLVED``).
 
 UNRESOLVED items (``UNRESOLVED``) are explicit typed refusals, never waived.
 """
@@ -129,15 +132,17 @@ UNRESOLVED = {
         "project-scoped coordinate, so no anchor binding is defined for it"
     ),
     "historical_retained_update_owners": (
-        "the fresh full update V on a protected-retention root needs A3 (its "
-        "metadata journal at literate-layout-migration-<d(V)> beside the "
-        "retained singleton), A4 (every successor owner's discovery excluding "
-        "Q by exact retained identity: framework unchained/residue admission, "
-        "catalog/renewal sibling scans, orphan discovery, containment audit) "
-        "and A5/C1 (member-wise placement into the retained litai/ in place "
-        "of the future->litai rename; retained destination coordination as "
-        "preexisting). Those owner algorithms are not changed yet, so V is "
-        "refused at planning, before any write"
+        "A3 holds (Q re-validated, the singleton exactly Q, litai/ exactly Q, "
+        "Q-ancestors and U's anchored candidates), but the issued predecessor "
+        "chain (PlannedPredecessor / predecessor_created) records litai as "
+        "CREATED by the metadata owner and every successor's S6 closure proof "
+        "(catalog, framework, renewal, finalization, output/config, content) "
+        "relies on that claim; on a protecting root litai is a retained "
+        "Q-ancestor V did not create, and recording it as created is a false "
+        "creation claim (A5: never owner-created). A5/C1 need a retained-shared "
+        "dimension in that contract and in each successor's closure proof, with "
+        "A4 exclusion at their discovery scans; until then V is refused at "
+        "metadata planning, before any write"
     ),
 }
 
@@ -2258,10 +2263,13 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
             key: complete[key] for key in ("project_key", "U", "root_node",
                                            "git_admin_node")})
         projection = row["planned"]["projection"]
-        require_q(root, Path(coordination.journal), projection,
-                  _created_names(root, udir, attempt.binding,
-                                 [r["owner"] for r in row["planned"]["orphan"]["recoveries"]
-                                  if r["owner"] != "metadata"]))  # H4: no Q row changed
+        # H4 (§7.3): no Q ROW changed (I3): every row strict, every protected
+        # child present, and the retained singleton's complete top level. V's
+        # own members are present by now, so foreign-child admission belongs
+        # to V's closing child-set check, not to this archival.
+        from literate_ai.adapters import project_layout_historical_retention as retention_
+
+        retention_.rows_unchanged(retention_.load_retention(root, coordination, environment))
         transfers = []
         for index in range(len(projection["binding"]["selection"])):
             transfers.append(read_anchor(attempt.directory, f"transfer-{index}.facts.json"))
