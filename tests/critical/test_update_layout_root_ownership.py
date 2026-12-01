@@ -327,6 +327,78 @@ class RestoredClosureOwnerPinTests(unittest.TestCase):
             out, "ProjectLayoutPlanError project.layout.source_namespace_closure"
         )
 
+    def test_consumer_bound_before_a_replaced_checker_in_a_fresh_process(self):
+        """Consumer-level (Codex guard-fix review): a checker replaced BEFORE a
+        residue consumer initializes is refused at that consumer's binding;
+        replaced AFTER, the consumer's bound checker refuses with its own
+        typed code and never calls the foreign owner."""
+        import subprocess
+        import sys
+
+        script = (
+            "import importlib\n"
+            "from literate_ai.adapters import component_namespace_closing as c\n"
+            "foreign = lambda *a, **k: {'foreign-record.json'}\n"
+            "original = c.require_restored_closure_owner\n"
+            "c.require_restored_closure_owner = lambda: foreign\n"
+            "for name in ('project_layout_continuation', "
+            "'project_layout_framework_transaction'):\n"
+            "    try:\n"
+            "        importlib.import_module('literate_ai.adapters.' + name)\n"
+            "    except Exception as e:\n"
+            "        print(name, 'BEFORE', type(e).__name__, getattr(e, 'code', None))\n"
+            "    else:\n"
+            "        print(name, 'BEFORE', 'ACCEPTED')\n"
+            "c.require_restored_closure_owner = original\n"
+            "for name in ('project_layout_continuation', "
+            "'project_layout_framework_transaction'):\n"
+            "    m = importlib.import_module('literate_ai.adapters.' + name)\n"
+            "    c.require_restored_closure_owner = lambda: foreign\n"
+            "    try:\n"
+            "        m._restored_closure_records(None, None, None)\n"
+            "    except Exception as e:\n"
+            "        print(name, 'AFTER', type(e).__name__, getattr(e, 'code', None))\n"
+            "    else:\n"
+            "        print(name, 'AFTER', 'ACCEPTED')\n"
+            "    c.require_restored_closure_owner = original\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=dict(os.environ),
+        ).stdout.split("\n")
+        self.assertEqual(
+            [line for line in out if line],
+            [
+                "project_layout_continuation BEFORE ProjectLayoutPlanError "
+                "project.layout.recovery_conflict",
+                # The framework owner imports the catalog owner first, whose
+                # own binding refuses before the framework binding runs.
+                "project_layout_framework_transaction BEFORE ProjectLayoutPlanError "
+                "project.layout.recovery_conflict",
+                "project_layout_continuation AFTER ProjectLayoutPlanError "
+                "project.layout.recovery_conflict",
+                "project_layout_framework_transaction AFTER ProjectLayoutPlanError "
+                "project.layout.framework_transaction_conflict",
+            ],
+        )
+
+    def test_mutated_keyword_default_contents_refuse(self):
+        from literate_ai.adapters import component_namespace_closing as closing
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        guard = closing.require_restored_closure_owner
+        keywords = closing._residual.__kwdefaults__
+        keywords["complete"] = True
+        try:
+            with self.assertRaises(ProjectLayoutPlanError):
+                guard()
+        finally:
+            keywords["complete"] = False
+        self.assertIs(guard(), closing.restored_source_closure_records)
+
     def test_changed_delegate_or_rebound_guard_refuses(self):
         from unittest.mock import patch
 

@@ -21,6 +21,8 @@ from literate_ai.adapters.component_locks import (
     ComponentLockStore,
     ComponentLockStoreError,
 )
+from literate_ai.adapters import project_layout_continuation as catalog
+from literate_ai.adapters import project_layout_framework_transaction as framework
 from literate_ai.adapters.project_layout_continuation import journal_path
 from literate_ai.contracts import canonical_identity, canonical_json_bytes
 from literate_ai.projects import ProjectConfigurationStore
@@ -240,6 +242,126 @@ class SourceNamespaceClosingTests(unittest.TestCase):
         with closing.restored_source_namespace(self.root, reopened):
             self.assertEqual((source / "component.md").read_bytes(), self.payload)
         self.assertEqual(self.store.root, source)
+
+    def _rolled_back(self):
+        """Actual retire + restore of the closing record (owner journal
+        decoding modeled by this fixture): the record stays as evidence in
+        ``retired-source`` beside the restored source."""
+        with self.enter_closing() as owner:
+            record = closing.source_namespace_record(owner)
+            closing.retire_source_namespace(owner)
+        _, _, path = closing._fixed_paths(self.root, record)
+        reopened = closing.read_source_namespace_record(
+            self.root, self.result["plan"], path
+        )
+        with closing.restored_source_namespace(self.root, reopened):
+            (self.destination / "component.md").rename(self.source / "component.md")
+        intent = closing._original_intent(self.root, self.result["plan"]["plan_identity"])
+        return intent, path.name
+
+    def _consumers(self):
+        return (
+            (catalog, "project.layout.recovery_conflict"),
+            (framework, "project.layout.framework_transaction_conflict"),
+        )
+
+    def test_rolled_back_record_is_residue_through_each_bound_consumer(self):
+        intent, name = self._rolled_back()
+        self.assertEqual(
+            closing.restored_source_closure_records(self.root, self.journal, intent),
+            {name},
+        )
+        for consumer, _code in self._consumers():
+            self.assertEqual(
+                consumer._restored_closure_records(self.root, self.journal, intent),
+                {name},
+            )
+
+    def _refuses(self, intent, error=ValueError):
+        with self.assertRaises(error):
+            closing.restored_source_closure_records(self.root, self.journal, intent)
+        for consumer, _code in self._consumers():
+            with self.assertRaises(error):
+                consumer._restored_closure_records(self.root, self.journal, intent)
+
+    def test_rolled_back_missing_payload_refuses(self):
+        intent, _ = self._rolled_back()
+        (self.source / "component.md").unlink()
+        self._refuses(intent)
+
+    def test_rolled_back_replaced_node_refuses(self):
+        intent, _ = self._rolled_back()
+        payload = self.source / "component.md"
+        replacement = self.source / "replacement.tmp"
+        replacement.write_bytes(payload.read_bytes())
+        os.chmod(replacement, payload.stat().st_mode & 0o7777)
+        os.replace(replacement, payload)
+        self._refuses(intent)
+
+    def test_rolled_back_changed_security_refuses(self):
+        intent, _ = self._rolled_back()
+        payload = self.source / "component.md"
+        os.chmod(payload, (payload.stat().st_mode & 0o7777) ^ 0o040)
+        self._refuses(intent)
+
+    def test_rolled_back_foreign_members_refuse(self):
+        intent, _ = self._rolled_back()
+        foreign = self.journal / "retired-source" / ("0" * 64 + ".json")
+        foreign.write_bytes(b"{}\n")
+        self._refuses(intent)
+        foreign.unlink()
+        (self.source / "foreign.txt").write_bytes(b"independent data\n")
+        self._refuses(intent)
+
+    def test_rolled_back_changed_delegate_refuses_in_each_consumer(self):
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        intent, name = self._rolled_back()
+        for delegate in ("_residual", "source_closure_records", "_fixed_paths"):
+            with patch.object(closing, delegate, lambda *a, **k: set()):
+                for consumer, code in self._consumers():
+                    with self.assertRaises(ProjectLayoutPlanError) as raised:
+                        consumer._restored_closure_records(
+                            self.root, self.journal, intent
+                        )
+                    self.assertEqual(
+                        raised.exception.code, "project.layout.source_namespace_closure"
+                    )
+        kwdefaults = closing._residual.__kwdefaults__
+        kwdefaults["complete"] = True
+        try:
+            for consumer, _code in self._consumers():
+                with self.assertRaises(ProjectLayoutPlanError):
+                    consumer._restored_closure_records(self.root, self.journal, intent)
+        finally:
+            kwdefaults["complete"] = False
+        for consumer, _code in self._consumers():
+            self.assertEqual(
+                consumer._restored_closure_records(self.root, self.journal, intent),
+                {name},
+            )
+
+    def test_replaced_checker_refuses_in_each_consumer(self):
+        """Codex guard-fix review: rebinding the exported checker must not make
+        a consumer call a foreign one (consumer-level negative)."""
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        intent, name = self._rolled_back()
+        foreign_owner = lambda *a, **k: {"foreign-record.json"}  # noqa: E731
+        with patch.object(
+            closing, "require_restored_closure_owner", lambda: foreign_owner
+        ):
+            for consumer, code in self._consumers():
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    consumer._restored_closure_records(self.root, self.journal, intent)
+                self.assertEqual(raised.exception.code, code)
+        for consumer, code in self._consumers():
+            bound = consumer._restored_closure_records
+            with patch.object(consumer, "_restored_closure_records", foreign_owner):
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    bound(self.root, self.journal, intent)
+                self.assertEqual(raised.exception.code, code)
+            self.assertEqual(bound(self.root, self.journal, intent), {name})
 
     def test_foreign_old_name_preserves_original_archive_and_foreign_data(self):
         with self.enter_closing() as owner:

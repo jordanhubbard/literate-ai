@@ -2279,15 +2279,11 @@ def admit_catalog_residue(root, base, expected):
         # owner's recovery restored each closed source namespace (int4
         # diagnosis); admitted only through the closing owner's canonical
         # decoder with every source restored. Anything else refuses below.
-        from literate_ai.adapters.component_namespace_closing import (
-            require_restored_closure_owner,
-        )
-
-        restored_source_closure_records = require_restored_closure_owner()
-
+        # The checker ITSELF was bound at this module's trusted
+        # initialization (``_restored_closure_records``), never late-imported.
         admitted.update(
             "retired-source/" + name
-            for name in restored_source_closure_records(root, journal, intent)
+            for name in _restored_closure_records(root, journal, intent)
         )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
@@ -2683,3 +2679,18 @@ globals().update(
     )
 )
 del _bind_native_identity_boundaries
+
+
+def _bind_restored_closure_records():
+    from literate_ai.adapters.component_namespace_closing import (
+        bind_restored_closure_consumer,
+    )
+
+    return bind_restored_closure_consumer(
+        (sys.modules[__name__], "_restored_closure_records"),
+        lambda message: _fail("recovery_conflict", message),
+    )
+
+
+_restored_closure_records = _bind_restored_closure_records()
+del _bind_restored_closure_records

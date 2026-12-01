@@ -971,12 +971,25 @@ globals().update(
 del _bind_native_identity_boundaries
 
 
+def _default_contents(value):
+    """A comparable snapshot of a default's CONTENTS: containers are copied
+    recursively, every leaf is held by identity, so mutating a mutable
+    default (a list or dict element) after binding is detected."""
+    if isinstance(value, dict):
+        return ("dict", tuple((key, _default_contents(item)) for key, item in value.items()))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
+        return (type(value).__name__, tuple(_default_contents(item) for item in items))
+    return ("leaf", id(value), value)
+
+
 def _restored_owner_guard():
     """Bind, at TRUSTED MODULE INITIALIZATION (after the native identity
     boundaries above), the post-restoration closure-record owner and its
     strict delegates: each function object, code, defaults and keyword
-    defaults, held only in this closure (no resettable global). Any later
-    substitution, rebinding or reset refuses typed."""
+    defaults (object AND contents), held only in this closure (no resettable
+    global). Any later substitution, rebinding, reset or default mutation
+    refuses typed."""
     module = sys.modules[__name__]
     names = (
         "restored_source_closure_records",
@@ -984,6 +997,7 @@ def _restored_owner_guard():
         "_residual",
         "_census_residual",
         "_fixed_paths",
+        "directory_node",
         "_fail",
     )
     originals = tuple(
@@ -993,24 +1007,30 @@ def _restored_owner_guard():
             vars(module)[name].__code__,
             vars(module)[name].__defaults__,
             vars(module)[name].__kwdefaults__,
+            _default_contents(vars(module)[name].__defaults__),
+            _default_contents(vars(module)[name].__kwdefaults__),
         )
         for name in names
     )
+    fail = originals[-1][1]
+    contents = _default_contents
 
     def require_restored_closure_owner():
         if sys.modules.get(__name__) is not module or (
             vars(module).get("require_restored_closure_owner")
             is not require_restored_closure_owner
         ):
-            originals[-1][1]("restored source closure owner changed")
-        for name, function, code, defaults, keywords in originals:
+            fail("restored source closure owner changed")
+        for name, function, code, defaults, keywords, held, kwheld in originals:
             if (
                 vars(module).get(name) is not function
                 or function.__code__ is not code
                 or function.__defaults__ is not defaults
                 or function.__kwdefaults__ is not keywords
+                or contents(defaults) != held
+                or contents(keywords) != kwheld
             ):
-                originals[-1][1]("restored source closure owner changed")
+                fail("restored source closure owner changed")
         return originals[0][1]
 
     return require_restored_closure_owner
@@ -1018,3 +1038,42 @@ def _restored_owner_guard():
 
 require_restored_closure_owner = _restored_owner_guard()
 del _restored_owner_guard
+
+
+def bind_restored_closure_consumer(binding, fail):
+    """Called ONCE by a residue consumer at ITS trusted module initialization.
+
+    Binds the checker ITSELF (never a late import of the exported name): the
+    guard object this module created, its code, closure cells and the
+    original records owner it returns now. ``binding`` is the consumer's
+    ``(module, name)`` that must keep holding the returned function. On use,
+    a replaced or rebound guard, a changed guard code/closure, a rebound
+    consumer binding, or a guard returning another owner refuses through the
+    consumer's own typed ``fail``; else the ORIGINAL owner runs."""
+    module = sys.modules[__name__]
+    guard = vars(module)["require_restored_closure_owner"]
+    code = guard.__code__
+    if (
+        code.co_filename != module.__file__
+        or code.co_qualname
+        != "_restored_owner_guard.<locals>.require_restored_closure_owner"
+    ):
+        fail("restored source closure checker is not the closing owner's")
+    cells = tuple(cell.cell_contents for cell in guard.__closure__ or ())
+    owner = guard()
+
+    def restored_closure_records(root, journal, intent):
+        if (
+            vars(binding[0]).get(binding[1]) is not restored_closure_records
+            or sys.modules.get(module.__name__) is not module
+            or vars(module).get("require_restored_closure_owner") is not guard
+            or guard.__code__ is not code
+            or tuple(cell.cell_contents for cell in guard.__closure__ or ())
+            != cells
+        ):
+            fail("restored source closure checker changed")
+        if guard() is not owner:
+            fail("restored source closure checker returned another owner")
+        return owner(root, journal, intent)
+
+    return restored_closure_records
