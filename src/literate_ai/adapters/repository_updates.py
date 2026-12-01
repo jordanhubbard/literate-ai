@@ -506,12 +506,17 @@ def _updated_imports(
         if materialized_at is None
         else catalog_imports_for_plan(planned.catalogs, materialized_at=materialized_at)
     )
+    from .project_layout_catalog_replacement import is_applied_replacement
+
+    # An applied reviewed catalog replacement stays a kept record even when
+    # its framework repository is the lineage's own (another revision).
     kept = tuple(
         imported
         for imported in current.imports
         if not _source_belongs_to_lineage(
             imported.source, planned.contract.previous_lineage
         )
+        or is_applied_replacement(imported, planned.contract.previous_lineage)
     )
     inherited = tuple(
         replace(
@@ -772,6 +777,24 @@ class FilesystemRepositoryUpdateAdapter:
         retired_local = _retired_local_authority_paths(
             project.root, previous, catalogs, baseline, local, observation
         )
+        # S1a durability: files a REVIEWED catalog replacement owns (its kept
+        # import record, outside this lineage, names exactly the reviewed
+        # pins) are local authority. The unchanged historical parent's older
+        # bytes never roll them back; later local edits are kept too.
+        from .project_layout_catalog_replacement import replacement_owned_paths
+
+        try:
+            current_imports = _required_imports(project.root, observation)
+        except RepositoryUpdateError as exc:
+            # No provenance record = no applied replacement; any other
+            # provenance failure stays the owner's typed refusal.
+            if exc.code != "repository_update.provenance_missing":
+                raise
+            current_imports = None
+        if current_imports is not None:
+            retired_local = frozenset(retired_local) | replacement_owned_paths(
+                current_imports, prospective
+            )
         files = tuple(
             ProjectUpdateFile(
                 path,

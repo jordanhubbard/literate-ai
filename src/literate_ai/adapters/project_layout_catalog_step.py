@@ -111,6 +111,10 @@ def _effects(public: dict, token) -> tuple[dict, ...]:
                 "proof": _PROOF,
             }
         )
+    # S1a: the reviewed catalog replacement rows this plan bound (the content
+    # owner must write exactly these in its one ContentJournal; the composer
+    # requires it). Present only when the plan carries them.
+    rows.extend(dict(row) for row in public.get("replacements", ()))
     return tuple(rows)
 
 

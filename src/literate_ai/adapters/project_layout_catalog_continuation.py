@@ -491,7 +491,7 @@ def select_contained_catalog_continuation(
         or path.startswith(".github/workflows/")
         or row["role"] == "application"
     }
-    rejected = set()
+    rejected, literal = set(), {}
     for ordinal, item in candidates.items():
         item_root = (
             catalog_placement_root(item.kind, item.files[0].path) + "/" + item.name
@@ -513,27 +513,82 @@ def select_contained_catalog_continuation(
                         "host/application reference needs its original owner",
                     )
                     rejected.add(ordinal)
-            if PurePosixPath(row.path).suffix.casefold() in {
-                ".py",
-                ".sh",
-                ".ps1",
-                ".bat",
-            }:
-                for path, payload in contents.items():
-                    if (
-                        "/.literate/" not in path
-                        and path != manifest
-                        and row.path.encode() in payload
-                    ):
-                        block(
-                            path,
-                            item.name,
-                            "literal application-root script requires "
-                            "reviewed producer transformation",
-                        )
-                        rejected.add(ordinal)
+            for path in _literal_hits(row.path, contents, manifest):
+                literal.setdefault(ordinal, []).append(path)
+    # S1a: an item held ONLY by the literal check may be admitted by the
+    # provenance-bound canonical catalog replacement authority; the literal
+    # check is then re-evaluated on the REPLACEMENT bytes (every payload).
+    replacements = ()
+    held_by_literal = {
+        ordinal: (candidates[ordinal].kind, candidates[ordinal].name)
+        for ordinal in literal
+        if ordinal not in rejected
+    }
+    if held_by_literal:
+        from literate_ai.adapters import project_layout_catalog_replacement as authority
+
+        producer_prefix = manifest.rsplit("/", 1)[0] + "/"
+
+        def read(relative):
+            if relative.startswith(".literate/"):
+                return contents.get(producer_prefix + relative)
+            return contents.get(relative)
+
+        replacements, refusals = authority.reviewed_catalog_replacements(
+            read,
+            imports,
+            lineage,
+            authority.read_origin(read),
+            candidates=tuple(held_by_literal.values()),
+        )
+        overlay = dict(contents)
+        overlay.update(
+            (row.path, row.after) for value in replacements for row in value.files
+        )
+        admitted = {(value.kind, value.name) for value in replacements}
+        kept = []
+        for value in replacements:
+            ordinal = next(
+                key
+                for key, pair in held_by_literal.items()
+                if pair == (value.kind, value.name)
+            )
+            if any(
+                _literal_hits(row.path, overlay, manifest)
+                for row in candidates[ordinal].files
+            ):
+                admitted.discard((value.kind, value.name))
+                refusals = (
+                    *refusals,
+                    (value.kind, value.name, "replacement bytes keep the literal"),
+                )
+            else:
+                kept.append(value)
+        replacements = tuple(kept)
+        for _kind, name, reason in refusals:
+            block("litai", name, f"catalog replacement authority refused: {reason}")
+        for ordinal in held_by_literal:
+            if held_by_literal[ordinal] in admitted:
+                literal.pop(ordinal)
+    for ordinal, paths in literal.items():
+        for path in paths:
+            block(
+                path,
+                candidates[ordinal].name,
+                "literal application-root script requires "
+                "reviewed producer transformation",
+            )
+        rejected.add(ordinal)
     for ordinal in rejected:
         candidates.pop(ordinal, None)
+    replacements = tuple(
+        value
+        for value in replacements
+        if any(
+            (item.kind, item.name) == (value.kind, value.name)
+            for item in candidates.values()
+        )
+    )
 
     # A link that is ALREADY unresolved inside a declared root (captured whole
     # by the curated observation) stays unresolved when its byte-identical
@@ -851,6 +906,11 @@ def select_contained_catalog_continuation(
                 "or normal renewal",
             ]
         )
+    if replacements:
+        from literate_ai.adapters import project_layout_catalog_replacement as authority
+
+        # Present ONLY when non-empty: every other plan identity is unchanged.
+        public["replacements"] = authority.public_rows(replacements, "litai/")
     public["plan_identity"] = canonical_identity(public).uri
     public = decode_catalog_continuation_plan(public)
     if component_transitions:
@@ -896,6 +956,51 @@ def select_contained_catalog_continuation(
     )
 
 
+_PUBLIC_FIELDS = (
+    "schema",
+    "mode",
+    "transaction_mode",
+    "project",
+    "project_id",
+    "framework_directory",
+    "inventory_identity",
+    "root_node",
+    "framework_node",
+    "git_state",
+    "framework_git_state",
+    "placements",
+    "resident_edits",
+    "reference_edits",
+    "held",
+    "blockers",
+    "blocked_references",
+    "renewal",
+    "applicable",
+    "writes",
+    "full_containment",
+    "plan_identity",
+)
+
+
+def _literal_hits(item_path, contents, manifest):
+    """Payloads holding a literal application-root invocation of an imported
+    script ``item_path`` (journal records and the manifest excluded)."""
+    if PurePosixPath(item_path).suffix.casefold() not in {
+        ".py",
+        ".sh",
+        ".ps1",
+        ".bat",
+    }:
+        return []
+    return [
+        path
+        for path, payload in contents.items()
+        if "/.literate/" not in path
+        and path != manifest
+        and item_path.encode() in payload
+    ]
+
+
 def decode_catalog_continuation_plan(value):
     """Strict public data codec. A valid plan is never a writer authorization."""
     from literate_ai.contracts import ContentIdentity, ContractValidationError
@@ -930,33 +1035,16 @@ def decode_catalog_continuation_plan(value):
         except ValueError as error:
             _fail("continuation_plan_invalid", str(error))
 
-    fields(
-        value,
-        (
-            "schema",
-            "mode",
-            "transaction_mode",
-            "project",
-            "project_id",
-            "framework_directory",
-            "inventory_identity",
-            "root_node",
-            "framework_node",
-            "git_state",
-            "framework_git_state",
-            "placements",
-            "resident_edits",
-            "reference_edits",
-            "held",
-            "blockers",
-            "blocked_references",
-            "renewal",
-            "applicable",
-            "writes",
-            "full_containment",
-            "plan_identity",
-        ),
-    )
+    if type(value) is dict and "replacements" in value:
+        # S1a: optional bound replacement rows (present only when non-empty).
+        from literate_ai.adapters.project_layout_catalog_replacement import (
+            decode_public_rows,
+        )
+
+        decode_public_rows(value["replacements"])
+        fields(value, (*_PUBLIC_FIELDS, "replacements"))
+    else:
+        fields(value, _PUBLIC_FIELDS)
     if (
         value["schema"] != SCHEMA
         or value["mode"] != "read-only"

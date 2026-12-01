@@ -184,9 +184,37 @@ def _chain_records(previous) -> list[tuple[str, dict]]:
     link = previous
     while link is not None:
         if link.owner in _CLOSERS and link.owner not in found:
-            found[link.owner] = [_thaw(row) for row in link.components]
+            if link.applied:
+                # int11: an APPLIED link (completed prefix) states no
+                # prospective components; its records are its completed
+                # journal's, through the owner's ONE decoder (exactly what
+                # ``native_finalization`` reads at the bound apply).
+                link.require_current()
+                found[link.owner] = _applied_records(
+                    link.root, link.owner, link.plan_identity
+                )
+            else:
+                found[link.owner] = [_thaw(row) for row in link.components]
         link = link.previous
     return [(owner, record) for owner in _CLOSERS for record in found.get(owner, ())]
+
+
+def _applied_records(root: Path, owner: str, identity: str) -> list:
+    """A completed placing owner's component records from its journal."""
+    from literate_ai.adapters import project_layout_continuation as catalog
+    from literate_ai.adapters import project_layout_framework_transaction as tx
+
+    if owner == "catalog":
+        journal, intent = catalog._decode_intent(root, identity)
+        if not catalog.marker_present(
+            journal, intent, "completed"
+        ) or catalog.marker_present(journal, intent, "rolled-back"):
+            _fail("closure_changed", "catalog placement is not completed")
+        return list(intent["components"])
+    if owner == "framework":
+        _journal, intent = tx._decode(root, identity)
+        return list(intent["components"])
+    _fail("closure_changed", f"{owner} is not a closing owner")
 
 
 def plan_finalization(root: Path, identities: dict, previous) -> FinalizationSelection:

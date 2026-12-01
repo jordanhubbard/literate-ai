@@ -957,6 +957,7 @@ def _plan_update_layout(
         )
         blockers.extend(local_blockers)
         blockers.extend(_successor_consumer_requirements(planned))
+        blockers.extend(_catalog_replacement_requirements(planned))
         if steps is None and state.state == LEGACY:
             blockers.extend(
                 _pending_owner_blockers(
@@ -1169,6 +1170,81 @@ def _successor_consumer_requirements(planned) -> list[dict]:
                         ),
                     }
                 )
+    return blockers
+
+
+def _catalog_replacement_requirements(planned) -> list[dict]:
+    """S1a: every reviewed catalog replacement row the CATALOG owner bound
+    (``{kind: catalog-replacement, path, before, after, ...}``) must be
+    written by exactly one LATER content effect with the same path, ``before``
+    and ``after`` and proof ``catalog-replacement``, with the content owner's
+    provenance write in the same list; and every content replacement effect
+    must be bound by such a catalog row (no naked replacement). Anything else
+    is a typed blocker; it never grants. Shared by plan and apply."""
+    from literate_ai.adapters.project_layout_catalog_replacement import KIND
+
+    blockers, bound = [], {}
+    for index, item in enumerate(planned):
+        for effect in item.effects:
+            if type(effect) is not dict or effect.get("kind") != KIND:
+                continue
+            if item.owner != "catalog" or effect.get("path") in bound:
+                _fail(
+                    "closure_changed",
+                    f"{item.owner}: catalog replacement row from a foreign owner",
+                )
+            bound[effect.get("path")] = (index, effect)
+    written = [
+        (index, row)
+        for index, item in enumerate(planned)
+        if item.owner == "content"
+        for row in item.effects
+        if type(row) is dict and row.get("proof") == "catalog-replacement"
+    ]
+    for path, (index, effect) in bound.items():
+        matches = [
+            row
+            for later, row in written
+            if later > index
+            and row.get("path") == path
+            and set(row) <= {"path", "before", "after", "proof", "mode"}
+            and row.get("before") == effect.get("before")
+            and row.get("after") == effect.get("after")
+        ]
+        provenance = [
+            row
+            for later_index, item in enumerate(planned)
+            if later_index > index and item.owner == "content"
+            for row in item.effects
+            if type(row) is dict and row.get("proof") == "provenance"
+        ]
+        if len(matches) != 1 or not provenance:
+            blockers.append(
+                {
+                    "code": "project.layout.catalog_replacement_unwritten",
+                    "path": path,
+                    "owner": "catalog",
+                    "owners": ["content"],
+                    "identity": effect.get("after"),
+                    "reason": (
+                        "the reviewed catalog replacement is not written by the "
+                        "content owner with exactly these bytes and provenance "
+                        "in this update"
+                    ),
+                }
+            )
+    for _index, row in written:
+        if row.get("path") not in bound:
+            blockers.append(
+                {
+                    "code": "project.layout.catalog_replacement_unbound",
+                    "path": row.get("path"),
+                    "owner": "content",
+                    "owners": ["catalog"],
+                    "identity": row.get("after"),
+                    "reason": "content replacement without a catalog-bound row",
+                }
+            )
     return blockers
 
 

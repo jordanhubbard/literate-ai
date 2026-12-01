@@ -612,6 +612,29 @@ def require_lineage_lock(lock: Path, issued: dict, descriptor: int | None = None
         )
 
 
+def _replacement_candidates(steps) -> tuple:
+    """S1a: the (kind, name) pairs whose reviewed replacement the CATALOG
+    owner bound (its ``catalog-replacement`` effect rows), in plan order.
+    Candidates only: the content owner admits each again itself."""
+    from literate_ai.adapters.project_layout_catalog_replacement import KIND
+
+    result = []
+    for item in steps or ():
+        if type(item) is dict:
+            owner, effects = item.get("owner"), item.get("effects", ())
+        else:
+            owner = getattr(item, "owner", None)
+            effects = getattr(item, "effects", ())
+        if owner != "catalog":
+            continue
+        for row in effects:
+            if type(row) is dict and row.get("kind") == KIND:
+                kind, _sep, name = str(row.get("item")).partition(":")
+                if (kind, name) not in result:
+                    result.append((kind, name))
+    return tuple(result)
+
+
 def content_step(*, origin_provider=None, validator=None, after_phase=None):
     """The content owner step. Arguments are internal composition seams
     (tests model the initializing origin and inject validator outcomes and
@@ -741,6 +764,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         origin_provider=self._origin(),
                         observation=observation,
                         materialized_at=_PROVENANCE.get(),
+                        replacement_candidates=_replacement_candidates(planned),
                     )
                     effects = tuple(effect_rows(list(composite.writes)))
                     observation.close()
@@ -942,6 +966,9 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     provider=_provider(),
                     origin_provider=self._origin(),
                     materialized_at=stamps[0] if len(stamps) == 1 else None,
+                    replacement_candidates=_replacement_candidates(
+                        (plan or {}).get("steps")
+                    ),
                 )
                 effects = effect_rows(list(composite.writes))
                 placements = local_edit_placements((plan or {}).get("steps"))

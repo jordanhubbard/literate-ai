@@ -397,9 +397,15 @@ def plan_renewal(root: Path, planned, decisions=None):
         # bound apply re-derives from that journal (``native_renewal_rows``
         # catalog branch); the applied catalog is never re-planned
         # prospectively. Only the framework owner plans prospectively.
+        # int11: under the framework predecessor's PLANNED definition (the
+        # manifest the bound apply re-derives these rows under, after the
+        # framework owner rewrote it), never the live pre-framework manifest.
         catalogs[0].predecessor.require_current()
         native_catalog, _prepared = native_renewal_rows(
-            root, None, catalogs[0].plan_identity
+            root,
+            None,
+            catalogs[0].plan_identity,
+            definition=value.snapshot.definition,
         )
         catalog = None
     owners = []
@@ -554,20 +560,30 @@ def _native_pairs(root: Path, framework_identity: str, catalog_identity):
     return pairs
 
 
-def native_renewal_rows(root: Path, framework_identity: str, catalog_identity=None):
+def native_renewal_rows(
+    root: Path, framework_identity: str, catalog_identity=None, *, definition=None
+):
     """The SAME producer, natively at each Component the placing owners'
-    journals record (read-only)."""
+    journals record (read-only). ``definition``: the planned project
+    definition a prospective framework predecessor will make live (catalog-
+    only prefix planning); None = the live manifest (the bound apply)."""
     from literate_ai.adapters import component_lock_operations as operations
     from literate_ai.projects import ProjectConfigurationStore
 
     root = Path(root)
-    snapshot = ProjectConfigurationStore(root).read()
+    live = ProjectConfigurationStore(root).read().definition
+    if definition is None:
+        definition = live
+    elif framework_identity is not None:
+        _fail("closure_changed", "a planned definition binds catalog-only rows")
     rows, prepared_rows = [], []
     for owner, source, destination, target in _native_pairs(
         root, framework_identity, catalog_identity
     ):
+        # The producer prepares under the LIVE flavor roots (as the
+        # prospective framework rows do); the row records ``definition``.
         prepared, planner, roots = _prepare(
-            root / destination, target, root, snapshot.definition.flavor_roots
+            root / destination, target, root, live.flavor_roots
         )
         lock = operations.ComponentLockStore(prepared.component_root)
         audit = operations.ComponentResolutionAuditStore(
@@ -584,7 +600,7 @@ def native_renewal_rows(root: Path, framework_identity: str, catalog_identity=No
                     source=source,
                     target=target,
                     prepared=prepared,
-                    definition=snapshot.definition,
+                    definition=definition,
                     outputs=outputs,
                     before=before,
                     action=_check(prepared, planner, roots, target),

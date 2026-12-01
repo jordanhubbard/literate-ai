@@ -133,6 +133,12 @@ literate_ai = ["py.typed", "_distribution_origin.json", "native/*.c"]
   "routing/*/*/*.json",
   "routing/*/*/*/*.json",
 ]
+"literate_ai.catalog_replacements" = [
+  "provenance.json",
+  "skills/agent/checkout-git-repository/SKILL.md",
+  "skills/agent/checkout-git-repository/agents/openai.yaml",
+  "skills/agent/checkout-git-repository/scripts/checkout.py",
+]
 "literate_ai.source_to_specification.builtin_skills" = ["*/SKILL.md"]
 "literate_ai.standard_policies" = ["*.json"]
 

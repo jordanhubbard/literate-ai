@@ -120,8 +120,56 @@ def _evidence_unbound(root: Path, observation) -> None:
         )
 
 
+def _catalog_replacements(root, observation, candidates):
+    """S1a: the content owner's OWN admission of the catalog-bound reviewed
+    replacements (``candidates``: the (kind, name) pairs the catalog owner
+    bound). Every candidate must be admitted again here, on this owner's
+    observation; the composer then requires the rows to be equal."""
+    if not candidates:
+        return ()
+    from . import project_layout_catalog_replacement as authority
+    from .project_updates import _framework_coordinate, _local_bytes
+    from .repository_lineage import FilesystemRepositoryLineageStore
+    from .repository_updates import _required_imports, planned_lineage_authority
+
+    def read(relative):
+        return _local_bytes(
+            root, _framework_coordinate(root, relative, observation), observation
+        )
+
+    _selection, lineage = (
+        FilesystemRepositoryLineageStore(root).load()
+        if observation is None
+        else planned_lineage_authority(root, observation)
+    )
+    replacements, refusals = authority.reviewed_catalog_replacements(
+        read,
+        _required_imports(root, observation),
+        lineage,
+        authority.read_origin(read),
+        candidates=tuple(candidates),
+    )
+    if refusals or {(value.kind, value.name) for value in replacements} != set(
+        candidates
+    ):
+        raise ProjectLayoutPlanError(
+            "closure_changed",
+            "the content owner does not admit exactly the catalog-bound "
+            "reviewed replacement: "
+            + "; ".join(f"{kind}:{name}: {reason}" for kind, name, reason in refusals),
+        )
+    return replacements
+
+
 def _catalog_stage(
-    root, planned, choices, resolutions, bases, observation, materialized_at
+    root,
+    planned,
+    choices,
+    resolutions,
+    bases,
+    observation,
+    materialized_at,
+    replacements=(),
 ):
     """``FilesystemRepositoryUpdateAdapter.apply``'s selection, checks, post
     bytes, modes, provenance and checkpoint advance, as writes."""
@@ -223,6 +271,37 @@ def _catalog_stage(
         ):
             row["mode"] = 0o755 if inherited.executable else 0o644
         writes.append(row)
+    # S1a: the reviewed replacement bytes, in THIS one ContentJournal write
+    # list, each over the exact recorded original.
+    replaced = {}
+    for value in replacements:
+        for file in value.files:
+            if file.after_identity == file.before:
+                continue
+            coordinate = _framework_coordinate(root, file.path, observation)
+            observed = _local_bytes(root, coordinate, observation)
+            if (
+                coordinate in replaced
+                or any(row["path"] in {coordinate, file.path} for row in writes)
+                or observed is None
+                or "sha256:" + hashlib.sha256(observed).hexdigest() != file.before
+            ):
+                raise ProjectLayoutPlanError(
+                    "closure_changed",
+                    f"catalog replacement original changed: {file.path}",
+                )
+            replaced[coordinate] = file
+            row = {
+                "path": coordinate,
+                "before": observed,
+                "after": file.after,
+                "proof": "catalog-replacement",
+            }
+            if os.name != "nt":
+                row["mode"] = 0o755 if file.executable else 0o644
+            writes.append(row)
+            write_content[coordinate] = file.after
+    replaced_paths = {file.path for file in replaced.values()}
 
     imports_relative = _framework_coordinate(root, CatalogImportsFile.PATH, observation)
     previous_imports = _local_bytes(root, imports_relative, observation)
@@ -254,6 +333,10 @@ def _catalog_stage(
             observation=observation,
             materialized_at=materialized_at,
         )
+        if replacements:
+            from .project_layout_catalog_replacement import replaced_imports
+
+            imports = replaced_imports(imports, replacements)
         imports_bytes = (
             json.dumps(imports.to_dict(), indent=2, ensure_ascii=False) + "\n"
         ).encode("utf-8")
@@ -273,6 +356,8 @@ def _catalog_stage(
             }
         )
     for item in contract.files:
+        if item.path in replaced_paths:
+            continue
         if item in selected or item.classification in (
             ProjectUpdateClassification.UNCHANGED,
             ProjectUpdateClassification.ALREADY_CURRENT,
@@ -283,10 +368,14 @@ def _catalog_stage(
             )
     for imported in catalog_imports_for_plan(planned.catalogs).imports:
         for file in imported.files:
-            if any(
+            if file.path not in replaced_paths and any(
                 item.path == file.path and item in selected for item in contract.files
             ):
                 bases.sources[file.path] = imported.source.ref
+    for value in replacements:
+        for file in value.files:
+            bases.advance("catalog", file.path, file.after)
+            bases.sources[file.path] = value.source.ref
     return writes, write_content
 
 
@@ -351,6 +440,7 @@ def plan_composite_content(
     origin_provider,
     observation=None,
     materialized_at: str | None = None,
+    replacement_candidates=(),
 ) -> CompositeContent:
     """Plan the composite content (see the module docstring). Raises the
     owners' typed errors; writes nothing.
@@ -517,6 +607,7 @@ def plan_composite_content(
         bases,
         observation,
         materialized_at,
+        _catalog_replacements(root, observation, replacement_candidates),
     )
     lineage_writes = _lineage_stage(root, lineage_update, follow, observation)
     framework_resolutions = {

@@ -719,7 +719,9 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
                 audit=_no_findings,
             )
         self.assertEqual(result["status"], "applied", result)
-        self.assertIn({"owner": "catalog", "status": "already-applied"}, result["steps"])
+        self.assertIn(
+            {"owner": "catalog", "status": "already-applied"}, result["steps"]
+        )
         self.assertEqual(journal.lstat().st_ino, node)
         self.assertEqual(
             (self.root / "litai" / _ITEM / "flavor.md").read_bytes(), self.base
@@ -763,7 +765,9 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
         nodes = (catalog_journal.lstat().st_ino, framework_journal.lstat().st_ino)
         with modeled_origin():
             custody = completed_metadata_placement(self.root)
-        self.assertEqual(sorted(custody["completed_successors"]), ["catalog", "framework"])
+        self.assertEqual(
+            sorted(custody["completed_successors"]), ["catalog", "framework"]
+        )
         plan = self.prefix_plan()
         self.assertEqual(plan["state"], composer.PARTIAL)
         self.assertTrue(plan["applicable"], plan["blockers"])
@@ -834,7 +838,9 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
                 audit=_no_findings,
             )
         self.assertEqual(result["status"], "applied", result)
-        self.assertIn({"owner": "catalog", "status": "already-applied"}, result["steps"])
+        self.assertIn(
+            {"owner": "catalog", "status": "already-applied"}, result["steps"]
+        )
         self.assertEqual(journal.lstat().st_ino, node)
 
     def test_catalog_only_prefix_renewal_refuses_changed_catalog_journal(self):
@@ -859,9 +865,7 @@ class CompletedCatalogPrefixTests(CatalogPredecessorTests):
         from literate_ai.adapters import project_layout_renewal_step as renewal
 
         _meta, public, journal = self._catalog_prefix()
-        parent, intent = continuation._decode_intent(
-            self.root, public["plan_identity"]
-        )
+        parent, intent = continuation._decode_intent(self.root, public["plan_identity"])
         self.assertTrue(continuation.marker_present(parent, intent, "completed"))
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             renewal.native_renewal_rows(self.root, None, "sha256:" + "0" * 64)
@@ -994,9 +998,7 @@ class SuccessorOverlayChainTests(unittest.TestCase):
             ("litai/x.md", [1, 1], "h0"),
         )
         self.assertIs(moved["litai/x.md"], chained)
-        self.assertEqual(
-            admitted, {"catalog-placement-a", "framework-placement-b"}
-        )
+        self.assertEqual(admitted, {"catalog-placement-a", "framework-placement-b"})
 
     def test_moved_then_moved_again_keys_by_earliest_source(self):
         from literate_ai.adapters.project_layout_migration import (
@@ -1206,3 +1208,201 @@ class TransientEarlierInputCounterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class ComponentCatalogPrefixTests(unittest.TestCase):
+    """int11 item 6: a COMPONENT-placing completed catalog prefix under the
+    FULL ``composer.default_steps()`` order (metadata, catalog, framework,
+    renewal, finalization, output/config, content).
+
+    Fixture: ``_initialize_component_catalog_project`` (the REAL initializer
+    with an inherited imported Flavor AND an inherited imported Component
+    ``components/peer`` whose lock/audit pair the normal producer wrote), so
+    the catalog's NATIVE renewal row set is NOT empty. Metadata, then the REAL
+    catalog owner, are applied ALONE (a prior ladder); the composer resumes
+    through every registered owner. CURRENT-source, modeled origin; DEV; NOT
+    published 1.3.1, NOT native-platform qualification."""
+
+    PEER = "litai/components/peer"
+    OWNERS = [
+        "metadata",
+        "catalog",
+        "framework",
+        "renewal",
+        "finalization",
+        "output/config",
+        "content",
+    ]
+
+    def setUp(self):
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.critical.test_update_layout_content import _origin
+        from tests.critical.test_update_layout_renewal_step import (
+            _initialize_component_catalog_project,
+        )
+
+        _initialize_component_catalog_project(self)
+        registered = composer.default_steps()
+        self.assertEqual([step.name for step in registered], self.OWNERS)
+        origin = _origin(self.root)
+        self.steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
+
+    _catalog_prefix = CompletedCatalogPrefixTests._catalog_prefix
+
+    def modeled(self):
+        """The modeled initializing origin AND the modeled parent snapshot
+        source for the content owner (resolver + catalog planner; no network),
+        with ONE reviewed provenance instant for plan and apply (as
+        ``CatalogRenewalCompensationCensusTests.modeled``)."""
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+
+        from literate_ai.adapters.project_layout_content_step import content_inputs
+        from tests.critical.test_update_layout_content import _STAMP, replace_lineage
+
+        stack = ExitStack()
+        stack.enter_context(modeled_origin())
+        stack.enter_context(
+            patch(
+                "literate_ai.application.repository_lineage.resolve_repository_lineage",
+                lambda selection, _provider: self.lineage,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "literate_ai.adapters.repository_catalogs.plan_inherited_catalogs",
+                lambda lineage, _provider: replace_lineage(self.catalogs, lineage),
+            )
+        )
+        provider = SimpleNamespace(
+            update_blobs=lambda *_args: {},
+            deadline_evidence={},
+            list_remote_heads=lambda _url: (),
+        )
+        stack.enter_context(
+            content_inputs(
+                composer.content_decisions(),
+                None,
+                provider=provider,
+                provenance_time=_STAMP,
+            )
+        )
+        return stack
+
+    def prefix_plan(self):
+        with self.modeled():
+            return composer.plan_update_layout(
+                self.root, {}, steps=self.steps, content=composer.content_decisions()
+            )
+
+    def prefix_apply(self, plan):
+        with self.modeled():
+            return composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                {},
+                steps=self.steps,
+                audit=_no_findings,
+                content=composer.content_decisions(),
+            )
+
+    def test_component_catalog_prefix_resumes_through_every_default_owner(self):
+        from literate_ai.adapters import project_layout_renewal_step as renewal
+
+        _meta, public, journal = self._catalog_prefix()
+        node = journal.lstat().st_ino
+        self.assertTrue((self.root / self.PEER / "component.md").is_file())
+        plan = self.prefix_plan()
+        self.assertEqual(plan["state"], composer.PARTIAL)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        rows = {step["owner"]: step for step in plan["steps"]}
+        self.assertEqual([step["owner"] for step in plan["steps"]], self.OWNERS)
+        self.assertEqual(
+            [row["kind"] for row in rows["metadata"]["effects"]], ["already-applied"]
+        )
+        self.assertEqual(
+            [row["kind"] for row in rows["catalog"]["effects"]], ["already-applied"]
+        )
+        self.assertEqual(rows["catalog"]["plan_identity"], public["plan_identity"])
+        for owner in self.OWNERS[2:]:
+            self.assertNotEqual(
+                [row.get("kind") for row in rows[owner]["effects"]],
+                ["already-applied"],
+                owner,
+            )
+        catalog_rows = [
+            row
+            for row in rows["renewal"]["effects"]
+            if row.get("placed_by") == "catalog"
+        ]
+        # The catalog's renewal row set is NOT empty: the placed Component.
+        self.assertEqual([row["path"] for row in catalog_rows], [self.PEER])
+        self.assertEqual(catalog_rows[0]["source"], "components/peer")
+        # int11 counter: planned under the framework predecessor's PLANNED
+        # manifest (flavor roots after the framework rewrite), never the live
+        # pre-framework manifest.
+        self.assertEqual(catalog_rows[0]["context"]["flavor_roots"], ["litai/flavors"])
+        live, _prepared = renewal.native_renewal_rows(
+            self.root, None, public["plan_identity"]
+        )
+        self.assertNotEqual(live, catalog_rows)
+        result = self.prefix_apply(plan)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertEqual(
+            [row["owner"] for row in result["steps"]], self.OWNERS, result["steps"]
+        )
+        self.assertIn(
+            {"owner": "catalog", "status": "already-applied"}, result["steps"]
+        )
+        self.assertEqual(journal.lstat().st_ino, node)
+        for path in catalog_rows[0]["outputs"]:
+            self.assertTrue((self.root / path).is_file(), path)
+        self.assertFalse(os.path.lexists(self.root / "components/peer"))
+
+    def _refuses(self, tamper):
+        from tests.critical.test_update_layout_compensation_census import (
+            secure_census,
+        )
+
+        _meta, _public, journal = self._catalog_prefix()
+        plan = self.prefix_plan()
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        tamper(journal)
+        after = secure_census(self.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.prefix_plan()
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.prefix_apply(plan)
+        self.assertIn(
+            raised.exception.code,
+            {"project.layout.recovery_conflict", "project.layout.plan_stale"},
+        )
+        self.assertEqual(secure_census(self.root), after)
+
+    def test_changed_placed_component_refuses_under_default_steps(self):
+        def tamper(_journal):
+            target = self.root / self.PEER / "component.md"
+            mode = target.stat().st_mode
+            target.chmod(0o600)
+            target.write_bytes(target.read_bytes() + b"\nchanged\n")
+            target.chmod(stat.S_IMODE(mode))
+
+        self._refuses(tamper)
+
+    def test_foreign_component_catalog_journal_refuses_under_default_steps(self):
+        import shutil
+
+        def tamper(journal):
+            aside = self.root / ".foreign-aside"
+            os.rename(journal, aside)
+            shutil.copytree(aside, journal, symlinks=True)
+
+        self._refuses(tamper)
+
+    def test_removed_placed_component_lock_refuses_under_default_steps(self):
+        def tamper(_journal):
+            (self.root / self.PEER / "component.lock.json").unlink()
+
+        self._refuses(tamper)

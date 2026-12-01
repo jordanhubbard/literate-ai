@@ -1,0 +1,12 @@
+{
+  "items": {
+    "skill:agent/checkout-git-repository": {
+      "skills/agent/checkout-git-repository/SKILL.md": "sha256:2e2569c3abe6582a5e1a32a41a12923000a310e20da272f100ffc839ff152788",
+      "skills/agent/checkout-git-repository/agents/openai.yaml": "sha256:3f1adcbcdb93b13ce307d1cab71c37ea28c9e975b40b0d5b16d22e8e74174d54",
+      "skills/agent/checkout-git-repository/scripts/checkout.py": "sha256:b633a0164d74e8a373fed4a23c90534f6364d5d349511c5bd68cb9874afd5daf"
+    }
+  },
+  "project_id": "literate-ai",
+  "project_identity": "sha256:9c4eac10c74ac360d969f6b3a3cf45ebade4325d6a838a7a8a55e62fa802f5bf",
+  "schema": "literate-ai/catalog-replacement-provenance@1"
+}
