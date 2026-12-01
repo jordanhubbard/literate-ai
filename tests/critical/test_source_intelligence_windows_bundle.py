@@ -423,5 +423,64 @@ class BundleCustodyOrderingTests(unittest.TestCase):
         self.assertIn("directory custody", raised.exception.message)
 
 
+def _record(name: str, file_id: int, attributes: int = 0, last: bool = False) -> bytes:
+    encoded = name.encode("utf-16-le")
+    size = (88 + len(encoded) + 7) // 8 * 8
+    raw = bytearray(size)
+    raw[0:4] = (0 if last else size).to_bytes(4, "little")
+    raw[56:60] = attributes.to_bytes(4, "little")
+    raw[60:64] = len(encoded).to_bytes(4, "little")
+    raw[72:88] = file_id.to_bytes(16, "little")
+    raw[88:88 + len(encoded)] = encoded
+    return bytes(raw)
+
+
+class NativeEnumerationParserTests(unittest.TestCase):
+    """Codex receipt codex-c2-win-native-enumeration-row-bound-counter (model
+    scope; the native call is faked, nothing executed on Windows)."""
+
+    def chain(self, names):
+        raw = b"".join(_record(n, i + 1, last=(i == len(names) - 1)) for i, n in enumerate(names))
+        return raw + bytes(1200 - len(raw))
+
+    def test_three_compact_records_parse_exactly(self):
+        rows = win.parse_id_extd_directory_info(self.chain(["a", "b", "c"]), 7)
+        self.assertEqual([r[0] for r in rows], ["a", "b", "c"])
+        self.assertEqual(rows[0][1], (7, (1).to_bytes(16, "little").hex()))
+
+    def test_malformed_chains_refuse_typed(self):
+        good = bytearray(self.chain(["a", "b"]))
+        cases = []
+        bad = bytearray(good); bad[60:64] = (3).to_bytes(4, "little"); cases.append(bad)  # odd name length
+        bad = bytearray(good); bad[60:64] = (5000).to_bytes(4, "little"); cases.append(bad)  # past the buffer
+        bad = bytearray(good); bad[60:64] = (0).to_bytes(4, "little"); cases.append(bad)  # empty name
+        bad = bytearray(good); bad[0:4] = (4).to_bytes(4, "little"); cases.append(bad)  # unaligned/backward
+        bad = bytearray(good); bad[0:4] = (1192).to_bytes(4, "little"); cases.append(bad)  # next record outside
+        bad = bytearray(good); bad[0:4] = (8).to_bytes(4, "little"); cases.append(bad)  # overlaps its own name
+        for raw in cases:
+            with self.assertRaises(OSError):
+                win.parse_id_extd_directory_info(bytes(raw), 7)
+        with self.assertRaises(OSError):
+            win.parse_id_extd_directory_info(b"\0" * 40, 7)
+
+    def test_overflow_rows_are_kept_not_dropped_and_the_cursor_never_restarts(self):
+        ports = object.__new__(win.Win32Ports)
+        calls = []
+        native = [win.parse_id_extd_directory_info(self.chain(["a", "b", "c"]), 7), None]
+
+        def batch(directory, restart):
+            calls.append(restart)
+            return native.pop(0)
+
+        ports._native_directory_batch = batch
+        self.assertEqual([r[0] for r in ports.enumerate_batch(5, True, 2)], ["a", "b"])
+        self.assertEqual([r[0] for r in ports.enumerate_batch(5, False, 2)], ["c"])
+        self.assertEqual(ports.enumerate_batch(5, False, 2), [])
+        self.assertEqual(ports.enumerate_batch(5, False, 2), [])
+        self.assertEqual(calls, [True, False])  # one restart only; overflow served from the queue
+        with self.assertRaises(OSError):
+            ports.enumerate_batch(6, False, 2)  # never continued without a restart
+
+
 if __name__ == "__main__":
     unittest.main()

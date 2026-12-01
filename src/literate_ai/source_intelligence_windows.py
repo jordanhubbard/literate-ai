@@ -887,6 +887,45 @@ def win32_structures(c):
     return type("SDK", (), {k: v for k, v in locals().items() if isinstance(v, type) and issubclass(v, c.Structure)})
 
 
+_ID_EXTD_NAME_OFFSET = 88  # FILE_ID_EXTD_DIR_INFO.FileName
+_ID_EXTD_MINIMUM_RECORD = _ID_EXTD_NAME_OFFSET + 2
+
+
+def parse_id_extd_directory_info(raw: bytes, volume) -> list[tuple[str, tuple, int]]:
+    """Parse a FILE_ID_EXTD_DIR_INFO chain from ONE bounded native buffer, with
+    typed checks: every record lies inside the buffer, NextEntryOffset is
+    8-aligned, moves forward and leaves room for the record, the name length is
+    even, non-zero and inside the record, and the row count never exceeds the
+    buffer's record budget. Any violation raises ``OSError`` (refused by the
+    caller); nothing is truncated or dropped silently."""
+    size = len(raw)
+    budget = size // _ID_EXTD_MINIMUM_RECORD
+    rows: list[tuple[str, tuple, int]] = []
+    offset = 0
+    while True:
+        if offset % 8 or offset + _ID_EXTD_MINIMUM_RECORD > size:
+            raise OSError(1392, f"directory record outside its buffer at {offset}")
+        following = int.from_bytes(raw[offset:offset + 4], "little")
+        attributes = int.from_bytes(raw[offset + 56:offset + 60], "little")
+        length = int.from_bytes(raw[offset + 60:offset + 64], "little")
+        end = offset + _ID_EXTD_NAME_OFFSET + length
+        if length == 0 or length % 2 or end > size:
+            raise OSError(1392, f"directory record name length {length} invalid at {offset}")
+        if following and (following % 8 or following < _ID_EXTD_NAME_OFFSET + length):
+            raise OSError(1392, f"directory record NextEntryOffset {following} invalid at {offset}")
+        identity = raw[offset + 72:offset + 88].hex()
+        try:
+            name = raw[offset + _ID_EXTD_NAME_OFFSET:end].decode("utf-16-le")
+        except UnicodeDecodeError as exc:
+            raise OSError(1392, f"directory record name is not UTF-16 at {offset}") from exc
+        rows.append((name, (volume, identity), attributes))
+        if len(rows) > budget:
+            raise OSError(1392, "directory records exceed the buffer's record budget")
+        if not following:
+            return rows
+        offset += following
+
+
 class Win32Ports:  # pragma: no cover - Windows only
     """The real Win32 boundary for ``WindowsBroker`` (ctypes, loaded lazily so
     this module imports everywhere). Every API has declared ``argtypes`` and
@@ -1219,29 +1258,45 @@ class Win32Ports:  # pragma: no cover - Windows only
                     "GetFileInformationByHandleEx(tag)")
         return self.file_id(handle), tag[0]
 
-    def enumerate_batch(self, directory: int, restart: bool, limit: int):
-        """At most ``limit`` FILE_ID_EXTD_DIR_INFO rows of a HELD directory
-        handle: (name, (volume serial, 128-bit file id), attributes)."""
+    DIRECTORY_BUFFER_BYTES = 64 * 1024
+
+    def _native_directory_batch(self, directory: int, restart: bool):
+        """ONE native FILE_ID_EXTD_DIR_INFO call into a bounded byte buffer; the
+        native API takes a byte length, not a row count, so it may return more
+        rows than any policy batch. Returns parsed rows, or None at the end."""
         c = self.c
         volume = self.file_id(directory)[0]
-        buffer = c.create_string_buffer(max(1, limit) * (88 + 2 * 256))
+        buffer = c.create_string_buffer(self.DIRECTORY_BUFFER_BYTES)
         kind = self.FILE_ID_EXTD_DIRECTORY_RESTART_INFO if restart else self.FILE_ID_EXTD_DIRECTORY_INFO
         if not self.GetFileInformationByHandleEx(directory, kind, buffer, len(buffer)):
             code = c.get_last_error()
             if code == self.ERROR_NO_MORE_FILES:
-                return []
+                return None
             raise OSError(code, "GetFileInformationByHandleEx(directory)")
-        rows, offset, raw = [], 0, buffer.raw
-        while True:
-            following = int.from_bytes(raw[offset:offset + 4], "little")
-            attributes = int.from_bytes(raw[offset + 56:offset + 60], "little")
-            length = int.from_bytes(raw[offset + 60:offset + 64], "little")
-            identity = raw[offset + 72:offset + 88].hex()
-            name = raw[offset + 88:offset + 88 + length].decode("utf-16-le")
-            rows.append((name, (volume, identity), attributes))
-            if not following:
-                return rows
-            offset += following
+        return parse_id_extd_directory_info(buffer.raw, volume)
+
+    def enumerate_batch(self, directory: int, restart: bool, limit: int):
+        """At most ``limit`` rows of a HELD directory handle: (name, (volume
+        serial, 128-bit file id), attributes). Rows a native call returned
+        beyond ``limit`` are KEPT for the next call (never dropped, and the
+        native cursor is never restarted to recover them)."""
+        if limit <= 0:
+            raise ValueError("the enumeration batch must be positive")
+        queues = self.__dict__.setdefault("_directory_queues", {})
+        if restart:
+            queues[directory] = {"rows": [], "native_restart": True, "end": False}
+        state = queues.get(directory)
+        if state is None:
+            raise OSError(22, "enumeration continued without a restart")
+        if not state["rows"] and not state["end"]:
+            rows = self._native_directory_batch(directory, state["native_restart"])
+            state["native_restart"] = False
+            if rows is None:
+                state["end"] = True
+            else:
+                state["rows"].extend(rows)
+        taken, state["rows"] = state["rows"][:limit], state["rows"][limit:]
+        return taken
 
     def _restricted_ace(self, handle: int, expected, mode: int) -> None:
         c = self.c
