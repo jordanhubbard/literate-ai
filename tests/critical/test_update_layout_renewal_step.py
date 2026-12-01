@@ -214,7 +214,7 @@ class RenewalStepTests(LegacyFixture):
 
         with patch.object(step_module, "native_renewal_rows", spy):
             result = self.apply(plan)
-        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(result["status"], "applied", result)
         self.assertEqual(seen["rows"], bound["effects"])
         for effect in bound["effects"]:
             for path in effect["outputs"]:
@@ -625,7 +625,7 @@ class CatalogRenewalStepTests(unittest.TestCase):
 
         with patch.object(step_module, "native_renewal_rows", spy):
             result = self.apply(plan)
-        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(result["status"], "applied", result)
         self.assertEqual(seen["catalog"], rows["catalog"]["plan_identity"])
         # EXACT equality, no normalization.
         self.assertEqual(seen["rows"], bound["effects"])
