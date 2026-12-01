@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import types
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -67,8 +68,15 @@ class RewriteSecurityTests(unittest.TestCase):
         self.parent.mkdir()
 
     def staging(self):
-        path, parent, held = security.create_owned_staging(
-            self.parent, ".renewal-test-", ("before", "after"), framework._fail
+        # The renewal owners' interface (core-15 held stage): the stage stays
+        # HELD until the test's cleanup, so later staged writes in it are
+        # created relative to the held descriptors.
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        path, parent, held = stack.enter_context(
+            security.hold_owned_staging(
+                self.parent, ".renewal-test-", ("before", "after"), framework._fail
+            )
         )
         return path, parent, held
 
@@ -215,8 +223,12 @@ class RewriteSecurityTests(unittest.TestCase):
         with patch.object(os, "mkdir", mkdir):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.staging()
+        # Core's shared-parent creating witness refuses; renewal surfaces it
+        # as its own typed code with core's code in the message.
         self.assertEqual(raised.exception.code, _CODE)
-        self.assertIn("substituted", str(raised.exception))
+        self.assertIn(
+            "project.layout.directory_creation_unproved", str(raised.exception)
+        )
         self.assertNotEqual(seen["original"], seen["foreign"])
         return seen
 
@@ -242,15 +254,11 @@ class RewriteSecurityTests(unittest.TestCase):
         __import__("sys").platform.startswith("linux"), "Linux creating witness"
     )
     def test_stage_child_swap_refuses_through_core_creating_witness(self):
-        # Renewal integration: stage CHILDREN go through core's
-        # create_witnessed_directory. The child is renamed aside in the held
-        # stage and a same-mode directory made at its name (the move-in/out
-        # shape the old listing comparison could not see as a move-out):
-        # the kernel namespace record refuses typed, both nodes preserved.
-        from literate_ai.adapters.project_layout_filesystem import (
-            DirectoryCreationCustodyError,
-        )
-
+        # Held stage (core-15): stage AREAS are created relative to the held
+        # stage descriptor by core's creating witness. The area is renamed
+        # aside in the held stage and a same-mode directory made at its name:
+        # the kernel namespace record refuses typed (renewal's code, core's
+        # code in the message), both nodes preserved.
         real = os.mkdir
         seen = {}
 
@@ -263,37 +271,48 @@ class RewriteSecurityTests(unittest.TestCase):
                 seen["foreign"] = os.stat(name, dir_fd=dir_fd).st_ino
 
         with patch.object(os, "mkdir", mkdir):
-            with self.assertRaises(DirectoryCreationCustodyError) as raised:
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.staging()
-        self.assertEqual(
-            raised.exception.code, "project.layout.directory_creation_unproved"
+        self.assertEqual(raised.exception.code, _CODE)
+        self.assertIn(
+            "project.layout.directory_creation_unproved", str(raised.exception)
         )
         (stage,) = [p for p in self.parent.iterdir() if p.name.startswith(".renewal")]
         names = {entry.name: entry.inode() for entry in os.scandir(stage)}
         self.assertEqual(names, {"aside": seen["original"], "before": seen["foreign"]})
 
     def test_stage_children_refuse_typed_without_a_kernel_creation_proof(self):
-        # Darwin/other POSIX (modelled on this host): core's helper refuses
-        # before mkdirat, so no child is created and no custody is claimed.
+        # Darwin/other POSIX (modelled on this host): core's shared-parent
+        # witness refuses BEFORE the top-stage mkdirat, so no stage or area
+        # is created and no custody is claimed.
         from literate_ai.adapters import project_layout_filesystem as filesystem
 
         # The helper predicate itself is pinned in the renewal closure
         # (patching it refuses the closure), so the PLATFORM is modelled.
         with patch.object(filesystem.sys, "platform", "darwin"):
-            with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
                 self.staging()
-        self.assertEqual(
-            raised.exception.code, "project.layout.directory_creation_unproved"
+        self.assertEqual(raised.exception.code, _CODE)
+        self.assertIn(
+            "project.layout.directory_creation_unproved", str(raised.exception)
         )
-        (stage,) = [p for p in self.parent.iterdir() if p.name.startswith(".renewal")]
-        self.assertEqual(os.listdir(stage), [])
+        self.assertEqual(list(self.parent.iterdir()), [])
 
     def test_substituted_core_creating_witness_refuses_the_renewal_closure(self):
         # The core helper and its predicates are pinned in the renewal
         # closure: a substitute refuses before any staging is created.
         from literate_ai.adapters import project_layout_filesystem as filesystem
 
-        for name in ("create_witnessed_directory", "_kernel_creation_events_supported"):
+        for name in (
+            "create_witnessed_directory",
+            "_kernel_creation_events_supported",
+            "hold_witnessed_staging",
+            "_create_stage_held",
+            "_create_witnessed_child",
+            "_write_held",
+            "_held_parent",
+            "_HELD_STAGE",
+        ):
             with self.subTest(name=name):
                 with patch.object(filesystem, name, lambda *a, **k: None):
                     with self.assertRaises(ProjectLayoutPlanError) as raised:
@@ -365,8 +384,7 @@ class RewriteSecurityTests(unittest.TestCase):
             ("ORDINARY_REPLACEMENT_MODE", 0o640),
             ("STAGING_MODE", 0o755),
             ("_FLAGS", security._FLAGS & ~os.O_NOFOLLOW),
-            ("_node", lambda value: [0, 0, 0]),
-            ("_create_windows", lambda *args: None),
+            ("hold_owned_staging", lambda *args: None),
         ):
             with self.subTest(name=name), patch.object(security, name, value):
                 self.assertNotEqual(step_module.producer_identity(), before)
@@ -385,6 +403,13 @@ class RewriteSecurityTests(unittest.TestCase):
         # A delegate's private helper or its pinned value, likewise.
         for module, name, value in (
             (security.secured_filesystem, "_windows", lambda: False),
+            (security.secured_filesystem, "_write_held", lambda *a: None),
+            (
+                security.secured_filesystem,
+                "_create_witnessed_staging_windows",
+                lambda *a, **k: None,
+            ),
+            (security.held_controls, "_kernel", lambda: None),
             (security.native_security, "_POSIX_ACL_ATTRIBUTES", ()),
         ):
             with self.subTest(name=name), patch.object(module, name, value):
@@ -601,7 +626,9 @@ class InvokedClosureFingerprintCounters(unittest.TestCase):
     ):
         from literate_ai.adapters import project_layout_catalog_renewal as catalog
 
-        function = security.create_owned_staging
+        # The held-stage context's generator function (the @contextmanager
+        # wrapper's __wrapped__, reached through its cells).
+        function = security.hold_owned_staging.__wrapped__
         original = function.__code__
         self.assertTrue(original.co_exceptiontable)
         before = step_module.producer_identity()
@@ -1045,6 +1072,121 @@ class AdmissionRegistryBindingTests(unittest.TestCase):
                 self.assertEqual(
                     raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE
                 )
+
+
+_FRESH_IDENTITY_SCRIPT = """
+from literate_ai.adapters import project_layout_renewal_security as security
+from literate_ai.adapters import project_layout_renewal_step as step
+assert security.closure_current()
+print(step.producer_identity())
+"""
+
+
+class HeldStageContextBindingTests(unittest.TestCase):
+    """Integration-2 (core-15 held stage; Codex
+    codex-int2-held-context-identity-counter.json): the semantic closure
+    reaches ``project_layout_filesystem._HELD_STAGE``, a ``ContextVar`` with no
+    bindable semantic state. It is bound EXACTLY as the original object by its
+    owning module and attribute (like ``_PREPARED_ADMISSIONS`` and
+    ``dataclasses.MISSING``); its held value (open descriptors) is never
+    serialized. Foreign or rebound contexts refuse typed, and the functions
+    that read and set it stay bound by code."""
+
+    def setUp(self):
+        self.filesystem = security.secured_filesystem
+        self.original = self.filesystem._HELD_STAGE
+        self.baseline = step_module.producer_identity()
+
+    def assertRefusesTyped(self, function, *args):
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            function(*args)
+        self.assertEqual(raised.exception.code, security.UNSUPPORTED_IDENTITY_VALUE)
+
+    def test_original_context_is_bound_by_owning_module_and_attribute(self):
+        found = security.Fingerprinter()
+        self.assertEqual(
+            found._describe(self.original, type(self.original)),
+            ("context", self.filesystem.__name__, "_HELD_STAGE", self.original.name),
+        )
+
+    def test_held_value_never_changes_the_identity(self):
+        # Inside a real held stage the context holds open descriptors; the
+        # identity is unchanged (the value is custody, never serialized).
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve() / "literate"
+            parent.mkdir()
+            with security.hold_owned_staging(
+                parent, ".renewal-test-", ("before",), framework._fail
+            ):
+                self.assertTrue(self.original.get())
+                self.assertEqual(step_module.producer_identity(), self.baseline)
+        self.assertEqual(self.original.get(), ())
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+
+    def test_foreign_context_var_refuses_typed(self):
+        import contextvars
+
+        foreign = contextvars.ContextVar("project_layout_held_stage", default=())
+        self.assertRefusesTyped(security.value_fingerprint, foreign)
+        self.assertRefusesTyped(security.value_fingerprint, {"slot": foreign})
+
+    def test_rebound_module_attribute_refuses_original_and_closure(self):
+        import contextvars
+
+        foreign = contextvars.ContextVar("project_layout_held_stage", default=())
+        with patch.object(self.filesystem, "_HELD_STAGE", foreign):
+            # The original is no longer the live attribute: refused typed.
+            self.assertRefusesTyped(security.value_fingerprint, self.original)
+            # The closure now reaches the foreign object: refused typed.
+            self.assertRefusesTyped(step_module.producer_identity)
+            self.assertFalse(security.closure_current())
+            with self.assertRaises(ProjectLayoutPlanError):
+                framework._bindings()
+        self.assertTrue(security.closure_current())
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+
+    def test_context_consumers_stay_bound_by_code(self):
+        # The readers/setters of the context are pinned functions: a changed
+        # consumer changes the identity and refuses the closure.
+        for function in (
+            self.filesystem._held_parent,
+            self.filesystem.hold_witnessed_staging.__wrapped__,
+        ):
+            with self.subTest(function=function.__qualname__):
+                original = function.__code__
+                function.__code__ = original.replace(
+                    co_consts=(*original.co_consts, "changed")
+                )
+                try:
+                    self.assertNotEqual(step_module.producer_identity(), self.baseline)
+                    self.assertFalse(security.closure_current())
+                finally:
+                    function.__code__ = original
+        self.assertEqual(step_module.producer_identity(), self.baseline)
+
+    def test_producer_identity_succeeds_in_fresh_processes(self):
+        import sys
+
+        root = Path(__file__).resolve().parents[2]
+        environment = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root))),
+        }
+        identities = []
+        for _run in range(2):
+            completed = subprocess.run(
+                [sys.executable, "-c", _FRESH_IDENTITY_SCRIPT],
+                capture_output=True,
+                text=True,
+                env=environment,
+                cwd=str(root),
+                timeout=300,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr[-4000:])
+            identities.append(completed.stdout.strip().splitlines()[-1])
+        self.assertEqual(identities[0], identities[1])
+        self.assertEqual(identities[0], self.baseline)
 
 
 if __name__ == "__main__":

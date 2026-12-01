@@ -10,11 +10,13 @@ import json
 import os
 import stat
 import types
+from contextlib import ExitStack
 from pathlib import Path
 
 from literate_ai.adapters import component_lock_operations as operations
 from literate_ai.adapters import project_layout_catalog_successor as successor_owner
 from literate_ai.adapters import project_layout_continuation as native
+from literate_ai.adapters import project_layout_filesystem as secured_filesystem
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters import project_layout_pair_publication as publication
 from literate_ai.adapters import project_layout_renewal_security as renewal_security
@@ -89,7 +91,8 @@ _MARKERS = {
 }
 _ADMIT = operations.require_original_prepared_component_lock
 _OPERATE = operations.operate_component_lock
-_STAGING = renewal_security.create_owned_staging
+_STAGING = renewal_security.hold_owned_staging
+_STAGE_BOUND = secured_filesystem.require_stage_bound
 _AFTER_IMAGE = renewal_security.stage_after_image
 
 
@@ -686,113 +689,129 @@ def _stage(
         parents[coordinate] = list(directory_node(root / coordinate))
     # Constraint 4: held-parent mkdirat/openat staging; witnesses from the
     # held descriptors (never a later path capture).
-    with native._parent_scope(namespace, path.parent):
-        incoming, held_parent, held = _STAGING(
-            path.parent, ".catalog-renewal-", _DIRECTORIES, _fail
-        )
-    if held_parent != parents["litai/.literate"]:
-        _fail("catalog producer staging parent is not the original custody parent")
-    entries = {}
-    for index, coordinate in enumerate(sorted(originals)):
-        source, original = originals[coordinate]
-        payload = payloads[coordinate]
-        node, content, mode = filesystem._file(root / coordinate)
-        if (node, filesystem._identity(content), mode) != (
-            original["after_node"],
-            original["to"],
-            original["mode"],
-        ):
-            _fail("catalog producer no longer has exact placed preimage")
-        slot = f"{index:05d}"
-        before_security = _native_security(root / coordinate)
-        if filesystem._file(root / coordinate)[0] != node:
-            _fail("catalog producer placed preimage changed during capture")
-        # Constraint 4 (both @2 and @3): the rewrite keeps its predecessor's
-        # owner, group and ACL at the ordinary replacement mode (0o600),
-        # applied through the creating descriptor; a mismatch refuses before
-        # publication. Only @3 binds the witness into its journal.
-        witness = _AFTER_IMAGE(
-            incoming / "after" / slot, payload, before_security, _fail
-        )
-        after_node, after_bytes, after_mode = filesystem._file(
-            incoming / "after" / slot
-        )
-        if list(witness[0]) != list(after_node) or after_bytes != payload:
-            _fail("normal catalog after-image is not its creating node")
-        entries[coordinate] = {
-            "source": source,
-            "slot": slot,
-            "node": node,
-            "after_node": after_node,
-            "from": filesystem._identity(content),
-            "to": filesystem._identity(after_bytes),
-            "before_mode": mode,
-            "after_mode": after_mode,
-        }
-        if bound is not None:
-            entries[coordinate].update(
-                after_security=witness[1], before_security=before_security
+    # Core held stage (RENEWAL-INTEGRATION-PLAN §4 REVISION 2): the shared
+    # parent, the stage and its areas stay HELD by descriptor for every staged
+    # write below (after-images and the intent are created relative to the
+    # held area/stage descriptors). The namespace mutation scope covers the
+    # creation only, as before; publication runs only after the block.
+    with ExitStack() as staging:
+        with native._parent_scope(namespace, path.parent):
+            incoming, held_parent, held = staging.enter_context(
+                _STAGING(path.parent, ".catalog-renewal-", _DIRECTORIES, _fail)
             )
-    record = {
-        "schema": _SCHEMA if bound is None else _SCHEMA_V3,
-        "successor": successor,
-        "project": str(root),
-        "plan_identity": intent["plan"]["plan_identity"],
-        "catalog_intent_identity": canonical_identity(catalog_intent_wire(intent)).uri,
-        "selection": {
-            key: component[key]
-            for key in ("source_root", "destination_root", "manifest_identity")
-        },
-        "entries": entries,
-        "original_directories": parents,
-        "journal_node": held["."][0],
-        "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
-    }
-    record["selection"].update(
-        target=target,
-        flavors=list(flavors),
-        flavor_roots=[path.relative_to(root).as_posix() for path in roots],
-        prepared_plan_identity=prepared.plan.identity.uri,
-        component_lock_identity=prepared.result.lock.identity.uri,
-        catalog_audit_identity=prepared.result.catalog_audit.identity.uri,
-    )
-    if bound is None:
-        filesystem._write(
-            incoming / "intent.json",
-            canonical_json_bytes(
-                {
-                    **catalog_renewal_wire(record),
-                    "identity": canonical_identity(catalog_renewal_wire(record)).uri,
-                }
+        _STAGE_BOUND(incoming, held)
+        if held_parent != parents["litai/.literate"]:
+            _fail("catalog producer staging parent is not the original custody parent")
+        entries = {}
+        for index, coordinate in enumerate(sorted(originals)):
+            source, original = originals[coordinate]
+            payload = payloads[coordinate]
+            node, content, mode = filesystem._file(root / coordinate)
+            if (node, filesystem._identity(content), mode) != (
+                original["after_node"],
+                original["to"],
+                original["mode"],
+            ):
+                _fail("catalog producer no longer has exact placed preimage")
+            slot = f"{index:05d}"
+            before_security = _native_security(root / coordinate)
+            if filesystem._file(root / coordinate)[0] != node:
+                _fail("catalog producer placed preimage changed during capture")
+            # Constraint 4 (both @2 and @3): the rewrite keeps its predecessor's
+            # owner, group and ACL at the ordinary replacement mode (0o600),
+            # applied through the creating descriptor; a mismatch refuses before
+            # publication. Only @3 binds the witness into its journal.
+            witness = _AFTER_IMAGE(
+                incoming / "after" / slot, payload, before_security, _fail
             )
-            + b"\n",
-        )
-    else:
-        record.update(
-            bound=bound,
-            catalog_journal=_journal_identity(intent),
-            journal_security={
-                ".": held["."][1],
-                **{name: held[name][1] for name in _DIRECTORIES},
+            # The first path-based read inside the stage: bind it first.
+            _STAGE_BOUND(incoming, held)
+            after_node, after_bytes, after_mode = filesystem._file(
+                incoming / "after" / slot
+            )
+            if list(witness[0]) != list(after_node) or after_bytes != payload:
+                _fail("normal catalog after-image is not its creating node")
+            entries[coordinate] = {
+                "source": source,
+                "slot": slot,
+                "node": node,
+                "after_node": after_node,
+                "from": filesystem._identity(content),
+                "to": filesystem._identity(after_bytes),
+                "before_mode": mode,
+                "after_mode": after_mode,
+            }
+            if bound is not None:
+                entries[coordinate].update(
+                    after_security=witness[1], before_security=before_security
+                )
+        record = {
+            "schema": _SCHEMA if bound is None else _SCHEMA_V3,
+            "successor": successor,
+            "project": str(root),
+            "plan_identity": intent["plan"]["plan_identity"],
+            "catalog_intent_identity": canonical_identity(
+                catalog_intent_wire(intent)
+            ).uri,
+            "selection": {
+                key: component[key]
+                for key in ("source_root", "destination_root", "manifest_identity")
             },
+            "entries": entries,
+            "original_directories": parents,
+            "journal_node": held["."][0],
+            "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
+        }
+        record["selection"].update(
+            target=target,
+            flavors=list(flavors),
+            flavor_roots=[path.relative_to(root).as_posix() for path in roots],
+            prepared_plan_identity=prepared.plan.identity.uri,
+            component_lock_identity=prepared.result.lock.identity.uri,
+            catalog_audit_identity=prepared.result.catalog_audit.identity.uri,
         )
-
-        def build(node, security):
-            # The intent binds its OWN creating descriptor's native witness.
-            record["intent_node"] = node
-            record["intent_security"] = security
-            wire = catalog_renewal_wire(record)
-            return (
-                canonical_json_bytes({**wire, "identity": canonical_identity(wire).uri})
-                + b"\n"
+        _STAGE_BOUND(incoming, held)
+        if bound is None:
+            filesystem._write(
+                incoming / "intent.json",
+                canonical_json_bytes(
+                    {
+                        **catalog_renewal_wire(record),
+                        "identity": canonical_identity(
+                            catalog_renewal_wire(record)
+                        ).uri,
+                    }
+                )
+                + b"\n",
+            )
+        else:
+            record.update(
+                bound=bound,
+                catalog_journal=_journal_identity(intent),
+                journal_security={
+                    ".": held["."][1],
+                    **{name: held[name][1] for name in _DIRECTORIES},
+                },
             )
 
-        filesystem._write_witnessed(incoming / "intent.json", build)
-        record["intent_node"], record["intent_security"] = _witness(
-            (record["intent_node"], record["intent_security"])
-        )
-    for directory in (incoming / "before", incoming / "after", incoming):
-        filesystem._flush(directory)
+            def build(node, security):
+                # The intent binds its OWN creating descriptor's native witness.
+                record["intent_node"] = node
+                record["intent_security"] = security
+                wire = catalog_renewal_wire(record)
+                return (
+                    canonical_json_bytes(
+                        {**wire, "identity": canonical_identity(wire).uri}
+                    )
+                    + b"\n"
+                )
+
+            filesystem._write_witnessed(incoming / "intent.json", build)
+            record["intent_node"], record["intent_security"] = _witness(
+                (record["intent_node"], record["intent_security"])
+            )
+        for directory in (incoming / "before", incoming / "after", incoming):
+            filesystem._flush(directory)
     _guard(root, parent, intent, lease, namespace, successor=successor)
     with native._parent_scope(namespace, path.parent):
         publish_directory_between_owned_parents_exclusive(
@@ -1274,6 +1293,9 @@ def _bind():
             "stat",
             "types",
             "_STAGING",
+            "_STAGE_BOUND",
+            "secured_filesystem",
+            "ExitStack",
             "_AFTER_IMAGE",
             "renewal_security",
             "canonical_identity",

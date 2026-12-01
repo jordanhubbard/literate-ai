@@ -24,6 +24,7 @@ from literate_ai.adapters import (
 )
 from literate_ai.adapters import project_layout_component_destination as destination
 from literate_ai.adapters import project_layout_continuation as native
+from literate_ai.adapters import project_layout_filesystem as secured_filesystem
 from literate_ai.adapters import project_layout_framework_transaction as framework
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters import project_layout_pair_publication as publication
@@ -68,7 +69,8 @@ _SCOPED = atomic._scoped_atomic_writer
 _TRANSITION = project_layout_component_transition.require_original_component_transition
 _SOURCE_IDENTITY = component_namespace.original_component_namespace_identity
 _SOURCE_PHYSICAL = component_namespace.original_component_physical_binding
-_STAGING = renewal_security.create_owned_staging
+_STAGING = renewal_security.hold_owned_staging
+_STAGE_BOUND = secured_filesystem.require_stage_bound
 _AFTER_IMAGE = renewal_security.stage_after_image
 
 
@@ -495,115 +497,131 @@ def _stage(
     staging_parent = list(
         framework._parent_node(root, frame_journal, frame, journal.parent)
     )
-    incoming, held_parent, held = _STAGING(
-        journal.parent, ".framework-renewal-", _DIRECTORIES, _fail
-    )
-    if held_parent != staging_parent:
-        _fail("normal producer staging parent is not the original custody parent")
-    payloads = {
-        component["destination_root"] + "/component.lock.json": canonical_json_bytes(
-            prepared.result.lock.to_dict()
-        )
-        + b"\n",
-        component["destination_root"]
-        + "/component.resolution-audit."
-        + target
-        + ".json": canonical_json_bytes(prepared.result.catalog_audit.to_dict())
-        + b"\n",
-    }
-    rows = {}
-    for index, coordinate in enumerate(sorted(payloads)):
-        source, original = next(
-            (s, r)
-            for s, r in frame["entries"].items()
-            if r["destination"] == coordinate
-        )
-        node, before, mode = filesystem._file(root / coordinate)
-        if (node, filesystem._identity(before), mode) != (
-            original["after_node"],
-            original["to"],
-            original["mode"],
-        ):
-            _fail("normal producer no longer has its original placed preimage")
-        before_security = _native_security(root / coordinate)
-        if filesystem._file(root / coordinate)[0] != node:
-            _fail("normal producer placed preimage changed during capture")
-        slot = f"{index:05d}"
-        payload = payloads[coordinate]
-        # Constraint 4: the rewrite keeps its predecessor's owner, group and
-        # ACL at the ordinary replacement mode (0o600), applied through the
-        # creating descriptor; a mismatch refuses before publication.
-        witness = _AFTER_IMAGE(
-            incoming / "after" / slot, payload, before_security, _fail
-        )
-        after_node, after_bytes, after_mode = filesystem._file(
-            incoming / "after" / slot
-        )
-        if list(witness[0]) != list(after_node) or after_bytes != payload:
-            _fail("normal producer after-image is not its creating node")
-        rows[coordinate] = {
-            "source": source,
-            "slot": slot,
-            "destination": coordinate,
-            "node": node,
-            "after_node": after_node,
-            "from": filesystem._identity(before),
-            "to": filesystem._identity(after_bytes),
-            "before_mode": mode,
-            "after_mode": after_mode,
-            "after_security": witness[1],
-            "before_security": before_security,
+    # Core held stage (RENEWAL-INTEGRATION-PLAN §4 REVISION 2): the shared
+    # parent, the stage and its areas stay HELD by descriptor for every staged
+    # write below (after-images and the intent are created relative to the
+    # held area/stage descriptors); publication runs only after the block.
+    with _STAGING(journal.parent, ".framework-renewal-", _DIRECTORIES, _fail) as (
+        incoming,
+        held_parent,
+        held,
+    ):
+        _STAGE_BOUND(incoming, held)
+        if held_parent != staging_parent:
+            _fail("normal producer staging parent is not the original custody parent")
+        payloads = {
+            component["destination_root"]
+            + "/component.lock.json": canonical_json_bytes(
+                prepared.result.lock.to_dict()
+            )
+            + b"\n",
+            component["destination_root"]
+            + "/component.resolution-audit."
+            + target
+            + ".json": canonical_json_bytes(prepared.result.catalog_audit.to_dict())
+            + b"\n",
         }
-    parents = {
-        ".": frame["plan"]["root_node"],
-        "litai": frame["plan"]["framework_node"],
-    }
-    for path in [root / "litai/.literate", *((root / name).parent for name in rows)]:
-        parents[path.relative_to(root).as_posix()] = list(
-            framework._parent_node(root, frame_journal, frame, path)
-        )
-    record = {
-        "schema": _SCHEMA,
-        "plan_identity": expected,
-        "framework_intent_identity": canonical_identity(frame).uri,
-        "selection": {
-            **component,
-            "target": target,
-            "flavors": list(flavors),
-            "flavor_roots": [
-                path.relative_to(root).as_posix() for path in flavor_roots
-            ],
-            "prepared_plan_identity": prepared.plan.identity.uri,
-            "component_lock_identity": prepared.result.lock.identity.uri,
-            "catalog_audit_identity": prepared.result.catalog_audit.identity.uri,
-        },
-        "entries": rows,
-        "original_directories": parents,
-        "new_directories": {},
-        "journal_node": held["."][0],
-        "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
-        "bound": bound,
-        "journal_security": {
-            ".": held["."][1],
-            **{name: held[name][1] for name in _DIRECTORIES},
-        },
-    }
-    # target_names belongs to the original framework Component record. The
-    # concrete normal producer target above is the renewal selection's field.
-    del record["selection"]["target_names"]
+        rows = {}
+        for index, coordinate in enumerate(sorted(payloads)):
+            source, original = next(
+                (s, r)
+                for s, r in frame["entries"].items()
+                if r["destination"] == coordinate
+            )
+            node, before, mode = filesystem._file(root / coordinate)
+            if (node, filesystem._identity(before), mode) != (
+                original["after_node"],
+                original["to"],
+                original["mode"],
+            ):
+                _fail("normal producer no longer has its original placed preimage")
+            before_security = _native_security(root / coordinate)
+            if filesystem._file(root / coordinate)[0] != node:
+                _fail("normal producer placed preimage changed during capture")
+            slot = f"{index:05d}"
+            payload = payloads[coordinate]
+            # Constraint 4: the rewrite keeps its predecessor's owner, group and
+            # ACL at the ordinary replacement mode (0o600), applied through the
+            # creating descriptor; a mismatch refuses before publication.
+            witness = _AFTER_IMAGE(
+                incoming / "after" / slot, payload, before_security, _fail
+            )
+            # The first path-based read inside the stage: bind it first.
+            _STAGE_BOUND(incoming, held)
+            after_node, after_bytes, after_mode = filesystem._file(
+                incoming / "after" / slot
+            )
+            if list(witness[0]) != list(after_node) or after_bytes != payload:
+                _fail("normal producer after-image is not its creating node")
+            rows[coordinate] = {
+                "source": source,
+                "slot": slot,
+                "destination": coordinate,
+                "node": node,
+                "after_node": after_node,
+                "from": filesystem._identity(before),
+                "to": filesystem._identity(after_bytes),
+                "before_mode": mode,
+                "after_mode": after_mode,
+                "after_security": witness[1],
+                "before_security": before_security,
+            }
+        parents = {
+            ".": frame["plan"]["root_node"],
+            "litai": frame["plan"]["framework_node"],
+        }
+        for path in [
+            root / "litai/.literate",
+            *((root / name).parent for name in rows),
+        ]:
+            parents[path.relative_to(root).as_posix()] = list(
+                framework._parent_node(root, frame_journal, frame, path)
+            )
+        record = {
+            "schema": _SCHEMA,
+            "plan_identity": expected,
+            "framework_intent_identity": canonical_identity(frame).uri,
+            "selection": {
+                **component,
+                "target": target,
+                "flavors": list(flavors),
+                "flavor_roots": [
+                    path.relative_to(root).as_posix() for path in flavor_roots
+                ],
+                "prepared_plan_identity": prepared.plan.identity.uri,
+                "component_lock_identity": prepared.result.lock.identity.uri,
+                "catalog_audit_identity": prepared.result.catalog_audit.identity.uri,
+            },
+            "entries": rows,
+            "original_directories": parents,
+            "new_directories": {},
+            "journal_node": held["."][0],
+            "journal_directories": {name: held[name][0] for name in _DIRECTORIES},
+            "bound": bound,
+            "journal_security": {
+                ".": held["."][1],
+                **{name: held[name][1] for name in _DIRECTORIES},
+            },
+        }
+        # target_names belongs to the original framework Component record. The
+        # concrete normal producer target above is the renewal selection's field.
+        del record["selection"]["target_names"]
 
-    def build(node, security):
-        # The intent binds its OWN creating descriptor's native witness.
-        record["intent_node"] = node
-        record["intent_security"] = security
-        return (
-            canonical_json_bytes({**record, "identity": canonical_identity(record).uri})
-            + b"\n"
-        )
+        def build(node, security):
+            # The intent binds its OWN creating descriptor's native witness.
+            record["intent_node"] = node
+            record["intent_security"] = security
+            return (
+                canonical_json_bytes(
+                    {**record, "identity": canonical_identity(record).uri}
+                )
+                + b"\n"
+            )
 
-    filesystem._write_witnessed(incoming / "intent.json", build)
-    for path in [*(incoming / name for name in _DIRECTORIES), incoming]:
-        filesystem._flush(path)
+        _STAGE_BOUND(incoming, held)
+        filesystem._write_witnessed(incoming / "intent.json", build)
+        for path in [*(incoming / name for name in _DIRECTORIES), incoming]:
+            filesystem._flush(path)
     _bindings()
     _ADMIT(prepared)
     framework._guard(root, frame["plan"], lease, namespace)
@@ -1274,6 +1292,8 @@ def _bind_original_delegates():
             "_SOURCE_IDENTITY",
             "_SOURCE_PHYSICAL",
             "_STAGING",
+            "_STAGE_BOUND",
+            "secured_filesystem",
             "_AFTER_IMAGE",
             "renewal_security",
             "component_namespace",

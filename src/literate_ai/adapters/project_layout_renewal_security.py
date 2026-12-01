@@ -24,39 +24,29 @@ The journal binds ``after_security`` and its decoder requires
 ``after_mode == 0o600`` and
 ``after_security == rewrite_policy(before_security, 0o600)``.
 
-Staging directories are created by ``create_owned_staging``.
+Staging directories are created and HELD by ``hold_owned_staging``, which
+is core's held-stage context ``project_layout_filesystem.hold_witnessed_staging``
+(RENEWAL-INTEGRATION-PLAN §4 REVISION 2; core-15):
 
-TOP STAGE ``parent/<prefix><random>`` (``parent`` is the SHARED
-``litai/.literate`` or journal parent): ``mkdirat`` relative to a HELD parent
-descriptor, ``openat`` relative to that same held descriptor. Custody is
-proved BEFORE any ``fchmod`` or ACL change: the opened node is the name's
-node, the held parent's listing gained exactly that one name (and, where the
-filesystem counts subdirectory links, exactly one link), the directory is
-empty, owned by this process, has one link pair and no group/other bits. Any
-observable substitution refuses typed and preserves BOTH nodes (nothing is
-removed). The private policy is then applied through the held descriptor.
+- TOP STAGE ``parent/<prefix><random>`` under the SHARED ``litai/.literate`` or
+  journal parent: core's shared-parent creating witness (held, bound parent;
+  Linux name-filtered kernel creation events for exactly that name; identity
+  and security validated before any change; private policy applied through
+  the descriptor).
+- AREAS: created RELATIVE TO THE HELD STAGE DESCRIPTOR, their creating
+  descriptors kept open.
+- LATER WRITES: the renewal owners write every after-image
+  (``stage_after_image`` -> ``write_secured_copy``) and the intent
+  (``write_migration_file``/``write_witnessed_file``) INSIDE the block, so
+  each is created relative to the held area/stage descriptor and never by
+  re-resolving the path; a write whose parent is not held refuses typed. The
+  owners bind the stage path with ``require_stage_bound`` on entry and again
+  before the intent write, and publish only after the block exits.
 
-CHILDREN (renewal integration merge): every directory inside the top stage
-is created by core's ONE creating-witness helper
-``project_layout_filesystem.create_witnessed_directory`` (the stage is the
-owner's euid 0700 directory, so its private-parent predicate holds): Linux
-proves the creation by the held parent's kernel namespace events; Darwin and
-other non-Linux POSIX refuse typed ``project.layout.directory_creation_unproved``
-before ``mkdirat``; Windows uses the ``NtCreateFile`` creating handle (SOURCE
-SHAPE). The stage path must resolve to the HELD stage before and after each
-creation, each witnessed child must be the held stage's member of that name,
-and its security must equal the private policy, else typed refusal.
-
-OPEN (residual, NOT closed; Codex): the TOP STAGE under a SHARED parent.
-POSIX ``mkdir`` returns no descriptor, so a replacement indistinguishable
-through every observation above (same owner, private mode, empty, no ACL;
-the original renamed OUT of the parent or removed, at the same name) between
-``mkdirat`` and ``openat`` is still adopted. This residual is IDENTICAL to
-core's own top stage (``tempfile.mkdtemp`` in the framework transaction) and
-is OPEN for BOTH owners until the shared-parent creating witness (separate
-core branch) is merged; it is not claimed closed here. Windows top-stage
-creation is a path capture with listing accounting; native Windows custody is
-UNQUALIFIED.
+Darwin and other non-Linux POSIX refuse typed
+``project.layout.directory_creation_unproved`` before ``mkdirat`` (interim
+safety, NOT completion). Windows uses ``NtCreateFile`` creating handles relative
+to the held stage handle (SOURCE SHAPE); native Windows custody is UNQUALIFIED.
 """
 
 from __future__ import annotations
@@ -64,16 +54,19 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import os
-import secrets
-import stat
 import sys
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from literate_ai import _cache_lock as cache_lock
 from literate_ai import _filesystem as base_filesystem
 from literate_ai.adapters import component_lock_operations as lock_operations
 from literate_ai.adapters import project_layout_filesystem as secured_filesystem
+from literate_ai.adapters import project_layout_held_controls as held_controls
 from literate_ai.adapters import project_layout_native_security as native_security
+from literate_ai.adapters import (
+    qualification_workspace_namespace as workspace_namespace,
+)
 
 ORDINARY_REPLACEMENT_MODE = 0o600
 STAGING_MODE = 0o700
@@ -126,155 +119,25 @@ def require_rewrite_policy(row, fail):
 _FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
-def _node(value):
-    return [value.st_dev, value.st_ino, value.st_mode]
-
-
-def _private_security(descriptor, fail):
-    """Apply the private staging policy through the HELD descriptor (only
-    after custody is proved), then read the witness from it."""
-    native_security_identity_of_handle = (
-        native_security.native_security_identity_of_handle
-    )
-    os.fchmod(descriptor, STAGING_MODE)
-    for name, value in sorted(
-        native_security_identity_of_handle(descriptor)["acl"].items()
-    ):
-        if value is not None:
-            os.removexattr(descriptor, name)
-    security = native_security_identity_of_handle(descriptor)
-    opened = os.fstat(descriptor)
-    if security != {
-        "kind": "posix",
-        "mode": STAGING_MODE,
-        "uid": opened.st_uid,
-        "gid": opened.st_gid,
-        "acl": {name: None for name in security["acl"]},
-    }:
-        fail("renewal staging directory cannot take its private policy")
-    return _node(opened), security
-
-
-def _create_child(held, name, fail):
-    """``mkdirat`` + ``openat`` relative to the held parent; custody proved
-    before any change; returns the open child descriptor."""
-    before = frozenset(os.listdir(held))
-    links = os.fstat(held).st_nlink
-    if name in before:
-        fail("renewal staging name already exists")
-    os.mkdir(name, STAGING_MODE, dir_fd=held)
-    descriptor = os.open(name, _FLAGS, dir_fd=held)
-    try:
-        opened = os.fstat(descriptor)
-        named = os.stat(name, dir_fd=held, follow_symlinks=False)
-        after = frozenset(os.listdir(held))
-        counted = links >= 2 and opened.st_nlink == 2
-        if (
-            not stat.S_ISDIR(opened.st_mode)
-            or (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino)
-            or after != before | {name}
-            or (counted and os.fstat(held).st_nlink != links + 1)
-            or opened.st_nlink not in (1, 2)
-            or os.listdir(descriptor)
-            or opened.st_uid != os.geteuid()
-            or stat.S_IMODE(opened.st_mode) & 0o077
-        ):
-            # Both nodes stay: nothing created or observed here is removed.
-            fail("renewal staging directory was substituted before it was held")
-        return descriptor
-    except BaseException:
-        os.close(descriptor)
-        raise
-
-
-def _held_stage(stage, held, fail):
-    """The stage PATH (which the creating-witness helper opens) must resolve
-    to the HELD stage descriptor's node."""
-    opened = os.fstat(held)
-    live = os.lstat(stage)
-    if (live.st_dev, live.st_ino) != (opened.st_dev, opened.st_ino):
-        fail("renewal staging directory changed while held")
-
-
-def _witnessed_child(stage, held, child, fail):
-    """One stage child through core's creating-witness helper, bound to the
-    HELD stage (its path resolves to the held node before and after, the
-    witnessed node is the held stage's member of that name) and to the
-    private staging policy. A failed creation proof raises the helper's typed
-    ``DirectoryCreationCustodyError``; nothing is removed."""
-    _held_stage(stage, held, fail)
-    node, security = secured_filesystem.create_witnessed_directory(
-        stage / child, STAGING_MODE
-    )
-    _held_stage(stage, held, fail)
-    member = os.stat(child, dir_fd=held, follow_symlinks=False)
-    if [member.st_dev, member.st_ino] != list(node[:2]):
-        fail("renewal staging directory is not the held stage's member")
-    if security != {
-        "kind": "posix",
-        "mode": STAGING_MODE,
-        "uid": member.st_uid,
-        "gid": member.st_gid,
-        "acl": {name: None for name in security.get("acl", {})},
-    }:
-        fail("renewal staging directory cannot take its private policy")
-    return list(node), security
-
-
-def create_owned_staging(parent, prefix, children, fail):
-    """Create the private staging directory ``parent/<prefix><random>`` and its
-    ``children`` (see the module documentation). Returns
-    ``(path, parent_node, {".": (node, security), child: (node, security)})``.
-    """
+@contextmanager
+def hold_owned_staging(parent, prefix, children, fail):
+    """The renewal staging ``parent/<prefix><random>`` with its ``children``,
+    HELD for the whole ``with`` block by core's held-stage context
+    (``project_layout_filesystem.hold_witnessed_staging``; see the module
+    documentation). Yields ``(path, parent_node, {".": (node, security),
+    child: (node, security)})``. A creation-custody failure is renewal's
+    typed refusal (the core code is kept in the message); nothing is
+    removed."""
     require_policy(fail)
-    parent = Path(parent)
-    name = prefix + secrets.token_hex(16)
-    if os.name == "nt":
-        return _create_windows(parent, name, children, fail)
-    held = os.open(parent, _FLAGS)
-    try:
-        opened = os.fstat(held)
-        live = parent.lstat()
-        if (live.st_dev, live.st_ino) != (opened.st_dev, opened.st_ino):
-            fail("renewal staging parent changed before it was held")
-        staging = _create_child(held, name, fail)
+    with ExitStack() as stack:
         try:
-            witnesses = {".": _private_security(staging, fail)}
-            for child in children:
-                witnesses[child] = _witnessed_child(parent / name, staging, child, fail)
-            if sorted(os.listdir(staging)) != sorted(children):
-                fail("renewal staging directory gained foreign members")
-            os.fsync(staging)
-        finally:
-            os.close(staging)
-        os.fsync(held)
-        if _node(os.fstat(held))[:2] != _node(parent.lstat())[:2]:
-            fail("renewal staging parent changed while held")
-        return parent / name, _node(opened), witnesses
-    finally:
-        os.close(held)
-
-
-def _create_windows(parent, name, children, fail):
-    native_security_identity = native_security.native_security_identity
-    # Top stage (OPEN residual, see the module documentation): path capture
-    # with listing accounting.
-    before = frozenset(os.listdir(parent))
-    (parent / name).mkdir(mode=STAGING_MODE)
-    if frozenset(os.listdir(parent)) != before | {name}:
-        fail("renewal staging directory was substituted before it was held")
-    witnesses = {
-        ".": (_node((parent / name).lstat()), native_security_identity(parent / name))
-    }
-    # Children: core's creating handle (NtCreateFile FILE_CREATE; SOURCE SHAPE).
-    for child in children:
-        node, security = secured_filesystem.create_witnessed_directory(
-            parent / name / child, STAGING_MODE
-        )
-        witnesses[child] = (list(node), security)
-    if sorted(os.listdir(parent / name)) != sorted(children):
-        fail("renewal staging directory gained foreign members")
-    return parent / name, _node(parent.lstat()), witnesses
+            value = stack.enter_context(
+                secured_filesystem.hold_witnessed_staging(parent, prefix, children)
+            )
+        except secured_filesystem.DirectoryCreationCustodyError as error:
+            fail(f"renewal staging directory custody unproved: {error}")
+            raise
+        yield value
 
 
 def closure_current():
@@ -459,6 +322,26 @@ _ADMISSION_REGISTRIES = (
     ),
 )
 
+# Module-level CONTEXT SLOTS the closure reaches. EXACTLY these:
+#
+# - ``project_layout_filesystem._HELD_STAGE``: the held-stage context
+#   (core-15 ``hold_witnessed_staging``) mapping each stage path this context
+#   holds to its held descriptors. Its VALUE is per-call custody state: it is
+#   set only inside a held block and names open descriptors, which differ
+#   between plan and apply for an unchanged producer, so binding it would be
+#   neither stable nor semantic. Which writes it admits is decided by the code
+#   that reads it (``_held_parent``, ``hold_witnessed_staging``,
+#   ``_write_held``), all bound by their code above.
+#
+# Bound as ``("context", owning module, attribute, ContextVar name)`` only
+# when the value IS the ``ContextVar`` captured here at import AND the module
+# attribute still IS it AND ``sys.modules`` still holds that module;
+# otherwise refused typed. Any other ``ContextVar`` takes the general path
+# and refuses typed (no bindable semantic state).
+_CONTEXT_SLOTS = (
+    (secured_filesystem, "_HELD_STAGE", secured_filesystem._HELD_STAGE),
+)
+
 
 class Fingerprinter:
     """One deterministic fingerprint pass (one ``producer_identity`` call).
@@ -609,6 +492,16 @@ class Fingerprinter:
                         "no longer the live module attribute"
                     )
                 return ("registry", module.__name__, name)
+        for module, name, original in _CONTEXT_SLOTS:
+            if value is original:
+                if vars(module).get(name) is not original or (
+                    sys.modules.get(module.__name__) is not module
+                ):
+                    _unsupported(
+                        f"renewal identity context {module.__name__}.{name} is "
+                        "no longer the live module attribute"
+                    )
+                return ("context", module.__name__, name, original.name)
         for module, name, original in _MODULE_MARKERS:
             if value is original:
                 if vars(module).get(name) is not original or (
@@ -813,6 +706,7 @@ _CLOSURE_NAMES = (
             "_FROZENDICT",
             "_MODULE_MARKERS",
             "_ADMISSION_REGISTRIES",
+            "_CONTEXT_SLOTS",
             "lock_operations",
             "Fingerprinter",
             "_CODE_FIELDS",
@@ -820,16 +714,10 @@ _CLOSURE_NAMES = (
             "function_fingerprint",
             "value_fingerprint",
             "closure_identity_parts",
-            "_node",
-            "_private_security",
-            "_create_child",
-            "_held_stage",
-            "_witnessed_child",
-            "create_owned_staging",
-            "_create_windows",
+            "hold_owned_staging",
+            "ExitStack",
+            "contextmanager",
             "os",
-            "secrets",
-            "stat",
             "sys",
             "builtins",
             "dataclasses",
@@ -843,8 +731,33 @@ _CLOSURE_NAMES = (
     (
         secured_filesystem.__name__,
         (
+            "hold_witnessed_staging",
+            "create_witnessed_staging",
+            "create_witnessed_stage",
+            "require_stage_bound",
+            "_held_parent",
+            "_HELD_STAGE",
+            "_write_held",
+            "_CREATE_FLAGS",
+            "_create_stage_held",
+            "_create_witnessed_child",
+            "_descriptor_witness",
+            "_require_named",
+            "_validate_stage_request",
+            "_bound_shared_parent",
+            "_require_fresh_stage",
+            "_apply_private_stage_policy",
+            "_process_umask",
+            "_STAGE_CREATED",
+            "WitnessedStage",
+            "_TargetEvents",
+            "_create_witnessed_staging_windows",
+            "_nt_create_directory",
+            "_windows_path_witness",
             "write_secured_copy",
             "write_migration_file",
+            "write_witnessed_file",
+            "flush_migration_directory",
             "_creation_witness",
             "create_witnessed_directory",
             "_create_witnessed_directory_windows",
@@ -853,6 +766,7 @@ _CLOSURE_NAMES = (
             "_NamespaceEvents",
             "_private_staging_parent",
             "_kernel_creation_events_supported",
+            "_IN_SELF",
             "_IN_MOVED_FROM",
             "_IN_MOVED_TO",
             "_IN_CREATE",
@@ -874,6 +788,9 @@ _CLOSURE_NAMES = (
             "_DIRECTORY_ACCESS",
             "_windows",
             "stat_is_link_or_reparse",
+            "require_safe_directory",
+            "contextvars",
+            "contextmanager",
             "os",
             "stat",
             "struct",
@@ -899,7 +816,10 @@ _CLOSURE_NAMES = (
             "stat",
         ),
     ),
-    (cache_lock.__name__, ("_identity_matches",)),
+    (cache_lock.__name__, ("_identity_matches", "_Kernel32Windows")),
+    # The held stage's NT path imports these at call time.
+    (held_controls.__name__, ("_kernel",)),
+    (workspace_namespace.__name__, ("hold_qualification_workspace_namespace",)),
     (base_filesystem.__name__, ("stat_is_link_or_reparse",)),
 )
 _MODULES = {
@@ -910,6 +830,8 @@ _MODULES = {
         native_security,
         cache_lock,
         base_filesystem,
+        held_controls,
+        workspace_namespace,
     )
 }
 ORIGINAL_CLOSURE = tuple(
@@ -947,7 +869,7 @@ __all__ = [
     "require_policy",
     "ORDINARY_REPLACEMENT_MODE",
     "STAGING_MODE",
-    "create_owned_staging",
+    "hold_owned_staging",
     "require_rewrite_policy",
     "rewrite_policy",
     "stage_after_image",
