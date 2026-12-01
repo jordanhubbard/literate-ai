@@ -5,8 +5,9 @@ the capacity hold. In-memory ledger semantics are covered separately by
 ``test_project_layout_observation_ledger``.
 
 * I/O guard: ``_read_selection`` is recorded once; then DERIVE runs with its
-  owner calls answered from the recorded observation while every
-  filesystem, process and native primitive raises. The result must be
+  owner calls answered from the recorded observation while the guarded
+  read, write, process, native-loading, clock and environment primitives
+  raise (``_GUARDED``; its stated limits are listed there). The result must be
   byte-identical (plan, coordination, content), proving DERIVE does no I/O
   and the observation holds every read DERIVE consumes.
 * Parity on the SAME root: the plain proof (no observation), the recorded
@@ -21,12 +22,14 @@ the capacity hold. In-memory ledger semantics are covered separately by
 from __future__ import annotations
 
 import builtins
+import ctypes
 import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -46,11 +49,13 @@ from tests.support.fixtures_test_repository_initialization_e2e import initialize
 
 _REFERENCE = "docs/user/project-layout.md"
 _GUARDED = (
+    # filesystem reads
     (os, "stat"),
     (os, "lstat"),
     (os, "fstat"),
     (os, "open"),
     (os, "read"),
+    (os, "pread"),
     (os, "scandir"),
     (os, "listdir"),
     (os, "readlink"),
@@ -58,16 +63,73 @@ _GUARDED = (
     (os, "getxattr"),
     (os, "listxattr"),
     (os, "statvfs"),
+    # filesystem writes and mutations
+    (os, "write"),
+    (os, "pwrite"),
+    (os, "rename"),
+    (os, "replace"),
+    (os, "unlink"),
+    (os, "remove"),
+    (os, "rmdir"),
+    (os, "mkdir"),
+    (os, "makedirs"),
+    (os, "chmod"),
+    (os, "fchmod"),
+    (os, "chown"),
+    (os, "lchown"),
+    (os, "link"),
+    (os, "symlink"),
+    (os, "truncate"),
+    (os, "ftruncate"),
+    (os, "utime"),
+    (os, "mkfifo"),
+    (os, "fsync"),
+    (os, "setxattr"),
+    (os, "removexattr"),
+    # processes
     (os, "posix_spawn"),
     (os, "fork"),
+    (os, "system"),
+    (subprocess, "Popen"),
+    # builtin file objects
     (builtins, "open"),
     (io, "open"),
-    (subprocess, "Popen"),
+    # native libraries
+    (ctypes, "CDLL"),
+    (ctypes, "PyDLL"),
+    (ctypes, "WinDLL"),
+    (ctypes, "OleDLL"),
+    # clock
+    (time, "time"),
+    (time, "time_ns"),
+    (time, "monotonic"),
+    (time, "monotonic_ns"),
+    (time, "perf_counter"),
+    (time, "perf_counter_ns"),
+    # environment (os.environ is replaced separately)
+    (os, "getenv"),
 )
+# STATED LIMITS of this guard (coverage is NOT claimed beyond them): function
+# pointers of native libraries loaded BEFORE the guard (already-bound ctypes
+# ports) and C-level clocks (datetime.now) cannot be intercepted by patching;
+# a DERIVE reaching them would not trip the guard.
 
 
 class IoAttempt(AssertionError):
     pass
+
+
+class _RaisingEnvironment(dict):
+    def __init__(self, attempts):
+        super().__init__()
+        self._attempts = attempts
+
+    def _blocked(self, *args, **kwargs):
+        self._attempts.append(("os.environ", args[:1]))
+        raise IoAttempt("DERIVE read the environment")
+
+    __getitem__ = get = keys = items = values = _blocked
+    __iter__ = __contains__ = __len__ = copy = _blocked
 
 
 def _guard(stack, attempts):
@@ -80,6 +142,39 @@ def _guard(stack, attempts):
             raise IoAttempt(f"DERIVE performed I/O: {_name}{args[:1]!r}")
 
         stack.enter_context(patch.object(module, name, blocked))
+    stack.enter_context(patch.object(os, "environ", _RaisingEnvironment(attempts)))
+
+
+class GuardSelfTests(unittest.TestCase):
+    """The guard FAILS write, clock, environment and native effects."""
+
+    def assert_blocked(self, effect):
+        attempts = []
+        with ExitStack() as stack:
+            _guard(stack, attempts)
+            with self.assertRaises(IoAttempt):
+                effect()
+        self.assertTrue(attempts)
+
+    def test_write_is_blocked(self):
+        self.assert_blocked(lambda: os.write(1, b"x"))
+        self.assert_blocked(lambda: os.rename("a", "b"))
+        self.assert_blocked(lambda: os.mkdir("x"))
+
+    def test_clock_is_blocked(self):
+        self.assert_blocked(time.time)
+        self.assert_blocked(time.monotonic)
+
+    def test_environment_is_blocked(self):
+        self.assert_blocked(lambda: os.environ.get("HOME"))
+        self.assert_blocked(lambda: os.getenv("HOME"))
+
+    def test_native_loading_is_blocked(self):
+        self.assert_blocked(lambda: ctypes.CDLL(None))
+
+    def test_read_and_process_are_blocked(self):
+        self.assert_blocked(lambda: os.lstat("/"))
+        self.assert_blocked(lambda: subprocess.Popen(["true"]))
 
 
 def _outcome(call):
@@ -160,14 +255,14 @@ class MetadataObserveDeriveTests(unittest.TestCase):
         if full[0] == "error":
             self.assertEqual(current, full)
         else:
+            # The production refusal itself (code prefix included).
+            stale = ProjectLayoutPlanError(
+                "plan_stale", "the metadata predecessor's inputs changed"
+            )
             expected = (
                 ("ok",)
                 if full[1] == canonical(_plan["plan_identity"])
-                else (
-                    "error",
-                    "plan_stale",
-                    "the metadata predecessor's inputs changed",
-                )
+                else ("error", stale.code, str(stale))
             )
             self.assertEqual(current, expected)
 
@@ -211,72 +306,120 @@ class MetadataObserveDeriveTests(unittest.TestCase):
         self.assertLess(len(fresh), len(observation.outcomes) + 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def _catalog_plan(root, approvals, value):
+    from literate_ai.adapters.project_layout_planning import (
+        plan_contained_catalog_continuation,
+    )
+    from tests.critical.test_update_layout_catalog_pcat import modeled_origin
+
+    with modeled_origin():
+        return plan_contained_catalog_continuation(root, approvals, predecessor=value)
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class CatalogObserveDeriveTests(unittest.TestCase):
     """C.OBSERVE / C.DERIVE readiness for catalog plan_again (f).
 
-    ``CATALOG_OBSERVATION_PROVEN`` stays False until the guard test passes
-    on the imports-absent AND imports-bearing (pcat) fixtures; its failure
-    message lists every catalog read that bypasses a read owner (the R1
-    ledger still owed)."""
+    ``CATALOG_OBSERVATION_PROVEN`` stays False until BOTH guard tests pass;
+    a failure lists the catalog reads outside a read owner (R1 still owed);
+    each guard run prints the served-vs-fallback owner names."""
 
-    def setUp(self):
+    def imports_absent(self):
         from tests.critical.test_update_layout_framework_predecessor import (
             LegacyFixture,
             commit,
         )
 
-        fixture = LegacyFixture()
-        fixture.setUpClass() if hasattr(fixture, "setUpClass") else None
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.root = fixture.root
+        LegacyFixture.setUpClass.__func__(type(self))
+        self.addCleanup(type(self).doClassCleanups)
+        LegacyFixture.setUp(self)
         commit(self.root)
 
-    def plan(self, value):
-        from literate_ai.adapters.project_layout_planning import (
-            plan_contained_catalog_continuation,
-        )
-        from tests.critical.test_update_layout_framework_predecessor import (
-            modeled_origin,
+    def imports_bearing(self):
+        from tests.critical.test_update_layout_catalog_pcat import (
+            CatalogPredecessorTests,
         )
 
-        with modeled_origin():
-            return plan_contained_catalog_continuation(
-                self.root, (_REFERENCE,), predecessor=value
-            )
+        CatalogPredecessorTests.setUp(self)
 
-    def test_catalog_derive_reads_only_through_owners(self):
+    def guarded_derive(self):
         value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
         with recording() as record:
-            recorded = self.plan(value)
+            recorded = _catalog_plan(self.root, (_REFERENCE,), value)
+        outcomes = record._recorder.outcomes
+        served = [o.name for o in outcomes if o.encoded is not None]
+        fallback = [o.name for o in outcomes if o.encoded is None]
+        print(f"\ncatalog owners served={served} fallback={fallback}")
         observation = record.observation(recorded)
-        self.assertIsNotNone(observation, "every catalog owner outcome encodable")
+        self.assertIsNotNone(observation, f"unencodable owners: {fallback}")
         attempts = []
         with ExitStack() as stack:
             stack.enter_context(serving(observation.outcomes, live=False))
             _guard(stack, attempts)
             try:
-                derived = self.plan(value)
+                derived = _catalog_plan(self.root, (_REFERENCE,), value)
             except IoAttempt:
                 derived = None
         self.assertEqual(attempts, [], "catalog reads outside a read owner")
         self.assertEqual(canonical(derived), canonical(recorded))
 
-    def test_gate_on_and_off_give_the_same_currentness(self):
+    def test_guard_passes_on_the_imports_absent_fixture(self):
+        self.imports_absent()
+        self.guarded_derive()
+
+    def test_guard_passes_on_the_imports_bearing_pcat_fixture(self):
+        self.imports_bearing()
+        self.guarded_derive()
+
+    def issue_catalog(self, calls):
+        """A REAL catalog predecessor; its plan_again is counted."""
+        from literate_ai.adapters.project_layout_catalog_predecessor import (
+            catalog_predecessor,
+        )
+
+        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        public, selection = _catalog_plan(self.root, (_REFERENCE,), value)
+
+        def plan_again(approvals, previous=value):
+            calls.append(approvals)
+            return _catalog_plan(self.root, approvals, previous)
+
+        return catalog_predecessor(
+            public, selection, (_REFERENCE,), plan_again=plan_again
+        )
+
+    def reprove(self, value):
+        try:
+            value.require_current()
+            return ("ok",)
+        except ProjectLayoutPlanError as exc:
+            return ("error", exc.code, str(exc))
+
+    def test_catalog_currentness_gate_off_and_on(self):
         from literate_ai.adapters import project_layout_catalog_predecessor as cat
 
-        outcomes = []
+        self.imports_bearing()
+        original = self.target.read_bytes()
+        results = {}
         for proven in (False, True):
             with patch.object(cat, "CATALOG_OBSERVATION_PROVEN", proven):
-                value, _plan = predecessor.metadata_predecessor(
-                    self.root, (_REFERENCE,)
-                )
-                outcomes.append(
-                    _outcome(lambda value=value: canonical(self.plan(value)[0]))
-                )
-        self.assertEqual(outcomes[0], outcomes[1])
+                calls = []
+                value = self.issue_catalog(calls)
+                unchanged = [self.reprove(value) for _ in range(3)]
+                unchanged_calls = len(calls)
+                # Changed state: the imported catalog item's bytes.
+                self.target.write_bytes(original + b"\nchanged\n")
+                changed = self.reprove(value)
+                self.target.write_bytes(original)
+                results[proven] = (unchanged, changed, unchanged_calls)
+        off, on = results[False], results[True]
+        self.assertEqual(off[0], [("ok",)] * 3)
+        self.assertEqual(on[0], off[0])  # same currentness, unchanged root
+        self.assertNotEqual(off[1], ("ok",))  # the change is refused
+        self.assertEqual(on[1], off[1])  # same typed outcome, changed root
+        self.assertEqual(off[2], 3)  # full plan_again at every boundary
+        self.assertEqual(on[2], 1)  # recorded once; later boundaries reuse
+
+
+if __name__ == "__main__":
+    unittest.main()
