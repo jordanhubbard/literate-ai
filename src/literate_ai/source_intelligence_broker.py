@@ -389,6 +389,7 @@ def policy_identity(arch: ArchProfile = AARCH64) -> str:
             argument_checked_extra=[[n, o, list(v), e] for n, o, v, e in arch.argument_checked_extra],
             legacy_served=list(arch.legacy_served),
             stat_layout=arch.stat_layout,
+            proc_fd_readlink_absent=arch.proc_fd_readlink_absent,
         )
     return _digest(rows)
 
@@ -1027,6 +1028,13 @@ class ProviderRun:
 
 def _signed(value: int) -> int:
     return ctypes.c_int64(value & 0xFFFFFFFFFFFFFFFF).value
+
+
+def _proc_self_fd(key: str) -> bool:
+    """Exactly ``/proc/self/fd/<decimal>`` (a reviewed READLINK-only absence)."""
+    prefix = "/proc/self/fd/"
+    rest = key[len(prefix):] if key.startswith(prefix) else ""
+    return rest.isascii() and rest.isdigit() and len(rest) <= 10
 
 
 def _fd_argument(value: int) -> int:
@@ -1754,6 +1762,7 @@ class Broker:
             or output
             or namespace.under_root(key)
             or key in KERNEL_VIEW_ABSENT
+            or (name == "readlinkat" and self.arch.proc_fd_readlink_absent and _proc_self_fd(key))
         )
         if not known:
             self._stick("unreviewed_path")

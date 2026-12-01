@@ -172,6 +172,11 @@ class ArchProfile:
     argument_checked_extra: tuple = ()  # (name, offset, allowed, errno)
     legacy_served: tuple[str, ...] = ()
     stat_layout: str = "generic"
+    # ``readlinkat("/proc/self/fd/<n>")`` answered ENOENT as a REVIEWED kernel
+    # view (never a magic-link open, never continued). Observed natively on the
+    # x86_64 worker: glibc 2.43's rtld readlinks the descriptor of the main
+    # program it opened; glibc 2.39 (the aarch64 host) never did.
+    proc_fd_readlink_absent: bool = False
     ld_cache_flags: int = 0
     qualified: bool = False
     unqualified_reason: str = ""
@@ -271,6 +276,7 @@ X86_64 = ArchProfile(
     argument_checked_extra=(("arch_prctl", 16, (ARCH_SET_FS, ARCH_GET_FS), errno.EPERM),),
     legacy_served=tuple(_LEGACY),
     stat_layout="x86_64",
+    proc_fd_readlink_absent=True,
     ld_cache_flags=0x0303,  # FLAG_ELF_LIBC6 | FLAG_X8664_LIB64
     qualified=False,
     unqualified_reason=(

@@ -296,3 +296,55 @@ class DescriptorReservationTests(unittest.TestCase):
             return 4
 
         self.assertEqual(self._child(body), 0)
+
+
+class ProcSelfFdReadlinkAbsenceTests(unittest.TestCase):
+    """Found natively on the x86_64 worker (glibc 2.43 rtld readlinks the
+    descriptor of the main program it opened): ``readlinkat`` of exactly
+    ``/proc/self/fd/<n>`` is a REVIEWED ENOENT on the x86_64 profile only. A
+    magic-link OPEN stays an unreviewed path, and aarch64 is unchanged."""
+
+    def _broker(self, profile):
+        import errno as _errno
+
+        broker = sb.Broker.__new__(sb.Broker)
+        broker.arch = profile
+        broker.namespace = sb.ProviderNamespace({}, roots=("/proj",), output_directories=(), links={}, cwd="/proj")
+        broker.outputs = sb.OutputStore((), ())
+        broker.cwd, broker.sticky, broker.refused, broker.served = "/proj", [], {}, {}
+        broker.exec_done = True
+        self.addCleanup(broker.namespace.close)
+        return broker, _errno
+
+    def _drive(self, broker, name, path, arguments):
+        def path_of(_pointer):
+            return path
+            yield  # pragma: no cover - a generator
+
+        broker._g_string = path_of
+        generator = broker._handler(name, arguments)
+        try:
+            next(generator)
+        except StopIteration as stop:
+            return stop.value
+        raise AssertionError("the handler asked for more than the path")
+
+    def test_x86_64_readlink_of_a_proc_self_fd_is_a_reviewed_enoent(self):
+        broker, e = self._broker(arch.X86_64)
+        self.assertEqual(self._drive(broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0]), ("errno", e.ENOENT))
+        self.assertEqual(broker.sticky, [])
+
+    def test_open_of_the_magic_link_and_other_proc_paths_stay_unreviewed(self):
+        broker, e = self._broker(arch.X86_64)
+        self.assertEqual(self._drive(broker, "openat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 0, 0, 0, 0]), ("errno", e.ENOENT))
+        self.assertEqual(broker.sticky, ["unreviewed_path"])
+        for path in ("/proc/self/fd/3/x", "/proc/self/fd/-1", "/proc/1/fd/3", "/proc/self/fd/"):
+            broker.sticky.clear()
+            self._drive(broker, "readlinkat", path, [sb.AT_FDCWD, 1, 2, 64, 0, 0])
+            self.assertEqual(broker.sticky, ["unreviewed_path"], path)
+
+    def test_aarch64_is_unchanged(self):
+        broker, e = self._broker(arch.AARCH64)
+        self._drive(broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0])
+        self.assertEqual(broker.sticky, ["unreviewed_path"])
+        self.assertFalse(arch.AARCH64.proc_fd_readlink_absent)
