@@ -9,6 +9,8 @@ from literate_ai.projects import LoadedProject
 
 from .filesystem import FileSystemSourceCache, SourceCacheError, SourceCacheResolver
 
+STANDARD_RUNTIME_TARGET_ID = "standard-local"
+
 
 def readonly_standard_source_caches(
     project: LoadedProject | None, runtime_root: Path
@@ -24,22 +26,44 @@ def readonly_standard_source_caches(
         return (FileSystemSourceCache("standard-local", runtime_root, writable=False),)
     if not configuration.mode.can_read:
         return ()
+    resolver = declared_standard_source_cache_resolver(
+        project, runtime_root, read_only=True
+    )
+    return tuple(resolver.stores[target.target_id] for target in configuration.targets)
+
+
+def declared_standard_source_cache_resolver(
+    project: LoadedProject, runtime_root: Path, *, read_only: bool
+) -> SourceCacheResolver:
+    """Resolve a project's declared targets once for lookup and composition.
+
+    Discovery, retained-review recovery, remote materialization and Standard
+    composition all bind declared targets here, so each sees the same store
+    format, authority separation and overlap refusal. Only the ``standard-local``
+    operator-bound target receives the existing runtime binding; any other
+    operator-bound target refuses rather than inventing a root.
+    """
+    configuration = project.definition.source_cache
+    if configuration is None or configuration.mode is SourceCacheMode.OFF:
+        raise SourceCacheError(
+            "source-cache.configuration-missing",
+            "declared cache resolution requires an enabled source-cache policy",
+        )
     operator_roots: dict[str, Path] = {}
     for target in configuration.targets:
         if target.root_kind is SourceCacheRootKind.OPERATOR_BOUND:
-            if target.target_id != "standard-local":
+            if target.target_id != STANDARD_RUNTIME_TARGET_ID:
                 raise SourceCacheError(
                     "source-cache.operator-binding-missing",
                     "accepted lookup requires an explicitly available runtime binding",
                 )
             operator_roots[target.root_reference] = runtime_root
-    resolver = SourceCacheResolver.from_configuration(
+    return SourceCacheResolver.from_configuration(
         configuration,
         project=project,
         operator_roots=operator_roots,
-        read_only=True,
+        read_only=read_only,
     )
-    return tuple(resolver.stores[target.target_id] for target in configuration.targets)
 
 
 def verified_source_cache_entries(
