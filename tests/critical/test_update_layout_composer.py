@@ -766,7 +766,13 @@ class PendingQualificationChannelTests(unittest.TestCase):
             with self.subTest(case=name):
                 directory = self.root.parent / f"envelope-{name}"
                 directory.mkdir(mode=0o700)
-                value = {**base, **fields}
+                # §7.3 rev10 §3.3: the decoder compares the recorded
+                # publication node with the live directory node, so the
+                # hand-written record names THIS directory's node (the subject
+                # here is the pending aggregate, not the node).
+                from literate_ai.adapters.exclusive_directory import directory_node
+
+                value = {**base, **fields, "node": list(directory_node(directory))}
                 value["identity"] = composer.canonical_identity(value).uri
                 (directory / "envelope.json").write_bytes(
                     canonical_json_bytes(value) + b"\n"
