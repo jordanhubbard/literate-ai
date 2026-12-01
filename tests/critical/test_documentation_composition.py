@@ -8,6 +8,7 @@ composition TCB sets stay EMPTY, and the tests that patch them say so.
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import importlib.util
 import io
 import os
@@ -15,8 +16,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -490,20 +493,6 @@ class _Capability:
         self.released += 1
 
 
-def _issued(scope, participant, *, status="pass", shared=SHARED, pin=None):
-    pin = pin or f"sha256:{participant}"
-    scope.derive(participant, pin)
-    contracts = _contracts()
-    return scope.issue(
-        participant=participant,
-        consumer_contract=contracts[participant],
-        pin=pin,
-        status=status,
-        shared=shared,
-        source="run",
-    )
-
-
 def _contracts():
     return {
         contract.ROADMAP_COORDINATE: "C_R",
@@ -511,7 +500,54 @@ def _contracts():
     }
 
 
+def _issued(scope, participant, *, status="pass", shared=SHARED, pin=None):
+    pin = pin or f"sha256:{participant}"
+    scope.derive(participant, pin)
+    return scope.issue(
+        participant=participant,
+        consumer_contract=_contracts()[participant],
+        pin=pin,
+        status=status,
+        shared=shared,
+        source="run",
+    )
+
+
+def _in_other_thread(call):
+    result = []
+
+    def run():
+        try:
+            call()
+            result.append("admitted")
+        except composition.CompositionUnknown as exc:
+            result.append(exc.code)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join(30)
+    return result
+
+
+def _in_child_process(call) -> int:
+    """0 when the child is refused with scope_not_live; 1 when admitted."""
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - child
+        code = 2
+        try:
+            call()
+            code = 1
+        except composition.CompositionUnknown as exc:
+            code = 0 if exc.code.endswith("scope_not_live") else 3
+        finally:
+            os._exit(code)
+    _pid, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
 class ResourceScopeTests(unittest.TestCase):
+    """No-op TEST capabilities model held closures; one real closure test."""
+
     def held_scope(self):
         previous = getattr(self, "_scope", None)
         if previous is not None:
@@ -525,14 +561,22 @@ class ResourceScopeTests(unittest.TestCase):
         scope.adopt("shared", shared)
         return scope, roadmap, documentation, shared
 
-    def compose(self, scope, **values):
-        outcomes = {
+    def outcomes(self, scope, **values):
+        return {
             name: _issued(scope, name, **values.get(name, {}))
             for name in composition.PARTICIPANTS
         }
+
+    def compose(self, scope, outcomes=None, **values):
+        outcomes = outcomes or self.outcomes(scope, **values)
         return composition.compose_participant_outcomes(
-            outcomes, consumer_contracts=_contracts()
+            scope, outcomes, consumer_contracts=_contracts()
         )
+
+    def assertUnknown(self, code, call):
+        with self.assertRaises(composition.CompositionUnknown) as caught:
+            call()
+        self.assertIn(code, caught.exception.code)
 
     def test_original_capabilities_are_held_and_released_once(self):
         with composition.OperationResourceScope() as scope:
@@ -542,25 +586,38 @@ class ResourceScopeTests(unittest.TestCase):
             )
             scope.adopt(contract.ROADMAP_COORDINATE, capability)  # same object
             self.assertTrue(scope.holds(contract.ROADMAP_COORDINATE, capability))
-            with self.assertRaises(composition.CompositionUnknown) as caught:
-                scope.adopt(contract.ROADMAP_COORDINATE, _Capability())
-            self.assertIn("capability_replacement_refused", caught.exception.code)
+            self.assertUnknown(
+                "capability_replacement_refused",
+                lambda: scope.adopt(contract.ROADMAP_COORDINATE, _Capability()),
+            )
         self.assertEqual(capability.released, 1)
-        with self.assertRaises(composition.CompositionUnknown):
-            scope.recheck("final")
+        self.assertUnknown("scope_not_live", lambda: scope.recheck("final"))
 
     def test_release_on_exception_and_no_reentry(self):
         capability = _Capability()
         with self.assertRaises(ValueError):
             with composition.OperationResourceScope() as scope:
                 scope.adopt(contract.DOCUMENTATION_COORDINATE, capability)
-                with self.assertRaises(composition.CompositionUnknown) as caught:
-                    composition.OperationResourceScope().__enter__()
-                self.assertIn("scope_reentered", caught.exception.code)
+                self.assertUnknown(
+                    "scope_reentered",
+                    lambda: composition.OperationResourceScope().__enter__(),
+                )
                 raise ValueError("unwind")
         self.assertEqual(capability.released, 1)
         with composition.OperationResourceScope():
-            pass  # the class guard was cleared on the unwind path
+            pass  # the context guard was reset on the unwind path
+
+    def test_scope_and_records_cannot_be_copied_or_serialized(self):
+        import copy
+        import pickle
+
+        scope, *_ = self.held_scope()
+        outcome = _issued(scope, contract.ROADMAP_COORDINATE)
+        for value in (scope, outcome):
+            with self.subTest(type(value).__name__):
+                for operation in (copy.copy, copy.deepcopy, pickle.dumps):
+                    with self.assertRaises(TypeError):
+                        operation(value)
 
     def test_real_held_closure_is_rechecked_through_the_same_object(self):
         from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
@@ -575,135 +632,275 @@ class ResourceScopeTests(unittest.TestCase):
             scope.adopt(contract.DOCUMENTATION_COORDINATE, closure)
             scope.recheck("currentness")
             (root / "docs/added.md").write_text("# Added\n")
-            with self.assertRaises(composition.CompositionUnknown) as caught:
-                scope.recheck("final")
-            self.assertIn("participant_not_current", caught.exception.code)
+            self.assertUnknown(
+                "participant_not_current", lambda: scope.recheck("final")
+            )
         with self.assertRaises(PinnedInputClosureError):
             closure.require_unchanged()  # released by the scope
 
-    def test_outcomes_are_issued_only_by_the_scope_for_derived_pins(self):
+    def test_outcomes_are_issued_once_for_derived_pins(self):
         scope, *_ = self.held_scope()
-        with self.assertRaises(TypeError):
-            composition.ParticipantOutcome(
-                object(),
-                scope.operation,
-                "roadmap-dependencies",
-                "C_R",
-                "p",
-                "pass",
-                (),
-                "run",
-            )
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            scope.issue(
+        self.assertUnknown(
+            "pin_not_derived",
+            lambda: scope.issue(
                 participant=contract.ROADMAP_COORDINATE,
                 consumer_contract="C_R",
                 pin="sha256:never-derived",
                 status="pass",
                 shared=SHARED,
                 source="run",
-            )
-        self.assertIn("pin_not_derived", caught.exception.code)
+            ),
+        )
         scope.derive(contract.ROADMAP_COORDINATE, "sha256:a")
-        with self.assertRaises(composition.CompositionUnknown):
-            scope.derive(contract.ROADMAP_COORDINATE, "sha256:b")
-        with self.assertRaises(composition.CompositionUnknown):
-            scope.issue(
+        self.assertUnknown(
+            "pin_rederived",
+            lambda: scope.derive(contract.ROADMAP_COORDINATE, "sha256:b"),
+        )
+        self.assertUnknown(
+            "shared_coordinates_incomplete",
+            lambda: scope.issue(
                 participant=contract.ROADMAP_COORDINATE,
                 consumer_contract="C_R",
                 pin="sha256:a",
                 status="pass",
                 shared={},
                 source="run",
-            )
-
-    def test_composition_pass_fail_and_snapshot_mismatch(self):
-        scope, *_ = self.held_scope()
-        self.assertEqual(self.compose(scope).status, "pass")
-        scope, *_ = self.held_scope()
-        failed = self.compose(scope, **{"documentation-graph": {"status": "fail"}})
-        self.assertEqual(
-            (failed.status, failed.verdict_from), ("fail", "documentation-graph")
+            ),
         )
-        scope, *_ = self.held_scope()
-        other = dict(SHARED, **{"goal-manifest": "sha256:" + "1" * 64})
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            self.compose(scope, **{"documentation-graph": {"shared": other}})
-        self.assertIn("composition-snapshot-mismatch:shared", caught.exception.code)
+        scope.issue(
+            participant=contract.ROADMAP_COORDINATE,
+            consumer_contract="C_R",
+            pin="sha256:a",
+            status="pass",
+            shared=SHARED,
+            source="run",
+        )
+        self.assertUnknown(
+            "outcome_reissued",
+            lambda: scope.issue(
+                participant=contract.ROADMAP_COORDINATE,
+                consumer_contract="C_R",
+                pin="sha256:a",
+                status="pass",
+                shared=SHARED,
+                source="run",
+            ),
+        )
 
-    def test_outcome_from_another_operation_is_mixed(self):
+    def test_codex_counter_replaced_fail_is_refused_and_fail_stays_verdict(self):
+        """codex-r2-copied-outcome-status-counter: a legitimately issued FAIL
+        copied with dataclasses.replace(status='pass') is not the original."""
+        scope, *_ = self.held_scope()
+        outcomes = self.outcomes(scope, **{"documentation-graph": {"status": "fail"}})
+        forged = dict(outcomes)
+        forged["documentation-graph"] = dataclasses.replace(
+            outcomes["documentation-graph"], status="pass"
+        )
+        self.assertUnknown("outcome_not_issued", lambda: self.compose(scope, forged))
+        result = self.compose(scope, outcomes)
+        self.assertEqual(
+            (result.status, result.verdict_from), ("fail", "documentation-graph")
+        )
+        self.assertUnknown(
+            "composition_not_publishable",
+            lambda: composition.prepublication_boundary(scope, result),
+        )
+
+    def test_replaced_or_mutated_composition_is_refused(self):
+        scope, *_ = self.held_scope()
+        outcomes = self.outcomes(scope)
+        result = self.compose(scope, outcomes)
+        for name, forged in (
+            ("replace", dataclasses.replace(result)),
+            ("replace-status", dataclasses.replace(result, status="pass")),
+        ):
+            with self.subTest(name):
+                self.assertUnknown(
+                    "composition_not_issued",
+                    lambda forged=forged: composition.prepublication_boundary(
+                        scope, forged
+                    ),
+                )
+        object.__setattr__(result, "verdict_from", "roadmap-dependencies")
+        self.assertUnknown(
+            "composition_not_issued",
+            lambda: composition.prepublication_boundary(scope, result),
+        )
+        self.assertUnknown(
+            "composition_reissued", lambda: self.compose(scope, outcomes)
+        )
+
+    def test_foreign_and_closed_scope_records_are_refused(self):
         with composition.OperationResourceScope() as first:
             first.adopt(contract.ROADMAP_COORDINATE, _Capability())
-            stale = _issued(first, contract.ROADMAP_COORDINATE)
+            first.adopt(contract.DOCUMENTATION_COORDINATE, _Capability())
+            stale = self.outcomes(first)
+        # Closed scope: its own records are no longer admitted.
+        self.assertUnknown("scope_not_live", lambda: self.compose(first, stale))
         scope, *_ = self.held_scope()
-        fresh = _issued(scope, contract.DOCUMENTATION_COORDINATE)
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            composition.compose_participant_outcomes(
-                {"roadmap-dependencies": stale, "documentation-graph": fresh},
-                consumer_contracts=_contracts(),
-            )
-        self.assertIn("composition-snapshot-mismatch:operation", caught.exception.code)
+        fresh = self.outcomes(scope)
+        mixed = {"roadmap-dependencies": stale["roadmap-dependencies"]}
+        mixed["documentation-graph"] = fresh["documentation-graph"]
+        # Foreign scope: another operation's original record.
+        self.assertUnknown("outcome_not_issued", lambda: self.compose(scope, mixed))
+        result = self.compose(scope, fresh)
+        scope.release()
+        self.assertUnknown(
+            "scope_not_live",
+            lambda: composition.prepublication_boundary(scope, result),
+        )
+        self.assertUnknown(
+            "scope_not_live",
+            lambda: composition.final_linearization(
+                scope, result, remaining=lambda: 10.0
+            ),
+        )
 
-    def test_prepublication_refuses_mixed_or_changed_before_publication(self):
+    def test_other_thread_or_process_is_refused(self):
+        scope, *_ = self.held_scope()
+        outcomes = self.outcomes(scope)
+        self.assertEqual(
+            _in_other_thread(lambda: self.compose(scope, outcomes)),
+            ["documentation_composition.scope_not_live"],
+        )
+        result = self.compose(scope, outcomes)
+        self.assertEqual(
+            _in_other_thread(
+                lambda: composition.prepublication_boundary(scope, result)
+            ),
+            ["documentation_composition.scope_not_live"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self.assertEqual(
+                _in_child_process(
+                    lambda: composition.prepublication_boundary(scope, result)
+                ),
+                0,
+            )
+        # The owner, in its own thread and process, still admits the original.
+        self.assertIs(
+            composition.prepublication_boundary(scope, result).composition, result
+        )
+
+    def test_shared_snapshot_mismatch(self):
+        scope, *_ = self.held_scope()
+        other = dict(SHARED, **{"goal-manifest": "sha256:" + "1" * 64})
+        self.assertUnknown(
+            "composition-snapshot-mismatch:shared",
+            lambda: self.compose(scope, **{"documentation-graph": {"shared": other}}),
+        )
+
+    def test_prepublication_rechecks_before_publication(self):
         scope, roadmap, *_ = self.held_scope()
         result = self.compose(scope)
         permit = composition.prepublication_boundary(scope, result)
         self.assertIs(permit.composition, result)
-        forged = composition.CompositionOutcome(
-            scope.operation,
-            "pass",
-            (
-                ("roadmap-dependencies", "sha256:other"),
-                ("documentation-graph", "sha256:documentation-graph"),
-            ),
-            result.shared,
-        )
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            composition.prepublication_boundary(scope, forged)
-        self.assertIn("composition-snapshot-mismatch:pins", caught.exception.code)
+        self.assertIs(composition.prepublication_boundary(scope, result), permit)
         roadmap.changed = True
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            composition.prepublication_boundary(scope, result)
-        self.assertIn("participant_not_current", caught.exception.code)
-        scope, *_ = self.held_scope()
-        failed = self.compose(scope, **{"roadmap-dependencies": {"status": "fail"}})
-        with self.assertRaises(composition.CompositionUnknown):
-            composition.prepublication_boundary(scope, failed)
+        self.assertUnknown(
+            "participant_not_current",
+            lambda: composition.prepublication_boundary(scope, result),
+        )
 
-    def test_final_linearization_is_the_only_acceptance(self):
+    def test_final_linearization_requires_exact_approval(self):
         scope, roadmap, documentation, shared = self.held_scope()
         result = self.compose(scope)
-        with self.assertRaises(composition.CompositionUnknown) as caught:
-            composition.final_linearization(scope, result, remaining=lambda: 10.0)
-        self.assertIn("composition-contract-unreviewed", caught.exception.code)
+        self.assertFalse(composition.composition_contract_approved())
+        self.assertUnknown(
+            "composition-contract-unreviewed",
+            lambda: composition.final_linearization(
+                scope, result, remaining=lambda: 10.0
+            ),
+        )
         self.assertEqual(
             (roadmap.rechecks, documentation.rechecks, shared.rechecks), (1, 1, 1)
         )
-        reviewed = (("TEST", "sha256:test"),)
-        with mock.patch.object(composition, "APPROVED_COMPOSITION_TCB", reviewed):
+        exact = tuple(
+            (name, composition._module_digest(name))
+            for name in contract.COMPOSITION_TCB_MODULES
+        )
+        identity = contract.composition_contract_identity()
+        profile = frozenset({contract.COMPOSITION_PROFILE})
+        # A non-empty but inexact approval (the old placeholder) never approves.
+        placeholders = (
+            {"APPROVED_COMPOSITION_TCB": (("TEST", "sha256:test"),)},
+            {
+                "APPROVED_COMPOSITION_TCB": exact[:-1],
+                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
+                "REVIEWED_COMPOSITION_PROFILES": profile,
+            },
+            {
+                "APPROVED_COMPOSITION_TCB": exact,
+                "APPROVED_COMPOSITION_CONTRACTS": frozenset({"sha256:other"}),
+                "REVIEWED_COMPOSITION_PROFILES": profile,
+            },
+            {
+                "APPROVED_COMPOSITION_TCB": exact,
+                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
+            },
+            {
+                "APPROVED_COMPOSITION_TCB": (*exact[:-1], (exact[-1][0], "sha256:x")),
+                "APPROVED_COMPOSITION_CONTRACTS": frozenset({identity}),
+                "REVIEWED_COMPOSITION_PROFILES": profile,
+            },
+        )
+        for values in placeholders:
+            with (
+                self.subTest(values=sorted(values)),
+                mock.patch.multiple(composition, **values),
+            ):
+                self.assertFalse(composition.composition_contract_approved())
+
+    def test_exact_approval_path_deadline_last_and_late_change(self):
+        """TEST-only patch of the EXACT approval (current digests, identity and
+        profile): shows the acceptance path; no profile is enabled in source."""
+        exact = tuple(
+            (name, composition._module_digest(name))
+            for name in contract.COMPOSITION_TCB_MODULES
+        )
+        approval = mock.patch.multiple(
+            composition,
+            APPROVED_COMPOSITION_TCB=exact,
+            APPROVED_COMPOSITION_CONTRACTS=frozenset(
+                {contract.composition_contract_identity()}
+            ),
+            REVIEWED_COMPOSITION_PROFILES=frozenset({contract.COMPOSITION_PROFILE}),
+        )
+        with approval:
+            scope, _roadmap, documentation, shared = self.held_scope()
+            result = self.compose(scope)
             accepted = composition.final_linearization(
                 scope, result, remaining=lambda: 10.0
             )
             self.assertIs(accepted.composition, result)
-            with self.subTest("deadline is checked last"):
-                order = []
-                documentation.require_unchanged = lambda: order.append("recheck")
-                with self.assertRaises(composition.CompositionUnknown) as caught:
-                    composition.final_linearization(
-                        scope, result, remaining=lambda: order.append("deadline") or 0
-                    )
-                self.assertIn("deadline_expired", caught.exception.code)
-                self.assertEqual(order, ["recheck", "deadline"])
-            with self.subTest("a change after publication, before reporting"):
-                del documentation.require_unchanged
-                permit = composition.prepublication_boundary(scope, result)
-                self.assertIsNotNone(permit)
-                shared.changed = True
-                with self.assertRaises(composition.CompositionUnknown) as caught:
-                    composition.final_linearization(
-                        scope, result, remaining=lambda: 10.0
-                    )
-                self.assertIn("shared_not_current", caught.exception.code)
+            order = []
+            documentation.require_unchanged = lambda: order.append("recheck")
+            self.assertUnknown(
+                "deadline_expired",
+                lambda: composition.final_linearization(
+                    scope, result, remaining=lambda: order.append("deadline") or 0
+                ),
+            )
+            self.assertEqual(order, ["recheck", "deadline"])
+            del documentation.require_unchanged
+            composition.prepublication_boundary(scope, result)
+            shared.changed = True  # after publication, before reporting
+            self.assertUnknown(
+                "shared_not_current",
+                lambda: composition.final_linearization(
+                    scope, result, remaining=lambda: 10.0
+                ),
+            )
+            scope, *_ = self.held_scope()
+            failed = self.compose(scope, **{"roadmap-dependencies": {"status": "fail"}})
+            verdict = composition.final_linearization(
+                scope, failed, remaining=lambda: 10.0
+            )
+            self.assertEqual(
+                (verdict.composition.status, verdict.composition.verdict_from),
+                ("fail", "roadmap-dependencies"),
+            )
 
     def test_ledger_rejects_events_outside_its_contract(self):
         ledger = composition.IoLedger()

@@ -138,6 +138,10 @@ COMPOSITION_TCB_MODULES = (
     "literate_ai.contracts.identity",
 )
 APPROVED_COMPOSITION_TCB: tuple[tuple[str, str], ...] = ()
+# EMPTY: no exact C_C contract identity is approved. Approval needs ALL of the
+# contract identity here, the profile in REVIEWED_COMPOSITION_PROFILES and the
+# exact TCB digests above; a merely non-empty set is never approval.
+APPROVED_COMPOSITION_CONTRACTS: frozenset[str] = frozenset()
 COMPOSITION_SHARED_COORDINATES = (
     "framework-release-policy",
     "goal-manifest",
@@ -256,6 +260,7 @@ NOT_CLAIMED = (
 
 
 __all__ = [
+    "APPROVED_COMPOSITION_CONTRACTS",
     "APPROVED_COMPOSITION_TCB",
     "COMPOSITION_CONTRACT_SCHEMA",
     "COMPOSITION_COORDINATE",

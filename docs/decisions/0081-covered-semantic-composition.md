@@ -198,15 +198,36 @@ execution, input and trusted-computing-base contract
 - **Execution.** In process, entry
   `documentation_composition:compose_participant_outcomes`. It reads no file,
   environment, clock or randomness.
-- **TCB.** The composition module, its contract module and the identity
-  module. `APPROVED_COMPOSITION_TCB` is EMPTY, so the final linearization
-  never accepts a composition (`composition-contract-unreviewed`) until the
-  exact bytes are reviewed.
+- **TCB and approval.** The TCB is the composition module, its contract
+  module and the identity module. `composition_contract_approved` requires
+  ALL three of the following; a merely non-empty approval set is never
+  approval:
+  - the exact `C_C` contract identity in `APPROVED_COMPOSITION_CONTRACTS`;
+  - the profile in `REVIEWED_COMPOSITION_PROFILES`;
+  - `APPROVED_COMPOSITION_TCB` naming exactly the TCB modules, in order,
+    with the digests of their current bytes.
+
+  All three sets are EMPTY, so the final linearization never accepts
+  (`composition-contract-unreviewed`).
 - **Inputs.** Exactly one owner-issued `ParticipantOutcome` per participant.
-  Only the operation's resource scope can issue one, only for a pin that
-  operation derived and while it holds the participant's original
-  capability. Each names its coordinate, consumer contract, pin, status and
-  shared-coordinate digests.
+  Only the operation's live resource scope can issue one, only once, only
+  for a pin that operation derived, and only while it holds the
+  participant's original capability. Each names its coordinate, consumer
+  contract, pin, status and shared-coordinate digests.
+- **Original-owner admission.** Outcomes, the composition and the
+  publication permit follow the existing original-owner pattern (as for the
+  native-root issued diagnostics). The live scope keeps the EXACT object
+  with a snapshot of its immutable facts. It admits only that object, and
+  only while the scope is live: entered, not closed, the active scope of
+  this execution context (a context variable, not a class flag), and in the
+  process and thread that entered it. It refuses:
+  - a copy, a `dataclasses.replace` result, or an in-place fact change;
+  - a record of a foreign or closed scope;
+  - any use from another thread or process.
+
+  Records and the scope refuse copying and serialization. A unit FAIL stays
+  the verdict: a forged PASS copy of an issued FAIL is refused, and the
+  original FAIL composes to the FAIL verdict.
 - **Never inputs.** A caller-supplied PASS or status, a cached authority
   marker, or stored composition evidence used as a participant outcome.
 

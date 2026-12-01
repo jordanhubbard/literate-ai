@@ -10,20 +10,26 @@ Pieces built here, all inactive (no production caller engages them):
 * :class:`IoLedger`: every actual open, read, listing, metadata observation,
   catalog lookup, launch and sign, by participant and phase. Nothing is
   excluded.
-* :class:`OperationResourceScope`: ONE resource scope per composed operation.
-  Each participant's ORIGINAL capability (its held closure) is adopted by
-  identity, never copied, held through the final linearization point and
-  released on every unwind path. Re-adopting a different object for the same
-  participant (a replacement witness) refuses. The scope is not re-entrant.
-* :class:`ParticipantOutcome`: issued ONLY by the scope, bound to its operation
-  nonce. A caller-constructed PASS is refused.
+* :class:`OperationResourceScope`: ONE resource scope per composed operation,
+  active in a context variable (not re-entrant) and bound to the process and
+  thread that entered it. Each participant's ORIGINAL capability (its held
+  closure) is adopted by identity, never copied, held through the final
+  linearization point and released on every unwind path. Re-adopting a
+  different object for the same participant (a replacement witness) refuses.
+* Records (:class:`ParticipantOutcome`, :class:`CompositionOutcome`,
+  :class:`PublicationPermit`) follow the original-owner admission pattern:
+  the live scope issues each one, keeps the exact object with a snapshot of
+  its immutable facts, and admits only that object while it is live, in its
+  own process and thread. A copy, a ``dataclasses.replace`` result, or a
+  record of a foreign or closed scope is refused.
 * :func:`compose_participant_outcomes`: the in-process ``C_C`` entry.
 * :func:`prepublication_boundary`: refuses a MIXED composition before anything
   is published and rechecks every held capability. It cannot make a later
   publication current: a published record is an exact-pin history.
 * :func:`final_linearization`: the ONLY acceptance. It rechecks every held
-  capability and checks the original deadline LAST. Without a reviewed
-  composition TCB it never accepts.
+  capability, requires the exact ``C_C`` approval (contract identity,
+  profile, and the TCB module digests of the current bytes) and checks the
+  original deadline LAST. Every approval set is empty, so it never accepts.
 * :func:`select_documentation_participant`: the ``P_D`` selection. With an
   owned stamp catalog it decides an unchanged ``P_D`` by ``lstat`` of exactly
   the catalogued coordinates: no open, read or listing of any ``P_D`` input.
@@ -38,18 +44,26 @@ history is deleted and no transaction is claimed.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import secrets
+import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from literate_ai.contracts.documentation_composition import (
+    APPROVED_COMPOSITION_CONTRACTS,
     APPROVED_COMPOSITION_TCB,
+    COMPOSITION_PROFILE,
     COMPOSITION_SHARED_COORDINATES,
+    COMPOSITION_TCB_MODULES,
     DOCUMENTATION_COORDINATE,
     REVIEWED_COMPOSITION_PROFILES,
     ROADMAP_COORDINATE,
+    composition_contract_identity,
 )
 from literate_ai.operation_purpose import OperationPurpose, reuse_route_permitted
 
@@ -178,14 +192,38 @@ class HeldCapability(Protocol):
     def release(self) -> None: ...
 
 
-_OUTCOME_ISSUE = object()
+# The live composed operation of THIS execution context (not a class flag):
+# the same non-reentrant pattern as the evidence owner's ``_exclusive``.
+_ACTIVE_SCOPE: ContextVar[OperationResourceScope | None] = ContextVar(
+    "literate_ai_documentation_composition_scope", default=None
+)
 
 
-@dataclass(frozen=True, slots=True)
-class ParticipantOutcome:
-    """An owner-issued participant outcome of ONE operation."""
+class _NotCopyable:
+    """Owner records are admitted by identity; a copy is never the original."""
 
-    issue: object = field(repr=False, compare=False)
+    __slots__ = ()
+
+    def __copy__(self):
+        raise TypeError("an owner-issued record cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("an owner-issued record cannot be copied")
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("an owner-issued record cannot be serialized")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ParticipantOutcome(_NotCopyable):
+    """An owner-issued participant outcome of ONE live operation.
+
+    Only :meth:`OperationResourceScope.issue` creates one, and the scope admits
+    exactly that object (identity) with exactly its recorded facts. A copy,
+    a ``dataclasses.replace`` result, or any record of another, closed or
+    non-owning scope is refused, whatever its fields say.
+    """
+
     operation: str
     participant: str
     consumer_contract: str
@@ -193,47 +231,124 @@ class ParticipantOutcome:
     status: str
     shared: tuple[tuple[str, str], ...]
     source: str
-    detail: object = field(default=None, compare=False)
 
-    def __post_init__(self) -> None:
-        if self.issue is not _OUTCOME_ISSUE:
-            raise TypeError("a participant outcome is issued by the operation scope")
+    def facts(self) -> tuple:
+        return (
+            self.operation,
+            self.participant,
+            self.consumer_contract,
+            self.pin,
+            self.status,
+            self.shared,
+            self.source,
+        )
 
 
-class OperationResourceScope:
-    """ONE composed operation's capabilities, held to the final linearization."""
+@dataclass(frozen=True, slots=True, eq=False)
+class CompositionOutcome(_NotCopyable):
+    """The ``C_C`` result, issued and admitted by the same live scope."""
 
-    _active = False
+    operation: str
+    status: str
+    participants: tuple[tuple[str, str], ...]
+    shared: tuple[tuple[str, str], ...]
+    verdict_from: str | None = None
+
+    def facts(self) -> tuple:
+        return (
+            self.operation,
+            self.status,
+            self.participants,
+            self.shared,
+            self.verdict_from,
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PublicationPermit(_NotCopyable):
+    """Permission to publish ONE exact-pin composition record; not acceptance."""
+
+    composition: CompositionOutcome
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Accepted(_NotCopyable):
+    composition: CompositionOutcome
+
+
+class OperationResourceScope(_NotCopyable):
+    """ONE composed operation's capabilities and records, held to the end.
+
+    Admission follows the existing original-owner pattern: the scope keeps
+    each record it issued, by identity, with a snapshot of its immutable
+    facts, and admits a record only while the scope itself is live: entered,
+    not closed, the ACTIVE scope of this execution context, in the process
+    and thread that entered it.
+    """
+
+    __slots__ = (
+        "operation",
+        "ledger",
+        "_seal",
+        "_pid",
+        "_thread",
+        "_token",
+        "_entered",
+        "_closed",
+        "_held",
+        "_order",
+        "_derived",
+        "_outcomes",
+        "_composition",
+        "_permit",
+    )
 
     def __init__(self, *, ledger: IoLedger | None = None) -> None:
         self.operation = secrets.token_hex(16)
         self.ledger = IoLedger() if ledger is None else ledger
-        self._held: dict[str, list[HeldCapability]] = {}
-        self._order: list[tuple[str, HeldCapability]] = []
+        self._seal = None
+        self._pid = None
+        self._thread = None
+        self._token = None
         self._entered = False
         self._closed = False
+        self._held: dict[str, list[HeldCapability]] = {}
+        self._order: list[tuple[str, HeldCapability]] = []
         self._derived: dict[str, str] = {}
+        self._outcomes: dict[str, tuple[ParticipantOutcome, tuple]] = {}
+        self._composition: tuple[CompositionOutcome, tuple] | None = None
+        self._permit: PublicationPermit | None = None
 
     def __enter__(self) -> OperationResourceScope:
-        if OperationResourceScope._active:
+        if _ACTIVE_SCOPE.get() is not None:
             raise CompositionUnknown("scope_reentered")
         if self._entered:
             raise CompositionUnknown("scope_reused")
-        OperationResourceScope._active = True
         self._entered = True
+        self._seal = self
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
+        self._token = _ACTIVE_SCOPE.set(self)
         return self
 
     def __exit__(self, *_exc) -> None:
         self.release()
 
-    def _require_open(self) -> None:
-        if not self._entered or self._closed:
-            raise CompositionUnknown("scope_not_open")
+    def _require_live(self) -> None:
+        if (
+            not self._entered
+            or self._closed
+            or self._seal is not self
+            or _ACTIVE_SCOPE.get() is not self
+            or self._pid != os.getpid()
+            or self._thread != threading.get_ident()
+        ):
+            raise CompositionUnknown("scope_not_live")
 
     def adopt(self, owner: str, capability: HeldCapability) -> HeldCapability:
         """Hold the ORIGINAL capability object; never a copy or replacement."""
 
-        self._require_open()
+        self._require_live()
         if owner not in (*PARTICIPANTS, "shared", COMPOSITION):
             raise CompositionUnknown("capability_owner_invalid")
         if not callable(getattr(capability, "require_unchanged", None)) or not callable(
@@ -255,7 +370,7 @@ class OperationResourceScope:
     def derive(self, participant: str, pin: str) -> None:
         """Record the pin THIS operation derived for a participant."""
 
-        self._require_open()
+        self._require_live()
         if participant not in PARTICIPANTS or type(pin) is not str or not pin:
             raise CompositionUnknown("pin_invalid")
         if self._derived.get(participant, pin) != pin:
@@ -271,21 +386,21 @@ class OperationResourceScope:
         status: str,
         shared: Mapping[str, str],
         source: str,
-        detail: object = None,
     ) -> ParticipantOutcome:
-        """Issue an outcome for a pin this operation derived and still holds."""
+        """Issue ONE outcome per participant, for a derived pin still held."""
 
-        self._require_open()
+        self._require_live()
         if participant not in PARTICIPANTS or not self._held.get(participant):
             raise CompositionUnknown("participant_not_held")
+        if participant in self._outcomes:
+            raise CompositionUnknown("outcome_reissued")
         if self._derived.get(participant) != pin:
             raise CompositionUnknown("pin_not_derived")
         if status not in ("pass", "fail") or source not in ("run", "reuse"):
             raise CompositionUnknown("outcome_invalid")
         if set(shared) != set(COMPOSITION_SHARED_COORDINATES):
             raise CompositionUnknown("shared_coordinates_incomplete")
-        return ParticipantOutcome(
-            _OUTCOME_ISSUE,
+        outcome = ParticipantOutcome(
             self.operation,
             participant,
             consumer_contract,
@@ -293,13 +408,52 @@ class OperationResourceScope:
             status,
             tuple(sorted(shared.items())),
             source,
-            detail,
         )
+        self._outcomes[participant] = (outcome, outcome.facts())
+        return outcome
+
+    def _admit_outcome(self, participant: str, outcome: object) -> ParticipantOutcome:
+        self._require_live()
+        issued = self._outcomes.get(participant)
+        if (
+            issued is None
+            or type(outcome) is not ParticipantOutcome
+            or outcome is not issued[0]
+            or outcome.facts() != issued[1]
+            or outcome.operation != self.operation
+        ):
+            raise CompositionUnknown("outcome_not_issued")
+        return outcome
+
+    def _issue_composition(self, **values) -> CompositionOutcome:
+        self._require_live()
+        if self._composition is not None:
+            raise CompositionUnknown("composition_reissued")
+        composition = CompositionOutcome(self.operation, **values)
+        self._composition = (composition, composition.facts())
+        return composition
+
+    def _admit_composition(self, composition: object) -> CompositionOutcome:
+        self._require_live()
+        issued = self._composition
+        if (
+            issued is None
+            or type(composition) is not CompositionOutcome
+            or composition is not issued[0]
+            or composition.facts() != issued[1]
+            or composition.operation != self.operation
+        ):
+            raise CompositionUnknown("composition_not_issued")
+        if dict(composition.participants) != {
+            name: self._derived.get(name) for name in PARTICIPANTS
+        }:
+            raise CompositionUnknown("composition-snapshot-mismatch:pins")
+        return composition
 
     def recheck(self, phase: str) -> None:
         """Recheck every held ORIGINAL capability, in adoption order."""
 
-        self._require_open()
+        self._require_live()
         for owner, capability in self._order:
             participant = owner if owner in PARTICIPANTS else COMPOSITION
             self.ledger.record(participant, phase, "stat", f"recheck:{owner}", 0)
@@ -317,8 +471,14 @@ class OperationResourceScope:
         if self._closed:
             return
         self._closed = True
-        if self._entered:
-            OperationResourceScope._active = False
+        if self._token is not None:
+            try:
+                _ACTIVE_SCOPE.reset(self._token)
+            except ValueError:
+                # Released from another context: never leave this scope active.
+                if _ACTIVE_SCOPE.get() is self:
+                    _ACTIVE_SCOPE.set(None)
+            self._token = None
         failures = []
         for _owner, capability in reversed(self._order):
             try:
@@ -332,61 +492,42 @@ class OperationResourceScope:
 # --- C_C, the boundaries and acceptance ---------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class CompositionOutcome:
-    operation: str
-    status: str
-    participants: tuple[tuple[str, str], ...]
-    shared: tuple[tuple[str, str], ...]
-    verdict_from: str | None = None
-
-
 def compose_participant_outcomes(
+    scope: OperationResourceScope,
     outcomes: Mapping[str, ParticipantOutcome],
     *,
     consumer_contracts: Mapping[str, str],
 ) -> CompositionOutcome:
-    """The in-process ``C_C`` entry: owner-issued outcomes in, one outcome out.
+    """The in-process ``C_C`` entry: admitted outcomes in, one outcome out.
 
-    It reads no file, environment, clock or randomness. A participant FAIL is
-    the verdict (first in participant order) and is never replaced.
+    Each outcome must be the exact object the live ``scope`` issued, with its
+    recorded facts. It reads no file, environment, clock or randomness. A
+    participant FAIL is the verdict (first in participant order) and is never
+    replaced.
     """
 
+    if type(scope) is not OperationResourceScope:
+        raise CompositionUnknown("scope_invalid")
     if set(outcomes) != set(PARTICIPANTS) or set(consumer_contracts) != set(
         PARTICIPANTS
     ):
         raise CompositionUnknown("participants_invalid")
-    operation = None
+    admitted = {
+        name: scope._admit_outcome(name, outcomes[name]) for name in PARTICIPANTS
+    }
     for name in PARTICIPANTS:
-        item = outcomes[name]
-        if type(item) is not ParticipantOutcome or item.issue is not _OUTCOME_ISSUE:
-            raise CompositionUnknown("outcome_not_issued")
-        if (
-            item.participant != name
-            or item.consumer_contract != consumer_contracts[name]
-        ):
+        if admitted[name].consumer_contract != consumer_contracts[name]:
             raise CompositionUnknown("outcome_contract_mismatch")
-        operation = item.operation if operation is None else operation
-        if item.operation != operation:
-            raise CompositionUnknown("composition-snapshot-mismatch:operation")
-    shared = outcomes[PARTICIPANTS[0]].shared
-    if any(outcomes[name].shared != shared for name in PARTICIPANTS):
+    shared = admitted[PARTICIPANTS[0]].shared
+    if any(admitted[name].shared != shared for name in PARTICIPANTS):
         raise CompositionUnknown("composition-snapshot-mismatch:shared")
-    failed = next((n for n in PARTICIPANTS if outcomes[n].status == "fail"), None)
-    return CompositionOutcome(
-        operation,
-        "fail" if failed else "pass",
-        tuple((name, outcomes[name].pin) for name in PARTICIPANTS),
-        shared,
-        failed,
+    failed = next((n for n in PARTICIPANTS if admitted[n].status == "fail"), None)
+    return scope._issue_composition(
+        status="fail" if failed else "pass",
+        participants=tuple((name, admitted[name].pin) for name in PARTICIPANTS),
+        shared=shared,
+        verdict_from=failed,
     )
-
-
-@dataclass(frozen=True, slots=True)
-class PublicationPermit:
-    """Permission to publish ONE exact-pin composition record; not acceptance."""
-
-    composition: CompositionOutcome
 
 
 def prepublication_boundary(
@@ -398,23 +539,49 @@ def prepublication_boundary(
     published after this boundary is an exact-pin history, never acceptance.
     """
 
-    if type(composition) is not CompositionOutcome:
-        raise CompositionUnknown("composition_invalid")
-    if composition.operation != scope.operation:
-        raise CompositionUnknown("composition-snapshot-mismatch:operation")
+    if type(scope) is not OperationResourceScope:
+        raise CompositionUnknown("scope_invalid")
+    composition = scope._admit_composition(composition)
     if composition.status != "pass":
         raise CompositionUnknown("composition_not_publishable")
-    if dict(composition.participants) != {
-        name: scope._derived.get(name) for name in PARTICIPANTS
-    }:
-        raise CompositionUnknown("composition-snapshot-mismatch:pins")
     scope.recheck("prepublication")
-    return PublicationPermit(composition)
+    scope._require_live()
+    if scope._permit is None:
+        scope._permit = PublicationPermit(composition)
+    return scope._permit
 
 
-@dataclass(frozen=True, slots=True)
-class Accepted:
-    composition: CompositionOutcome
+def _module_digest(name: str) -> str:
+    import importlib.util
+
+    spec = importlib.util.find_spec(name)
+    if spec is None or not spec.origin:
+        raise CompositionUnknown("composition-contract-unreviewed")
+    with open(spec.origin, "rb") as handle:
+        return "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+
+
+def composition_contract_approved() -> bool:
+    """The exact ``C_C`` approval: contract identity, profile and TCB bytes.
+
+    True only when the composition contract identity is in
+    ``APPROVED_COMPOSITION_CONTRACTS``, the profile is reviewed, AND
+    ``APPROVED_COMPOSITION_TCB`` names exactly the TCB modules, in order, with
+    the digests of their current bytes. A merely non-empty approval set is
+    never sufficient. All three sets are empty, so this is False.
+    """
+
+    if composition_contract_identity() not in APPROVED_COMPOSITION_CONTRACTS:
+        return False
+    if COMPOSITION_PROFILE not in REVIEWED_COMPOSITION_PROFILES:
+        return False
+    if tuple(name for name, _digest in APPROVED_COMPOSITION_TCB) != (
+        COMPOSITION_TCB_MODULES
+    ):
+        return False
+    return all(
+        _module_digest(name) == digest for name, digest in APPROVED_COMPOSITION_TCB
+    )
 
 
 def final_linearization(
@@ -423,20 +590,20 @@ def final_linearization(
     *,
     remaining: Callable[[], float],
 ) -> Accepted:
-    """The ONLY acceptance: recheck every ORIGINAL capability, deadline LAST."""
+    """The ONLY acceptance: recheck every ORIGINAL capability, deadline LAST.
 
-    if type(composition) is not CompositionOutcome:
-        raise CompositionUnknown("composition_invalid")
-    if composition.operation != scope.operation:
-        raise CompositionUnknown("composition-snapshot-mismatch:operation")
-    if dict(composition.participants) != {
-        name: scope._derived.get(name) for name in PARTICIPANTS
-    }:
-        raise CompositionUnknown("composition-snapshot-mismatch:pins")
+    A PASS or a participant FAIL verdict is accepted only through the exact
+    ``C_C`` approval; the composition must be the live scope's own record.
+    """
+
+    if type(scope) is not OperationResourceScope:
+        raise CompositionUnknown("scope_invalid")
+    composition = scope._admit_composition(composition)
     scope.recheck("final")
-    accepted = Accepted(composition)
-    if not APPROVED_COMPOSITION_TCB:
+    if not composition_contract_approved():
         raise CompositionUnknown("composition-contract-unreviewed")
+    accepted = Accepted(composition)
+    scope._require_live()
     if remaining() <= 0:
         raise CompositionUnknown("deadline_expired")
     return accepted
@@ -514,6 +681,7 @@ __all__ = [
     "PublicationPermit",
     "RouteDecision",
     "compose_participant_outcomes",
+    "composition_contract_approved",
     "documentation_review_route",
     "final_linearization",
     "prepublication_boundary",
