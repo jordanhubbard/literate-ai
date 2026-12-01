@@ -482,5 +482,72 @@ class NativeEnumerationParserTests(unittest.TestCase):
             ports.enumerate_batch(6, False, 2)  # never continued without a restart
 
 
+class CandidateCConfinementTests(unittest.TestCase):
+    """Input confinement candidate (c): DESIGN + planning only, UNQUALIFIED,
+    not wired (plan_launch keeps the 2a set; production refuses typed)."""
+
+    user = "S-1-5-21-1-2-3-1001"
+
+    def test_the_token_restricts_to_restricted_only_with_a_narrow_default_dacl(self):
+        token = win.candidate_c_token(self.user)
+        self.assertEqual(token["restricting"], ["S-1-5-12"])
+        self.assertNotIn(win.USERS_SID, str(token))
+        self.assertNotIn("S-1-5-5-", str(token))
+        self.assertEqual(token["default_dacl"], f"D:P(A;;GA;;;{self.user})(A;;GA;;;S-1-5-12)")
+        self.assertEqual(win.candidate_c_refusals(token, win.candidate_c_desktop("r1", self.user)), [])
+        for bad in ("S-1-5-5-0-1", "S-1-5-18", "", None):
+            with self.assertRaises(ProjectSourceIntelligenceError):
+                win.candidate_c_token(bad)
+
+    def test_the_desktop_is_private_and_never_the_logon_or_interactive_one(self):
+        desktop = win.candidate_c_desktop("r1", self.user)
+        self.assertEqual(desktop["lp_desktop"], "litai-si-r1\\provider")
+        self.assertTrue(desktop["creation_flags"] & win.DETACHED_PROCESS)
+        self.assertTrue(desktop["creation_flags"] & win.CREATE_NO_WINDOW)
+        self.assertNotIn("S-1-5-5-", desktop["window_station_sddl"] + desktop["desktop_sddl"])
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            win.candidate_c_desktop("CON", self.user)
+
+    def test_every_broad_admission_is_reported(self):
+        token = win.candidate_c_token(self.user)
+        desktop = win.candidate_c_desktop("r1", self.user)
+        cases = [
+            (dict(token, restricting=list(win.restricting_sids("S-1-5-5-0-7"))), desktop),  # 2a
+            (dict(token, restricting=["S-1-5-12", "S-1-5-5-0-7"]), desktop),  # refuted (a)
+            (dict(token, default_dacl=token["default_dacl"] + "(A;;GR;;;S-1-1-0)"), desktop),
+            (token, dict(desktop, lp_desktop="WinSta0\\Default")),
+            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-5-0-7)")),
+            (token, dict(desktop, creation_flags=win.CREATE_NO_WINDOW)),
+        ]
+        for case_token, case_desktop in cases:
+            self.assertTrue(win.candidate_c_refusals(case_token, case_desktop), (case_token, case_desktop))
+
+    def test_only_winerror_5_is_a_denial_and_the_verdict_needs_every_row(self):
+        self.assertEqual(win.classify_w12(5), "denied")
+        self.assertEqual(win.classify_w12(None), "allowed")
+        for code in (2, 3, 32, 1314):
+            self.assertEqual(win.classify_w12(code), "error")
+        rows = {k: 5 for k in win.W12_NEGATIVES} | {k: None for k in win.W12_POSITIVES}
+        self.assertEqual(win.w12_verdict(rows), "CANDIDATE-C-CONTROLS-HELD")
+        self.assertEqual(win.w12_verdict(dict(rows, **{"logon-read": 3})), "FAIL-NEGATIVE")
+        self.assertEqual(win.w12_verdict(dict(rows, **{"users-read": None})), "FAIL-NEGATIVE")
+        self.assertEqual(win.w12_verdict(dict(rows, **{"system-dll-closure": 5})), "FAIL-POSITIVE")
+        rows.pop("interactive-desktop")
+        self.assertEqual(win.w12_verdict(rows), "INCOMPLETE")
+
+    def test_candidate_c_is_not_wired(self):
+        ports = _WinPortsForPlan()
+        plan = win.plan_launch(ports, ["node"], {}, {}, (1, 2, 3))
+        self.assertEqual(len(plan.token["restricting"]), 3)  # 2a unchanged
+
+
+class _WinPortsForPlan:
+    def user_sid(self):
+        return "S-1-5-21-1-2-3-1001"
+
+    def logon_sid(self):
+        return "S-1-5-5-0-424242"
+
+
 if __name__ == "__main__":
     unittest.main()

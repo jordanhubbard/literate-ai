@@ -644,6 +644,139 @@ def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Input confinement, CANDIDATE (c): MEDIATE the provider's desktop and IPC needs
+# instead of admitting a broadly readable namespace (ADR 0082 §12, Q5 design).
+# DESIGN + pure planning only: UNQUALIFIED, unit-tested, NOT WIRED (plan_launch
+# keeps the 2a set; require_windows_support still refuses typed). Nothing here
+# executed on Windows.
+#
+# Why: 2a's restricting set {RESTRICTED, Users, logon} passes the second access
+# check on ANY object readable by Users or the logon SID (Codex), and (a)
+# {RESTRICTED, logon} still admits an explicit logon-read outside file (REFUTED).
+# The logon SID was there for the window station/desktop; Users for system
+# binaries. (c) removes BOTH and mediates each need explicitly:
+#
+# 1. TOKEN: restricting set EXACTLY {RESTRICTED}; Administrators deny-only;
+#    DISABLE_MAX_PRIVILEGE; Low integrity; the token's DEFAULT DACL grants only
+#    the user and RESTRICTED (objects the provider creates for itself, e.g. its
+#    IOCP, events, sections, stay reachable to it and to no broader principal).
+# 2. DESKTOP: a broker-created PRIVATE window station + desktop per run whose
+#    protected DACLs grant RESTRICTED only the minimal rights the provider's
+#    user32/conhost-free start needs, and the broker full control; the child's
+#    STARTUPINFO lpDesktop names them. The interactive winsta/desktop (reached
+#    via the logon SID) is never granted. The job's UI limits stay ALL.
+# 3. CONSOLE/IPC: DETACHED_PROCESS | CREATE_NO_WINDOW (no conhost, no console
+#    ALPC); stdio are broker-created anonymous pipes passed in the exact
+#    inheritance allowlist (opened handles: no name lookup). No named pipe,
+#    ALPC port or RPC endpoint is granted; any the provider needs is a
+#    measured gap (W12 census), never a broad grant.
+# 4. FILES: the selection and the bundle carry RESTRICTED read granted BY HANDLE
+#    (held inputs; stage_bundle). System dependencies must be reachable by
+#    RESTRICTED as shipped; the W12 positive census measures it. A system
+#    dependency that is NOT RESTRICTED-readable is a typed refusal (provider
+#    cannot run confined), NEVER a fallback to Users/logon.
+# 5. RESIDUAL (stated, not hidden): any object that explicitly grants RESTRICTED
+#    read (shipped system namespace, or a same-user peer adding a RESTRICTED ACE
+#    to its own file) passes the second check. The SELECTION of what the
+#    unmodified provider opens by path is enforced only by 2c (NT mediation),
+#    which stays a release blocker; (c) narrows the namespace from "anything
+#    Users or the logon session can read" to "the shipped RESTRICTED namespace
+#    plus explicit grants".
+#
+# Required NATIVE controls on an aligned windows-11 (W12; only winerror 5 is a
+# denial): NEGATIVES outside the selection: user-only ACL, explicit Users-read,
+# explicit logon-read, Everyone-read, Authenticated-Users-read files, the
+# interactive desktop (OpenDesktop "Default"), and a same-user WRITE_DAC on a
+# created bundle entry; POSITIVES: each held input, the bundle (node + addon
+# load), the system DLL closure, the private desktop; the actual CodeGraph
+# 1.6.2 positive needs 2c and is NOT claimed by (c).
+
+CANDIDATE_C = "c-restricted-only-mediated-desktop"
+WINSTA_ALL_ACCESS = 0x37F
+DETACHED_PROCESS = 0x00000008
+CREATE_NO_WINDOW = 0x08000000
+W12_NEGATIVES = (
+    "user-only-acl", "users-read", "logon-read", "everyone-read", "authenticated-users-read",
+    "interactive-desktop", "bundle-entry-write-dac",
+)
+W12_POSITIVES = ("held-input", "bundle-node", "bundle-addon", "system-dll-closure", "private-desktop")
+
+
+def candidate_c_token(user_sid: str) -> dict:
+    """The (c) token plan: restricting EXACTLY {RESTRICTED}; default DACL user +
+    RESTRICTED only. UNQUALIFIED."""
+    if not isinstance(user_sid, str) or not user_sid.startswith("S-1-5-21-"):
+        _refuse(UNAVAILABLE, f"the Windows user SID is not a domain/local account SID: {user_sid!r}")
+    return {
+        "candidate": CANDIDATE_C,
+        "flags": DISABLE_MAX_PRIVILEGE,
+        "deny_only": [ADMINISTRATORS_SID],
+        "restricting": [RESTRICTED_SID],
+        "integrity": LOW_INTEGRITY_SID,
+        "default_dacl": f"D:P(A;;GA;;;{user_sid})(A;;GA;;;{RESTRICTED_SID})",
+        "app_container": None,
+    }
+
+
+def candidate_c_desktop(run_name: str, user_sid: str) -> dict:
+    """A PRIVATE window station + desktop per run. The broker (user) has full
+    control; RESTRICTED gets only what a windowless start needs. Never the
+    logon SID, never the interactive desktop. UNQUALIFIED: the exact RESTRICTED
+    rights are a measured W12 positive, minimal by construction."""
+    name = _portable_name(run_name)
+    station = f"litai-si-{name}"
+    return {
+        "window_station": station,
+        "window_station_sddl": f"D:P(A;;0x{WINSTA_ALL_ACCESS:x};;;{user_sid})(A;;0x{0x0002 | 0x0100:x};;;{RESTRICTED_SID})",
+        "desktop": "provider",
+        "desktop_sddl": f"D:P(A;;GA;;;{user_sid})(A;;0x{0x0001 | 0x0040:x};;;{RESTRICTED_SID})",
+        "lp_desktop": f"{station}\\provider",
+        "creation_flags": DETACHED_PROCESS | CREATE_NO_WINDOW,
+    }
+
+
+def candidate_c_refusals(token: dict, desktop: dict) -> list[str]:
+    """Every reason the (c) plan would admit a broad namespace (empty = none).
+    A non-empty result is a typed refusal before any process exists."""
+    reasons = []
+    if token.get("restricting") != [RESTRICTED_SID]:
+        reasons.append("restricting set is not exactly {RESTRICTED}")
+    for broad in (USERS_SID, "S-1-1-0", "S-1-5-11", "S-1-5-4"):
+        if broad in (token.get("restricting") or []) or f";;;{broad})" in token.get("default_dacl", ""):
+            reasons.append(f"broad principal {broad} admitted")
+    if any(sid.startswith("S-1-5-5-") for sid in token.get("restricting") or []):
+        reasons.append("logon SID admitted")
+    if "S-1-5-5-" in desktop.get("window_station_sddl", "") + desktop.get("desktop_sddl", ""):
+        reasons.append("logon SID granted on the provider desktop")
+    if desktop.get("lp_desktop", "").lower().startswith("winsta0"):
+        reasons.append("interactive window station selected")
+    if not desktop.get("creation_flags", 0) & DETACHED_PROCESS:
+        reasons.append("a console is attached")
+    return reasons
+
+
+def classify_w12(winerror) -> str:
+    """Only winerror 5 is a policy DENIAL; success is ALLOWED; anything else
+    is an ERROR (never counted as a denial)."""
+    if winerror is None or winerror == 0:
+        return "allowed"
+    return "denied" if winerror == 5 else "error"
+
+
+def w12_verdict(rows: dict) -> str:
+    """QUALIFYING only when every negative is denied and every positive allowed.
+    UNQUALIFIED until produced natively on an aligned windows-11."""
+    missing = [k for k in W12_NEGATIVES + W12_POSITIVES if k not in rows]
+    if missing:
+        return "INCOMPLETE"
+    if any(classify_w12(rows[k]) != "denied" for k in W12_NEGATIVES):
+        return "FAIL-NEGATIVE"
+    if any(classify_w12(rows[k]) != "allowed" for k in W12_POSITIVES):
+        return "FAIL-POSITIVE"
+    return "CANDIDATE-C-CONTROLS-HELD"
+
+
+# ---------------------------------------------------------------------------
 # Broker-owned output objects (the designed Windows output-authenticity
 # mechanism, ADR 0082 §12). UNQUALIFIED and NOT WIRED into any production
 # entry: require_windows_support still refuses typed. What exists: the broker
