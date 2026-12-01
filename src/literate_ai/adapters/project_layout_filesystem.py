@@ -32,12 +32,28 @@ def _read(path, *, maximum_bytes, fail, stamp):
         fail("path_unsafe", f"migration requires bounded direct file {path.name}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        if stamp(os.fstat(stream.fileno())) != stamp(before):
+    descriptor = os.open(path, flags)
+    try:
+        if stamp(os.fstat(descriptor)) != stamp(before):
             fail(
                 "plan_stale", f"migration file changed before observation: {path.name}"
             )
-        content = stream.read(maximum_bytes + 1)
+        # Unbuffered, exact requests (G3-A discipline, c67dd842b): no read(2)
+        # asks beyond the observed size, then ONE one-byte growth probe; a
+        # buffered stream would read ahead past the observation first.
+        limit = min(before.st_size, maximum_bytes)
+        chunks, seen = [], 0
+        while seen < limit:
+            chunk = os.read(descriptor, min(1024 * 1024, limit - seen))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            seen += len(chunk)
+        if seen == limit and os.read(descriptor, 1):
+            fail("plan_stale", f"migration file grew during observation: {path.name}")
+        content = b"".join(chunks)
+    finally:
+        os.close(descriptor)
     if stamp(path.lstat()) != stamp(before) or len(content) != before.st_size:
         fail("plan_stale", f"migration file changed during observation: {path.name}")
     return (

@@ -511,8 +511,25 @@ def _capture(
                             "path_unsafe",
                             f"containment member is not direct: {relative}",
                         )
-                    with os.fdopen(fd, "rb", closefd=False) as stream:
-                        content = stream.read(_MAX_FILE_BYTES + 1)
+                    # Unbuffered, exact requests (G3-A, c67dd842b): every
+                    # read(2) asks for at most what remains of the observed
+                    # size (never beyond ``_MAX_FILE_BYTES``), then ONE
+                    # one-byte growth probe. A buffered stream would read
+                    # ahead past the reservation before refusing.
+                    limit = min(named.st_size, _MAX_FILE_BYTES)
+                    chunks, seen = [], 0
+                    while seen < limit:
+                        chunk = os.read(fd, min(1024 * 1024, limit - seen))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        seen += len(chunk)
+                    if seen == limit and os.read(fd, 1):
+                        _fail(
+                            "capture_changed",
+                            f"containment member grew while reading: {relative}",
+                        )
+                    content = b"".join(chunks)
                     after = os.fstat(fd)
                     closing = path.lstat()
                     if (

@@ -833,8 +833,19 @@ def _coordination_view(path):
         ):
             _fail("recovery_conflict", "coordination endpoint changed before read")
         native_kind, native_node = _native_descriptor(descriptor)
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            payload = stream.read(1024 * 1024 + 1)
+        # Unbuffered, exact requests (G3-A discipline): at most the opened
+        # size (never beyond 1 MiB), then ONE one-byte growth probe.
+        limit = min(opened.st_size, 1024 * 1024)
+        chunks, seen = [], 0
+        while seen < limit:
+            chunk = os.read(descriptor, limit - seen)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            seen += len(chunk)
+        if seen == limit and os.read(descriptor, 1):
+            _fail("recovery_conflict", "coordination endpoint grew during read")
+        payload = b"".join(chunks)
         after = os.fstat(descriptor)
         closing = path.lstat()
         if (
