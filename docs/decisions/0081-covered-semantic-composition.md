@@ -350,7 +350,12 @@ every child restart, the module, data and resolution rechecks, and the
 returned result all share it. Both the observer and `run_fresh_unit` re-check
 it before returning any observed result. A terminal child that finishes after
 the original expiry is the distinct refusal, never a PASS (this is the
-regression for the Codex final-deadline counter).
+regression for the Codex final-deadline counter). Each fresh wrapper builds
+its complete result first, then checks the original expiry LAST, immediately
+before returning. That covers the documentation observer (including the
+final closure identity), `run_roadmap_unit` (the module recheck and identity)
+and `observe_project_roadmap_unit` (the context capture, the data recheck and
+the identity). Each wrapper fixes one expiry at entry and passes it on.
 
 ### Trust and signer scope
 

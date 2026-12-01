@@ -445,6 +445,29 @@ class FreshDocumentationUnitTests(unittest.TestCase):
         self.assertEqual(observation.reason, "deadline_expired")
         self.assertEqual(observation.child_runs, 2)
 
+    def test_expiry_during_the_final_identity_is_never_an_observed_result(self):
+        # Codex counter (codex-r2-final-deadline-repair-and-identity-counter):
+        # the clock passes the ORIGINAL deadline while the final closure
+        # identity is computed. The observer must still refuse.
+        root = _fixture(self)
+        now = [100.0]
+        original = PinnedInputClosure.identity.fget
+
+        def identity_then_expire(closure):
+            value = original(closure)
+            if closure.listing_count:
+                now[0] = 1000.0
+            return value
+
+        with patch.object(
+            PinnedInputClosure, "identity", property(identity_then_expire)
+        ):
+            observation = self.observe(
+                root, clock=lambda: now[0], deadline_monotonic=160.0
+            )
+        self.assertTrue(observation.unknown)
+        self.assertEqual(observation.reason, "deadline_expired")
+
     def test_fresh_runner_refuses_a_terminal_child_after_expiry(self):
         from literate_ai.adapters.builders import _process
 

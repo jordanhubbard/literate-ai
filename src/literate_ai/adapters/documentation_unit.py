@@ -528,10 +528,10 @@ def observe_project_documentation_unit(
             source, destination = key.split("\0", 1)
             if answer(source, destination) != served:
                 return unknown("resolution_changed", **values)
-        # No observed result after the original expiry, however late it lands.
-        if deadline - clock() <= 0:
-            return unknown("deadline_expired", **values)
-        return DocumentationUnitObservation(
+        # Build the COMPLETE result (identity and runtime projection included)
+        # first; the original expiry is checked LAST, immediately before the
+        # return, so no late work can follow the check.
+        observed = DocumentationUnitObservation(
             outcome,
             None,
             contract,
@@ -540,6 +540,9 @@ def observe_project_documentation_unit(
             runtime=dict(result.get("runtime") or {}),
             **values,
         )
+        if deadline - clock() <= 0:
+            return unknown("deadline_expired", **values)
+        return observed
     finally:
         closure.release()
 

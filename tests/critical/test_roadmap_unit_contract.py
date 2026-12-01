@@ -415,6 +415,85 @@ class RoadmapUnitUnknownControlTests(unittest.TestCase):
         self.assertTrue(observation.unknown)
         self.assertTrue(observation.reason.startswith("read_refused:"))
 
+    def test_wrapper_tails_never_observe_after_the_original_expiry(self):
+        # Codex counter (codex-r2-roadmap-wrapper-final-deadline-counter.json):
+        # real children, a valid _CLEAN queue, and the clock passing the
+        # ORIGINAL expiry (160) in each wrapper tail. Every case refuses.
+        from literate_ai.projects import PinnedInputClosure
+
+        now = [100.0]
+
+        def clock():
+            return now[0]
+
+        original_fresh = runner.run_fresh_unit
+        original_identity = PinnedInputClosure.identity.fget
+        original_unit = runner.run_roadmap_unit
+        original_context = runner._framework_directory
+
+        def fresh_then_expire(*arguments, **keywords):
+            run = original_fresh(*arguments, **keywords)
+            now[0] = 1000.0
+            return run
+
+        def identity_then_expire(closure):
+            value = original_identity(closure)
+            now[0] = 1000.0
+            return value
+
+        def unit_then_expire(*arguments, **keywords):
+            observation = original_unit(*arguments, **keywords)
+            now[0] = 1000.0
+            return observation
+
+        def context_then_expire(root):
+            value = original_context(root)
+            now[0] = 1000.0
+            return value
+
+        cases = {
+            "run after the shared loop": (
+                patch.object(runner, "run_fresh_unit", fresh_then_expire),
+                False,
+            ),
+            "run during the module identity": (
+                patch.object(
+                    PinnedInputClosure, "identity", property(identity_then_expire)
+                ),
+                False,
+            ),
+            "observe after the unit": (
+                patch.object(runner, "run_roadmap_unit", unit_then_expire),
+                True,
+            ),
+            "observe during the context capture": (
+                patch.object(runner, "_framework_directory", context_then_expire),
+                True,
+            ),
+        }
+        for name, (patcher, observe) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as raw:
+                now[0] = 100.0
+                root = Path(raw).resolve()
+                queue = root / _QUEUE
+                queue.parent.mkdir(parents=True)
+                queue.write_bytes(_CLEAN)
+                with patcher:
+                    if observe:
+                        observation, identity = observe_project_roadmap_unit(
+                            root,
+                            toolchain=self.toolchain,
+                            clock=clock,
+                            deadline_monotonic=160.0,
+                        )
+                        self.assertIsNone(identity)
+                    else:
+                        observation = self.run_unit(
+                            clock=clock, deadline_monotonic=160.0
+                        )
+                self.assertTrue(observation.unknown, name)
+                self.assertEqual(observation.reason, "deadline_expired")
+
     def test_data_changed_before_close_is_unknown(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw).resolve()

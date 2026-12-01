@@ -587,6 +587,12 @@ def run_roadmap_unit(
 
     if not timeout_seconds > 0:
         raise ValueError("roadmap unit timeout must be positive")
+    # ONE absolute expiry fixed at entry and propagated; never reset.
+    deadline = clock() + timeout_seconds
+    if deadline_monotonic is not None:
+        if type(deadline_monotonic) not in (int, float):
+            raise ValueError("roadmap unit deadline must be a number")
+        deadline = min(deadline, deadline_monotonic)
     answers: dict[str, bytes | None] = {}
     for coordinate, content in (prefetch or {}).items():
         if type(coordinate) is not str or (
@@ -628,9 +634,9 @@ def run_roadmap_unit(
         answers=answers,
         toolchain=toolchain,
         package_root=package_root,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=max(deadline - clock(), 1e-9),
         clock=clock,
-        deadline_monotonic=deadline_monotonic,
+        deadline_monotonic=deadline,
     )
     runs = run.child_runs
     if run.result is None:
@@ -667,7 +673,7 @@ def run_roadmap_unit(
         run.closure.require_unchanged()
     except PinnedInputClosureError as exc:
         return _unknown(f"unit_module_changed:{exc.code}", child_runs=runs)
-    return RoadmapUnitObservation(
+    observed = RoadmapUnitObservation(
         outcome=outcome,
         reason=None,
         contract_identity=roadmap_unit_contract_identity(),
@@ -677,6 +683,10 @@ def run_roadmap_unit(
         loaded_modules=inventory,
         child_runs=runs,
     )
+    # The complete result exists; the original expiry is checked LAST.
+    if deadline - clock() <= 0:
+        return _unknown("deadline_expired", child_runs=runs)
+    return observed
 
 
 def _framework_directory(root: Path) -> str | None:
@@ -712,11 +722,22 @@ def observe_project_roadmap_unit(
 
     from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
 
+    if not timeout_seconds > 0:
+        raise ValueError("roadmap unit timeout must be positive")
+    # ONE absolute expiry fixed at entry: context capture, the unit call,
+    # the data recheck and the identity all live inside it.
+    deadline = clock() + timeout_seconds
+    if deadline_monotonic is not None:
+        if type(deadline_monotonic) not in (int, float):
+            raise ValueError("roadmap unit deadline must be a number")
+        deadline = min(deadline, deadline_monotonic)
     root = Path(os.path.abspath(root))
     try:
         framework_directory = _framework_directory(root)
     except Exception as exc:  # noqa: BLE001 - observation only
         return _unknown(f"context_unavailable:{type(exc).__name__}"), None
+    if deadline - clock() <= 0:
+        return _unknown("deadline_expired"), None
     closure = PinnedInputClosure(
         maximum_file_bytes=_MAXIMUM_DATA_FILE_BYTES,
         maximum_total_bytes=_MAXIMUM_DATA_TOTAL_BYTES,
@@ -744,9 +765,9 @@ def observe_project_roadmap_unit(
         framework_directory=framework_directory,
         additional_queue=additional_queue,
         toolchain=toolchain,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=max(deadline - clock(), 1e-9),
         clock=clock,
-        deadline_monotonic=deadline_monotonic,
+        deadline_monotonic=deadline,
     )
     if observation.unknown:
         return observation, None
@@ -754,7 +775,11 @@ def observe_project_roadmap_unit(
         closure.require_unchanged()
     except PinnedInputClosureError as exc:
         return _unknown(f"data_changed:{exc.code}"), None
-    return observation, closure.identity
+    identity = closure.identity
+    # Every projection is prepared; the original expiry is checked LAST.
+    if deadline - clock() <= 0:
+        return _unknown("deadline_expired", child_runs=observation.child_runs), None
+    return observation, identity
 
 
 def project_roadmap_unit_parity(
