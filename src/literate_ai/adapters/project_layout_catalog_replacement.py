@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from literate_ai.adapters.project_layout_observation import observable_state, observed
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts import (
     CatalogImportsFile,
@@ -128,10 +129,15 @@ class InstalledFrameworkTree:
         return None if content is None else (content, False)
 
 
+# An owner outcome: its complete state is the origin and the captured bytes.
+observable_state(InstalledFrameworkTree)
+
+
 def _resource_paths() -> tuple[str, ...]:
     return (PROVENANCE, *sorted({path for pins in REVIEWED.values() for path in pins}))
 
 
+@observed("catalog_replacement.installed_origin")
 def installed_origin() -> ProjectInitializationOrigin:
     """The CURRENT installed framework origin: the framework resource owner's
     verified origin boundary (wheel-embedded for a wheel)."""
@@ -140,8 +146,15 @@ def installed_origin() -> ProjectInitializationOrigin:
     return resources._read_current_origin()
 
 
+@observed("catalog_replacement.installed_framework_tree")
 def installed_framework_tree(origin=None, resource_root=None) -> InstalledFrameworkTree:
-    """The CURRENT installed framework origin (default: the framework resource
+    """ONE read owner (OBSERVE/DERIVE ledger) for the whole installed-resource
+    observation: the origin discovery, the package resource lookup (the
+    ABSENT case included), the native root before and after, and the
+    bounded captured bytes; its typed refusals and their precedence are
+    unchanged and are recorded outcomes.
+
+    The CURRENT installed framework origin (default: the framework resource
     owner's verified origin boundary, the wheel-embedded origin for a wheel)
     and the distribution's packaged replacement resources (default: the
     installed package's own ``catalog_replacements`` tree, beside its

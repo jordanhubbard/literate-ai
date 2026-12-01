@@ -14,6 +14,7 @@ which is owed. ``CATALOG_OBSERVATION_PROVEN`` stays False.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import inspect
 import io
@@ -30,6 +31,7 @@ from literate_ai.adapters import component_resolution_audits as audits
 from literate_ai.adapters import (
     project_layout_catalog_predecessor as catalog_predecessor,
 )
+from literate_ai.adapters import project_layout_catalog_replacement as replacement
 from literate_ai.adapters import project_layout_component_transition as t
 from literate_ai.adapters import project_layout_framework_predecessor as framework
 from literate_ai.adapters import project_layout_migration as migration
@@ -632,6 +634,123 @@ class ChargedProbeOwnerTests(_OwnerCase):
                 self.assertFalse(observe_again(observation)[0])
         finally:
             _CAPTURE_CHARGE.reset(token)
+
+
+class InstalledResourceOwnerTests(_OwnerCase):
+    """Codex strict-guard finding (journey1 S1 tree, catalog plan_again):
+    the reviewed-replacement authority read the installed origin and the
+    packaged ``catalog_replacements`` tree (is_dir, native root before and
+    after, bounded capture) inside the DERIVE. ``installed_framework_tree``
+    is now ONE owner over that whole observation (absent case included);
+    ``installed_origin`` is an owner for its other caller."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = self._origin("a")
+
+    @staticmethod
+    def _origin(digit):
+        from literate_ai.contracts import ProjectInitializationOrigin
+
+        return ProjectInitializationOrigin(
+            "https://github.com/example/framework", digit * 40, "literate-ai", "1.3.1"
+        )
+
+    def _patches(self):
+        from literate_ai.adapters import project_layout_framework_resources as res
+        from literate_ai.adapters import project_layout_planning as planning
+
+        def origin():
+            M.touch(("origin",))
+            return self.origin
+
+        def native_root(root, original=None):
+            node = M.lstat(root)
+            value = (node.st_dev, node.st_ino, node.st_mode)
+            if original is not None and value != original:
+                raise ProjectLayoutPlanError(
+                    "framework_resources_unavailable", "resource root replaced"
+                )
+            return value
+
+        def capture(root, *, selected_scopes):
+            M.touch(("capture", str(root)))
+            if self.replace_after_capture:
+                M.nodes[str(root)] = (_stat(_DIR, 99), b"")
+            return {}, {
+                path: M.nodes[str(root) + "/" + path][1]
+                for path in selected_scopes
+                if str(root) + "/" + path in M.nodes
+            }
+
+        self.replace_after_capture = False
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(res, "_read_current_origin", origin))
+        stack.enter_context(mock.patch.object(res, "_native_root", native_root))
+        stack.enter_context(mock.patch.object(planning, "_capture", capture))
+        return stack
+
+    def _tree(self):
+        tree = replacement.installed_framework_tree(resource_root=_Q("/pkg/cr"))
+        return (tree.origin, dict(tree.files))
+
+    def test_absent_resource_tree_then_present(self):
+        with self._patches():
+            obs = self.owner_contract(  # typed refusal recorded; then present
+                self._tree,
+                lambda: M.nodes.update({"/pkg/cr": (_stat(_DIR, 8), b"")}),
+                ["catalog_replacement.installed_framework_tree"],
+            )
+        self.assertEqual(
+            obs.outcomes[0].raised.code,
+            "project.layout.catalog_replacement_unavailable",
+        )
+
+    def test_packaged_bytes_and_origin_changes_are_differences(self):
+        provenance = "/pkg/cr/" + replacement.PROVENANCE
+        M.nodes["/pkg/cr"] = (_stat(_DIR, 8), b"")
+        M.nodes[provenance] = (_stat(_REG, 9), b"{}")
+        name = ["catalog_replacement.installed_framework_tree"]
+        with self._patches():
+            self.owner_contract(
+                self._tree,
+                lambda: M.nodes.update({provenance: (_stat(_REG, 9), b"{ }")}),
+                name,
+            )
+            M.nodes[provenance] = (_stat(_REG, 9), b"{}")
+            self.owner_contract(
+                self._tree, lambda: setattr(self, "origin", self._origin("b")), name
+            )
+            self.owner_contract(
+                lambda: replacement.installed_origin().git_revision,
+                lambda: setattr(self, "origin", self._origin("c")),
+                ["catalog_replacement.installed_origin"],
+            )
+
+    def test_native_root_replaced_during_capture_is_the_typed_refusal(self):
+        M.nodes["/pkg/cr"] = (_stat(_DIR, 8), b"")
+        with self._patches():
+            self.replace_after_capture = True
+            with recording() as record:
+                value = _outcome(self._tree)
+            self.assertEqual(value[0], "raised")
+            self.assertIn("replaced", value[2])
+            observation = record.observation(value)
+            self.assertIsNotNone(observation)
+            M.blocked = True
+            try:
+                with serving(observation.outcomes, live=False):
+                    self.assertEqual(_outcome(self._tree), value)
+            finally:
+                M.blocked = False
+
+
+class _Q(_P):
+    """A modelled package resource root (``is_dir`` from the model)."""
+
+    def is_dir(self):
+        M.touch(("is_dir", str(self)))
+        return str(self) in M.nodes and M.nodes[str(self)][0].st_mode == _DIR
 
 
 class GateTests(unittest.TestCase):
