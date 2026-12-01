@@ -14,6 +14,7 @@ import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from literate_ai._cache_lock import exclusive_cache_lock
@@ -61,7 +62,7 @@ from literate_ai.adapters.retained_harness_receipts import (
     _load_retained_documents,
     _require_qualified_parity,
 )
-from literate_ai.adapters.update_merge import UpdateBases
+from literate_ai.adapters.update_merge import ObservedPathCustody, UpdateBases
 from literate_ai.contracts import (
     CatalogImportsFile,
     ProjectInitializationBaseline,
@@ -622,11 +623,14 @@ def _write_witnessed(path: Path, build, mode: int = 0o600):
     return write_witnessed_file(path, build, mode)
 
 
-def _reference_framework_base_transition(root, files, rewritten, edits, documents):
+def _reference_framework_base_transition(
+    root, files, rewritten, edits, documents, custody=None
+):
     """Build a current base only for original owned before-bytes, never review pins.
 
     The caller stages this ordinary producer record with the reference edits in
     the existing journal. Historical initialization rows and old blobs remain.
+    ``custody``: the planning operation's single update-base link observation.
     """
     if not documents:
         return None
@@ -649,7 +653,9 @@ def _reference_framework_base_transition(root, files, rewritten, edits, document
         )
     checkpoint = ".literate/update-bases.json"
     old = original_record(checkpoint)
-    bases = UpdateBases.from_observed(root, rewritten.get(checkpoint, old))
+    bases = UpdateBases.from_observed(
+        root, rewritten.get(checkpoint, old), custody=custody
+    )
     initial = {row.path: row.identity.uri for row in baseline.files}
     imported = set()
     if _IMPORTS in files:
@@ -832,13 +838,61 @@ def _declared_placeholder_root(definition, name: str) -> bool:
     return definition.test_receipt == _LEGACY_RECEIPT
 
 
-def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
+def _observe_initializer_probes(root: Path, files: dict) -> MappingProxyType:
+    """M.OBSERVE (a): the placeholder/oracle stat-family probes, ONCE.
+
+    For every finite placeholder/oracle coordinate the inventory observed as a
+    member, record the independent-child marker absences (``lexists``) and
+    the coordinate's no-follow ``lstat`` row, each charged to the active
+    operation ledger BEFORE the probe. No name or subtree is exempted and no
+    capture stamp substitutes for a probe; the selectors below derive only
+    from this immutable record. A coordinate the inventory did not observe is
+    not probed (its selector refuses on the missing row first, as before).
+    """
+    from literate_ai.adapters.update_merge import _operation_charge
+
+    charge = _operation_charge()
+    exists: dict[str, bool] = {}
+    nodes: dict[str, os.stat_result] = {}
+
+    def lexists(relative):
+        if relative not in exists:
+            if charge is not None:
+                charge(root, relative)
+            exists[relative] = os.path.lexists(root / relative)
+
+    def lstat(relative):
+        if charge is not None:
+            charge(root, relative)
+        nodes[relative] = os.lstat(root / relative)
+
+    for name in _V131_PLACEHOLDER_ROOTS:
+        path = name + "/.gitkeep"
+        if path in files:
+            for marker in (".git", PROJECT_FILENAME):
+                lexists(f"{name}/{marker}")
+            lstat(path)
+    if _V131_STARTER_ORACLE in files:
+        for parent in ("verification", "verification/acceptance"):
+            for marker in _INDEPENDENT_CHILD_MARKERS:
+                lexists(f"{parent}/{marker}")
+        lstat(_V131_STARTER_ORACLE)
+    return MappingProxyType(
+        {"exists": MappingProxyType(exists), "nodes": MappingProxyType(nodes)}
+    )
+
+
+def _initializer_placeholders(
+    root: Path, definition, files: dict, probes=None
+) -> set[str]:
     from literate_ai.adapters.project_initialization import (
         INITIALIZER_PLACEHOLDER_ROOTS,
     )
 
     if INITIALIZER_PLACEHOLDER_ROOTS != _V131_PLACEHOLDER_ROOTS:
         _fail("migration_profile", "initializer placeholder inventory changed")
+    if probes is None:
+        probes = _observe_initializer_probes(root, files)
     selected = set()
     for name in _V131_PLACEHOLDER_ROOTS:
         path = name + "/.gitkeep"
@@ -855,12 +909,12 @@ def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
             or provenance.get("framework_base") is not None
             or provenance.get("initialization") is not None
             or any(
-                os.path.lexists(root / name / marker)
+                probes["exists"][f"{name}/{marker}"]
                 for marker in (".git", PROJECT_FILENAME)
             )
         ):
             continue
-        node = os.lstat(root / path)
+        node = probes["nodes"][path]
         if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1 or node.st_size:
             continue
         selected.add(path)
@@ -897,7 +951,11 @@ _STARTER_COMPONENT = "hello-component"
 _INDEPENDENT_CHILD_MARKERS = (".git", PROJECT_FILENAME, "litai/" + PROJECT_FILENAME)
 
 
-def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]:
+def _initializer_starter_oracle(
+    root: Path, definition, files: dict, probes=None
+) -> set[str]:
+    if probes is None:
+        probes = _observe_initializer_probes(root, files)
     path = _V131_STARTER_ORACLE
     row = files.get(path)
     provenance = (row or {}).get("provenance") or {}
@@ -915,13 +973,13 @@ def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]
         # below the root may carry Git authority (directory or gitdir file),
         # a root manifest, or a canonical contained manifest.
         or any(
-            os.path.lexists(root / parent / marker)
+            probes["exists"][f"{parent}/{marker}"]
             for parent in ("verification", "verification/acceptance")
             for marker in _INDEPENDENT_CHILD_MARKERS
         )
     ):
         return set()
-    node = os.lstat(root / path)
+    node = probes["nodes"][path]
     if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1:
         return set()
     _node, content, _mode = _file(root / path)
@@ -947,7 +1005,12 @@ def _read_selection(
     place_imported_catalogs: bool = False,
     place_release_policy: bool = False,
 ) -> tuple[dict, Path, dict]:
-    inventory = plan_project_layout(root)
+    # M.OBSERVE: ONE operation-scoped link/reparse observation for every
+    # update-base decode of this selection (inventory, pruning, missing
+    # catalog provenance, reference base transition). A fresh selection (each
+    # predecessor ``current()`` re-proof) observes afresh.
+    custody = ObservedPathCustody()
+    inventory = plan_project_layout(root, custody=custody)
     snapshot = ProjectConfigurationStore.discover(root)
     assert snapshot is not None
     root = snapshot.root
@@ -967,7 +1030,9 @@ def _read_selection(
             plan_contained_catalog_continuation,
         )
 
-        plan, selection = plan_contained_catalog_continuation(root, references)
+        plan, selection = plan_contained_catalog_continuation(
+            root, references, custody=custody
+        )
         return plan, coordination, {"catalog_continuation": selection}
     if os.path.lexists(coordination.journal):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
@@ -996,7 +1061,7 @@ def _read_selection(
     if _IMPORTS in files:
         _contained_catalog_records(json.loads(_file(root / _IMPORTS)[1]))
     else:
-        bases = UpdateBases(root)
+        bases = UpdateBases(root, custody=custody)
         if (
             parent.mode.value != "root"
             or bases.scopes["catalog"]
@@ -1060,8 +1125,9 @@ def _read_selection(
                     definition, **{field: (*getattr(definition, field), *placed_roots)}
                 )
     selected = (set(_SOURCES) & files.keys()) | set(skill_coordinates)
-    selected |= _initializer_placeholders(root, snapshot.definition, files)
-    selected |= _initializer_starter_oracle(root, snapshot.definition, files)
+    probes = _observe_initializer_probes(root, files)
+    selected |= _initializer_placeholders(root, snapshot.definition, files, probes)
+    selected |= _initializer_starter_oracle(root, snapshot.definition, files, probes)
     if receipt == _LEGACY_RECEIPT and receipt in files:
         selected.add(_LEGACY_RECEIPT)
     if place_release_policy:
@@ -1124,7 +1190,7 @@ def _read_selection(
         project, references, files, moves, catalog_paths=place_imported_catalogs
     )
     reference_bases = _reference_framework_base_transition(
-        root, files, rewritten, edits, new_documents
+        root, files, rewritten, edits, new_documents, custody
     )
     if reference_bases is not None:
         checkpoint = ".literate/update-bases.json"

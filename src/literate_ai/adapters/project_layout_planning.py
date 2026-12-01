@@ -25,7 +25,7 @@ from literate_ai._filesystem import (
 )
 from literate_ai.adapters.builders._process import run_bounded_process
 from literate_ai.adapters.project_layout_held_controls import held_read
-from literate_ai.adapters.update_merge import UpdateBases
+from literate_ai.adapters.update_merge import ObservedPathCustody, UpdateBases
 from literate_ai.contracts import (
     CatalogImportsFile,
     ContentIdentity,
@@ -206,7 +206,7 @@ def legacy_framework_scopes(
 
 
 def _legacy_provenance(
-    root: Path, definition
+    root: Path, definition, *, custody=None, context=None
 ) -> tuple[frozenset[str], str | None, dict[str, dict[str, Any]]]:
     """Read the small producer closure first, to prune the scoped capture.
 
@@ -215,7 +215,9 @@ def _legacy_provenance(
     existing structural resolver. Only ``.literate`` is read here. The third
     value is that read set's exact observation (bytes identity, mode and
     native stamp); the caller binds the main capture to it before using the
-    projected scopes (see ``_require_pruning_inputs``).
+    projected scopes (see ``_require_pruning_inputs``). ``custody`` and
+    ``context`` are the calling operation's single observation (M.OBSERVE):
+    update-base link verdicts and project context are derived from it.
     """
     observed, contents = _capture(root, selected_scopes=(".literate",))
     baseline = ProjectInitializationBaseline.from_dict(
@@ -223,7 +225,12 @@ def _legacy_provenance(
     )
     paths = {row.path for row in baseline.files}
     if ".literate/update-bases.json" in contents:
-        bases = UpdateBases.from_observed(root, contents[".literate/update-bases.json"])
+        bases = UpdateBases.from_observed(
+            root,
+            contents[".literate/update-bases.json"],
+            context=context,
+            custody=custody,
+        )
         for scope in bases.scopes.values():
             paths.update(scope)
     if CatalogImportsFile.PATH in contents:
@@ -711,9 +718,12 @@ def require_observation_predecessor(observation):
     return value
 
 
-def plan_project_layout(start: Path) -> dict[str, Any]:
-    """Return the public observation; captured bytes stay private."""
-    return observe_project_layout(start).inventory
+def plan_project_layout(start: Path, *, custody=None) -> dict[str, Any]:
+    """Return the public observation; captured bytes stay private.
+
+    ``custody``: the calling operation's ``ObservedPathCustody`` (M.OBSERVE),
+    so one metadata operation probes each update-base coordinate once."""
+    return observe_project_layout(start, custody=custody).inventory
 
 
 def _curated_canonical_scopes(snapshot, context, contents):
@@ -785,7 +795,11 @@ def _prospective_framework_git_state(root: Path, git_state):
 
 
 def observe_project_layout(
-    start: Path, *, predecessor=None, lock_custody: Path | None = None
+    start: Path,
+    *,
+    predecessor=None,
+    lock_custody: Path | None = None,
+    custody: ObservedPathCustody | None = None,
 ) -> ProjectLayoutObservation:
     """Return prospective file decisions; never acquire a writer lock or fetch.
 
@@ -803,7 +817,14 @@ def observe_project_layout(
     canonical journal-bound decoder and live native/type/mode/security checks
     (``admit_metadata_owner_locks``); substituted or unknown records refuse.
     Without it this function is unchanged.
+
+    ``custody`` (M.OBSERVE d): the calling operation's single link/reparse
+    observation of update-base coordinates (``_read_selection`` passes its
+    own); omitted, this observation is its own operation. Every decode of
+    the checkpoint in this operation derives its verdicts from it.
     """
+    if custody is None:
+        custody = ObservedPathCustody()
     if lock_custody is not None and predecessor is not None:
         _fail(
             "predecessor_invalid",
@@ -873,7 +894,7 @@ def observe_project_layout(
         # Scoped legacy observation (G3): framework locations only, with
         # bounded parent name censuses instead of a whole-root capture.
         provenance, retained, pruning_inputs = _legacy_provenance(
-            root, snapshot.definition
+            root, snapshot.definition, custody=custody, context=context
         )
         legacy_scopes, legacy_opaque = legacy_framework_scopes(
             snapshot.definition,
@@ -1071,10 +1092,14 @@ def observe_project_layout(
     if predecessor is not None:
         # Planned bytes of the checkpoint the predecessor creates.
         bases = UpdateBases.from_observed(
-            root, contents.get(bases_path), maximum_entries=8192, context=context
+            root,
+            contents.get(bases_path),
+            maximum_entries=8192,
+            context=context,
+            custody=custody,
         )
     else:
-        bases = UpdateBases(root)
+        bases = UpdateBases(root, custody=custody, context=context)
     if bases.original != contents.get(bases_path):
         _fail("capture_changed", "update provenance changed during capture")
     catalog_bases = bases.scopes["catalog"]
@@ -1501,6 +1526,7 @@ def plan_contained_catalog_continuation(
     *,
     predecessor=None,
     lock_custody: Path | None = None,
+    custody: ObservedPathCustody | None = None,
 ):
     """Plan the SAME captured contained authority; return no live writer grant.
 
@@ -1520,7 +1546,7 @@ def plan_contained_catalog_continuation(
     from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
 
     observation = observe_project_layout(
-        start, predecessor=predecessor, lock_custody=lock_custody
+        start, predecessor=predecessor, lock_custody=lock_custody, custody=custody
     )
     if require_observation_predecessor(observation) is not predecessor:
         _fail("predecessor_invalid", "observation is not the predecessor's own")

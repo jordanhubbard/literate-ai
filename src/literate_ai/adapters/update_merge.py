@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -50,7 +51,75 @@ def digest(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
-def safe_path(root: Path, relative: str) -> Path:
+class ObservedPathCustody:
+    """M.OBSERVE (d): ONE operation's no-follow link/reparse observation.
+
+    ``initialized_records._project_path`` proves that no component of a
+    project coordinate is a link or reparse point by ``lstat``-ing every
+    prefix. One metadata planning operation decodes the same update-base
+    checkpoint several times (scope pruning, inventory, reference base
+    transition), and every decode walked every entry twice (scopes and
+    sources). This record observes each distinct prefix coordinate AT MOST
+    ONCE per operation: the first use charges the active operation ledger
+    (``charged_captures``) BEFORE the ``lstat`` and records the verdict;
+    every later use DERIVES the same walk, in the same order and with the
+    same typed ``project.update_path_unsafe`` error, from that record.
+
+    It is write-once and operation-scoped: never persisted, never shared
+    across operations, and it never substitutes an index, a directory stamp
+    or a name/subtree rule for the probe. Every operation (notably each
+    predecessor ``current()`` re-proof, which runs a fresh ``_read_selection``)
+    constructs a fresh instance. A probe that raises (anything but absence)
+    records nothing, so a later use repeats it and raises again.
+    """
+
+    __slots__ = ("_links",)
+
+    def __init__(self) -> None:
+        self._links: dict[str, bool] = {}
+
+    @property
+    def observed(self) -> int:
+        """How many distinct coordinates this operation has probed."""
+        return len(self._links)
+
+    def project_path(self, root: Path, relative: str) -> Path:
+        from literate_ai._filesystem import path_is_link_or_reparse
+
+        from .project_updates import ProjectUpdateError
+
+        path = root
+        prefix = ""
+        for part in Path(relative).parts:
+            path /= part
+            prefix = part if not prefix else prefix + "/" + part
+            key = os.fspath(path)
+            link = self._links.get(key)
+            if link is None:
+                charge = _operation_charge()
+                if charge is not None:
+                    charge(root, prefix)
+                link = path_is_link_or_reparse(path)
+                self._links[key] = link
+            if link:
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    "initialized framework path crosses a link or reparse point: "
+                    f"{relative}",
+                )
+        return path
+
+
+def _operation_charge():
+    """The active operation ledger's charge (``charged_captures``), if any."""
+    from .project_layout_planning import _CAPTURE_CHARGE
+
+    return _CAPTURE_CHARGE.get()
+
+
+def safe_path(
+    root: Path, relative: str, custody: ObservedPathCustody | None = None
+) -> Path:
     from .project_updates import ProjectUpdateError, _project_path
 
     parsed = PurePosixPath(relative)
@@ -65,27 +134,44 @@ def safe_path(root: Path, relative: str) -> Path:
         or parsed.parts[0] == ".git"
     ):
         raise ProjectUpdateError("project.update_path_unsafe", "unsafe update path")
+    if custody is not None:
+        return custody.project_path(root, relative)
     return _project_path(root, relative)
 
 
 class UpdateBases:
-    def __init__(self, root: Path):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        custody: ObservedPathCustody | None = None,
+        context=None,
+    ):
+        """Read the live checkpoint.
+
+        ``custody``/``context``: the calling planning operation's own single
+        observation (link verdicts, project context); omitted, both are
+        observed here as before. Mutating owners never pass them.
+        """
         from .project_updates import ProjectUpdateError
 
         self.root = root
-        context = ProjectConfigurationStore.context(root)
+        if context is None:
+            context = ProjectConfigurationStore.context(root)
+        elif context.root != root:
+            raise ValueError("update bases context belongs to another root")
         self.checkpoint = (
             context.framework_path(CHECKPOINT).relative_to(root).as_posix()
         )
         self.metadata_prefix = (
             context.framework_path(".literate").relative_to(root).as_posix() + "/"
         )
-        path = safe_path(root, self.checkpoint)
+        path = safe_path(root, self.checkpoint, custody)
         if path.is_file() and path.stat().st_size > MAX_BYTES:
             raise ProjectUpdateError(
                 "project.update_base_oversized", "update baseline exceeds byte limit"
             )
-        self._decode(path.read_bytes() if path.is_file() else None)
+        self._decode(path.read_bytes() if path.is_file() else None, custody=custody)
 
     @classmethod
     def from_observed(
@@ -95,6 +181,7 @@ class UpdateBases:
         *,
         maximum_entries: int | None = None,
         context=None,
+        custody: ObservedPathCustody | None = None,
     ) -> UpdateBases:
         """Decode an already bounded observation without reopening its checkpoint.
 
@@ -115,11 +202,15 @@ class UpdateBases:
         result.metadata_prefix = (
             context.framework_path(".literate").relative_to(root).as_posix() + "/"
         )
-        result._decode(content, maximum_entries=maximum_entries)
+        result._decode(content, maximum_entries=maximum_entries, custody=custody)
         return result
 
     def _decode(
-        self, content: bytes | None, *, maximum_entries: int | None = None
+        self,
+        content: bytes | None,
+        *,
+        maximum_entries: int | None = None,
+        custody: ObservedPathCustody | None = None,
     ) -> None:
         from .project_updates import ProjectUpdateError
 
@@ -165,13 +256,13 @@ class UpdateBases:
                 self.blobs[key] = content
             for scope in self.scopes:
                 for relative, key in value[scope].items():
-                    safe_path(root, relative)
+                    safe_path(root, relative, custody)
                     if relative.startswith(self.metadata_prefix):
                         raise ValueError("update metadata cannot be a merge target")
                     ContentIdentity.parse_uri(key)
                     self.scopes[scope][relative] = key
             for relative, ref in value["sources"].items():
-                safe_path(root, relative)
+                safe_path(root, relative, custody)
                 if not isinstance(ref, str) or not ref.startswith("git:"):
                     raise ValueError("invalid historical source")
                 self.sources[relative] = ref
