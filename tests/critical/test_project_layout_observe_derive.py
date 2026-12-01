@@ -213,3 +213,70 @@ class MetadataObserveDeriveTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class CatalogObserveDeriveTests(unittest.TestCase):
+    """C.OBSERVE / C.DERIVE readiness for catalog plan_again (f).
+
+    ``CATALOG_OBSERVATION_PROVEN`` stays False until the guard test passes
+    on the imports-absent AND imports-bearing (pcat) fixtures; its failure
+    message lists every catalog read that bypasses a read owner (the R1
+    ledger still owed)."""
+
+    def setUp(self):
+        from tests.critical.test_update_layout_framework_predecessor import (
+            LegacyFixture,
+            commit,
+        )
+
+        fixture = LegacyFixture()
+        fixture.setUpClass() if hasattr(fixture, "setUpClass") else None
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.root = fixture.root
+        commit(self.root)
+
+    def plan(self, value):
+        from literate_ai.adapters.project_layout_planning import (
+            plan_contained_catalog_continuation,
+        )
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        with modeled_origin():
+            return plan_contained_catalog_continuation(
+                self.root, (_REFERENCE,), predecessor=value
+            )
+
+    def test_catalog_derive_reads_only_through_owners(self):
+        value, _plan = predecessor.metadata_predecessor(self.root, (_REFERENCE,))
+        with recording() as record:
+            recorded = self.plan(value)
+        observation = record.observation(recorded)
+        self.assertIsNotNone(observation, "every catalog owner outcome encodable")
+        attempts = []
+        with ExitStack() as stack:
+            stack.enter_context(serving(observation.outcomes, live=False))
+            _guard(stack, attempts)
+            try:
+                derived = self.plan(value)
+            except IoAttempt:
+                derived = None
+        self.assertEqual(attempts, [], "catalog reads outside a read owner")
+        self.assertEqual(canonical(derived), canonical(recorded))
+
+    def test_gate_on_and_off_give_the_same_currentness(self):
+        from literate_ai.adapters import project_layout_catalog_predecessor as cat
+
+        outcomes = []
+        for proven in (False, True):
+            with patch.object(cat, "CATALOG_OBSERVATION_PROVEN", proven):
+                value, _plan = predecessor.metadata_predecessor(
+                    self.root, (_REFERENCE,)
+                )
+                outcomes.append(
+                    _outcome(lambda value=value: canonical(self.plan(value)[0]))
+                )
+        self.assertEqual(outcomes[0], outcomes[1])
