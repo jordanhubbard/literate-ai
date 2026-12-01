@@ -2911,10 +2911,12 @@ def merge_successor_overlays(successors: dict):
                 # earlier owner wrote ``source``; this owner moved it on.
                 earlier = replaced.pop(source)
                 overlay.pop(source.removeprefix("litai/"), None)
-                if earlier["source"] != source:
-                    # the earlier owner had itself moved it here: its retired
-                    # original stays keyed by ITS source; re-key to the chain.
-                    moved.pop(earlier["source"], None)
+            if earlier is not None and moved.get(earlier["source"]) is earlier:
+                # SAME lineage (the earlier owner moved its original here):
+                # this validated continuation supersedes that ``moved`` entry;
+                # it is re-keyed below by the earliest source. An unrelated
+                # claim on the same source still refuses below.
+                del moved[earlier["source"]]
             if earlier is not None:
                 # Ordered continuation: the later owner's recorded original IS
                 # the earlier owner's recorded after-image (node and bytes).

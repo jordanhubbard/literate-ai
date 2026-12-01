@@ -1017,6 +1017,68 @@ class SuccessorOverlayChainTests(unittest.TestCase):
         self.assertEqual(sorted(replaced), ["litai/y.md"])
         self.assertEqual(sorted(overlay), ["y.md"])
 
+    def merge(self, catalog_rows, framework_rows):
+        from literate_ai.adapters.project_layout_migration import (
+            merge_successor_overlays,
+        )
+
+        return merge_successor_overlays(
+            {
+                "catalog": self.custody(catalog_rows),
+                "framework": self.custody(framework_rows),
+            }
+        )
+
+    def test_move_then_replace_same_lineage_accepts(self):
+        """Codex int9 counter: catalog moves A->B, framework rewrites B in
+        place with the exact prior after-image -> accepted, one lineage."""
+        replaced, overlay, _admitted, moved = self.merge(
+            {"litai/b.md": self.row("a.md", [1, 1], "h0", "h1", [1, 2])},
+            {"litai/b.md": self.row("litai/b.md", [1, 2], "h1", "h2", [1, 3])},
+        )
+        self.assertEqual(sorted(moved), ["a.md"])
+        self.assertIs(moved["a.md"], replaced["litai/b.md"])
+        self.assertEqual(
+            (moved["a.md"]["node"], moved["a.md"]["from"], moved["a.md"]["to"]),
+            ([1, 1], "h0", "h2"),
+        )
+        self.assertEqual(overlay, {"b.md": (0o644, "h2")})
+
+    def test_move_then_move_same_lineage_accepts(self):
+        replaced, overlay, _admitted, moved = self.merge(
+            {"litai/b.md": self.row("a.md", [1, 1], "h0", "h1", [1, 2])},
+            {"litai/c.md": self.row("litai/b.md", [1, 2], "h1", "h2", [1, 3])},
+        )
+        self.assertEqual(sorted(moved), ["a.md"])
+        self.assertEqual(sorted(replaced), ["litai/c.md"])
+        self.assertEqual(overlay, {"c.md": (0o644, "h2")})
+
+    def test_write_then_move_same_lineage_accepts(self):
+        replaced, overlay, _admitted, moved = self.merge(
+            {"litai/a.md": self.row("litai/a.md", [1, 1], "h0", "h1", [1, 2])},
+            {"litai/b.md": self.row("litai/a.md", [1, 2], "h1", "h2", [1, 3])},
+        )
+        self.assertEqual(sorted(moved), ["litai/a.md"])
+        self.assertEqual(sorted(replaced), ["litai/b.md"])
+        self.assertEqual(overlay, {"b.md": (0o644, "h2")})
+
+    def test_unrelated_overlap_refuses(self):
+        """Two lineages claiming one original source refuse: catalog moved
+        A->B, framework independently moves A->C (not B's continuation)."""
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.merge(
+                {"litai/b.md": self.row("a.md", [1, 1], "h0", "h1", [1, 2])},
+                {"litai/c.md": self.row("a.md", [1, 1], "h0", "h2", [1, 3])},
+            )
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        # Same destination but a foreign original (not the prior after-image).
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            self.merge(
+                {"litai/b.md": self.row("a.md", [1, 1], "h0", "h1", [1, 2])},
+                {"litai/b.md": self.row("litai/b.md", [9, 9], "h1", "h2", [1, 3])},
+            )
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+
     def test_broken_or_double_continuation_refuses(self):
         from literate_ai.adapters.project_layout_migration import (
             merge_successor_overlays,
