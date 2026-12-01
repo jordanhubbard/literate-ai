@@ -1,8 +1,10 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
-- Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review. The Linux x86_64
-  profile is IMPLEMENTED (reviewed bundle row) but UNQUALIFIED. Windows is a design with mocked
-  orchestration and unexecuted Win32 ports, with output authenticity BLOCKED. macOS is BLOCKED. Each refuses
+- Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review. Most Linux x86_64 native
+  cells have EXECUTED through a test-only qualification entry. The profile stays UNQUALIFIED
+  (`X86_64.qualified` False): the P5 full table, the P4 escape and the real-core-15 P8 cells are missing, and
+  review is pending. The Windows Win32 ports have executed natively. Windows output authenticity is DESIGNED but
+  not implemented, so it stays BLOCKED. macOS is BLOCKED. Each refuses
   typed before execution (see "Per-platform implementation status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
   acceptance, nothing is a platform waiver, and root must review the exact production source first.
 - Date: 2026-11-30
@@ -716,8 +718,8 @@ stays OPEN. A typed refusal is never completion.
 | Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED (compiled and unit-tested only) | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. It has never executed natively. `require_support` and `Broker.launch` refuse typed `confinement_unavailable` before any probe or stage. |
 | Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
-| Linux x86_64: native P2–P9 | NOT EXECUTED | No x86_64 worker is available, and no dispatch is authorized. |
-| Windows | DESIGN + MOCKED ORCHESTRATION; Win32 ports written in `b307d7de0` (`Win32Ports`, ctypes) but NEVER EXECUTED and unreviewed; output authenticity BLOCKED; production refuses typed | `source_intelligence_windows`. **Confinement:** a job object with kill-on-close, an active-process limit of 1, no breakaway and UI limits, under a restricted low-integrity copy of the caller's token. There is no AppContainer by default: that would be a new SID, joinable by peers, so it is a proposal only. **Process custody:** a protected process and thread DACL with an `OWNER RIGHTS` ACE that removes implicit `WRITE_DAC`. **Handle custody:** held `FILE_SHARE_READ` inputs bound by file id, with an exact inherited-handle allowlist. **Reparse policy:** every component goes through `stat_is_link_or_reparse`. **Launch:** suspended, assigned to the job before resume. **Shutdown:** the job completion port's active-zero within the original deadline. The ordering and refusal invariants are unit-tested with mocks. **Blocked:** the provider writes its outputs BY PATH, and any DACL that lets it write must grant the caller's user SID, which a same-user peer holds. A conditional ACE on the AppContainer does not help, because a peer can join the AppContainer. The production entry refuses typed before any custody. No native Windows run has happened. |
+| Linux x86_64: native P0–P11 cells | PARTLY EXECUTED NATIVELY (2026-12-01, `ubuntu-26.04-x86-nvidia`) through the explicit test-only `QualificationGrant`. The strict offline verifier PASSES over Q1 plus the targeted Q2 P3 run, and Codex's artifact audit passes 43 checks. The native P5 full table, the P4 escape and the real-core-15 P8 cells are MISSING. UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batch". The protected step journeys still refuse typed by design until the reviewed flag flip. |
+| Windows | Win32Ports REPAIRED (Codex buffer/cleanup counter) and EXECUTED NATIVELY on `windows-11`, Q1 strict verdict PASS: job limits read back, launch order, active-process limit, unassigned-child termination, deadline, the medium-IL same-user peer denied, and reparse refusal. Output authenticity: a mechanism is DESIGNED (broker-held, share-exclusive output objects reached only by duplicated handles) but NOT IMPLEMENTED, so it stays BLOCKED. Production refuses typed | See "Native qualification batch". The broker never reads a by-path output. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
 The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
@@ -884,13 +886,183 @@ the exact source, and run the union.
     because `launch` refuses every unqualified profile and has no raw override. The Windows cell needs its Win32
     ports reviewed and an output-authenticity mechanism.
 
+**Native qualification batch (2026-12-01).** This batch executes cells natively. It does NOT qualify a platform:
+`X86_64.qualified`, both `SUPPORTED_ARCHITECTURES` tuples and the Windows typed refusal are unchanged, and C2
+acceptance stays on HOLD. Aligned inventory first: `litai worker align --all` (read-only) reported the same five
+aligned workers (`c2-native/align-all-1.json`).
+
+1. **The explicit test-only qualification entry.** `source_intelligence_arch.QualificationGrant` (`f40e0d3ad`).
+   - It names one registered, unqualified profile with a `native-qualification:` purpose. It is immutable and
+     cannot be copied, pickled or forged: `admits` requires the exact type and an issued instance.
+   - Only `support_facts`, `require_support`, `Broker` and `reexec_protected` take the keyword
+     `qualification_grant`. `run_provider`, the step, `require_qualified_profile` and the CLI process entry do
+     not, and no environment variable enables it.
+   - `tests/critical/test_source_intelligence_qualification_entry.py` checks these facts. Its AST checks are
+     LEXICAL and cover the current package only; they prove nothing about external callers. Codex reviewed the
+     entry with no finding (`B/codex-c2-qualification-entry-source-review.json`).
+2. **Production defects found natively, each repaired with a control:**
+   - The support probe dup'ed to fixed fd 4000, so a 1024 soft `RLIMIT_NOFILE` gave a FALSE missing
+     `close_range` on every architecture (`eda15315d`). Codex CLOSED it narrowly
+     (`B/codex-c2-low-fd-support-probe-repair-replay.json`).
+   - A python-build-standalone CPython 3.14 has no `fcntl.F_ADD_SEALS`, so the code now uses numeric seal
+     constants (`9cb0e8a91`).
+   - Sealing the x86_64 bundle (1318 `lib/` files) hit EMFILE under the 1024 soft limit. `reserve_descriptors`
+     is now a lock-protected, only-raise reservation within the hard limit, with pending accounting; a refusal
+     is typed and revokes nothing (`4149f9075`, `f1035c04a`). Codex's concurrency counter was CLOSED narrowly at
+     broker `84148594` (`B/codex-c2-descriptor-reservation-concurrency-repair-replay.json`).
+   - **x86_64 profile, reviewed kernel views** (`06423ab66`, `f1035c04a`). These are part of the x86_64 policy
+     identity only; the aarch64 identity is byte-identical. Codex reviewed the readlink scope against a modeled
+     tracee (`B/codex-c2-x86-proc-fd-readlink-scope-review.json`).
+     - `readlinkat` of exactly `/proc/self/fd/<n>` answers ENOENT. glibc 2.43's rtld readlinks the main
+       program's descriptor. A magic-link open stays unreviewed and sticky.
+     - `/sys/devices/system/cpu/cpu0/tsc_freq_khz` answers ENOENT. V8 reads it during `init`.
+3. **x86_64 cells on `ubuntu-26.04-x86-nvidia` (Linux 7.0.0-44-generic, glibc 2.43, Yama 1, suid_dumpable 2).**
+   - **Harness.** The harness `c2b-proofs/scripts/x86/` (`x86q.py`, `probe.c`, `peer.py`) drives the PRODUCTION
+     modules through the grant. It patches no gate: an observation-only `QBroker` hook runs between production
+     trace stops.
+   - **Q1** ran ONCE at candidate `aa936d8b3` in a fresh workspace (`c2-native/x86-q1-MANIFEST.sha256`):
+     - production pins: broker `84148594`, arch `dc443af2`, binding `488abbe8`, protected owner `5caf58fc`,
+       `project_source_index` `34082829`, step `701ae93d`;
+     - 95 raw files, hashed in `x86-q1-raw.SHA256SUMS`.
+   - **The bundle.** The reviewed `codegraph-linux-x64-1.6.2.tgz` (`42da3e08…`) sits under a private workspace
+     npm-layout prefix, with the reviewed arch-independent shim package. Nothing was installed on the host.
+   - **P0:** the host facts listed above, and seccomp `user_notif` and `trace` are available.
+   - **P1:** binding 1.6.2. The final `execve` (strace) equals the derived case C. The environment delta is
+     `CODEGRAPH_HOST_PPID` and `PWD`. Without the grant, support refuses typed.
+   - **P6:** supported with the grant. Simulated USER_NOTIF or ADDFD absence refuses typed, and so does a run
+     without the grant.
+   - **x86 counters:**
+     - an x32 syscall and `int 0x80` are KILLED (exit -31, never survived);
+     - all 11 legacy path calls are SERVED and never continued;
+     - the legacy `chmod`/`chown`/`lchown`/`link`/`symlink`/`mknod`/`utime*`, `fork`, `iopl`, `ioperm`,
+       `modify_ldt` and `uselib` forms give EPERM, as do `fchmod` and `fchown`;
+     - `getdents` gives ENOSYS;
+     - `arch_prctl` GET_FS is allowed, while GET_GS, SET_GS and GET_CPUID give EPERM;
+     - `socket` gives EPERM;
+     - `rename`/`renameat` are served as `renameat2`, which is always EXDEV in production;
+     - the x86_64 `struct stat` fields read back correctly;
+     - the only sticky key is the deliberate `/etc/hostname`.
+   - **P7:** host descriptors at 70000, at `RLIMIT_NOFILE-1` (524287) and at alias slot 1003 all give EBADF in
+     both the cloexec and the inheritable mode, and the fixture is unchanged.
+   - **P4:** the tail case reads the final write (`T19`) after POLLHUP. The deadline case gives a typed
+     `command_timeout`. The escape case was NOT run, because the production policy refuses `fork`; the aarch64
+     escape used a test-only permissive harness. It is REQUIRED, see below.
+   - **P8:** the x86_64 `PT_INTERP` protected re-exec runs (`/memfd:litai-c2:owner-loader`, dumpable 2).
+     - The control's peer writes the held stage.
+     - In the protected run, every channel is denied (26/26: EACCES and EPERM) and the bytes are authentic.
+     - This P8 is SYNTHETIC (Codex): an unlinked stage descriptor and a pipe. pathwrite, postlin, the pre-exec
+       old-mm handle and the real core-15 rows were NOT run natively, and they are REQUIRED (see below).
+   - **P9/P11 parity**, case A versus case C under the production broker in the protected owner:
+     - plain: 15/19 = 15/19, git: 18/24 = 18/24;
+     - all 5 broker steps (`--version`, init, status, sync, status) accepted with exit 0, witnessed and not
+       sticky; integrity ok;
+     - **P2a:** the broker is denied `/proc/P/{mem,maps,environ,fd}` (EACCES) and `process_vm_readv` (EPERM);
+     - x86 legacy calls served per run: `stat` 404–414, `access` 141–143, `lstat` 39, `readlink` 22,
+       `unlink` 14, `mkdir` 1.
+   - **Native focused units:** 131 OK, 23 skips (tracked separately).
+   - **P3 DISCLOSURE.** In Q1 the peer exchange fired on ld.so's own legacy `access`, BEFORE the output existed,
+     so Q1 `p3-control` is a NON-PASS (CONTROL-DID-NOT-SHOW-FOREIGN). A targeted Q2 (`x86q-q2.py` `f6483716`,
+     hook timing only, the same pins) produced:
+     - the control ACCEPTS the foreign marker through the owner's output memfd;
+     - the protected run accepts only the provider's bytes, and all 26 peer channel rows are denied;
+     - the foreign signal refuses.
+   - **Gate.** The Q1 wrapper's rc 0 was NOT a gate (Codex). `verify_x86.py` (`c9850562`) is a strict offline
+     verifier: Q1 alone FAILS; Q1 plus Q2-P3 PASSES all 73 assertions and reports Q1's P3 as superseded. The
+     harness now fails on any non-pass verdict, and its driver gates on the verifier. There was no broad rerun.
+   - **Codex's independent artifact audit** (`B/codex-c2-native-x86-q1-q2-independent-artifact-audit.json`):
+     43 checks PASS. It is NOT full P2–P9 acceptance.
+   - **REQUIRED native cells still MISSING** (to run on the SAME candidate; Q1 and Q2 are kept as they are):
+     - **P5:** the full FD-authority-table mutation and import rows, plus the host-side bytes, mode, mtime and
+       xattrs control.
+     - **P4:** the escaped-process negative (shutdown unwitnessed, output never read).
+     - **P8:** the pre-exec old-mm handle, and the REAL core-15 publication/linearization tamper, compensation
+       and currentness rows. Q1's P8 is synthetic: an unlinked stage descriptor and a pipe only.
+   - **Still open for x86_64:**
+     - the protected step journeys (published 1.3.1, native full update), which refuse typed until the
+       reviewed flag flip;
+     - the census integration;
+     - scale.
+4. **Windows on `windows-11`.**
+   - **Win32 repairs** (`aa936d8b3`, Codex's four findings):
+     - typed SDK structures, with ActiveProcessLimit at offset 40;
+     - declared argtypes/restype and pointer-sized HANDLEs;
+     - inheritance for exactly the allowlist, only around `CreateProcessAsUserW`;
+     - every partial acquisition unwound;
+     - an unassigned suspended child is terminated and its exit witnessed.
+   - **Defects found natively** (`fa4667c1c`): an undefined name in `user_sid`, and a duplicate handle in
+     `HANDLE_LIST` (error 87).
+   - **Q1** ran ONCE at `fa4667c1c` (Windows NT 10.0.26300, CPython 3.12.10), with strict verdict PASS:
+     - W0: the production entry refuses typed.
+     - W2: job, token, suspended, assigned, resumed, active-zero, then the typed authenticity refusal; the
+       output is never read. The job reads back ActiveProcessLimit 1, flags `0x2408` and UI `0xFF`.
+     - W3: a second process is refused with 1816; the job's total is 1.
+     - W4: an assign failure terminates the unassigned child (exit 1) and witnesses it.
+     - W5: a typed deadline terminates the job.
+     - W6: a same-user MEDIUM-integrity, admin-filtered peer gets 18/20 denied (only SYNCHRONIZE and limited
+       query allowed). `DebugActiveProcess` gives 5, and a write open of a held input gives 32.
+     - W8: a junction refuses before custody.
+     - W7 (OUT OF SCOPE): the SSH session is elevated (High IL, Administrators enabled). An elevated same-user
+       peer reaches every process right, because an administrator is root-equivalent and not claimed. It still
+       gets 32 on the held input.
+   - **Output authenticity: why the earlier routes cannot work.** The routes are by-path DACL, restricted token,
+     AppContainer, integrity label and conditional ACE.
+     - For a restricted or AppContainer token, the normal access pass runs over SIDs that are a SUBSET of the
+       caller's: `CreateRestrictedToken` only removes or denies, and AppContainer adds only a second pass.
+     - So any grant that lets the provider open the output BY PATH for write lets a same-user peer pass the same
+       normal check. The peer's full token has no second pass.
+     - NO_WRITE_UP stops only lower writers.
+     - Token claims need SeTcb.
+     - A peer can join the AppContainer.
+   - **A FEASIBLE mechanism (designed, not implemented): broker-owned output objects.**
+     - B creates each output file itself (the db and its `-wal`, `-shm` and `-journal` names) and HOLDS the
+       creating handle with `FILE_SHARE_READ` only. W6 and W7 show natively that a held object refuses every
+       other write open with sharing violation 32, whatever the DACL, even for an elevated peer.
+     - Its DACL is protected, with an `OWNER RIGHTS` ACE granting no write.
+     - The provider never opens the output by path. B runs it as its debugger and serves
+       `NtCreateFile`/`NtOpenFile` for exactly those names by `DuplicateHandle` of its held object into P. This is
+       the Windows analogue of ADDFD; B holds full rights on its own child.
+     - B must itself run with the protected process DACL, as in §10.
+     - After the job's active-zero, B reads the bytes back through its held handle.
+   - **Why authenticity does not depend on interception completeness.**
+     - An unintercepted by-path open fails, because of the sharing violation and the DACL.
+     - The only write handles are in B and P.
+     - Peers are denied `PROCESS_DUP_HANDLE`, `VM_*` and debug attach on P (W6), and must be on B.
+   - **Not done.** The NT debugger mediation and its counters are NOT implemented: the x64 debug loop,
+     breakpoints in ntdll, `OBJECT_ATTRIBUTES` decoding, `IO_STATUS_BLOCK` writes, and attribute queries for
+     those names. A native P3-style Windows counter is also owed: the control (shared-write) accepts foreign
+     bytes, and the held object accepts only provider bytes. Until then Windows stays BLOCKED, and it is a
+     release blocker.
+5. **macOS:** not attempted in this batch, for capacity reasons. C1 and C7 stay refuted, C6 is on hold, and
+   nothing is re-proposed.
+6. **Pins and the ONE union re-pin of this batch.**
+   - C2 HEAD is `fa4667c1c`. The commits are `f40e0d3ad`, `eda15315d`, `9cb0e8a91`, `4149f9075`, `06423ab66`,
+     `f1035c04a`, `aa936d8b3` and `fa4667c1c`.
+   - sha256 changes:
+     - broker `72fd241a` → `84148594…0b53da5`;
+     - arch `bf71b858` → `dc443af2…`;
+     - binding `2d25032e` → `488abbe8…`;
+     - protected owner `1d270434` → `5caf58fc…`;
+     - `project_source_index` `173ba9a5` → `34082829…`;
+     - windows `ae53c984` → `4dfad728…`.
+     - The step `701ae93d` and darwin `47be5aab` are unchanged.
+   - **Union.**
+     - The previous raw tree is archived as `raw-archive/union7-5936d591`, with its manifest copy.
+     - `run_all.sh` returned rc 0, and each result was checked individually: P11 plain 15/19 and git 18/24 are
+       PARITY at `fa4667c1c`; P9 is unchanged; the P3 control, protected and signal rows hold; P4 tail, escape
+       (unwitnessed, never read) and deadline hold; P7 protected, alias and control hold; P8 control, protected,
+       pathwrite (refused at linearization, compensated) and postlin (detected) hold; P10 is OK.
+     - The native evidence is under `raw/native/`.
+     - **The current manifest `SHA256SUMS` is `3a0e0342f0f10376846b64ba8fda91eb7dccacfdf314d2a08f56b094e5e3e020`
+       (742 files).**
+
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64: native execution of the qualification plan's P0–P11 cells and journeys. The bundle bytes are
-  now REVIEWED, but the implementation is unqualified;
-- Windows: a same-user output-authenticity mechanism (BLOCKED) and native qualification of the unqualified
-  design;
+- Linux x86_64: the MISSING native cells (the P5 full FD-authority table and host control, the P4 escape, P8
+  with the pre-exec old-mm handle and the real core-15 rows), review, the reviewed flag flip, and then the
+  protected step journeys;
+- Windows: IMPLEMENTING the designed broker-owned output-object mechanism (NT debugger-mediated handle
+  duplication), with a native P3-style counter (BLOCKED until then);
 - macOS: directory creating custody (BLOCKED: C1 and C7 refuted, C6 on hold), output authenticity, the
   Darwin bundle binding and launcher (not implemented);
 - scale and full-repository qualification;
