@@ -578,6 +578,32 @@ class CatalogPredecessorTests(unittest.TestCase):
 
                 record = self._stage_swap_counter(prefix, arm)
                 self._assert_stage_swap_refused(record, typed=False)
+                # The EXACT refusal (probe c15-probe-metadata-codes): no
+                # exception escapes; the strict publication refuses the
+                # substituted stage (``retained.publication.stage-changed``),
+                # the swapped owner refuses before any write, and the metadata
+                # compensation keeps the foreign stage (recovery_conflict).
+                self.assertNotIn("error", record)
+                result = record["result"]
+                self.assertEqual(result["status"], "recovery_required")
+                self.assertEqual(
+                    result["error"],
+                    {
+                        "code": "project.layout.update_failed",
+                        "message": "retained.publication.stage-changed",
+                    },
+                )
+                owner = prefix.strip(".").split("-", 1)[0]
+                compensation = {row["owner"]: row for row in result["compensation"]}
+                self.assertEqual(compensation[owner]["status"], "refused_before_write")
+                self.assertEqual(
+                    compensation["metadata"],
+                    {
+                        "owner": "metadata",
+                        "status": "recovery_required",
+                        "error": "project.layout.recovery_conflict",
+                    },
+                )
 
 
 class OwnerLockNormalizationTests(unittest.TestCase):
