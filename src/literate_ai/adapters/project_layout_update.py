@@ -1152,6 +1152,27 @@ def _held_root_coordination(root: Path) -> tuple[str, ...]:
     return (".literate-layout.write.lock", ".litai-locks")
 
 
+def _active_root_coordination(root: Path, coordination, envelope) -> tuple[str, ...]:
+    """The project-scoped root coordinate (no-Git / subproject, design §4.3)
+    while it holds THIS live envelope: excluded from the in-envelope audit
+    only after the ONE envelope decoder proves it is this envelope (identity);
+    it is archived under ``litai/`` after commit and the post-commit audit
+    counts it with no exclusion. Anything else (a foreign or stale envelope,
+    a Git admin coordinate) is not excluded."""
+    from literate_ai.adapters.project_layout_migration import ROOT_COORDINATION
+    from literate_ai.adapters.project_layout_update_envelope import load_envelope
+
+    if (
+        not coordination.project_scoped
+        or coordination.container != root / ROOT_COORDINATION
+    ):
+        return ()
+    live = load_envelope(coordination, root)
+    if live is None or live.get("identity") != envelope.get("identity"):
+        return ()
+    return (ROOT_COORDINATION,)
+
+
 def apply_update_layout(
     start: Path,
     expected: str,
@@ -1333,7 +1354,10 @@ def apply_update_layout(
                     after_step(step.name)
             findings = audit(
                 root,
-                held=_held_root_coordination(root),
+                held=(
+                    *_held_root_coordination(root),
+                    *_active_root_coordination(root, coordination, envelope),
+                ),
                 **({"declared": declared} if declared else {}),
             )
             if findings:

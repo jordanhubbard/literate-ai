@@ -1679,7 +1679,11 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertEqual(
             [row["kind"] for row in metadata["effects"]], ["already-applied"]
         )
-        self.assertNotIn(".", {row.get("path") for row in layout["blockers"]})
+        # Never the removed unconditional stub row (path ".", owners []).
+        self.assertNotIn(
+            ("project.layout.owner_planning_pending", "."),
+            {(row.get("code"), row.get("path")) for row in layout["blockers"]},
+        )
         self.assertFalse(layout["applicable"])
         self.assertIn(
             "project.layout.predecessor_unavailable",
@@ -1725,6 +1729,7 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
         )
         code, value = self.invoke("update", str(self.root))
+        self.assertIn("result", value, value)
         result = value["result"]
         self.assertEqual(result["mode"], "recovery-required", value)
         self.assertEqual(
@@ -1739,6 +1744,7 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             "--expect-plan",
             identity,
         )
+        self.assertIn("result", value, value)
         self.assertEqual(value["result"]["status"], "compensated", value)
         self.assert_compensated_exactly(before, value["result"])
         self.assertEqual(composer.detect_layout_state(self.root).state, composer.LEGACY)
