@@ -1767,15 +1767,14 @@ class MediatedWindowsBroker:
         self.census: dict | None = None
         self.desktop = None
 
-    def _check_plan(self) -> dict:
-        """The FULL canonical c2 policy, checked BEFORE any desktop, job or child exists: job
-        limits, UI limits, active-process limit, the process and thread SDDL, the token (whole),
-        the desktop spec (whole, via ``candidate_c2_refusals``), lpDesktop, the creation flags
-        and stdio-only inheritance. Never a fallback to 2a or the interactive desktop."""
+    def _canonical_reasons(self, plan, desktop: dict, *, bound_desktop: str | None) -> list[str]:
+        """The ONE central exact canonical c2 check, used in BOTH phases: job, UI and
+        active-process limits, the process and thread SDDL, the token (whole) and the desktop
+        spec (whole, via ``candidate_c2_refusals``), the creation flags, stdio-only inheritance,
+        and lpDesktop: unbound in phase 1, EXACTLY the witnessed value in phase 2."""
         from literate_ai.source_intelligence_windows import (DEBUG_ONLY_THIS_PROCESS, JOB_LIMITS,
                                                              JOB_OBJECT_UILIMIT_ALL, protected_object_sddl)
-        plan, user = self.plan, self.user_sid
-        desktop = candidate_c2_desktop(self.run_name, user)
+        user = self.user_sid
         reasons = candidate_c2_refusals(plan.token, desktop, user_sid=user, run_name=self.run_name)
         checks = (
             (plan.job_limits == JOB_LIMITS, "job limits"),
@@ -1783,20 +1782,36 @@ class MediatedWindowsBroker:
             (plan.active_process_limit == 1, "active-process limit"),
             (plan.process_sddl == protected_object_sddl(user), "process SDDL"),
             (plan.thread_sddl == protected_object_sddl(user, thread=True), "thread SDDL"),
-            (plan.desktop is None, "lpDesktop (phase 1: unbound until the private desktop is witnessed)"),
+            (plan.desktop is None if bound_desktop is None else plan.desktop == bound_desktop,
+             "lpDesktop (phase 1: unbound; phase 2: exactly the witnessed value)"),
             (plan.creation_flags == DEBUG_ONLY_THIS_PROCESS | desktop["creation_flags"], "creation flags"),
             (len(plan.inherited) == 3 and set(plan.inherited) == set(plan.inherited[:3]) and not plan.inputs,
              "inheritance (stdio only; inputs are served by 2c)"),
         )
-        reasons += [f"{what} is not the canonical c2 value" for ok, what in checks if not ok]
+        return reasons + [f"{what} is not the canonical c2 value" for ok, what in checks if not ok]
+
+    def _check_plan(self) -> dict:
+        """PHASE 1, BEFORE any desktop, job or child exists: the central canonical check with
+        lpDesktop unbound; then a DEEP COPY of the admitted plan is kept, so a caller that still
+        holds the mutable token dict cannot change what is launched. Never a fallback to 2a or the
+        interactive desktop."""
+        import copy
+
+        desktop = candidate_c2_desktop(self.run_name, self.user_sid)
+        reasons = self._canonical_reasons(self.plan, desktop, bound_desktop=None)
         if reasons:
             _refuse(UNAVAILABLE, "the mediated launch plan is not the canonical c2 plan: " + "; ".join(reasons))
+        self._admitted = copy.deepcopy(self.plan)
         return desktop
 
     def _bind_desktop(self, desktop_spec: dict, created) -> None:
-        """PHASE 2, after the private desktop is created and witnessed and BEFORE any job or child:
-        lpDesktop is formed ONLY from the witnessed system-assigned station name, bound into a new
-        plan that differs from the phase-1 plan in nothing else, and that plan is re-checked."""
+        """PHASE 2, after the private desktop is created and witnessed and BEFORE any job or child.
+        It never creates a second station. 1. The witness must hold and lpDesktop must be formed
+        exactly from the witnessed station name. 2. The LIVE plan must still equal the phase-1 deep
+        copy (a token dict, default DACL, flag or SDDL changed during the external calls refuses).
+        3. The plan to launch is built from the deep copy with lpDesktop bound, and the SAME central
+        canonical check runs on it with lpDesktop required to equal the witnessed value."""
+        import copy
         import dataclasses
 
         from literate_ai.source_intelligence_windows import system_station_name_ok
@@ -1807,9 +1822,13 @@ class MediatedWindowsBroker:
         expected = f"{created.station_name}\\{desktop_spec['desktop']}"
         if created.lp_desktop != expected:
             _refuse(UNAVAILABLE, "the private c2 desktop's lpDesktop is not formed from its witnessed station name")
-        bound = dataclasses.replace(self.plan, desktop=expected)
-        if dataclasses.replace(bound, desktop=None) != self.plan:
-            _refuse(UNAVAILABLE, "phase-2 binding changed more than lpDesktop")
+        if self.plan != self._admitted:
+            _refuse(UNAVAILABLE, "the mediated launch plan changed after phase-1 admission")
+        bound = dataclasses.replace(copy.deepcopy(self._admitted), desktop=expected)
+        reasons = self._canonical_reasons(bound, candidate_c2_desktop(self.run_name, self.user_sid),
+                                          bound_desktop=expected)
+        if reasons:
+            _refuse(UNAVAILABLE, "the phase-2 plan is not the canonical c2 plan: " + "; ".join(reasons))
         self.plan = bound
 
     def run(self):

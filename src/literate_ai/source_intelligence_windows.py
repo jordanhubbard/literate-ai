@@ -198,6 +198,7 @@ class PrivateDesktop:
     desktop: int
     witness: dict = field(default_factory=dict, compare=False, hash=False)
     station_name: str = ""
+    reservation: object = field(default=None, compare=False, hash=False, repr=False)
 
 
 # The NAMED station path: CreateWindowStationW documents a NAME as Administrators-only, so it
@@ -205,9 +206,25 @@ class PrivateDesktop:
 # by inference.
 NAMED_STATION_QUALIFIED = False
 # One mediated run per logon session: CWF_CREATE_ONLY refuses a second same-session station across
-# processes (the system forms ONE name per logon session); this guard refuses a second one inside
-# this process BEFORE any call.
-_LIVE_PRIVATE_STATIONS: set = set()
+# processes (the system forms ONE name per logon session). Inside this process the slot is CLAIMED
+# ATOMICALLY under a lock BEFORE the first Win32 call and released on every failure path and at
+# close, so a second (or re-entrant) run is refused before any call, even while one is in flight.
+_LIVE_PRIVATE_STATIONS: set = set()  # holds at most ONE reservation token
+_STATION_SLOT_LOCK = __import__("threading").Lock()
+
+
+def _claim_station_slot() -> object:
+    with _STATION_SLOT_LOCK:
+        if _LIVE_PRIVATE_STATIONS:
+            raise OSError(170, "a private c2 desktop is live or being created: one mediated run per logon session")
+        reservation = object()
+        _LIVE_PRIVATE_STATIONS.add(reservation)
+        return reservation
+
+
+def _release_station_slot(reservation) -> None:
+    with _STATION_SLOT_LOCK:
+        _LIVE_PRIVATE_STATIONS.discard(reservation)
 
 
 def system_station_name_ok(name) -> bool:
@@ -1990,8 +2007,9 @@ class Win32Ports:  # pragma: no cover - Windows only
           ``NAMED_STATION_QUALIFIED`` is False (Administrators-only per the documentation).
         - ``CWF_CREATE_ONLY`` is kept: if the same-session station already exists (a concurrent
           run or a peer's), creation FAILS (denial of service only); it is never attached.
-        - A second private desktop in this process is refused before any call (one mediated run
-          per logon session).
+        - The one-run-per-logon-session slot is CLAIMED atomically (under a lock) BEFORE the first
+          Win32 call; a second or re-entrant run is refused before any call, and the slot is
+          released on every failure path and at close.
         - CreateDesktopW creates in the CALLER's station, so the process station is switched only
           around that call and always restored.
         - Witness by handle: the assigned station name (UOI_NAME, ``system_station_name_ok``),
@@ -1999,11 +2017,19 @@ class Win32Ports:  # pragma: no cover - Windows only
           formed ONLY from the witnessed name. Any mismatch closes both and raises."""
         if spec.get("window_station") is not None and not NAMED_STATION_QUALIFIED:
             raise OSError(5, "a NAMED window station is Administrators-only and not natively qualified unelevated")
-        if _LIVE_PRIVATE_STATIONS:
-            raise OSError(170, "a private c2 desktop is already live: one mediated run per logon session")
-        u = self._user32()
-        station_sa, station_sd = self._attributes(spec["window_station_sddl"])
-        desktop_sa, desktop_sd = self._attributes(spec["desktop_sddl"])
+        reservation = _claim_station_slot()  # BEFORE the first Win32 call
+        try:
+            u = self._user32()
+            station_sa, station_sd = self._attributes(spec["window_station_sddl"])
+        except BaseException:
+            _release_station_slot(reservation)
+            raise
+        try:
+            desktop_sa, desktop_sd = self._attributes(spec["desktop_sddl"])
+        except BaseException:
+            self.LocalFree(station_sd)
+            _release_station_slot(reservation)
+            raise
         station = desktop = None
         try:
             original = u.GetProcessWindowStation()
@@ -2032,14 +2058,16 @@ class Win32Ports:  # pragma: no cover - Windows only
             }
             if not all(witness.values()):
                 raise OSError(1, f"the private desktop did not read back: {witness}")
-            created = PrivateDesktop(f"{station_name}\\{spec['desktop']}", station, desktop, witness, station_name)
-            _LIVE_PRIVATE_STATIONS.add(station)
-            return created
+            return PrivateDesktop(f"{station_name}\\{spec['desktop']}", station, desktop, witness, station_name,
+                                  reservation)
         except BaseException:
-            if desktop is not None:
-                u.CloseDesktop(desktop)
-            if station is not None:
-                u.CloseWindowStation(station)
+            try:
+                if desktop is not None:
+                    u.CloseDesktop(desktop)
+                if station is not None:
+                    u.CloseWindowStation(station)
+            finally:
+                _release_station_slot(reservation)
             raise
         finally:
             self.LocalFree(station_sd)
@@ -2051,7 +2079,7 @@ class Win32Ports:  # pragma: no cover - Windows only
             u.CloseDesktop(desktop.desktop)
             u.CloseWindowStation(desktop.station)
         finally:
-            _LIVE_PRIVATE_STATIONS.discard(desktop.station)
+            _release_station_slot(desktop.reservation)
 
     CREATE_NEW = 1
     FILE_ATTRIBUTE_NORMAL = 0x80

@@ -997,6 +997,8 @@ class _BrokerPorts:
 
     def create_private_desktop(self, spec):
         self.events.append(("desktop", spec["window_station"], spec["lp_desktop"]))
+        if getattr(self, "on_create", None) is not None:
+            self.on_create()  # a memory-only mutation DURING the external/native calls
         witness = self.witness if self.witness is not None else {"station_dacl": True, "desktop_dacl": True}
         name = getattr(self, "station_name", "Service-0x0-3e7$")
         lp = getattr(self, "lp_override", f"{name}\\{spec['desktop']}")
@@ -1009,6 +1011,7 @@ class _BrokerPorts:
         self.events.append("job"); return 1, 2
 
     def restricted_token(self, spec):
+        self.token_spec = spec
         self.events.append(("token", spec["default_dacl"])); return 3
 
     def create_suspended(self, plan, token):
@@ -1100,6 +1103,43 @@ class WiredBroker(unittest.TestCase):
                 broker.run()
             self.assertEqual(caught.exception.code, nt.UNAVAILABLE)
             self.assertEqual(ports.events, [], changes)  # no desktop, job, token or child
+
+    def test_mutations_during_desktop_creation_refuse_before_any_job_or_child(self):
+        """Codex: the phase-2 re-check was tautological. The live plan must still equal the phase-1
+        deep copy, and the bound plan passes the same central canonical check."""
+        mutations = (
+            ("token default DACL", lambda plan: plan.token.__setitem__("default_dacl", "D:P(A;;GA;;;SY)")),
+            ("token restricting", lambda plan: plan.token["restricting"].append("S-1-5-32-545")),
+            ("token object SDDL", lambda plan: plan.token.__setitem__("token_object_sddl", "D:P")),
+            ("creation flags", lambda plan: object.__setattr__(plan, "creation_flags", win.DEBUG_ONLY_THIS_PROCESS)),
+            ("process SDDL", lambda plan: object.__setattr__(plan, "process_sddl", "")),
+            ("thread SDDL", lambda plan: object.__setattr__(plan, "thread_sddl", win.protected_object_sddl(USER))),
+            ("pre-bound desktop", lambda plan: object.__setattr__(plan, "desktop", "WinSta0\\Default")),
+        )
+        for label, mutate in mutations:
+            plan = self.plan()
+            ports = _BrokerPorts()
+            ports.on_create = lambda plan=plan, mutate=mutate: mutate(plan)
+            broker, _, _ = self.run_broker(ports, [], plan)
+            with self.assertRaises(ProjectSourceIntelligenceError) as caught:
+                broker.run()
+            self.assertEqual(caught.exception.code, nt.UNAVAILABLE, label)
+            kinds = [e if isinstance(e, str) else e[0] for e in ports.events]
+            self.assertNotIn("job", kinds, label)
+            self.assertNotIn("create", kinds, label)
+            self.assertEqual(ports.events[-1], ("close-desktop", 0x501, 0x601), label)
+
+    def test_the_launch_uses_the_phase_one_deep_copy(self):
+        plan = self.plan()
+        ports = _BrokerPorts()
+        broker, _, _ = self.run_broker(ports, [nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 1),
+                                               nt.DebugEvent(nt.EXIT_PROCESS_DEBUG_EVENT, 1, 1, exit_code=0)], plan)
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            broker.run()
+        self.assertIsNot(ports.token_spec, plan.token)  # a caller's later mutation cannot reach the launch
+        self.assertEqual(ports.token_spec, nt.candidate_c2_token(USER))
+        self.assertIsNot(broker.plan, plan)
+        self.assertIsNone(plan.desktop)  # the caller's plan is never bound in place
 
     def test_phase_two_binds_only_the_witnessed_name(self):
         for attribute, value in (("station_name", "bad\\name"), ("station_name", ""),
@@ -1482,6 +1522,44 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
         self.assertNotIn("SetProcessWindowStation", self.names(kernel))
         self.assertEqual(kernel.station, 0x111)
         self.assertEqual(win._LIVE_PRIVATE_STATIONS, set())
+
+    def test_the_slot_is_claimed_atomically_before_the_first_call(self):
+        ports, kernel = self.ports()
+        reentrant = {}
+        real = kernel.CreateWindowStationW
+
+        def reenter(name, flags, access, attributes):
+            calls = len(kernel.log)
+            try:
+                ports.create_private_desktop(nt.candidate_c2_desktop("r2", USER))
+            except OSError as exc:
+                reentrant["refused"] = exc.errno
+            reentrant["no_call"] = len(kernel.log) == calls
+            return real(name, flags, access, attributes)
+
+        kernel.CreateWindowStationW = reenter
+        dll_fn = ports._user32().CreateWindowStationW
+        dll_fn.impl = reenter
+        desktop = ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(reentrant, {"refused": 170, "no_call": True})  # refused while the first is IN FLIGHT
+        self.assertEqual(len(win._LIVE_PRIVATE_STATIONS), 1)
+        ports.close_private_desktop(desktop)
+        self.assertEqual(win._LIVE_PRIVATE_STATIONS, set())
+
+    def test_the_slot_is_released_on_every_failure_path(self):
+        for options in ({"fail_create_desktop": True}, {"tamper_desktop": True}, {"existing_session_station": True}):
+            ports, kernel = self.ports(**options)
+            ports.c = type("C", (), {**{k: getattr(ports.c, k) for k in dir(ports.c) if not k.startswith("_")},
+                                     "get_last_error": staticmethod(lambda: 5)})
+            with self.assertRaises(OSError):
+                ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+            self.assertEqual(win._LIVE_PRIVATE_STATIONS, set(), options)
+        foreign = win._claim_station_slot()
+        ports, kernel = self.ports()
+        with self.assertRaises(OSError):
+            ports.create_private_desktop(nt.candidate_c2_desktop("r1", USER))
+        self.assertEqual(kernel.log, [])  # refused before ANY Win32 call
+        win._release_station_slot(foreign)
 
     def test_one_mediated_run_per_logon_session_in_this_process(self):
         ports, kernel = self.ports()
