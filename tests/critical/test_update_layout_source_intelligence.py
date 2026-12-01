@@ -821,6 +821,15 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         # The CANONICAL compensation census (the composer journeys' own
         # helper): every node outside the result's retained coordinates
         # equals the post-plan census; no prefix waiver.
+        after = census(self.root)
+        delta = {
+            "added": sorted(set(after) - set(before))[:40],
+            "removed": sorted(set(before) - set(after))[:40],
+            "changed": sorted(k for k in set(before) & set(after) if before[k] != after[k])[:40],
+            "retained": result.get("retained"),
+        }
+        sys.stderr.write("C2-CENSUS-DELTA " + json.dumps(delta) + "\n")  # compact diagnostics
+        self.maxDiff = 2000
         self.assert_compensated_exactly(before, result)
         names = [name for name, _d in seen]
         start, end = names.index("owner-enter"), names.index("owner-exit")
