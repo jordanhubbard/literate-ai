@@ -24,6 +24,7 @@ from literate_ai.contracts import canonical_identity
 
 OWNER = "framework"
 _PROOF = "P_fw"
+SUCCESSOR_CONSUMER = "successor-consumer"
 
 
 def _effects(public: dict) -> tuple[dict, ...]:
@@ -33,6 +34,17 @@ def _effects(public: dict) -> tuple[dict, ...]:
     for group in ACTION_GROUPS:
         for source, row in sorted(public[group].items()):
             rows.append({"kind": group, "path": source, "row": row, "proof": _PROOF})
+    # S1b: bound successor consumers (never edited by this owner); the
+    # composer requires a later owner's exact retirement of each.
+    for row in public.get("successor_consumers", ()):
+        rows.append(
+            {
+                "kind": SUCCESSOR_CONSUMER,
+                "path": row["path"],
+                "identity": row["identity"],
+                "proof": _PROOF,
+            }
+        )
     return tuple(rows)
 
 
@@ -292,6 +304,10 @@ def framework_step():
                 public, selection = observe_existing_framework_authority(
                     observe_project_layout(Path(root), predecessor=previous),
                     **options,
+                    # S1b: composed mode records bound successor consumers;
+                    # the composer admits them only when a later owner in
+                    # this graph retires exactly that path/identity.
+                    successor_consumers=True,
                 )
             except ProjectLayoutPlanError as exc:
                 identity, blockers = _blocked(exc.code, str(exc))
@@ -333,7 +349,13 @@ def framework_step():
             )
 
         def apply_bound(
-            self, root: Path, bound: dict, decisions: dict, plan, local_edits=None
+            self,
+            root: Path,
+            bound: dict,
+            decisions: dict,
+            plan,
+            local_edits=None,
+            consumer_retirement=None,
         ) -> dict:
             from literate_ai.adapters.project_layout_framework_ingress import (
                 close_observed_framework_selection,
@@ -347,7 +369,9 @@ def framework_step():
             identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
             token = bound["effects"][0]["token"]
             options = _metadata_admissions(Path(root), identities["metadata"])
-            live, selection = read_existing_framework_authority(Path(root), **options)
+            live, selection = read_existing_framework_authority(
+                Path(root), **options, successor_consumers=True
+            )
             try:
                 effects = list(_effects(live))
                 effects[0] = {**effects[0], "token": token}
@@ -372,6 +396,7 @@ def framework_step():
                         "framework_node": token,
                     },
                     local_edit_authorization=local_edits,
+                    consumer_retirement=consumer_retirement,
                     **options,
                 )
             finally:
@@ -421,6 +446,7 @@ def framework_step():
 
 __all__ = [
     "OWNER",
+    "SUCCESSOR_CONSUMER",
     "already_applied_link",
     "already_applied_plan",
     "applied_admissions",

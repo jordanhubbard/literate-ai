@@ -776,8 +776,13 @@ def _bind_original_ingress(imported_originals):
         approved_references=(),
         metadata_journal=None,
         lock_custody=None,
+        successor_consumers=False,
     ):
         """Use SAME observed snapshot/context and fresh original inputs throughout.
+
+        ``successor_consumers`` (S1b): only the update composer's framework
+        step passes it; the selection then records bound successor consumer
+        rows the composer must see retired (standalone keeps the blocker).
 
         ``lock_custody`` (F3): the metadata step's APPLIED journal directory.
         Only then may the source walk drop that owner's ROOT-location lock
@@ -794,6 +799,8 @@ def _bind_original_ingress(imported_originals):
         with framework_read_budget():
             if metadata_journal is not None and type(metadata_journal) is not str:
                 _fail("original metadata step identity required")
+            if type(successor_consumers) is not bool:
+                _fail("explicit successor consumer mode required")
             if (
                 type(approved_references) is not tuple
                 or len(approved_references) > 8192
@@ -1348,6 +1355,7 @@ def _bind_original_ingress(imported_originals):
                         if creation_blockers
                         else {}
                     ),
+                    **({"successor_consumers": True} if successor_consumers else {}),
                 )
                 destination_coordinates = tuple(
                     sorted(
@@ -1503,7 +1511,12 @@ def _bind_original_ingress(imported_originals):
                 raise
 
     def read_existing_framework_authority(
-        start, *, approved_references=(), metadata_journal=None, lock_custody=None
+        start,
+        *,
+        approved_references=(),
+        metadata_journal=None,
+        lock_custody=None,
+        successor_consumers=False,
     ):
         """Original finite header discovery; never call the old whole-tree planner."""
         _check()
@@ -1549,6 +1562,11 @@ def _bind_original_ingress(imported_originals):
                     else {}
                 ),
                 **({"lock_custody": lock_custody} if lock_custody is not None else {}),
+                **(
+                    {"successor_consumers": successor_consumers}
+                    if successor_consumers is not False
+                    else {}
+                ),
             )
 
     reference_functions = [

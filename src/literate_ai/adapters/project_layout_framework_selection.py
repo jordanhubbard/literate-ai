@@ -318,8 +318,16 @@ def select_existing_framework_authority(
     approved_references=(),
     _creation_coordinate_only=False,
     creation_blockers=(),
+    successor_consumers=False,
 ):
     """Project only original proved files; return public data + PRIVATE bytes.
+
+    ``successor_consumers`` (S1b, composed update only): a resident file that
+    consumes a moved framework coordinate is recorded as a BOUND successor
+    consumer row (path + exact captured identity) instead of a required owner.
+    The framework never edits it; the composer admits the plan only when a
+    later owner in the SAME update graph retires exactly that path/identity.
+    A standalone selection (the default) keeps the typed blocker.
 
     This is not an effect admission API. The original observer must prove source
     and app scope, bracket this projection with fresh original owners/Git, and
@@ -327,6 +335,7 @@ def select_existing_framework_authority(
     """
     if (
         type(_creation_coordinate_only) is not bool
+        or type(successor_consumers) is not bool
         or type(creation_blockers) is not tuple
     ):
         _fail("original inert projection flags required")
@@ -1336,6 +1345,7 @@ def select_existing_framework_authority(
             ).uri,
         }
         after[path] = rewritten
+    consumers = []
     owned_paths = (
         set(placements)
         | set(owned)
@@ -1369,6 +1379,27 @@ def select_existing_framework_authority(
                 old.encode() in content for old in moved
             )
         if references_moved or literal_moved:
+            row = observations.get(path, {})
+            if (
+                successor_consumers
+                and type(content) is bytes
+                and row.get("kind") == "file"
+                and row.get("identity") == _identity(content)
+                and path not in protected_paths
+                and not path.startswith("litai/")
+            ):
+                consumers.append(
+                    {
+                        "path": path,
+                        "identity": _identity(content),
+                        "owner": "original-reference-consumer",
+                        "reason": (
+                            "resident consumer of a moved framework coordinate; "
+                            "a later owner must retire exactly these bytes"
+                        ),
+                    }
+                )
+                continue
             blockers.append(
                 {
                     "path": path,
@@ -1415,6 +1446,8 @@ def select_existing_framework_authority(
         "reference_edits": reference_edits,
         "owned_creations": creation_rows,
         "required_owners": blockers,
+        # Bound only when present: every other plan identity is unchanged.
+        **({"successor_consumers": consumers} if consumers else {}),
         "renewal": ["normal destination producer currentness remains required"]
         + (
             ["documentation authority requires a fresh review after placement"]

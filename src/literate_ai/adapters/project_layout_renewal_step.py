@@ -250,6 +250,9 @@ def _endpoints(root: Path, framework):
     public, selection = observe_existing_framework_authority(
         observe_project_layout(root, predecessor=value.previous),
         **applied_admissions(root, value.previous),
+        # The framework step's own composed mode (S1b), so the identity is
+        # the SAME selection's.
+        successor_consumers=True,
     )
     try:
         if public["plan_identity"] != framework.plan_identity or (

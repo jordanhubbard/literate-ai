@@ -11,10 +11,12 @@ Run the detect-before-install skill's sample-worker profile first. Git and Git L
 one required source-control baseline on Linux, macOS, and Windows; an installed
 `git-lfs` executable alone does not prove that a checkout is hydrated.
 
-For a new build/test workspace, run:
+For a new build/test workspace, run the `scripts/checkout.py` program that ships beside
+this `SKILL.md`. Resolve it from this skill's own directory wherever the project places
+the skill; do not assume an application-root path:
 
 ```text
-python skills/agent/checkout-git-repository/scripts/checkout.py URL REVISION DESTINATION
+python <this-skill-directory>/scripts/checkout.py URL REVISION DESTINATION
 ```
 
 The command fetches the exact requested revision at depth one, verifies the resulting

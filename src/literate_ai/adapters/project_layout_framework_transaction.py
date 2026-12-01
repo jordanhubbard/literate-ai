@@ -771,6 +771,7 @@ def apply_framework_authority(
     metadata_journal=None,
     bound=None,
     local_edit_authorization=None,
+    consumer_retirement=None,
 ):
     """Use only actual observed ownership under the original caller's live lease.
 
@@ -819,6 +820,31 @@ def apply_framework_authority(
         )
     elif local_edit_authorization is not None:
         _fail("local edit authorization for a plan without P2-local placements")
+    # S1b: a plan with bound successor consumers applies ONLY under the
+    # composer's ISSUED, OPEN retirement capability for exactly this root,
+    # bound plan and consumer rows (a later content step of the SAME update
+    # retires each). A standalone/constructed ``bound`` never suffices.
+    consumers = "successor_consumers" in plan
+
+    def _require_retirement(current):
+        from literate_ai.adapters.project_layout_successor_consumer import (
+            require_consumer_retirement_authorization,
+        )
+
+        require_consumer_retirement_authorization(
+            consumer_retirement,
+            root=root,
+            framework_plan_identity=None if bound is None else bound["plan_identity"],
+            consumers={
+                row["path"]: row["identity"]
+                for row in current.get("successor_consumers", ())
+            },
+        )
+
+    if consumers:
+        _require_retirement(plan)
+    elif consumer_retirement is not None:
+        _fail("consumer retirement authorization for a plan without consumers")
     require_current_observed_framework_selection(selection)
     components = _component_records(selection, entries)
     # Reserving/creating known coordination can alter the source census. Retire
@@ -843,10 +869,14 @@ def apply_framework_authority(
                 if metadata_journal is None
                 else {"metadata_journal": metadata_journal}
             ),
+            **({"successor_consumers": True} if consumers else {}),
         )
         try:
             if fresh_plan["plan_identity"] != expected:
                 _fail("framework inputs changed while acquiring producer fences")
+            if consumers:
+                # Lifetime boundary: still the composer's open scope.
+                _require_retirement(fresh_plan)
             require_current_observed_framework_selection(selected)
             _component_records(selected, entries)
             source_fences()

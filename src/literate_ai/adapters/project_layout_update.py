@@ -956,6 +956,7 @@ def _plan_update_layout(
             selected, planned
         )
         blockers.extend(local_blockers)
+        blockers.extend(_successor_consumer_requirements(planned))
         if steps is None and state.state == LEGACY:
             blockers.extend(
                 _pending_owner_blockers(
@@ -1116,6 +1117,59 @@ def _local_edit_requirements(selected, planned):
         if path not in bound
     ]
     return blockers, dict(sorted(bound.items()))
+
+
+def _successor_consumer_requirements(planned) -> list[dict]:
+    """S1b: every bound successor consumer the framework owner recorded
+    (``{kind: successor-consumer, path, identity}``) must be RETIRED by
+    exactly one LATER content step effect naming the same path, ``before`` ==
+    that exact identity and ``after`` None. Anything else (no retirement, a
+    rewrite instead of a retirement, other bytes, an earlier step, two
+    retirements) is a typed blocker; it never grants. Shared by plan and
+    apply (``_plan_update_layout``), so the closure binds it."""
+    from literate_ai.adapters.project_layout_framework_step import (
+        SUCCESSOR_CONSUMER,
+    )
+
+    blockers = []
+    for index, item in enumerate(planned):
+        for effect in item.effects:
+            if type(effect) is not dict or effect.get("kind") != SUCCESSOR_CONSUMER:
+                continue
+            if item.owner != "framework":
+                _fail(
+                    "closure_changed",
+                    f"{item.owner}: successor consumer row from a foreign owner",
+                )
+            path, identity = effect.get("path"), effect.get("identity")
+            retiring = [
+                later
+                for later in planned[index + 1 :]
+                for row in later.effects
+                if later.owner == "content"
+                and type(row) is dict
+                and row.get("path") == path
+                and set(row) == {"path", "before", "after", "proof"}
+                and row.get("proof") == "content"
+                and row.get("before") == identity
+                and row.get("after") is None
+            ]
+            if len(retiring) != 1:
+                blockers.append(
+                    {
+                        "code": "project.layout.successor_consumer_unretired",
+                        "path": path,
+                        "owner": "framework",
+                        "owners": ["content"],
+                        "identity": identity,
+                        "reason": (
+                            "resident consumer of a moved framework coordinate "
+                            "is not retired by the content owner with exactly "
+                            "these bytes in this update"
+                        ),
+                    }
+                )
+    return blockers
 
 
 def _step_pending_qualification(planned) -> list[dict]:
@@ -1333,6 +1387,35 @@ def apply_update_layout(
             local_authorization = issue_local_edit_authorization(
                 issued_plan, framework_item, binding_item
             )
+        # S1b: ONE issued retirement capability for the framework step's
+        # bound successor consumers, recomputed by the issuer from the issued
+        # custody objects; closed when this operation's scope ends.
+        retirement, retirement_owner = None, None
+        consumer_plans = [
+            item
+            for item in issued_plan.planned
+            if any(
+                type(effect) is dict and effect.get("kind") == "successor-consumer"
+                for effect in item.effects
+            )
+        ]
+        if consumer_plans:
+            from literate_ai.adapters.project_layout_successor_consumer import (
+                consumer_retirement_operation,
+                issue_consumer_retirement_authorization,
+            )
+
+            contents = [item for item in issued_plan.planned if item.owner == "content"]
+            if len(consumer_plans) != 1 or len(contents) != 1:
+                _fail(
+                    "successor_consumer_unretired",
+                    "successor consumers need one framework and one content plan",
+                )
+            operation = locks.enter_context(consumer_retirement_operation(root))
+            retirement = issue_consumer_retirement_authorization(
+                operation, issued_plan, consumer_plans[0], contents[0]
+            )
+            retirement_owner = consumer_plans[0].owner
         coordination = layout_coordination(root)
         # PARTIAL continuation: the metadata step's ALREADY-APPLIED completed
         # journal is admitted beside the new envelope only by its own plan
@@ -1441,6 +1524,11 @@ def apply_update_layout(
                         **(
                             {"local_edits": local_authorization}
                             if step.name == local_owner
+                            else {}
+                        ),
+                        **(
+                            {"consumer_retirement": retirement}
+                            if step.name == retirement_owner
                             else {}
                         ),
                     )

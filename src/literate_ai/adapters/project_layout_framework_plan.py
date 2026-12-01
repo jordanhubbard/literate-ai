@@ -76,6 +76,12 @@ def decode_framework_authority_plan(value):
             "framework_git_state",
             *ACTION_GROUPS,
             "required_owners",
+            # S1b: present only when non-empty (composed update only).
+            *(
+                ("successor_consumers",)
+                if type(value) is dict and "successor_consumers" in value
+                else ()
+            ),
             "renewal",
             "applicable",
             "writes",
@@ -408,6 +414,25 @@ def decode_framework_authority_plan(value):
         text(row["reason"])
     for row in value["renewal"]:
         text(row)
+    if "successor_consumers" in value:
+        consumers = value["successor_consumers"]
+        if type(consumers) is not list or not consumers or len(consumers) > 8192:
+            _fail("bounded nonempty successor consumer rows required")
+        seen = set()
+        for row in consumers:
+            fields(row, ("path", "identity", "owner", "reason"))
+            path(row["path"])
+            identity(row["identity"])
+            text(row["reason"])
+            if (
+                row["owner"] != "original-reference-consumer"
+                or row["path"] in seen
+                or row["path"].startswith("litai/")
+                or any(row["path"] in value[group] for group in ACTION_GROUPS)
+                or any(item["path"] == row["path"] for item in value["required_owners"])
+            ):
+                _fail("successor consumer row is not one unowned resident file")
+            seen.add(row["path"])
     if value["applicable"] != (count > 0 and not value["required_owners"]):
         _fail("applicability does not match exact actions/requirements")
     body = {key: item for key, item in value.items() if key != "plan_identity"}
