@@ -41,15 +41,32 @@ from literate_ai.diagnostics import report_progress
 from literate_ai.evidence_ledger import (
     EvidenceNode,
     EvidenceRun,
+    ProcessSpawnError,
     attach_run,
     open_run,
     record_subprocess,
+)
+from literate_ai.gate_attempts import (
+    CONSUMER_BUSY_STATUS,
+    INFRASTRUCTURE_EXHAUSTED_STATUS,
+    MAX_GATE_ATTEMPTS,
+    CheckpointConsumerBusy,
+    GateAttempt,
+    InfrastructureFailure,
+    checkpoint_consumer,
+    new_runner_nonce,
+    retain_attempt,
+    source_match,
+    source_observation,
+    spawn_failure,
+    utc_now,
 )
 
 SCHEMA_VERSION = 1
 PYTHON_SCHEMA_VERSION = 4
 PIN_CHECKPOINT_VERSION = PYTHON_SCHEMA_VERSION
 GateRunner = Callable[..., int]
+MAKE_GATE_SPAWN_PRODUCER = "literate_ai.test_checkpointing/make-gate-spawn@1"
 
 
 def _run_gate(runner: GateRunner, gate: str, node: EvidenceNode | None) -> int:
@@ -194,7 +211,8 @@ class CheckpointMarkerStore:
         self.node_ids.clear()
         self.completion_order.clear()
         if not self.annotations:
-            reset_checkpoint(self.state_path)
+            # Called by the consumer that already holds the state's lock.
+            self.state_path.unlink(missing_ok=True)
             return
         self._store()
 
@@ -612,7 +630,13 @@ def _store_completed_with_nodes(
 
 
 def reset_checkpoint(state_path: Path) -> None:
-    state_path.unlink(missing_ok=True)
+    """Remove repair progress; refused while a consumer holds the state.
+
+    Retained infrastructure attempt records are not progress and are kept.
+    """
+
+    with checkpoint_consumer(state_path):
+        state_path.unlink(missing_ok=True)
 
 
 def run_gates(
@@ -627,6 +651,7 @@ def run_gates(
     gate_pins: Mapping[str, Pin] | None = None,
     dispatch: PinDispatchService | None = None,
     required_gates: Sequence[str] = (),
+    max_attempts: int = MAX_GATE_ATTEMPTS,
 ) -> int:
     """Run every gate in order and stop at the first failure.
 
@@ -636,6 +661,11 @@ def run_gates(
     no repair resume and no stored-receipt skip. A pin, whether resolved here or
     supplied by the caller, is a report coordinate, not proof of coverage, so
     ``gate_pins`` and the receipts or trust of ``dispatch`` never skip a gate.
+
+    One consumer holds ``state_path`` for the whole run, and a source change
+    observed between the start and the end fails the run (row 6). Only a typed
+    :class:`InfrastructureFailure` from the runner is retried, at most
+    ``max_attempts`` times in all, and every attempt is retained (row 7).
     """
 
     if not gates or len(set(gates)) != len(gates):
@@ -644,7 +674,122 @@ def run_gates(
         gate not in gates for gate in required_gates
     ):
         raise ValueError("required gates must be unique members of the selected plan")
+    if not 1 <= max_attempts <= MAX_GATE_ATTEMPTS:
+        raise ValueError(f"max_attempts must be between 1 and {MAX_GATE_ATTEMPTS}")
     root = project_root or Path.cwd()
+    try:
+        with checkpoint_consumer(state_path):
+            return _run_gates_held(
+                suite=suite,
+                gates=gates,
+                state_path=state_path,
+                runner=runner,
+                evidence_run=evidence_run,
+                evidence_parent=evidence_parent,
+                root=root,
+                gate_pins=gate_pins,
+                max_attempts=max_attempts,
+            )
+    except CheckpointConsumerBusy as exc:
+        print(f"checkpoint: refused; {exc}", file=sys.stderr, flush=True)
+        return CONSUMER_BUSY_STATUS
+
+
+def _gate_attempt(
+    *,
+    state_path: Path,
+    suite: str,
+    gate: str,
+    pin: Pin,
+    attempt: int,
+    runner: GateRunner,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+) -> tuple[GateAttempt, int | None, str | None]:
+    nonce = new_runner_nonce()
+    job = f"{suite}/{gate}"
+    started = utc_now()
+    node_id = None
+    producer = "gate-runner"
+    try:
+        if evidence_run is None:
+            result = runner(gate)
+        else:
+            path = f"release/gate/{suite}/{gate}"
+            context = evidence_run.node(
+                path if attempt == 1 else f"{path}/attempt-{attempt}",
+                operation="release.gate.checkpoint",
+                parent=evidence_parent,
+                pins={
+                    "gate": gate,
+                    "pin": pin.identity.uri,
+                    "attempt": attempt,
+                    "runner_nonce": nonce,
+                    "job": job,
+                },
+            )
+            with context as node:
+                node_id = node.node_id
+                result = _run_gate(runner, gate, node)
+    except InfrastructureFailure as exc:
+        return (
+            GateAttempt(
+                job,
+                attempt,
+                nonce,
+                exc.producer,
+                "infrastructure",
+                exc.reason,
+                started,
+                utc_now(),
+            ),
+            None,
+            node_id,
+        )
+    except Exception as exc:
+        # Not infrastructure: retain the attempt as failed, then propagate.
+        retain_attempt(
+            state_path,
+            GateAttempt(
+                job,
+                attempt,
+                nonce,
+                producer,
+                "failed",
+                f"exception:{type(exc).__name__}",
+                started,
+                utc_now(),
+            ),
+        )
+        raise
+    return (
+        GateAttempt(
+            job,
+            attempt,
+            nonce,
+            producer,
+            "passed" if result == 0 else "failed",
+            None if result == 0 else f"exit:{result}",
+            started,
+            utc_now(),
+        ),
+        result,
+        node_id,
+    )
+
+
+def _run_gates_held(
+    *,
+    suite: str,
+    gates: Sequence[str],
+    state_path: Path,
+    runner: GateRunner,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+    root: Path,
+    gate_pins: Mapping[str, Pin] | None,
+    max_attempts: int,
+) -> int:
     if evidence_run is None:
         evidence_run = attach_run(root)
     catalog = (
@@ -655,6 +800,7 @@ def run_gates(
     missing = [gate for gate in gates if gate not in catalog]
     if missing:
         raise ValueError(f"gate {missing[0]!r} has no pin")
+    source_before = source_observation(root)
     markers = CheckpointMarkerStore(state_path, suite)
     # Earlier progress cannot be reused when gate inputs are not covered.
     markers.reset_repair_progress()
@@ -662,17 +808,36 @@ def run_gates(
     for gate in gates:
         pin = catalog[gate]
         print(f"checkpoint: run {gate}", flush=True)
-        if evidence_run is None:
-            result = runner(gate)
-        else:
-            context = evidence_run.node(
-                f"release/gate/{suite}/{gate}",
-                operation="release.gate.checkpoint",
-                parent=evidence_parent,
-                pins={"gate": gate, "pin": pin.identity.uri},
+        attempt = 1
+        while True:
+            record, result, node_id = _gate_attempt(
+                state_path=state_path,
+                suite=suite,
+                gate=gate,
+                pin=pin,
+                attempt=attempt,
+                runner=runner,
+                evidence_run=evidence_run,
+                evidence_parent=evidence_parent,
             )
-            with context as node:
-                result = _run_gate(runner, gate, node)
+            retain_attempt(state_path, record)
+            if record.outcome != "infrastructure":
+                break
+            print(
+                f"checkpoint: {gate} attempt {attempt} did not start "
+                f"({record.producer}: {record.reason}); retained as infrastructure",
+                file=sys.stderr,
+                flush=True,
+            )
+            if attempt >= max_attempts:
+                print(
+                    f"checkpoint: stop; {gate} infrastructure retries exhausted "
+                    f"after {attempt} attempt(s); no gate result exists",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return INFRASTRUCTURE_EXHAUSTED_STATUS
+            attempt += 1
         if result != 0:
             print(
                 f"checkpoint: stop after {gate} failed; gate input coverage is "
@@ -681,14 +846,60 @@ def run_gates(
                 flush=True,
             )
             return result
+        if attempt > 1:
+            print(
+                f"checkpoint: {gate} passed on attempt {attempt} after "
+                f"{attempt - 1} retained infrastructure failure(s)",
+                flush=True,
+            )
         # Progress of this run only: the next run resets it before any gate.
         marker = service.record_step(pin, gate)
-        if evidence_run is not None:
-            markers.node_ids[gate] = node.node_id
+        if evidence_run is not None and node_id is not None:
+            markers.node_ids[gate] = node_id
             markers.save(marker)
+    if not _closing_source_check(
+        root, source_before, suite, evidence_run, evidence_parent
+    ):
+        return 1
     markers.reset_repair_progress()
     print("checkpoint: complete; reset to the beginning for the next run", flush=True)
     return 0
+
+
+def _closing_source_check(
+    root: Path,
+    before: str,
+    suite: str,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+) -> bool:
+    """Fail a run whose Git subject changed while it ran (TEST-CACHE-001 row 6)."""
+
+    after = source_observation(root)
+    match = source_match(before, after)
+    if evidence_run is not None:
+        with evidence_run.node(
+            f"release/gate/{suite}/closing-source-check",
+            operation="release.gate.closing-source-check",
+            parent=evidence_parent,
+            pins={
+                "source_before": before,
+                "source_after": after,
+                "source_match": match,
+            },
+        ) as node:
+            if match in {"changed-during-run", "unknown"}:
+                node.fail(f"closing source check: {match}")
+    if match in {"changed-during-run", "unknown"}:
+        print(
+            f"checkpoint: FAILED; closing source check is {match} "
+            f"(before {before}, after {after}), so no result is bound to one "
+            "source state",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    return True
 
 
 def _suite_selection(
@@ -1009,16 +1220,51 @@ def run_unittest_suite(
     workers: str | int = 1,
     worker_timeout: float = 3600,
 ) -> int:
-    from literate_ai.parallel_unittests import (
-        ParallelSuite,
-        available_workers,
-        requires_native_cargo_custody,
-    )
+    from literate_ai.parallel_unittests import available_workers
 
     worker_count = available_workers(workers)
     if not 0 < worker_timeout < float("inf"):
         raise ValueError("worker timeout must be positive and finite")
     state_path = state_path.resolve()
+    try:
+        with checkpoint_consumer(state_path):
+            return _run_unittest_suite_held(
+                suite,
+                state_path=state_path,
+                stream=stream,
+                verbosity=verbosity,
+                pin=pin,
+                project_root=project_root,
+                context_identity=context_identity,
+                release_evidence=release_evidence,
+                report_path=report_path,
+                worker_count=worker_count,
+                worker_timeout=worker_timeout,
+            )
+    except CheckpointConsumerBusy as exc:
+        print(f"checkpoint: refused; {exc}", file=stream, flush=True)
+        return CONSUMER_BUSY_STATUS
+
+
+def _run_unittest_suite_held(
+    suite: unittest.TestSuite,
+    *,
+    state_path: Path,
+    stream: TextIO,
+    verbosity: int,
+    pin: Pin | None,
+    project_root: Path | None,
+    context_identity: ContentIdentity | None,
+    release_evidence: bool,
+    report_path: Path | None,
+    worker_count: int,
+    worker_timeout: float,
+) -> int:
+    from literate_ai.parallel_unittests import (
+        ParallelSuite,
+        requires_native_cargo_custody,
+    )
+
     tests, test_keys_tuple = _suite_selection(suite)
     test_ids = tuple(test.id() for test in tests)
     test_keys: list[str] = list(test_keys_tuple)
@@ -1026,6 +1272,7 @@ def run_unittest_suite(
     for test, key in zip(tests, test_keys, strict=True):
         test_key_by_object.setdefault(id(test), []).append(key)
     root = project_root or Path.cwd()
+    source_before = source_observation(root)
     bound = pin if pin is not None else _resolve_unittest_pin(root, test_keys, tests)
     if bound.pipeline != tuple(test_keys):
         bound = replace(bound, pipeline=tuple(test_keys))
@@ -1151,6 +1398,8 @@ def run_unittest_suite(
     markers.record_report(report)
     if not result.wasSuccessful():
         return 1
+    if not _closing_source_check(root, source_before, "python-unittest", None, None):
+        return 1
     markers.reset_repair_progress()
     return 0
 
@@ -1275,7 +1524,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     if arguments.reset:
-        reset_checkpoint(state_path)
+        try:
+            reset_checkpoint(state_path)
+        except CheckpointConsumerBusy as exc:
+            print(f"checkpoint: reset refused; {exc}", file=sys.stderr)
+            return CONSUMER_BUSY_STATUS
         print(f"checkpoint: reset {state_path}")
         return 0
     if not arguments.gates:
@@ -1295,20 +1548,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         report_progress(f"Release evidence root: {evidence_run.root}")
 
     def run_make(gate: str, *, evidence_node: EvidenceNode | None = None) -> int:
-        if evidence_run is None:
-            return subprocess.run(
-                [arguments.make, "--no-print-directory", gate], check=False
-            ).returncode
-        completed = record_subprocess(
-            [arguments.make, "--no-print-directory", gate],
-            cwd=project_root,
-            run=evidence_run,
-            parent=evidence_node.node_id if evidence_node is not None else None,
-            path=f"release/gate/{arguments.suite}/{gate}",
-            operation="release.gate",
-            node=evidence_node,
-            tee=True,
-        )
+        # The owning producer of infrastructure retry: only a transient failure
+        # to spawn the gate process (before any gate work) is infrastructure.
+        try:
+            if evidence_run is None:
+                return subprocess.run(
+                    [arguments.make, "--no-print-directory", gate], check=False
+                ).returncode
+            completed = record_subprocess(
+                [arguments.make, "--no-print-directory", gate],
+                cwd=project_root,
+                run=evidence_run,
+                parent=evidence_node.node_id if evidence_node is not None else None,
+                path=f"release/gate/{arguments.suite}/{gate}",
+                operation="release.gate",
+                node=evidence_node,
+                tee=True,
+            )
+        except OSError as exc:
+            # subprocess.run raises OSError only from its spawn; the ledger path
+            # types its spawn failure, so log or transcript errors never qualify.
+            if evidence_run is not None and not isinstance(exc, ProcessSpawnError):
+                raise
+            failure = spawn_failure(MAKE_GATE_SPAWN_PRODUCER, exc)
+            if failure is None:
+                raise
+            raise failure from exc
         return completed.returncode
 
     evidence_context = (

@@ -157,6 +157,10 @@ def _digest_bytes(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
+class ProcessSpawnError(OSError):
+    """The child process could not be created; no child work started."""
+
+
 class EvidenceRun:
     """One run directory and its append-only ledger."""
 
@@ -1028,15 +1032,18 @@ def _run_streaming(
     files: dict[str, Any] = {}
     threads: list[threading.Thread] = []
     try:
-        process = subprocess.Popen(
-            list(argv),
-            cwd=cwd,
-            env=dict(environment),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            **ownership.popen_options,
-        )
+        try:
+            process = subprocess.Popen(
+                list(argv),
+                cwd=cwd,
+                env=dict(environment),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **ownership.popen_options,
+            )
+        except OSError as exc:
+            raise ProcessSpawnError(exc.errno, exc.strerror, exc.filename) from exc
         ownership.bind(process.pid)
         if stdout_file is not None:
             try:
@@ -1531,6 +1538,7 @@ def prune_runs(
 
 
 __all__ = [
+    "ProcessSpawnError",
     "EVIDENCE_LEDGER_SCHEMA",
     "EVIDENCE_NODE_SCHEMA",
     "EVIDENCE_PARENT_ENVIRONMENT",

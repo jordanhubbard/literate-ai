@@ -37,6 +37,7 @@ WINDOWS_RELEASE_GATES = (
     "lint",
     "openspec",
     "wheel-and-tests",
+    "installed-e2e",
 )
 LEDGER_NODE_SCHEMA = "literate-ai/evidence-ledger-node@1"
 MAX_LEDGER_BYTES = 16 * 1024 * 1024

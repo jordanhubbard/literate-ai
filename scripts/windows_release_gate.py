@@ -24,7 +24,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPORARY = ROOT.with_name(ROOT.name + ".tmp")
-STEPS = ("preflight", "environment", "compile", "lint", "openspec", "wheel", "tests")
+STEPS = (
+    "preflight",
+    "environment",
+    "compile",
+    "lint",
+    "openspec",
+    "wheel",
+    "tests",
+    "installed-e2e",
+)
 _COMPILED = (
     "tests/conformance/support/sample_runner.py",
     "scripts/run_samples.py",
@@ -66,6 +75,7 @@ E4_GATES = (
     "lint",
     "openspec",
     "wheel-and-tests",
+    "installed-e2e",
 )
 
 
@@ -354,6 +364,27 @@ def _run(argv: list[str], environment: dict[str, str], *, step: str) -> None:
     elapsed = round(time.monotonic() - started, 1)
     _pytest_outcome(argv, completed.returncode, step, elapsed)
     print(f"[windows-release-gate] {step}: passed in {elapsed}s", flush=True)
+
+
+def installed_e2e_command(python: Path, temporary: Path | None) -> list[str]:
+    """The installed-e2e gate, run by the gate environment's interpreter.
+
+    On Windows the PREFIX workspace is the run's short retained ``wg-`` root
+    beside the checkout (kept outside it so project discovery never adopts this
+    repository); elsewhere it is ``_build``. Every invocation executes; there is
+    no result reuse.
+    """
+
+    build_root = temporary if temporary is not None else ROOT / "_build"
+    return [
+        str(python),
+        "scripts/installed_e2e_gate.py",
+        "--repository",
+        str(ROOT),
+        "--build-root",
+        str(build_root),
+        "--require-clean-source",
+    ]
 
 
 def _profiled(python: Path, name: str, reports: Path, pytest_args: list[str]):
@@ -824,6 +855,15 @@ def main(argv: list[str] | None = None) -> int:
             _run(wheel_command, environment, step="wheel")
         elif "tests" in selected:
             _run_tests(python, args.test_workers, environment, temporary=temporary)
+        if "installed-e2e" in selected:
+            # TEST-CACHE-001 row 8: the same installed-CLI proof `make
+            # release-check` runs, against the committed HEAD of a clean tree.
+            with evidence.gate("installed-e2e"):
+                _run(
+                    installed_e2e_command(python, temporary),
+                    environment,
+                    step="installed-e2e",
+                )
     except GateFailure as exc:
         print(f"[windows-release-gate] FAILED: {exc}", file=sys.stderr, flush=True)
         if evidence is not None:

@@ -639,6 +639,11 @@ jobs:
         # The step harness retains the smoke run as E3 evidence; the command and
         # its exit status are unchanged.
         run: python scripts/litai_step.py --name wheel-check -- python scripts/wheel_smoke.py --require-cache-continuation
+      - name: Run the installed-CLI end-to-end proof of the committed HEAD
+        if: matrix.task == 'windows-gates'
+        # TEST-CACHE-001 row 8: the gate `make release-check` runs on POSIX. It
+        # always executes and refuses a dirty tree; the harness retains it.
+        run: python scripts/litai_step.py --name installed-e2e -- python scripts/installed_e2e_gate.py --repository . --build-root _build --require-clean-source
       - name: Upload the smoke-tested wheel and exact manifest
         if: matrix.task == 'windows-gates'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
