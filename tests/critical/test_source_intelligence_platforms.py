@@ -898,6 +898,78 @@ class _WinPorts:
     def close(self, handle):
         self.closed.append(handle)
 
+    def create_output(self, path, share, sddl):
+        self.events.append(("create_output", path, share, sddl))
+        if path.endswith(getattr(self, "fail_output", "\0")):
+            raise OSError(80, "exists")
+        handle = next(self.handles)
+        self.ids[handle] = (2, handle)
+        self.data = getattr(self, "data", {})
+        self.data[handle] = b""
+        return handle, (2, handle)
+
+    def duplicate_into(self, process, handle, access):
+        self.events.append(("duplicate", process, handle, access))
+        return 0x400 + handle
+
+    def read_held(self, handle, limit):
+        return self.data[handle][:limit]
+
+
+class WindowsOutputObjectTests(unittest.TestCase):
+    """Broker-owned output objects (ADR 0082 §12): created and held share-READ
+    with a protected DACL, duplicated into the provider with read/write only,
+    read back through the held handle. UNQUALIFIED; no mediation exists."""
+
+    root = os.path.abspath(os.sep + "run")
+
+    def test_outputs_are_created_share_read_with_the_protected_dacl(self):
+        ports = _WinPorts()
+        held = win.hold_outputs(ports, self.root, win.OUTPUT_NAMES, "S-1-5-21-1-2-3-1001")
+        made = [e for e in ports.events if e[0] == "create_output"]
+        self.assertEqual([os.path.basename(e[1]) for e in made], list(win.OUTPUT_NAMES))
+        self.assertEqual({e[2] for e in made}, {win.FILE_SHARE_READ})
+        self.assertTrue(all(e[3].startswith("O:S-1-5-21-1-2-3-1001D:P(") and "OW)" in e[3] for e in made))
+        self.assertNotIn("0x12019f", made[0][3])  # never generic write in the DACL
+        granted = win.grant_outputs(ports, 77, held)
+        self.assertEqual(set(granted), set(win.OUTPUT_NAMES))
+        self.assertEqual({e[3] for e in ports.events if e[0] == "duplicate"}, {win.OUTPUT_ACCESS})
+        self.assertFalse(win.OUTPUT_ACCESS & 0x00010000)  # no DELETE
+        ports.data[held[0].handle] = b"P" * 10
+        self.assertEqual(win.read_output(ports, held[0], 10), b"P" * 10)
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            win.read_output(ports, held[0], 9)
+
+    def test_a_failed_create_releases_every_held_output(self):
+        ports = _WinPorts()
+        ports.fail_output = "codegraph.db-shm"
+        with self.assertRaises(OSError):
+            win.hold_outputs(ports, self.root, win.OUTPUT_NAMES, "S-1-5-21-1-2-3-1001")
+        self.assertEqual(sorted(ports.closed), sorted(ports.ids))
+        self.assertEqual(len(ports.closed), 2)
+
+    def test_a_substituted_output_refuses_and_releases(self):
+        ports = _WinPorts()
+        ports.swap = 100
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            win.hold_outputs(ports, self.root, ("codegraph.db",), "S-1-5-21-1-2-3-1001")
+        self.assertEqual(ports.closed, [100])
+
+    def test_a_name_with_a_separator_refuses(self):
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            win.hold_outputs(_WinPorts(), self.root, ("../x",), "S-1-5-21-1-2-3-1001")
+
+    def test_production_still_refuses(self):
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            win.require_windows_support(sb_deadline())
+        self.assertIn("mediation", raised.exception.message)
+
+
+def sb_deadline():
+    from literate_ai.source_intelligence_broker import Deadline
+
+    return Deadline(30)
+
 
 class WindowsDesignTests(unittest.TestCase):
     """Ordering and refusal invariants of the UNQUALIFIED Windows design."""

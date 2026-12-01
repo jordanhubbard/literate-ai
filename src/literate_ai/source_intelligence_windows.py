@@ -127,7 +127,9 @@ STATUS = {
     "qualification evidence only",
     "qualified": False,
     "unqualified_reason": "never executed on Windows; native qualification not yet run",
-    "blocked": "same-user by-path output authenticity (no unprivileged mechanism; proposals only)",
+    "blocked": "same-user by-path output authenticity: broker-owned share-exclusive output objects are "
+    "implemented (UNQUALIFIED), the NT-debugger mediation of the provider's by-path opens is NOT; "
+    "input confinement (restricted SIDs) and a broker protected from birth are also open",
 }
 
 
@@ -175,6 +177,10 @@ class WindowsPorts(Protocol):
     def terminate_process(self, process: int) -> None: ...
     def wait_process(self, process: int, timeout_ms: int) -> bool: ...
     def close(self, handle: int) -> None: ...
+    # Broker-owned output objects (ADR 0082 §12 Windows authenticity design; UNQUALIFIED).
+    def create_output(self, path: str, share: int, sddl: str | None) -> tuple[int, tuple]: ...
+    def duplicate_into(self, process: int, handle: int, access: int) -> int: ...
+    def read_held(self, handle: int, limit: int) -> bytes: ...
 
 
 def _components(path: str) -> Iterable[str]:
@@ -245,6 +251,92 @@ def plan_launch(
         for item in held:
             ports.close(item.handle)
         raise
+
+
+# ---------------------------------------------------------------------------
+# Broker-owned output objects (the designed Windows output-authenticity
+# mechanism, ADR 0082 §12). UNQUALIFIED and NOT WIRED into any production
+# entry: require_windows_support still refuses typed. What exists: the broker
+# CREATES each output name itself (CREATE_NEW) and HOLDS the creating handle
+# sharing READ only, so every other write open fails with a sharing violation
+# whatever the DACL; the file DACL is protected (OWNER RIGHTS and the user get
+# read only); the provider's ONLY write handles are DuplicateHandle copies (the
+# Windows analogue of ADDFD); the broker reads back through its held handle.
+# What does NOT exist: the NT-debugger mediation that maps the provider's
+# by-path opens of these names onto the duplicated handles. Without it the
+# UNMODIFIED provider opens its outputs by path and is itself denied.
+
+OUTPUT_NAMES = ("codegraph.db", "codegraph.db-wal", "codegraph.db-shm", "codegraph.db-journal")
+OUTPUT_SHARE = FILE_SHARE_READ  # writers excluded by the share mode, not only the DACL
+FILE_GENERIC_READ = 0x00120089
+FILE_GENERIC_WRITE = 0x00120116
+OUTPUT_ACCESS = FILE_GENERIC_READ | FILE_GENERIC_WRITE  # no DELETE, no WRITE_DAC/WRITE_OWNER
+_DEFAULT_SDDL = object()
+
+
+def output_object_sddl(user_sid: str) -> str:
+    """A PROTECTED file DACL: OWNER RIGHTS (removing the owner's implicit
+    READ_CONTROL|WRITE_DAC) and the user SID get generic read only. It governs
+    LATER opens; the broker's creating handle keeps the access it requested."""
+    mask = f"0x{FILE_GENERIC_READ:x}"
+    return f"O:{user_sid}D:P(A;;{mask};;;OW)(A;;{mask};;;{user_sid})"
+
+
+@dataclass(frozen=True)
+class HeldOutput:
+    key: str  # the output name
+    path: str
+    handle: int
+    file_id: tuple
+
+
+def hold_outputs(
+    ports: WindowsPorts, directory: str, names: Iterable[str], user_sid: str, *,
+    share: int = OUTPUT_SHARE, sddl=_DEFAULT_SDDL,
+) -> tuple[HeldOutput, ...]:
+    """Create and hold every output name (reparse-free directory, CREATE_NEW,
+    file-id bound). Any failure releases every object already held. ``share``
+    and ``sddl`` are parameters ONLY so a native control can widen them; the
+    defaults are the design."""
+    for component in _components(directory):  # every component a plain directory, never a reparse point
+        try:
+            metadata = ports.lstat(component)
+        except OSError as exc:
+            _refuse(UNAVAILABLE, f"a Windows broker output directory is unavailable: {component} ({exc})")
+        if stat_is_link_or_reparse(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            _refuse(UNAVAILABLE, f"a Windows broker output directory is not a plain directory: {component}")
+    descriptor = output_object_sddl(user_sid) if sddl is _DEFAULT_SDDL else sddl
+    held: list[HeldOutput] = []
+    try:
+        for name in names:
+            if os.sep in name or (os.altsep and os.altsep in name) or name in ("", ".", ".."):
+                _refuse(UNAVAILABLE, f"an output name is not one plain name: {name!r}")
+            path = os.path.join(directory, name)
+            handle, identity = ports.create_output(path, share, descriptor)
+            held.append(HeldOutput(name, path, handle, identity))
+            if ports.file_id(handle) != identity:
+                _refuse(UNAVAILABLE, f"a Windows broker output was substituted: {path}")
+        return tuple(held)
+    except BaseException:
+        for item in held:
+            ports.close(item.handle)
+        raise
+
+
+def grant_outputs(ports: WindowsPorts, process: int, outputs: Iterable[HeldOutput]) -> dict[str, int]:
+    """Duplicate each held object into the (suspended) provider with
+    ``OUTPUT_ACCESS`` only: the provider's handles are exactly these."""
+    return {item.key: ports.duplicate_into(process, item.handle, OUTPUT_ACCESS) for item in outputs}
+
+
+def read_output(ports: WindowsPorts, item: HeldOutput, limit: int) -> bytes:
+    """Read back through the broker's HELD handle (never by path), bounded."""
+    if ports.file_id(item.handle) != item.file_id:
+        _refuse(UNAVAILABLE, f"a Windows broker output was substituted: {item.path}")
+    data = ports.read_held(item.handle, limit + 1)
+    if len(data) > limit:
+        _refuse(UNAVAILABLE, f"a Windows broker output exceeds its limit: {item.path}")
+    return data
 
 
 class WindowsBroker:
@@ -476,6 +568,9 @@ class Win32Ports:  # pragma: no cover - Windows only
             P(SID_AND_ATTRIBUTES), P(HANDLE))
         self.ConvertStringSecurityDescriptorToSecurityDescriptorW = declare(
             adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", BOOL, LPCWSTR, DWORD, P(LPVOID), P(c.c_ulong))
+        self.DuplicateHandle = declare(k32, "DuplicateHandle", BOOL, HANDLE, HANDLE, HANDLE, P(HANDLE), DWORD, BOOL, DWORD)
+        self.ReadFile = declare(k32, "ReadFile", BOOL, HANDLE, LPVOID, DWORD, P(DWORD), LPVOID)
+        self.SetFilePointerEx = declare(k32, "SetFilePointerEx", BOOL, HANDLE, c.c_int64, P(c.c_int64), DWORD)
         self.CreateProcessAsUserW = declare(
             adv, "CreateProcessAsUserW", BOOL, HANDLE, LPCWSTR, LPWSTR, P(SECURITY_ATTRIBUTES),
             P(SECURITY_ATTRIBUTES), BOOL, DWORD, LPVOID, LPCWSTR, P(STARTUPINFOEXW), P(PROCESS_INFORMATION))
@@ -611,6 +706,48 @@ class Win32Ports:  # pragma: no cover - Windows only
                 self.LocalFree(sid)
             self.CloseHandle(own)
 
+    CREATE_NEW = 1
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    GENERIC_WRITE = 0x40000000
+
+    def create_output(self, path: str, share: int, sddl):
+        c = self.c
+        attributes = descriptor = None
+        if sddl is not None:
+            attributes, descriptor = self._attributes(sddl)
+        try:
+            handle = self.CreateFileW(path, self.GENERIC_READ | self.GENERIC_WRITE, share,
+                                      c.byref(attributes) if attributes is not None else None,
+                                      self.CREATE_NEW, self.FILE_ATTRIBUTE_NORMAL, None)
+            handle = self._handle(handle, f"CreateFileW(CREATE_NEW {path})")
+        finally:
+            if descriptor is not None:
+                self.LocalFree(descriptor)
+        try:
+            return handle, self.file_id(handle)
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+
+    def duplicate_into(self, process: int, handle: int, access: int) -> int:
+        target = self.c.c_void_p()
+        self._check(self.DuplicateHandle(self.GetCurrentProcess(), handle, process, self.c.byref(target), access, False, 0),
+                    "DuplicateHandle(output)")
+        return self._handle(target, "DuplicateHandle(output)")
+
+    def read_held(self, handle: int, limit: int) -> bytes:
+        c = self.c
+        self._check(self.SetFilePointerEx(handle, 0, None, 0), "SetFilePointerEx")
+        chunks, total = [], 0
+        while total < limit:
+            buffer = c.create_string_buffer(min(1 << 20, limit - total))
+            got = c.c_uint32()
+            self._check(self.ReadFile(handle, buffer, len(buffer), c.byref(got), None), "ReadFile(output)")
+            if not got.value:
+                break
+            chunks.append(buffer.raw[:got.value]); total += got.value
+        return b"".join(chunks)
+
     def _attributes(self, sddl: str):
         c = self.c
         pointer = c.c_void_p()
@@ -721,6 +858,10 @@ __all__ = [
     "Win32Ports",
     "win32_structures",
     "plan_launch",
+    "hold_outputs",
+    "grant_outputs",
+    "read_output",
+    "output_object_sddl",
     "protected_object_sddl",
     "require_no_reparse",
     "require_windows_support",
