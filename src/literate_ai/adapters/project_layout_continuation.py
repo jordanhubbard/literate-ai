@@ -11,7 +11,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import types
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -1250,13 +1249,20 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
         _fail("recovery_pending", "catalog continuation already retains intent")
     # No automatic recursive cleanup: an interrupted/colliding private stage is
     # retained for inspection, never confused with authority to delete originals.
+    from literate_ai.adapters.project_layout_filesystem import (
+        create_witnessed_directory,
+        create_witnessed_stage,
+    )
+
+    # Shared journal parent: name-filtered shared-parent creating witness for
+    # the top stage; strict private-parent helper for its children.
     with _parent_scope(namespace, destination.parent):
-        incoming = Path(
-            tempfile.mkdtemp(prefix=".catalog-placement-", dir=destination.parent)
-        )
+        incoming = create_witnessed_stage(
+            destination.parent, ".catalog-placement-"
+        ).path
     for name in _journal_directories(_JOURNAL):
         with _parent_scope(namespace, incoming):
-            (incoming / name).mkdir(mode=0o700)
+            create_witnessed_directory(incoming / name, 0o700)
     payload_security = {}
     for ordinal, (source, entry) in enumerate(entries.items()):
         owner._require_worktree_members(root, (source, entry["destination"]))
@@ -1294,10 +1300,6 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
             _expected_copy_security(_security(root / source), mode),
         )
         entry.update(node=node, slot=slot, after_node=after_node)
-    from literate_ai.adapters.project_layout_filesystem import (
-        create_witnessed_directory,
-    )
-
     created = {"directories": {}, "coordination": {}, "history": {}}
     for row in new.values():
         staged = incoming / "directories" / row["slot"]

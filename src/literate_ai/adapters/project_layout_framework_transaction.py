@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
 from pathlib import Path
 
 from literate_ai import projects
@@ -604,13 +603,21 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
     )
     if os.path.lexists(destination):
         _fail("original framework intent is already pending")
+    from literate_ai.adapters.project_layout_filesystem import (
+        create_witnessed_directory,
+        create_witnessed_stage,
+    )
+
+    # The top stage sits under the SHARED journal parent: the name-filtered
+    # shared-parent creating witness (not mkdtemp); its children under the
+    # now-private stage use the strict private-parent helper.
     with native._parent_scope(namespace, destination.parent):
-        incoming = Path(
-            tempfile.mkdtemp(prefix=".framework-placement-", dir=destination.parent)
-        )
+        incoming = create_witnessed_stage(
+            destination.parent, ".framework-placement-"
+        ).path
     for name in _DIRECTORIES:
         with native._parent_scope(namespace, incoming):
-            (incoming / name).mkdir(mode=0o700)
+            create_witnessed_directory(incoming / name, 0o700)
     payload_security = {}
     for index, (source, row) in enumerate(entries.items()):
         row["slot"] = f"{index:05d}"
@@ -647,10 +654,6 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
                 native_security_identity(root / source), row["mode"]
             ),
         )
-    from literate_ai.adapters.project_layout_filesystem import (
-        create_witnessed_directory,
-    )
-
     witnessed = {"directories": {}, "coordination": {}}
     for row in created.values():
         staged = incoming / "directories" / row["slot"]

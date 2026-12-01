@@ -317,6 +317,313 @@ def create_witnessed_directory(path: Path, mode: int):
         os.close(parent)
 
 
+# --- Shared-parent creating witness (top stages) -----------------------------
+
+_IN_UNMOUNT, _IN_IGNORED = 0x2000, 0x8000
+# Events about the WATCHED parent itself (moved, deleted, unmounted, watch
+# dropped): the held parent is no longer the bound one.
+_IN_SELF = _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
+_STAGE_CREATED = _IN_CREATE | _IN_ISDIR
+
+
+class WitnessedStage(tuple):
+    """``(path, parent_node, parent_security, node, security)`` of a top stage
+    the owner provably created under a held, bound SHARED parent."""
+
+    __slots__ = ()
+
+    def __new__(cls, path, parent_node, parent_security, node, security):
+        return tuple.__new__(cls, (path, parent_node, parent_security, node, security))
+
+    path = property(lambda self: self[0])
+    parent_node = property(lambda self: self[1])
+    parent_security = property(lambda self: self[2])
+    node = property(lambda self: self[3])
+    security = property(lambda self: self[4])
+
+
+class _TargetEvents(_NamespaceEvents):
+    """NAME-FILTERED namespace custody of a held SHARED parent.
+
+    A shared parent (``litai/.literate``, a journal parent) has legitimate
+    sibling traffic, so unlike ``_NamespaceEvents.require`` this collects only
+    the events that NAME the owner's exact random target and ignores the
+    others. Typed refusals (``DirectoryCreationCustodyError``):
+
+    * ``IN_Q_OVERFLOW``: events were lost, so absence cannot be proved;
+    * any event about the parent itself (moved, deleted, unmounted, watch
+      dropped): the held parent is no longer bound;
+    * for the target name, anything other than exactly ONE
+      ``IN_CREATE|IN_ISDIR`` (the owner's own ``mkdirat``): a rename away
+      (``IN_MOVED_FROM``), a rename onto it (``IN_MOVED_TO``), a delete
+      (``IN_DELETE``) or a second create is a substitution.
+
+    inotify merges an event only into an IDENTICAL tail event; every swap of
+    the target contains a ``MOVED_FROM`` or ``DELETE`` naming it, which can
+    never merge into the owner's ``IN_CREATE``."""
+
+    def __init__(self, descriptor: int, name: bytes):
+        super().__init__(descriptor)
+        self._name = name
+        self.named = []
+
+    def collect(self):
+        for wd, mask, _cookie, raw in self.drain():
+            if mask & _IN_Q_OVERFLOW:
+                _refuse_directory("kernel namespace event queue overflowed")
+            if wd != self._wd or mask & _IN_SELF:
+                _refuse_directory("held shared parent was moved, removed or unwatched")
+            if raw == self._name:
+                self.named.append(mask)
+        return list(self.named)
+
+    def require(self, expected):
+        if self.collect() != expected:
+            _refuse_directory(
+                "the stage name was renamed, removed or replaced around the "
+                "owner's creation"
+            )
+
+
+def _process_umask() -> int:
+    """The creation mask WITHOUT changing it (``os.umask`` would race other
+    threads): Linux ``/proc/self/status`` ``Umask:``."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError):
+        pass
+    _refuse_directory("process creation mask unavailable")
+
+
+def _bound_shared_parent(parent: Path, descriptor: int, expected_parent):
+    """The held parent's native identity and security, bound to ``parent``'s
+    path and, when given, to the caller's RECORDED ``expected_parent``
+    (``{"node": [dev, ino, ...], "security": native security identity}``)."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    held = os.fstat(descriptor)
+    live = parent.lstat()
+    if (
+        not stat.S_ISDIR(held.st_mode)
+        or stat_is_link_or_reparse(live)
+        or (live.st_dev, live.st_ino) != (held.st_dev, held.st_ino)
+    ):
+        _refuse_directory("shared staging parent is not the held parent")
+    security = native_security_identity_of_handle(descriptor)
+    if expected_parent is not None and (
+        list(expected_parent["node"])[:2] != [held.st_dev, held.st_ino]
+        or expected_parent["security"] != security
+    ):
+        _refuse_directory("held shared parent is not the recorded parent")
+    return held, security
+
+
+def _require_fresh_stage(descriptor, held, parent_security):
+    """Native identity and security of the opened target BEFORE any change:
+    an empty directory owned by the effective uid, at exactly the owner's
+    ``mkdirat`` mode under the current creation mask (plus the parent's
+    set-group-ID inheritance), whose ``..`` is the held parent, and whose
+    POSIX ACLs are exactly the parent's default-ACL inheritance (none when
+    the parent has no default ACL)."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    opened = os.fstat(descriptor)
+    upward = os.stat("..", dir_fd=descriptor, follow_symlinks=False)
+    inherited_gid = held.st_mode & stat.S_ISGID
+    acl = native_security_identity_of_handle(descriptor)["acl"]
+    default = parent_security["acl"].get("system.posix_acl_default")
+    if default is None:
+        # No default ACL: the kernel applies the creation mask; no ACL xattr.
+        mode_ok = stat.S_IMODE(opened.st_mode) == (
+            (0o700 & ~_process_umask()) | inherited_gid
+        )
+        acl_ok = all(value is None for value in acl.values())
+    else:
+        # Default ACL: the mask is NOT applied; the 0700 request bounds the
+        # mode (group class = ACL mask & 0), the default ACL is copied, and an
+        # access ACL exists only when it is not minimal.
+        mode_ok = stat.S_IMODE(opened.st_mode) & ~(0o700 | inherited_gid) == 0
+        acl_ok = acl.get("system.posix_acl_default") == default
+    if (
+        not stat.S_ISDIR(opened.st_mode)
+        or opened.st_uid != os.geteuid()
+        or opened.st_gid not in {os.getegid(), held.st_gid}
+        or not mode_ok
+        or not acl_ok
+        or os.listdir(descriptor)
+        or (upward.st_dev, upward.st_ino) != (held.st_dev, held.st_ino)
+    ):
+        _refuse_directory("opened stage is not the owner's fresh directory")
+
+
+def _apply_private_stage_policy(path: Path, descriptor: int, mode: int):
+    """After custody is proved: ``fchmod`` and removal of inherited POSIX ACLs
+    through the descriptor; then the path-bound witness, which must show
+    exactly the private policy."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity_of_handle,
+    )
+
+    os.fchmod(descriptor, mode)
+    for attribute, value in sorted(
+        native_security_identity_of_handle(descriptor)["acl"].items()
+    ):
+        if value is not None:
+            os.removexattr(descriptor, attribute)
+    node, security = _creation_witness(path, descriptor)
+    opened = os.fstat(descriptor)
+    if security != {
+        "kind": "posix",
+        "mode": mode,
+        "uid": opened.st_uid,
+        "gid": opened.st_gid,
+        "acl": {key: None for key in security["acl"]},
+    }:
+        _refuse_directory("stage cannot take its private policy")
+    return node, security
+
+
+def create_witnessed_stage(
+    parent: Path, prefix: str, *, mode: int = 0o700, expected_parent=None
+):
+    """Create the owner's PRIVATE top stage ``parent/<prefix><random>`` under a
+    held, bound SHARED parent and return a ``WitnessedStage`` for the node the
+    owner PROVABLY created (Codex-approved shared-parent creating witness).
+
+    SEPARATE contract from ``create_witnessed_directory``, whose private-parent
+    predicate stays strict and is NOT waived here: a shared parent may carry
+    group bits and legitimate sibling traffic, so custody of the one name the
+    owner creates is proved by NAME-FILTERED kernel events instead.
+
+    Linux: the parent is opened ``O_DIRECTORY|O_NOFOLLOW`` and bound to its
+    path and, when given, to the caller's recorded ``expected_parent`` native
+    identity and security; an inotify watch is registered on the HELD inode
+    before ``mkdirat(<random name>, 0700)``; the target is opened relative to
+    the held descriptor; exactly one ``IN_CREATE|IN_ISDIR`` may name the
+    target (``_TargetEvents``), other names' events are ignored, an overflow
+    or a parent self-event refuses. The opened node's identity and security
+    are validated (``_require_fresh_stage``) BEFORE any change; only then is
+    the private policy applied through the descriptor
+    (``_apply_private_stage_policy``). The final drain must add nothing for
+    the name and the parent must still be the bound one (node, security,
+    path).
+
+    ``mode`` must be private: the stage is the private parent of
+    ``create_witnessed_directory``.
+
+    Every refusal is a typed ``DirectoryCreationCustodyError`` raised before
+    any change to an unproved node; nothing is removed or moved, so the
+    owner's node and any substitute are both preserved.
+
+    Darwin/other POSIX: no sound creation proof (``DARWIN-CUSTODY-DESIGN.md``)
+    -> typed refusal BEFORE ``mkdirat`` (interim safety, NOT completion).
+    Windows (SOURCE SHAPE, native proof pending): ``NtCreateFile``
+    ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent handle,
+    bound to the recorded parent identity and security."""
+    import secrets
+
+    if mode & ~0o700:
+        raise ValueError("a top stage mode must be private (no group/other bits)")
+    if (
+        not prefix
+        or "/" in prefix
+        or "\\" in prefix
+        or "\0" in prefix
+        or prefix in {".", ".."}
+    ):
+        raise ValueError("invalid stage prefix")
+    parent = Path(parent)
+    name = prefix + secrets.token_hex(16)
+    if _windows():
+        record = {"expected": expected_parent}
+        node, security = _create_witnessed_directory_windows(
+            parent / name, mode, parent_record=record
+        )
+        return WitnessedStage(
+            parent / name, record["node"], record["security"], node, security
+        )
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    held_fd = os.open(parent, flags)
+    events = None
+    try:
+        held, parent_security = _bound_shared_parent(parent, held_fd, expected_parent)
+        if not _kernel_creation_events_supported():
+            _refuse_directory(
+                f"no kernel creation proof on {sys.platform}; nothing created"
+            )
+        events = _TargetEvents(held_fd, os.fsencode(name))
+        events.require([])
+        os.mkdir(name, 0o700, dir_fd=held_fd)
+        descriptor = os.open(name, flags, dir_fd=held_fd)
+        try:
+            events.require([_STAGE_CREATED])
+            _require_fresh_stage(descriptor, held, parent_security)
+            # Creation proved: only now may the private policy be applied.
+            node, security = _apply_private_stage_policy(
+                parent / name, descriptor, mode
+            )
+            os.fsync(descriptor)
+            os.fsync(held_fd)
+            events.require([_STAGE_CREATED])
+            again, again_security = _bound_shared_parent(parent, held_fd, None)
+            if (again.st_dev, again.st_ino) != (held.st_dev, held.st_ino) or (
+                again_security != parent_security
+            ):
+                _refuse_directory("held shared parent changed while held")
+            return WitnessedStage(
+                parent / name,
+                [held.st_dev, held.st_ino, held.st_mode],
+                parent_security,
+                node,
+                security,
+            )
+        finally:
+            os.close(descriptor)
+    finally:
+        if events is not None:
+            events.close()
+        os.close(held_fd)
+
+
+def create_witnessed_staging(
+    parent: Path, prefix: str, children, *, expected_parent=None
+):
+    """ADAPTER for renewal's ``create_owned_staging(parent, prefix, children,
+    fail)`` (the integrator switches it at merge): the private top stage under
+    the shared parent through ``create_witnessed_stage``, then each child
+    through the strict private helper ``create_witnessed_directory(stage /
+    child, 0o700)``. Returns renewal's exact shape
+    ``(path, parent_node, {".": (node, security), child: (node, security)})``
+    with ``node = [dev, ino, st_mode]``. Refusals are typed
+    ``DirectoryCreationCustodyError``; nothing is removed on refusal."""
+    stage = create_witnessed_stage(parent, prefix, expected_parent=expected_parent)
+    witnesses = {".": (stage.node, stage.security)}
+    for child in children:
+        witnesses[child] = create_witnessed_directory(stage.path / child, 0o700)
+    if _windows():
+        if sorted(os.listdir(stage.path)) != sorted(children):
+            _refuse_directory("stage gained foreign members")
+        return stage.path, list(stage.parent_node), witnesses
+    descriptor = os.open(stage.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(descriptor)
+        if [opened.st_dev, opened.st_ino] != list(stage.node[:2]) or sorted(
+            os.listdir(descriptor)
+        ) != sorted(children):
+            _refuse_directory("stage gained foreign members or was replaced")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    return stage.path, list(stage.parent_node), witnesses
+
+
 _FILE_CREATE, _FILE_DIRECTORY_FILE = 2, 0x1
 _FILE_SYNCHRONOUS_IO_NONALERT, _FILE_OPEN_REPARSE_POINT = 0x20, 0x200000
 _FILE_OPEN_FOR_BACKUP_INTENT, _OBJ_CASE_INSENSITIVE = 0x4000, 0x40
@@ -383,13 +690,19 @@ def _nt_create_file():
     return function
 
 
-def _create_witnessed_directory_windows(path: Path, mode: int):
+def _create_witnessed_directory_windows(path: Path, mode: int, *, parent_record=None):
     """SOURCE SHAPE (native Windows proof pending): one ``NtCreateFile``
     with ``FILE_CREATE|FILE_DIRECTORY_FILE`` relative to the held parent
     handle both creates the directory and returns its CREATING handle, shared
     without delete so it cannot be renamed or removed while witnessed. The
     native ID and security come from that handle; the path must resolve to
-    the same ID before and after. ``mode`` has no Windows meaning here."""
+    the same ID before and after. ``mode`` has no Windows meaning here.
+
+    ``parent_record`` (shared-parent top stage, ``create_witnessed_stage``):
+    the HELD parent handle's native ID and security are bound to
+    ``parent_record["expected"]`` (when not None) BEFORE ``NtCreateFile``,
+    re-proved unchanged after it, and returned as ``parent_record["node"]``
+    / ``["security"]``."""
     import ctypes
     from ctypes import wintypes
 
@@ -404,6 +717,14 @@ def _create_witnessed_directory_windows(path: Path, mode: int):
     handle = None
     try:
         parent_identity = kernel.file_identity(parent)
+        if parent_record is not None:
+            parent_security = native_security_identity_of_handle(parent)
+            expected = parent_record.get("expected")
+            if expected is not None and (
+                list(expected["node"]) != list(parent_identity)
+                or expected["security"] != parent_security
+            ):
+                _refuse_directory("held shared parent is not the recorded parent")
         # The backing buffer stays referenced (``text``) for the whole call;
         # the UNICODE_STRING holds an LPWSTR cast of it, lengths in bytes
         # without the terminator.
@@ -448,6 +769,11 @@ def _create_witnessed_directory_windows(path: Path, mode: int):
         identity = kernel.file_identity(handle)
         if kernel.file_identity(parent) != parent_identity:
             _refuse_directory("held staging parent changed")
+        if parent_record is not None:
+            if native_security_identity_of_handle(parent) != parent_security:
+                _refuse_directory("held shared parent changed while held")
+            parent_record["node"] = list(parent_identity)
+            parent_record["security"] = parent_security
         before = path.lstat()
         security = native_security_identity_of_handle(handle)
         probe = kernel.open_reparse_aware(str(path))
