@@ -262,6 +262,49 @@ class SuccessorConsumerComposerTests(LegacyFixture):
             consumer.close_consumer_retirement_authorization(token)
             self.check(token, framework)
 
+    def test_nested_operation_and_setattr_mutations_are_refused(self):
+        """Codex codex-int10-retirement-nested-operation-and-facts-counter.json."""
+        _plan, issued = self.planned(RetiringStep(self.root))
+        framework = issued.planned[1]
+        arguments = {
+            "root": self.root,
+            "framework_plan_identity": framework.plan_identity,
+            "consumers": {_CONSUMER: _IDENTITY},
+        }
+        with consumer.consumer_retirement_operation(self.root) as outer:
+            token = self.issue(outer, issued)
+            with consumer.consumer_retirement_operation(self.root):
+                # The outer token while a distinct nested operation is current.
+                self.check(token, framework)
+                # A close from the nested operation never revokes it.
+                with self.assertRaises(ProjectLayoutPlanError):
+                    consumer.close_consumer_retirement_authorization(token)
+            self.assertIs(
+                consumer.require_consumer_retirement_authorization(token, **arguments),
+                token,
+            )
+            for field in (
+                "update_plan_identity",
+                "content_plan_identity",
+                "framework_plan_identity",
+                "identity",
+                "root",
+            ):
+                with self.subTest(field=field):
+                    mutated = self.issue(outer, issued)
+                    object.__setattr__(mutated, field, "sha256:" + "9" * 64)
+                    self.check(
+                        mutated,
+                        framework,
+                        **(
+                            {"framework_plan_identity": "sha256:" + "9" * 64}
+                            if field == "framework_plan_identity"
+                            else {}
+                        ),
+                    )
+            object.__setattr__(token, "consumers", dict(token.consumers))
+            self.check(token, framework)
+
     def test_foreign_thread_and_forked_child_are_refused(self):
         import threading
 

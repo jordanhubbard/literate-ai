@@ -32,6 +32,7 @@ import os
 import threading
 import weakref
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -44,6 +45,9 @@ from literate_ai.contracts import canonical_identity
 # token object, so a mutated or copied token cannot match).
 _OPERATIONS: dict[int, _Operation] = {}
 _ISSUED: dict[int, tuple] = {}
+# The CURRENT original apply operation of this context: a token of an outer
+# operation is never admitted while a distinct (nested) operation is current.
+_CURRENT: ContextVar = ContextVar("consumer_retirement_operation", default=None)
 
 
 def _refuse(message):
@@ -69,6 +73,7 @@ def _require_live(operation) -> _Operation:
         or operation.active is not True
         or operation.pid != os.getpid()
         or operation.thread != threading.get_ident()
+        or _CURRENT.get() is not operation
     ):
         _refuse("no live composer apply operation in this process and thread")
     return operation
@@ -81,9 +86,11 @@ def consumer_retirement_operation(root: Path):
     and is dead once it ends."""
     operation = _Operation(root)
     _OPERATIONS[id(operation)] = operation
+    current = _CURRENT.set(operation)
     try:
         yield operation
     finally:
+        _CURRENT.reset(current)
         operation.active = False
         _OPERATIONS.pop(id(operation), None)
         for key in [key for key, facts in _ISSUED.items() if facts[0] is operation]:
@@ -204,18 +211,44 @@ def issue_consumer_retirement_authorization(
     def _drop(_ref, key=key):
         _ISSUED.pop(key, None)
 
-    _ISSUED[key] = (
-        operation,
-        weakref.ref(token, _drop),
-        identity,
-        framework_plan.plan_identity,
-        tuple(consumers.items()),
-    )
+    _ISSUED[key] = (operation, weakref.ref(token, _drop), _facts(token))
     return token
 
 
+def _facts(token) -> tuple:
+    """ALL issued token facts, captured immutably by the registry."""
+    return (
+        id(token.operation),
+        token.root,
+        token.update_plan_identity,
+        token.framework_plan_identity,
+        token.content_plan_identity,
+        tuple(token.consumers.items()),
+        token.identity,
+    )
+
+
+def _registered(token):
+    facts = _ISSUED.get(id(token))
+    if facts is None or type(token) is not ConsumerRetirementAuthorization:
+        _refuse("consumer retirement authorization was not issued or is closed")
+    operation, ref, issued = facts
+    _require_live(operation)
+    if (
+        ref() is not token
+        or token.operation is not operation
+        or type(token.consumers) is not MappingProxyType
+        or _facts(token) != issued
+    ):
+        _refuse("consumer retirement authorization facts changed after issue")
+    return operation, issued
+
+
 def close_consumer_retirement_authorization(token) -> None:
-    """Retire one token early (the operation's end retires all of them)."""
+    """Retire one token early, only from its OWN current operation (the
+    operation's end retires all of them); a foreign or nested operation never
+    revokes another operation's token."""
+    _registered(token)
     _ISSUED.pop(id(token), None)
 
 
@@ -231,21 +264,25 @@ def require_consumer_retirement_authorization(
             "a resident consumer of a moved framework coordinate needs the "
             "composer's retirement authorization from the same update"
         )
-    facts = _ISSUED.get(id(token))
-    if facts is None or type(token) is not ConsumerRetirementAuthorization:
-        _refuse("consumer retirement authorization was not issued or is closed")
-    operation, ref, identity, framework, rows = facts
-    _require_live(operation)
+    operation, issued = _registered(token)
+    rows = tuple(sorted(dict(consumers).items()))
     if (
-        ref() is not token
-        or token.operation is not operation
-        or token.identity != identity
-        or operation.root != Path(root)
-        or framework != framework_plan_identity
-        or rows != tuple(sorted(dict(consumers).items()))
-        or tuple(token.consumers.items()) != rows
-        or token.framework_plan_identity != framework
-        or token.root != str(operation.root)
+        operation.root != Path(root)
+        or issued[1] != str(operation.root)
+        or issued[3] != framework_plan_identity
+        or issued[5] != rows
+        or issued[6]
+        != _identity(
+            {
+                "root": issued[1],
+                "pid": operation.pid,
+                "thread": operation.thread,
+                "update": issued[2],
+                "framework": issued[3],
+                "content": issued[4],
+                "consumers": dict(issued[5]),
+            }
+        )
     ):
         _refuse("consumer retirement authorization does not bind this apply")
     return token
