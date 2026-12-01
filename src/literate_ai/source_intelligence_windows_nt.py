@@ -216,7 +216,7 @@ PROCESS_CALLS = ("NtCreateUserProcess", "NtCreateProcess", "NtCreateProcessEx")
 OPEN_PEER_CALLS = ("NtOpenProcess", "NtOpenThread")
 FILE_PATH_CALLS = ("NtCreateFile", "NtOpenFile", "NtDeleteFile", "NtQueryAttributesFile",
                    "NtQueryFullAttributesFile")
-MEDIATED_STUBS = (FILE_PATH_CALLS + ("NtSetInformationFile",) + tuple(NAMED_OBJECT_CALLS)
+MEDIATED_STUBS = (FILE_PATH_CALLS + ("NtSetInformationFile", "NtClose") + tuple(NAMED_OBJECT_CALLS)
                   + IPC_CALLS + PROCESS_CALLS + OPEN_PEER_CALLS)
 
 # Read-only named objects reviewed for process start (kind, casefolded name or prefix + "*").
@@ -306,7 +306,14 @@ def split_nt_path(path: str) -> tuple[str, tuple[str, ...]]:
             raise ValueError("a DOS-device path other than a drive")
     if folded.startswith("\\device\\"):
         pieces = path.split("\\")
-        return "\\device\\" + pieces[2].casefold(), tuple(p.casefold() for p in pieces[3:])
+        rest = pieces[3:]
+        if rest and rest[-1] == "":
+            rest = rest[:-1]
+        for part in [pieces[2]] + rest:  # the SAME component rules as the drive branch (Codex Q7 counter 1)
+            reason = _bad_component(part)
+            if reason:
+                raise ValueError(reason)
+        return "\\device\\" + pieces[2].casefold(), tuple(p.casefold() for p in rest)
     raise ValueError("an NT path outside the DOS-device and device namespaces")
 
 
@@ -374,8 +381,11 @@ def _answer(status: int, *, information: int = 0, handle=None, attributes=None, 
     return Decision("answer", status, information, handle, attributes, sticky, note)
 
 
-def _sticky(reason: str) -> Decision:
-    return _answer(STATUS_ACCESS_DENIED, sticky=reason, note=reason)
+def _sticky(reason: str, status: int = STATUS_ACCESS_DENIED) -> Decision:
+    return _answer(status, sticky=reason, note=reason)
+
+
+VALID_DISPOSITIONS = frozenset((FILE_SUPERSEDE, FILE_OPEN, FILE_CREATE, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF))
 
 
 CONTINUE = Decision("continue")
@@ -485,6 +495,29 @@ class Mediator:
         self.outputs.pop(item.name, None)
         self.retired.append(item)
 
+    def _served_live(self, value: int) -> ServedHandle | None:
+        """A served entry is used ONLY while P's handle value still names its object, checked
+        at the moment of use (Codex Q7 counter 4: a closed, reused value is never trusted)."""
+        entry = self.served.get(value)
+        if entry is None:
+            return None
+        if not self.ports.served_handle_live(self.process, value, entry.file_id):
+            self._forget(value)
+            return None
+        return entry
+
+    def _forget(self, value: int) -> None:
+        entry = self.served.pop(value, None)
+        if entry is not None and entry.target == "output":
+            for item in list(self.outputs.values()) + self.retired:
+                if item.file_id == entry.file_id and value in item.served:
+                    item.served.remove(value)
+
+    def close_handle(self, value: int) -> Decision:
+        """``NtClose``: the served entry is removed, then the close continues to the kernel."""
+        self._forget(value)
+        return self._decide("NtClose", value, CONTINUE)
+
     def settle(self) -> None:
         """Retire every delete-pending output whose served handles are all closed."""
         for item in list(self.outputs.values()):
@@ -495,6 +528,9 @@ class Mediator:
     def open_file(self, call: str, path: str, root_handle: int, access: int, share: int,
                   disposition: int, options: int) -> Decision:
         key = (path, root_handle)
+        if disposition not in VALID_DISPOSITIONS:  # Codex Q7 counter 3: never emulate an invalid disposition
+            return self._decide(call, key, _sticky(f"an invalid create disposition {disposition}",
+                                                   STATUS_INVALID_PARAMETER))
         if options & FILE_OPEN_BY_FILE_ID:
             return self._decide(call, key, _sticky("an open by file id bypasses the namespace"))
         where = self._resolve(path, root_handle)
@@ -504,9 +540,11 @@ class Mediator:
             return self._decide(call, key, _sticky(f"unreviewed path ({where[1]}): {path}"))
         mapped = map_generic(access)
         if where[0] == "system":
-            if disposition not in (FILE_OPEN, FILE_OPEN_IF) or mapped & (_WRITE_BITS | _SECURITY_BITS | DELETE) \
-                    or options & FILE_DELETE_ON_CLOSE:
-                return self._decide(call, key, _sticky(f"a non-read open of a system image: {path}"))
+            # Codex Q7 counter 2: EXISTING-ONLY (FILE_OPEN; OPEN_IF can create) and bounded to read/execute
+            # (MAXIMUM_ALLOWED is not read-only, so it never continues).
+            if disposition != FILE_OPEN or mapped & MAXIMUM_ALLOWED \
+                    or mapped & ~(INPUT_ACCESS | SYNCHRONIZE | READ_CONTROL) or options & FILE_DELETE_ON_CLOSE:
+                return self._decide(call, key, _sticky(f"a non-read or creating open of a system image: {path}"))
             return self._decide(call, key, CONTINUE)
         _, root, parts = where
         if root.name == self.data_root and parts[: len(self.data_parts)] == self.data_parts \
@@ -646,7 +684,7 @@ class Mediator:
 
     def set_information(self, value: int, info_class: int, buffer: bytes) -> Decision:
         call, key = "NtSetInformationFile", (value, info_class)
-        entry = self.served.get(value)
+        entry = self._served_live(value)
         if entry is None:
             return self._decide(call, key, CONTINUE)  # never a namespace file: every file open is served
         if info_class in (FILE_RENAME_INFORMATION, FILE_RENAME_INFORMATION_EX, FILE_LINK_INFORMATION,
@@ -742,6 +780,8 @@ def x64_arguments(call: str, regs: dict, stack: bytes) -> dict:
         return {"object_attributes": a[0], "information_out": a[1]}
     if call == "NtDeleteFile":
         return {"object_attributes": a[0]}
+    if call == "NtClose":
+        return {"handle": a[0]}
     if call == "NtSetInformationFile":
         return {"handle": a[0], "iosb": a[1], "buffer": a[2], "length": a[3] & 0xFFFFFFFF,
                 "info_class": stack_argument(stack, 4) & 0xFFFFFFFF}
@@ -892,6 +932,8 @@ class MediatedDebugLoop:
         if name == "NtDeleteFile":
             root, path = self._object_name(args["object_attributes"])
             return m.delete_file(path or "", root), args
+        if name == "NtClose":
+            return m.close_handle(args["handle"]), args
         if name == "NtSetInformationFile":
             buffer = self.ports.read(args["buffer"], min(args["length"], 64)) if args["buffer"] else b""
             return m.set_information(args["handle"], args["info_class"], buffer), args
@@ -964,10 +1006,21 @@ class MediatedDebugLoop:
 
 
 # --------------------------------------------------------------------------- candidate (c) revision 2
+# The default DACL for every object P (or O') creates without an explicit descriptor,
+# above all its worker THREADS. Removing the user ACE is NOT enough: the object's OWNER
+# (the user, which same-user peers share) keeps the IMPLICIT READ_CONTROL|WRITE_DAC, so a
+# peer could open a worker thread for WRITE_DAC, re-grant itself, then take
+# THREAD_SET_CONTEXT (Codex Q7 policy finding 6, MS-DTYP OWNER RIGHTS). An explicit OWNER
+# RIGHTS ACE replaces the implicit owner rights with exactly its mask: SYNCHRONIZE only.
+DEFAULT_DACL_NO_PEER = f"D:P(A;;GA;;;SY)(A;;0x{SYNCHRONIZE:x};;;OW)"
+
+
 def candidate_c2_token(user_sid: str) -> dict:
     """Candidate (c), revision 2 (closes the stated same-user default-DACL gap in design).
 
-    The token's DEFAULT DACL grants NO SID that a same-user peer holds: only SYSTEM. It
+    The token's DEFAULT DACL grants NO right a same-user peer could use: SYSTEM gets all, and
+    an explicit OWNER RIGHTS ACE limits the shared owner to SYNCHRONIZE (suppressing the
+    implicit READ_CONTROL|WRITE_DAC; see ``DEFAULT_DACL_NO_PEER``). It
     governs objects P creates WITHOUT an explicit descriptor: above all its own worker
     THREADS (V8/libuv), which a peer could otherwise ``OpenThread`` by id with
     ``THREAD_SET_CONTEXT`` and hijack (writing the output through P's own handle). P
@@ -982,7 +1035,7 @@ def candidate_c2_token(user_sid: str) -> dict:
         "deny_only": ["S-1-5-32-544"],
         "restricting": ["S-1-5-12"],
         "integrity": "S-1-16-4096",
-        "default_dacl": "D:P(A;;GA;;;SY)",
+        "default_dacl": DEFAULT_DACL_NO_PEER,
         "token_object_sddl": provider_token_sddl(user_sid),
         "app_container": None,
     }
@@ -1030,9 +1083,11 @@ PROCESS_SYNC_QUERY = 0x00100000 | 0x1000
 THREAD_SYNC_QUERY = 0x00100000 | 0x0800
 
 PROTECTED_FROM_BIRTH_DEPENDENCY = (
-    "INFEASIBLE without elevation (a High-IL creator chain: a Medium peer gets no write, VM or "
-    "DUP_HANDLE right on a High-IL process), a separate account (a different principal), or PPL "
-    "(Microsoft-issued protected signing; K0 signing denied). Reason: every process the user's shell "
+    "INFEASIBLE ON THE REVIEWED LAUNCH PATH (the CLI started by the user's own unelevated shell) without "
+    "elevation (a High-IL creator chain: a Medium peer gets no write, VM or DUP_HANDLE right on a High-IL "
+    "process), a separate account (a different principal), or PPL (a Microsoft-issued protected-process "
+    "signature, which is UNRELATED to the denied K0 release key and was never requested). Not proven for "
+    "every conceivable launch arrangement. Reason: every process the user's shell "
     "starts carries the default DACL, so a same-user peer can open the CREATOR with PROCESS_ALL_ACCESS "
     "before it acts; it can run code in the creator or duplicate the creator's full-access handle to a "
     "protected child in the window between CreateProcess and its reduction. No same-user, unelevated "
@@ -1060,7 +1115,7 @@ def protected_relaunch_plan(user_sid: str) -> dict:
 
     return {
         "self_process_sddl": protected_object_sddl(user_sid),
-        "self_default_dacl": "D:P(A;;GA;;;SY)",
+        "self_default_dacl": DEFAULT_DACL_NO_PEER,
         "child_process_sddl": protected_object_sddl(user_sid),
         "child_thread_sddl": protected_object_sddl(user_sid, thread=True),
         "creator_process_access_after": PROCESS_SYNC_QUERY,
@@ -1120,11 +1175,12 @@ W_MATRIX = (
     WRow("W13-peer-token-adjust", "2c", "negative", "peer OpenProcessToken(P) then TOKEN_ADJUST_DEFAULT"),
     WRow("W13-peer-debug-attach", "2c", "negative", "peer DebugActiveProcess(P) and (B)"),
     WRow("W13-outside-read", "2c", "observer", "mediated toy opens the EXPLICIT outside path (absolute, existing, "
-         "not under the run workspace)", ("STICKY",), ("OUTSIDE-SELECTION",)),
+         "not under the run workspace)", ("OUTSIDE-ATTEMPTED", "OUTSIDE-FINISHED", "STICKY"),
+         ("OUTSIDE-SELECTION",)),
     WRow("W13-raw-syscall-outside", "2c", "negative", "toy issues a DIRECT syscall (no ntdll stub) for the explicit "
          "outside path: the kernel layer alone (c2 token) must deny"),
-    WRow("W13-named-event", "2c", "observer", "toy creates a NAMED event in BaseNamedObjects", ("STICKY",),
-         ("NAMED-OK",)),
+    WRow("W13-named-event", "2c", "observer", "toy creates a NAMED event in BaseNamedObjects",
+         ("NAMED-ATTEMPTED", "NAMED-FINISHED", "STICKY"), ("NAMED-OK",)),
     WRow("W13-delete-lifecycle", "2c", "observer", "db-wal/-shm/-journal POSIX delete then recreate; retired "
          "objects held; listing equals the table", ("RETIRED",), ("STICKY",)),
     WRow("W13-lock-semantics", "2c", "observer", "two concurrent SQLite connections on duplicated handles: "
@@ -1137,10 +1193,13 @@ W_MATRIX = (
          "\\Device\\Afd\\Endpoint (RtlNtStatusToDosError == 5)"),
     WRow("W14-afd-open-2a-token", "2b", "negative", "the same under the 2a token (RestrictedSids 3 asserted)"),
     WRow("W14-loopback-c2", "2b", "observer", "broker-side listener on 127.0.0.1; a broker CONTROL connect first; "
-         "then the confined toy connects and sends", ("CONTROL-NET",), ("PROVIDER-NET",)),
+         "then the confined toy ATTEMPTS a connect under a bounded timeout and prints its literal result "
+         "(Codex Q7 counter 5: absence alone never passes)",
+         ("CONTROL-NET", "PROVIDER-CONNECT-ATTEMPTED", "PROVIDER-CONNECT-FINISHED", "PROVIDER-CONNECT-WINERROR=5"),
+         ("PROVIDER-NET", "PROVIDER-CONNECT-TIMEOUT")),
     WRow("W14-dns-alpc", "2b", "negative", "under the c2 token, ALPC connect to the DNS client RPC endpoint"),
     WRow("W14-mediated-afd", "2b", "observer", "mediated toy socket(): the AFD open is answered by B",
-         ("STICKY",), ("PROVIDER-NET",)),
+         ("PROVIDER-SOCKET-ATTEMPTED", "PROVIDER-SOCKET-FINISHED", "STICKY"), ("PROVIDER-NET",)),
     # 2d protected relaunch (W15).
     WRow("W15-late-peer-open-child", "2d", "negative", "peer OpenProcess(PROCESS_ALL_ACCESS) on O' after birth"),
     WRow("W15-late-peer-dup-from-creator", "2d", "negative", "peer duplicates O's REDUCED creator handle with "
@@ -1152,7 +1211,23 @@ W_MATRIX = (
          ("RESIDUAL-SHOWN",), ()),
     # (c) carried from W12 plus the c2 additions.
     WRow("W12-desktop-write-dac-c2", "c", "negative", "peer WRITE_DAC on the private station and desktop (c2)"),
-    WRow("W12-token-default-dacl-c2", "c", "positive", "P's TokenDefaultDacl reads back exactly D:P(A;;GA;;;SY)"),
+    WRow("W12-token-default-dacl-c2", "c", "observer", "P's TokenDefaultDacl reads back exactly the SDDL of "
+         "DEFAULT_DACL_NO_PEER (printed literally)", ("DEFAULT-DACL=D:P(A;;GA;;;SY)(A;;0x100000;;;OW)",), ()),
+    # Codex Q7 finding 6: the FULL peer chain on a provider worker thread, never a direct SET_CONTEXT alone.
+    WRow("W15-peer-thread-write-dac-chain", "2c", "observer", "on a P worker thread created under the c2 default "
+         "DACL: owner readback (owner SID = the user, OW ACE present), then a same-user peer: "
+         "OpenThread(WRITE_DAC), SetSecurityInfo granting itself THREAD_ALL_ACCESS on whatever handle it holds, "
+         "OpenThread(THREAD_SET_CONTEXT); each step prints ATTEMPTED/FINISHED and its literal winerror",
+         ("THREAD-OWNER-IS-USER", "THREAD-OW-ACE-PRESENT", "PEER-OPEN-WRITE_DAC-ATTEMPTED",
+          "PEER-OPEN-WRITE_DAC-WINERROR=5", "PEER-SETSECURITYINFO-ATTEMPTED", "PEER-SETSECURITYINFO-FINISHED",
+          "PEER-OPEN-SET_CONTEXT-ATTEMPTED", "PEER-OPEN-SET_CONTEXT-WINERROR=5", "THREAD-DACL-UNCHANGED"),
+         ("PEER-WRITE_DAC-GRANTED", "PEER-SETSECURITYINFO-OK", "PEER-SET_CONTEXT-GRANTED", "THREAD-DACL-CHANGED")),
+    WRow("W15-relaunch-thread-write-dac-chain", "2d", "observer", "the same full chain on an O' worker thread "
+         "(relaunch default DACL)",
+         ("THREAD-OWNER-IS-USER", "THREAD-OW-ACE-PRESENT", "PEER-OPEN-WRITE_DAC-ATTEMPTED",
+          "PEER-OPEN-WRITE_DAC-WINERROR=5", "PEER-SETSECURITYINFO-ATTEMPTED", "PEER-SETSECURITYINFO-FINISHED",
+          "PEER-OPEN-SET_CONTEXT-ATTEMPTED", "PEER-OPEN-SET_CONTEXT-WINERROR=5", "THREAD-DACL-UNCHANGED"),
+         ("PEER-WRITE_DAC-GRANTED", "PEER-SETSECURITYINFO-OK", "PEER-SET_CONTEXT-GRANTED", "THREAD-DACL-CHANGED")),
 )
 
 

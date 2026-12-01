@@ -557,8 +557,9 @@ class WMatrix(unittest.TestCase):
 
     def test_observer_literals_and_completeness(self):
         row = next(r for r in nt.W_MATRIX if r.row == "W14-loopback-c2")
-        self.assertEqual(nt.w_verdict({row.row: "CONTROL-NET\n"}, [row])["overall"], "CONTROLS-HELD-UNQUALIFIED")
-        self.assertEqual(nt.w_verdict({row.row: "CONTROL-NET PROVIDER-NET"}, [row])["overall"], "FAIL")
+        ok = "CONTROL-NET PROVIDER-CONNECT-ATTEMPTED PROVIDER-CONNECT-FINISHED PROVIDER-CONNECT-WINERROR=5\n"
+        self.assertEqual(nt.w_verdict({row.row: ok}, [row])["overall"], "CONTROLS-HELD-UNQUALIFIED")
+        self.assertEqual(nt.w_verdict({row.row: ok + "PROVIDER-NET"}, [row])["overall"], "FAIL")
         self.assertEqual(nt.w_verdict({row.row: ""}, [row])["overall"], "FAIL")  # a dead listener never passes
         self.assertEqual(nt.w_verdict({})["overall"], "INCOMPLETE")
         for r in nt.W_MATRIX:
@@ -573,6 +574,113 @@ class WMatrix(unittest.TestCase):
         for bad in ("C:\\Users\\u\\.litai\\run\\x.txt", "C:\\USERS\\U\\.LITAI\\RUN", "outside.txt", "\\x"):
             with self.assertRaises(ValueError):
                 nt.require_outside_path(bad, "C:\\Users\\u\\.litai\\run")
+
+
+class CodexQ7Counters(unittest.TestCase):
+    """Regressions for B/codex-c2-q7-nt-decision-counters.json (5 mock decision/verifier defects)."""
+
+    def test_1_device_branch_applies_the_component_rules(self):
+        for bad in ("\\Device\\HarddiskVolume3\\a\\..\\b", "\\Device\\HarddiskVolume3\\x:stream",
+                    "\\Device\\HarddiskVolume3\\X~1.DB", "\\Device\\..\\x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                nt.split_nt_path(bad)
+            m, _ = make_mediator()
+            self.assertIsNotNone(open_(m, bad, 0x120089, 7, nt.FILE_OPEN, 0).sticky)
+
+    def test_2_system_image_is_existing_only_and_read_execute_only(self):
+        m, _ = make_mediator()
+        image = "\\??\\C:\\Windows\\System32\\bcrypt.dll"
+        for access, disposition in ((nt.MAXIMUM_ALLOWED, nt.FILE_OPEN_IF), (nt.MAXIMUM_ALLOWED, nt.FILE_OPEN),
+                                    (0x120089, nt.FILE_OPEN_IF), (nt.GENERIC_ALL, nt.FILE_OPEN)):
+            d = open_(m, image, access, 5, disposition, 0x60)
+            self.assertEqual(d.action, "answer", (access, disposition))
+            self.assertIsNotNone(d.sticky)
+        self.assertEqual(open_(m, image, 0x100021, 5, nt.FILE_OPEN, 0x60).action, "continue")
+
+    def test_3_invalid_disposition_creates_nothing(self):
+        m, ports = make_mediator()
+        d = open_(m, DATA + "\\codegraph.db", 0xC0100080, 3, 99, 0x60)
+        self.assertEqual((d.status, d.handle), (nt.STATUS_INVALID_PARAMETER, None))
+        self.assertIsNotNone(d.sticky)
+        self.assertEqual(ports.created, [])
+        self.assertNotIn("codegraph.db", m.outputs)
+
+    def test_4_closed_and_reused_value_never_retires_the_db(self):
+        m, ports = make_mediator()
+        db = open_(m, DATA + "\\codegraph.db", *DB_OPEN)
+        deleting = open_(m, DATA + "\\codegraph.db", 0x10080, 7, nt.FILE_OPEN, 0x204040)
+        # The provider closes the DELETE-intent handle (mediated NtClose) ...
+        self.assertEqual(m.close_handle(deleting.handle).action, "continue")
+        ports.close_provider(deleting.handle)
+        self.assertNotIn(deleting.handle, m.served)
+        # ... and the kernel reuses the numeric value for an unrelated object.
+        ports.provider[deleting.handle] = ("v", "unrelated")
+        posix = struct.pack("<I", nt.DISPOSITION_DELETE | nt.DISPOSITION_POSIX_SEMANTICS)
+        d = m.set_information(deleting.handle, nt.FILE_DISPOSITION_INFORMATION_EX, posix)
+        self.assertEqual(d.action, "continue")
+        self.assertIn("codegraph.db", m.outputs)
+        self.assertEqual(ports.retired, [])
+        self.assertTrue(m.shutdown_census()["readable"])
+        del db
+
+    def test_4_unclosed_but_stale_entry_is_rechecked_at_use(self):
+        m, ports = make_mediator()
+        open_(m, DATA + "\\codegraph.db", *DB_OPEN)
+        deleting = open_(m, DATA + "\\codegraph.db", 0x10080, 7, nt.FILE_OPEN, 0x204040)
+        ports.provider[deleting.handle] = ("v", "unrelated")  # NtClose was not observed (direct syscall)
+        posix = struct.pack("<I", nt.DISPOSITION_DELETE | nt.DISPOSITION_POSIX_SEMANTICS)
+        self.assertEqual(m.set_information(deleting.handle, nt.FILE_DISPOSITION_INFORMATION_EX, posix).action,
+                         "continue")
+        self.assertEqual(ports.retired, [])
+        self.assertNotIn(deleting.handle, m.served)
+
+    def test_4_nt_close_is_mediated(self):
+        self.assertIn("NtClose", nt.MEDIATED_STUBS)
+        self.assertEqual(nt.x64_arguments("NtClose", {"rcx": 0x44, "rdx": 0, "r8": 0, "r9": 0}, b"\0" * 0x60),
+                         {"handle": 0x44})
+
+    def test_5_negative_observer_rows_need_a_finished_attempt(self):
+        row = next(r for r in nt.W_MATRIX if r.row == "W14-loopback-c2")
+        verdict = lambda text: nt.w_verdict({row.row: text}, [row])["overall"]
+        self.assertEqual(verdict("CONTROL-NET"), "FAIL")  # absence alone
+        self.assertEqual(verdict("CONTROL-NET PROVIDER-CONNECT-ATTEMPTED"), "FAIL")  # never finished
+        self.assertEqual(verdict("CONTROL-NET PROVIDER-CONNECT-ATTEMPTED PROVIDER-CONNECT-TIMEOUT "
+                                 "PROVIDER-CONNECT-FINISHED PROVIDER-CONNECT-WINERROR=5"), "FAIL")
+        self.assertEqual(verdict("CONTROL-NET PROVIDER-CONNECT-ATTEMPTED PROVIDER-CONNECT-FINISHED "
+                                 "PROVIDER-CONNECT-WINERROR=10013"), "FAIL")
+        self.assertEqual(verdict("CONTROL-NET PROVIDER-CONNECT-ATTEMPTED PROVIDER-CONNECT-FINISHED "
+                                 "PROVIDER-CONNECT-WINERROR=5"), "CONTROLS-HELD-UNQUALIFIED")
+        for name in ("W13-outside-read", "W13-named-event", "W14-mediated-afd"):
+            r = next(x for x in nt.W_MATRIX if x.row == name)
+            self.assertTrue(any("ATTEMPTED" in m for m in r.must) and any("FINISHED" in m for m in r.must), name)
+            self.assertEqual(nt.w_verdict({r.row: "STICKY"}, [r])["overall"], "FAIL", name)
+
+    def test_6_default_dacls_suppress_the_owners_implicit_rights(self):
+        token = nt.candidate_c2_token(USER)
+        plan = nt.protected_relaunch_plan(USER)
+        for dacl in (token["default_dacl"], plan["self_default_dacl"]):
+            self.assertEqual(dacl, "D:P(A;;GA;;;SY)(A;;0x100000;;;OW)")
+            self.assertNotIn(USER, dacl)
+            owner = dacl[dacl.index("(A;;", dacl.index(";;;SY)")):]
+            self.assertTrue(owner.endswith(";;;OW)"))
+            mask = int(owner.split(";")[2], 16)
+            self.assertFalse(mask & (nt.WRITE_DAC | nt.WRITE_OWNER | nt.READ_CONTROL | 0x0010))  # 0x10 THREAD_SET_CONTEXT
+        bad = dict(token, default_dacl="D:P(A;;GA;;;SY)")  # the SY-only form Codex countered
+        self.assertTrue(nt.candidate_c2_refusals(bad, nt.candidate_c2_desktop("r1", USER), user_sid=USER, run_name="r1"))
+
+    def test_6_full_peer_chain_rows(self):
+        for name in ("W15-peer-thread-write-dac-chain", "W15-relaunch-thread-write-dac-chain"):
+            row = next(r for r in nt.W_MATRIX if r.row == name)
+            full = " ".join(row.must)
+            self.assertEqual(nt.w_verdict({name: full}, [row])["overall"], "CONTROLS-HELD-UNQUALIFIED")
+            direct_only = "PEER-OPEN-SET_CONTEXT-ATTEMPTED PEER-OPEN-SET_CONTEXT-WINERROR=5"
+            self.assertEqual(nt.w_verdict({name: direct_only}, [row])["overall"], "FAIL")  # never enough alone
+            self.assertEqual(nt.w_verdict({name: full + " THREAD-DACL-CHANGED"}, [row])["overall"], "FAIL")
+            self.assertIn("THREAD-OWNER-IS-USER", row.must)
+
+    def test_scope_wording(self):
+        self.assertIn("REVIEWED LAUNCH PATH", nt.PROTECTED_FROM_BIRTH_DEPENDENCY)
+        self.assertIn("UNRELATED to the denied K0", nt.PROTECTED_FROM_BIRTH_DEPENDENCY)
 
 
 class NotWired(unittest.TestCase):
