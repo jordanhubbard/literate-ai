@@ -218,3 +218,135 @@ class CatalogRenewalTests(unittest.TestCase):
             list((project.root / "litai/.literate").glob("catalog-renewal-*")), []
         )
         self.recover(project, original, inodes, plan)
+
+
+@unittest.skipUnless(
+    os.name == "posix", "exclusive legacy migration requires POSIX custody"
+)
+class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
+    """The catalog-owner analogue of ``RenewalHeldStageSwapTests``
+    (RENEWAL-INTEGRATION-PLAN §4 REVISION 2, core-15 held stage): a REAL
+    substitution of the catalog renewal owner's top stage
+    (``litai/.literate/.catalog-renewal-*``, renamed outside, a FOREIGN 0700
+    stage with pre-made 0700 ``before``/``after`` areas installed at its
+    path) is never written. Armed (A) right after ``hold_owned_staging``
+    yields, at the owner's first ``require_stage_bound``; (B) at the first
+    source read after that bind. The foreign stage and its areas stay EMPTY,
+    the original stage is preserved, the refusal carries
+    ``directory_creation_unproved`` and no ``catalog-renewal-`` journal is
+    published. Arms observe code objects through a profiler only (nothing
+    the renewal closure or a delegate pin binds is replaced)."""
+
+    def setUp(self):
+        helper = CatalogRenewalTests("runTest")
+        self.addCleanup(helper.doCleanups)
+        self.helper = helper
+        self.project, _original, _inodes, self.plan, _journal, _intent = (
+            helper.fixture()
+        )
+
+    def _counter(self, arm_on_open):
+        from literate_ai.adapters import project_layout_filesystem as common
+        from literate_ai.adapters import project_layout_migration as migration
+
+        record = {"binds": 0}
+        bind_code = common.require_stage_bound.__code__
+        read_code = migration._file.__code__
+
+        def held_stage():
+            held = [root for root, _fds in common._HELD_STAGE.get()]
+            if len(held) == 1 and held[0].name.startswith(".catalog-renewal-"):
+                return held[0]
+            return None
+
+        def swap(stage):
+            original = self.project.root.parent / ("original" + stage.name)
+            record.update(stage=stage, original=original)
+            os.rename(stage, original)
+            stage.mkdir(mode=0o700)
+            for area in os.listdir(original):
+                (stage / area).mkdir(mode=0o700)
+            record["foreign"] = {
+                str(path.relative_to(stage)): path.lstat().st_ino
+                for path in [stage, *stage.iterdir()]
+            }
+            record["original_members"] = sorted(os.listdir(original))
+
+        def profile(frame, event, _arg):
+            if "stage" in record or event not in ("call", "return"):
+                return
+            stage = held_stage()
+            if stage is None:
+                return
+            code = frame.f_code
+            if code is bind_code:
+                if event == "call" and not arm_on_open:
+                    swap(stage)
+                elif event == "return":
+                    record["binds"] += 1
+            elif (
+                arm_on_open
+                and code is read_code
+                and event == "call"
+                and record["binds"]
+                and not Path(frame.f_locals.get("path", stage)).is_relative_to(stage)
+            ):
+                swap(stage)
+
+        root = self.project.root
+        with ProjectConfigurationStore.layout_lock(root):
+            prepared = self.helper.prepare(self.project)
+            sys.setprofile(profile)
+            try:
+                record["result"] = renewal.renew_placed_catalog_component(
+                    root,
+                    self.plan["plan_identity"],
+                    prepared=prepared,
+                    layout_lease=current_layout_lease(root),
+                )
+            except Exception as error:  # asserted below
+                record["error"] = error
+            finally:
+                sys.setprofile(None)
+        return record
+
+    def _assert_refused(self, record):
+        self.assertIn("stage", record, "the substitution was never injected")
+        self.assertNotIn("result", record, record.get("result"))
+        self.assertIn(
+            "project.layout.directory_creation_unproved", repr(record.get("error"))
+        )
+        stage = record["stage"]
+        self.assertEqual(stage.parent, self.project.root / "litai/.literate")
+        self.assertEqual(
+            {
+                str(path.relative_to(stage)): path.lstat().st_ino
+                for path in [stage, *stage.iterdir()]
+            },
+            record["foreign"],
+        )
+        self.assertEqual(sorted(os.listdir(stage)), ["after", "before"])
+        for area in stage.iterdir():
+            self.assertEqual(os.listdir(area), [], area)
+        self.assertTrue(record["original"].is_dir())
+        self.assertTrue(
+            set(record["original_members"]) <= set(os.listdir(record["original"]))
+        )
+        # No catalog renewal journal was published next to the stage.
+        self.assertEqual(
+            [
+                p.name
+                for p in stage.parent.iterdir()
+                if p.name.startswith("catalog-renewal-")
+            ],
+            [],
+        )
+
+    def test_stage_swapped_right_after_the_held_stage_yields_is_never_written(self):
+        self._assert_refused(self._counter(arm_on_open=False))
+
+    def test_stage_swapped_at_the_first_source_read_is_never_written(self):
+        record = self._counter(arm_on_open=True)
+        self.assertGreaterEqual(record["binds"], 1)
+        self._assert_refused(record)
+

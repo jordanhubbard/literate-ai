@@ -297,9 +297,14 @@ class RenewalHeldStageSwapTests(unittest.TestCase):
         self.assertTrue(
             set(record["original_members"]) <= set(os.listdir(record["original"]))
         )
-        # No renewal journal was published next to the stage.
+        # No renewal journal was published next to the stage (the owner's
+        # journal coordinate is ``framework-renewal-<digest>``).
         self.assertEqual(
-            [p.name for p in stage.parent.iterdir() if p.name.startswith("renewal")],
+            [
+                p.name
+                for p in stage.parent.iterdir()
+                if p.name.startswith("framework-renewal-")
+            ],
             [],
         )
 
