@@ -294,6 +294,140 @@ class FinalizationJourneyTests(LegacyFixture):
         self.assertFalse((self.root / "litai").exists())
 
 
+class BudgetCompositionTests(unittest.TestCase):
+    """G3-A merge (Codex nesting concern): ``finalization._budgeted`` composes
+    with the operation ledger at RUNTIME. A nested budget reuses the active
+    ledger, charges compose outermost first, each distinct node is recorded
+    exactly once (the second, inner charge is a no-op), nothing resets on
+    exit, and an exhausted outer ledger refuses before the inner charge or
+    any read. Counters wrap the REAL ``_charge_framework_read``."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / "d").mkdir()
+        (self.root / "a.txt").write_bytes(b"a")
+        (self.root / "d" / "b.txt").write_bytes(b"bb")
+        self.nodes = {".", "a.txt", "d", "d/b.txt"}
+
+    def _recorder(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_framework_observation as obs
+
+        calls = []
+        real = obs._charge_framework_read
+
+        def recording(state, root, path):
+            before = len(state["charged"])
+            calls.append(["charge", id(state), (str(root), path), before, None])
+            real(state, root, path)
+            calls[-1][4] = len(state["charged"])
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(obs, "_charge_framework_read", recording))
+        return calls
+
+    def _assert_pairs(self, calls, state):
+        # Every capture charge reaches the SAME ledger twice in a row (the
+        # operation's own composed charge, then _budgeted's); the second is
+        # always a no-op. The ledger grows by exactly one at the FIRST charge
+        # of each distinct node and never again (the capture's own re-charge
+        # of a listed directory is a no-op too). No other ledger is charged.
+        self.assertEqual(len(calls) % 2, 0, calls)
+        self.assertEqual({row[1] for row in calls}, {id(state)})
+        seen = set()
+        for first, second in zip(calls[::2], calls[1::2], strict=True):
+            self.assertEqual(first[2], second[2])
+            self.assertEqual(second[4], second[3], second)
+            growth = 0 if first[2] in seen else 1
+            self.assertEqual(first[4], first[3] + growth, first)
+            seen.add(first[2])
+        self.assertEqual({key[1] for key in seen}, self.nodes)
+        self.assertEqual(len(state["charged"]), len(self.nodes))
+
+    def test_nested_budget_reuses_the_outer_ledger_without_double_charge(self):
+        from literate_ai.adapters import project_layout_framework_observation as obs
+        from literate_ai.adapters import project_layout_planning as planning
+
+        calls = self._recorder()
+        with obs.framework_read_budget() as outer:
+            outer_charge = planning._CAPTURE_CHARGE.get()
+            self.assertIsNotNone(outer_charge)
+            with finalization._budgeted() as budget:
+                self.assertIs(budget, outer)
+                self.assertIs(obs._OPERATION.get(), outer)
+                planning._capture(self.root)
+            self._assert_pairs(calls, outer)
+            # Nothing reset on exit: the outer ledger keeps every charge and
+            # its own (single) composed charge is active again.
+            self.assertIs(planning._CAPTURE_CHARGE.get(), outer_charge)
+            self.assertEqual(
+                outer["charged"], {(str(self.root), node) for node in self.nodes}
+            )
+            # The same nodes captured again outside _budgeted: charged once
+            # through the outer charge, and already recorded (no growth).
+            del calls[:]
+            planning._capture(self.root)
+            self.assertEqual({row[2][1] for row in calls}, self.nodes)
+            self.assertTrue(all(row[3] == row[4] for row in calls), calls)
+        self.assertIsNone(obs._OPERATION.get())
+        self.assertIsNone(planning._CAPTURE_CHARGE.get())
+
+    def test_standalone_budget_opens_one_ledger_and_restores_nothing_active(self):
+        from literate_ai.adapters import project_layout_framework_observation as obs
+        from literate_ai.adapters import project_layout_planning as planning
+
+        calls = self._recorder()
+        with finalization._budgeted() as budget:
+            planning._capture(self.root)
+            self._assert_pairs(calls, budget)
+        self.assertIsNone(obs._OPERATION.get())
+        self.assertIsNone(planning._CAPTURE_CHARGE.get())
+
+    def test_charges_compose_outermost_first_and_exhaustion_refuses_before_io(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_framework_observation as obs
+        from literate_ai.adapters import project_layout_planning as planning
+
+        calls = self._recorder()
+
+        def probe(root, path):
+            calls.append(["probe", None, (str(root), path), None, None])
+
+        # Order: an enclosing foreign charge, then the operation ledger's
+        # charge, then _budgeted's own (all before the read).
+        with planning.charged_captures(probe), finalization._budgeted() as budget:
+            planning._capture(self.root)
+        self.assertEqual([row[0] for row in calls[:3]], ["probe", "charge", "charge"])
+        self.assertEqual(len({row[2] for row in calls[:3]}), 1)
+        self.assertEqual(len(budget["charged"]), len(self.nodes))
+        # An exhausted outer ledger refuses at the FIRST (outer) charge: the
+        # inner charge is never called and nothing is listed or opened.
+        del calls[:]
+        with obs.framework_read_budget() as outer:
+            outer["charged"].update(("x", str(n)) for n in range(obs._MAX_ENTRIES))
+            with (
+                patch.object(
+                    planning.os, "scandir", side_effect=AssertionError("listed")
+                ),
+                patch.object(planning.os, "open", side_effect=AssertionError("opened")),
+                finalization._budgeted(),
+                self.assertRaises(ProjectLayoutPlanError) as refused,
+            ):
+                planning._capture(self.root)
+            self.assertEqual(len(outer["charged"]), obs._MAX_ENTRIES)
+        self.assertIn("bounded source read set exceeded", refused.exception.message)
+        # One call, refused inside the real charge (no recorded growth).
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(
+            (calls[0][2][1], calls[0][3], calls[0][4]), (".", obs._MAX_ENTRIES, None)
+        )
+
+
 @unittest.skipUnless(os.name == "posix", "converted owner fixture")
 class NonEmptyIssueTests(LegacyFixture):
     """REAL non-empty P_fin issuance over the REAL metadata -> framework chain
