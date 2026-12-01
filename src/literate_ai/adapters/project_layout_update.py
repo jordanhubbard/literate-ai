@@ -711,6 +711,33 @@ def _orphan_renewal(
     return result
 
 
+def _historical_renewals(literate: Path, framework, catalog, refusal) -> list:
+    """(owner, schema) of every renewal journal of this chain, read by the
+    bounded owner-intent reader, for the closed historical shape match. A
+    renewal that is composer-bound or names another placing journal, or any
+    unreadable one, re-raises the ORIGINAL refusal unchanged (never a wider
+    admission)."""
+    custodies = {"framework": framework, "catalog": catalog}
+    rows = []
+    try:
+        for name in _scan(literate):
+            if not name.startswith(("framework-renewal-", "catalog-renewal-")):
+                continue
+            owner = "framework" if name.startswith("framework-") else "catalog"
+            record = _bounded_record(literate / name / "intent.json")
+            custody = custodies[owner]
+            if (
+                custody is None
+                or record.get("bound") is not None
+                or record.get("plan_identity") != custody["plan_identity"]
+            ):
+                raise ValueError("renewal is not this chain's unbound renewal")
+            rows.append((owner, record.get("schema")))
+    except (ProjectLayoutPlanError, OSError, TypeError, ValueError, AttributeError):
+        raise refusal from None
+    return rows
+
+
 def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict | None:
     """DESIGN.md §7.3 "owner journals without an envelope": the canonically
     bound, public owner-recovery plan, or ``None`` when no recovery is due.
@@ -748,7 +775,7 @@ def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict |
     from literate_ai.adapters.project_layout_native_identity import native_node
 
     root = Path(root)
-    framework = catalog = renewal = None
+    framework = catalog = renewal = historical = None
     renewals = {"framework": [], "catalog": []}
     observed = {}
     if completed:
@@ -819,17 +846,41 @@ def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict |
         # int19 (F-1): placing-schema preflight, read-only, at plan time:
         # before any recovery/compensation payload write and before the
         # renewal partition (recover never enters owner compensation).
-        _placing_preflight(
-            {
-                owner: (journals[0], custody)
-                for owner, journals, custody in (
-                    ("framework", frames, framework),
-                    ("catalog", catalogs, catalog),
-                )
-                if custody is not None
-            }
-        )
-        renewals = _orphan_renewal(literate, framework, catalog, root=root, live=live)
+        try:
+            _placing_preflight(
+                {
+                    owner: (journals[0], custody)
+                    for owner, journals, custody in (
+                        ("framework", frames, framework),
+                        ("catalog", catalogs, catalog),
+                    )
+                    if custody is not None
+                }
+            )
+            renewals = _orphan_renewal(
+                literate, framework, catalog, root=root, live=live
+            )
+        except ProjectLayoutPlanError as exc:
+            # §7.3 historical compatibility (rev10): ONLY a refusal carrying
+            # the read-only legacy classification, on the live placed
+            # directory, is offered to the closed historical shapes; anything
+            # unclassified re-raises THIS refusal unchanged.
+            if _legacy_detail(exc) is None or not live:
+                raise
+            from literate_ai.adapters.project_layout_historical_recovery import (
+                historical_route,
+            )
+
+            historical = historical_route(
+                root,
+                coordination,
+                metadata["plan_identity"],
+                framework,
+                catalog,
+                _historical_renewals(literate, framework, catalog, exc),
+                exc,
+            )
+            renewals = {"bound": None, "framework": [], "catalog": []}
         renewal = renewals["bound"]
     else:
         metadata = _orphan_metadata(root, coordination, completed)
@@ -879,6 +930,16 @@ def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict |
             "renewal": "framework/catalog",
         },
     }
+    if historical is not None:
+        # rev10 §6.7: U binds the owner-issued read-only projection (the
+        # projected root view, the transfer/source selection with strict
+        # stamps, security and sha256, the join results and Q). The owner
+        # rows recover through the SCOPED historical routes (A1; M1-a).
+        body["compatibility"] = historical["binding"]
+        for row in recoveries:
+            row["scope"] = (
+                "historical-M1-a" if row["owner"] == "metadata" else "historical-A1"
+            )
     # ``observed`` (progress and closing records) is reported, never bound.
     return {
         **body,
@@ -3101,6 +3162,15 @@ def _recover_orphan(root, selected, orphan, expected, coordination, locks) -> di
 
     if orphan["update_plan_identity"] != expected:
         _fail("plan_stale", "the retained owner journals bind another recovery plan")
+    if "compatibility" in orphan:
+        # §7.3 historical U, re-derived and matched under the layout lock.
+        # Its scoped recoveries are not implemented: refuse typed BEFORE the
+        # lifecycle coordinate or any payload write (never a success).
+        from literate_ai.adapters.project_layout_historical_recovery import (
+            refuse_historical_effects,
+        )
+
+        refuse_historical_effects(orphan)
     locks.enter_context(
         hold_lifecycle_lock_coordinate(
             _lifecycle_coordinate(root, root), operation="update.recover"
