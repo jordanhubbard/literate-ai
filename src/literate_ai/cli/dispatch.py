@@ -2012,6 +2012,15 @@ def _parser() -> JsonArgumentParser:
         help="the update_plan_identity of the reviewed plan to apply or recover",
     )
     update.add_argument(
+        "--provenance-time",
+        metavar="UTC-INSTANT",
+        help=(
+            "on a project that still needs containment, the reviewed plan's "
+            "import provenance instant (its provenance_time); bound in the plan "
+            "identity, so --apply must repeat it"
+        ),
+    )
+    update.add_argument(
         "--recover",
         action="store_true",
         help=(

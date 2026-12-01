@@ -81,7 +81,7 @@ class RepositoryReparentChange:
         }
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class RepositoryReparentPlan:
     project_identity: ContentIdentity
     previous_selection: RepositoryParentSelection

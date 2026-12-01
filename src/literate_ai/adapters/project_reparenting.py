@@ -130,29 +130,129 @@ def _require_existing_contained_parent_authority(project) -> None:
     )
 
 
-class FilesystemRepositoryReparentAdapter:
-    """Resolve first, expose a plan, then compare-and-swap the lineage authority."""
+def _require_planned_contained_parent_authority(project, observation) -> None:
+    """``_require_existing_contained_parent_authority`` answered by a
+    predecessor-bound observation (PROJECT-LAYOUT-001 S6): the SAME decisions
+    over the planned baseline, origin, imports and lineage."""
+    from literate_ai.adapters.catalog_import import CatalogImportError
+    from literate_ai.adapters.project_initialization import (
+        INITIALIZATION_BASELINE_FILE,
+        INITIALIZATION_ORIGIN_FILE,
+    )
+    from literate_ai.adapters.project_updates import ProjectUpdateError, _read_contract
+    from literate_ai.adapters.repository_updates import (
+        RepositoryUpdateError,
+        _planned_required_imports,
+        planned_lineage_authority,
+    )
+    from literate_ai.contracts import (
+        ProjectInitializationBaseline,
+        ProjectInitializationOrigin,
+    )
 
-    def __init__(self, *, resolver: RepositoryLineageResolver = _default_resolver):
+    if project.definition.framework_directory is None:
+        return
+    root = project.root
+    try:
+        baseline = _read_contract(
+            root,
+            INITIALIZATION_BASELINE_FILE,
+            ProjectInitializationBaseline,
+            observation,
+        )
+        if baseline.profile != "native":
+            origin = _read_contract(
+                root,
+                INITIALIZATION_ORIGIN_FILE,
+                ProjectInitializationOrigin,
+                observation,
+            )
+            if baseline.origin_identity != origin.identity:
+                raise ProjectUpdateError(
+                    "project.update_origin_mismatch",
+                    "initialization baseline does not bind the recorded origin",
+                )
+            try:
+                imports = _planned_required_imports(observation)
+            except RepositoryUpdateError as exc:
+                if exc.code != "repository_update.provenance_missing":
+                    raise CatalogImportError(exc.code, exc.message) from exc
+                imports = None
+            recorded = planned_lineage_authority(root, observation)
+            if recorded and (
+                (imports is not None and imports.imports and recorded[1].nodes)
+                or (
+                    not recorded[1].nodes
+                    and recorded[0] == RepositoryParentSelection.root()
+                    and project.agent_skill == project.framework_root / "SKILL.md"
+                )
+            ):
+                return
+    except (
+        CatalogImportError,
+        ProjectError,
+        ProjectUpdateError,
+        RepositoryLineageStoreError,
+    ) as exc:
+        raise RepositoryReparentError(exc.code, str(exc)) from exc
+    raise RepositoryReparentError(
+        "repository_reparent.native_profile_unsupported",
+        "contained reparent requires a generated baseline and "
+        "existing parent catalog authority",
+    )
+
+
+class FilesystemRepositoryReparentAdapter:
+    """Resolve first, expose a plan, then compare-and-swap the lineage authority.
+
+    ``_observation``: a predecessor-bound reader (PROJECT-LAYOUT-001 S6). The
+    plan is then answered by the PLANNED namespace and is prospective: it is
+    never applied by ``apply`` (the layout content owner journals the
+    prospective lineage pair itself, inside the envelope)."""
+
+    def __init__(
+        self,
+        *,
+        resolver: RepositoryLineageResolver = _default_resolver,
+        _observation=None,
+    ):
         self._resolver = resolver
+        self._observation = _observation
 
     def plan(
         self, selected: Path, prospective: RepositoryParentSelection
     ) -> RepositoryReparentPlan:
         if not isinstance(prospective, RepositoryParentSelection):
             raise TypeError("reparent requires typed prospective parent authority")
+        observation = self._observation
         try:
-            project = discover_project(Path(selected))
+            project = (
+                discover_project(Path(selected))
+                if observation is None
+                else observation.project(Path(selected))
+            )
         except ProjectError as exc:
             raise RepositoryReparentError(exc.code, exc.message) from exc
         if project is None:
             raise RepositoryReparentError(
                 "project.not_found", f"no {PROJECT_FILENAME} found from {selected}"
             )
-        _require_existing_contained_parent_authority(project)
+        if observation is None:
+            _require_existing_contained_parent_authority(project)
+        else:
+            _require_planned_contained_parent_authority(project, observation)
         store = FilesystemRepositoryLineageStore(project.root)
         try:
-            previous = store.load_optional()
+            if observation is None:
+                previous = store.load_optional()
+            else:
+                from literate_ai.adapters.repository_updates import (
+                    planned_lineage_authority,
+                )
+
+                # A planned project with parents has both lineage documents;
+                # the planned reader refuses their absence (typed).
+                previous = planned_lineage_authority(project.root, observation)
             previous_evidence_present = previous is not None
             if previous is None:
                 previous_selection = RepositoryParentSelection.root()
@@ -175,7 +275,7 @@ class FilesystemRepositoryReparentAdapter:
                 "prospective repository-lineage resolution returned inconsistent "
                 "evidence",
             )
-        return RepositoryReparentPlan(
+        result = RepositoryReparentPlan(
             project.definition.identity,
             previous_selection,
             previous_lineage,
@@ -184,6 +284,13 @@ class FilesystemRepositoryReparentAdapter:
             prospective_lineage,
             _changes(previous_lineage, prospective_lineage),
         )
+        if observation is not None:
+            # S6 constraint 2: a predecessor-bound selection is prospective;
+            # ``apply`` and ``rollback_staged_update`` refuse it first.
+            from .project_layout_predecessor import mark_prospective
+
+            mark_prospective(result, observation._predecessor)
+        return result
 
     def apply(
         self,
@@ -192,6 +299,9 @@ class FilesystemRepositoryReparentAdapter:
         *,
         validate_authority: bool = True,
     ) -> dict[str, object]:
+        from .project_layout_predecessor import refuse_prospective
+
+        refuse_prospective(plan)
         if not isinstance(plan, RepositoryReparentPlan):
             raise TypeError("reparent apply requires a typed plan")
         try:
@@ -270,6 +380,9 @@ class FilesystemRepositoryReparentAdapter:
     def rollback_staged_update(selected: Path, plan: RepositoryReparentPlan) -> None:
         """Undo an unvalidated reparent staged by a composite project update."""
 
+        from .project_layout_predecessor import refuse_prospective
+
+        refuse_prospective(plan)
         if not isinstance(plan, RepositoryReparentPlan):
             raise TypeError("reparent rollback requires a typed plan")
         try:

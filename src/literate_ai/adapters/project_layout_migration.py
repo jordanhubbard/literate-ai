@@ -1336,13 +1336,17 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
 # Renewal (renewal integration merge): ``admit_renewal_residue(root, base,
 # expected)`` admits only the renewal journals bound to the EXPECTED renewal
 # step identity, proved by each renewal owner's original decoders.
-# EXTENSION POINT (integrator, content merge; ADDITIVE): add ``"content"`` to
-# this set and ``admit_content_step_residue`` to the dispatch beside the
-# others; the expected final set is {catalog, content, finalization,
-# framework, renewal}. No owner here replaces another.
+# Content (content merge, BATCH-PLAN "CONTENT->CORE RESIDUE"): the content
+# owner's ``admit_content_step_residue(root, base, expected)`` examines ONLY
+# the EXPECTED content step identity's canonical journal coordinates and
+# decodes them with its one canonical decoder; unrelated history is never
+# admitted.
+# The set is the UNION of every registered successor owner (integration-3
+# content merge); no delegate replaces another.
 _SUCCESSOR_OWNERS = frozenset(
     {
         "catalog",
+        "content",
         "finalization",
         "framework",
         "renewal",
@@ -1363,9 +1367,13 @@ def _residue_delegates():
     from literate_ai.adapters.project_layout_renewal_step import (
         admit_renewal_residue,
     )
+    from literate_ai.adapters.project_update_journal import (
+        admit_content_step_residue,
+    )
 
     return {
         "catalog": admit_catalog_residue,
+        "content": admit_content_step_residue,
         "finalization": admit_finalization_residue,
         "framework": admit_framework_residue,
         "renewal": admit_renewal_residue,

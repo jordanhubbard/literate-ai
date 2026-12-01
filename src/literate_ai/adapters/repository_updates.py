@@ -69,7 +69,7 @@ class RepositoryUpdateError(RuntimeError):
         super().__init__(message)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class PlannedRepositoryLineageUpdate:
     contract: RepositoryLineageUpdatePlan
     catalogs: InheritedCatalogPlan
@@ -115,7 +115,78 @@ def _source_belongs_to_lineage(
     )
 
 
-def _required_imports(root: Path) -> CatalogImportsFile:
+def planned_lineage_authority(root: Path, observation):
+    """``FilesystemRepositoryLineageStore.load`` answered by a predecessor-bound
+    observation: the lineage store's own contracts, byte bound and
+    selection/lineage join, read from the PLANNED framework coordinates."""
+    from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
+
+    from .project_updates import _framework_coordinate
+    from .repository_lineage import (
+        _MAX_AUTHORITY_BYTES,
+        REPOSITORY_LINEAGE_FILE,
+        REPOSITORY_PARENT_FILE,
+    )
+
+    def read(relative, contract_type):
+        content = observation.read(
+            _framework_coordinate(root, relative, observation), optional=True
+        )
+        if content is None:
+            raise RepositoryLineageStoreError(
+                "repository_lineage.evidence_missing",
+                f"repository-lineage evidence is missing: {relative}",
+            )
+        if len(content) > _MAX_AUTHORITY_BYTES:
+            raise RepositoryLineageStoreError(
+                "repository_lineage.evidence_oversized",
+                f"repository-lineage evidence exceeds the byte limit: {relative}",
+            )
+        try:
+            return contract_type.from_dict(json.loads(content))
+        except (TypeError, ValueError, UnicodeError) as exc:
+            raise RepositoryLineageStoreError(
+                "repository_lineage.evidence_invalid",
+                f"repository-lineage evidence is invalid: {relative}",
+            ) from exc
+
+    selection = read(REPOSITORY_PARENT_FILE, RepositoryParentSelection)
+    lineage = read(REPOSITORY_LINEAGE_FILE, RepositoryLineage)
+    if lineage.selection != selection:
+        raise RepositoryLineageStoreError(
+            "repository_lineage.selection_mismatch",
+            "repository parent authority does not match its resolved lineage",
+        )
+    return selection, lineage
+
+
+def _planned_required_imports(observation) -> CatalogImportsFile:
+    """``read_contained_catalog_imports`` over the planned namespace: the
+    import owner's own provenance parser on the planned origin/imports pair."""
+    from .catalog_import import _parse_provenance
+
+    documents = (
+        observation._framework_read(".literate/initialization-origin.json"),
+        observation._framework_read(CatalogImportsFile.PATH),
+    )
+    if documents[1] is None:
+        raise RepositoryUpdateError(
+            "repository_update.provenance_missing",
+            "inherited catalog provenance is missing; update cannot classify local "
+            "authority safely",
+        )
+    try:
+        return _parse_provenance(documents, contained=True)[1]
+    except (CatalogImportError, TypeError, ValueError) as exc:
+        raise RepositoryUpdateError(
+            "repository_update.provenance_invalid",
+            "inherited catalog provenance is invalid",
+        ) from exc
+
+
+def _required_imports(root: Path, observation=None) -> CatalogImportsFile:
+    if observation is not None:
+        return _planned_required_imports(observation)
     store = ProjectConfigurationStore(root)
     try:
         snapshot = store.read()
@@ -141,8 +212,9 @@ def _required_imports(root: Path) -> CatalogImportsFile:
 def _previous_inherited_files(
     root: Path,
     lineage: RepositoryLineage,
+    observation=None,
 ) -> dict[str, ContentIdentity]:
-    imports = _required_imports(root)
+    imports = _required_imports(root, observation)
     result: dict[str, ContentIdentity] = {}
     for imported in imports.imports:
         if not _source_belongs_to_lineage(imported.source, lineage):
@@ -165,13 +237,20 @@ def _previous_inherited_files(
     return result
 
 
-def _fully_contained_roots(root: Path) -> frozenset[str]:
+def _fully_contained_roots(root: Path, observation=None) -> frozenset[str]:
     """Return catalog roots a contained project declares only under litai/."""
 
-    store = ProjectConfigurationStore(root)
-    if store.context(root).framework_root == root:
-        return frozenset()
-    definition = store.read().definition
+    if observation is not None:
+        # The predecessor's own planned context and snapshot.
+        context, snapshot = observation.planned_context(), observation._snapshot
+        if context.framework_root == root:
+            return frozenset()
+        definition = snapshot.definition
+    else:
+        store = ProjectConfigurationStore(root)
+        if store.context(root).framework_root == root:
+            return frozenset()
+        definition = store.read().definition
     if definition.framework_directory != "litai":
         return frozenset()
     contained = set()
@@ -184,17 +263,26 @@ def _fully_contained_roots(root: Path) -> frozenset[str]:
 
 
 def _place_imported_catalogs(
-    project, plan: InheritedCatalogPlan
+    project, plan: InheritedCatalogPlan, observation=None
 ) -> InheritedCatalogPlan:
-    coordinates = contained_catalog_coordinates(project.root)
-    contained = _fully_contained_roots(project.root)
+    coordinates = (
+        contained_catalog_coordinates(project.root)
+        if observation is None
+        else observation.catalog_coordinates()
+    )
+    contained = _fully_contained_roots(project.root, observation)
     if not coordinates and not contained:
         return plan
+
+    def occupied(relative):
+        if observation is None:
+            return os.path.lexists(project.root / relative)
+        return observation._exists(relative)
 
     recorded = (
         {
             (item.kind, item.name): item.files
-            for item in _required_imports(project.root).imports
+            for item in _required_imports(project.root, observation).imports
         }
         if coordinates
         else {}
@@ -229,7 +317,7 @@ def _place_imported_catalogs(
                     "repository_update.skill_placement_conflict",
                     f"inherited catalog file is outside its item: {relative}",
                 )
-            if relative not in coordinates and os.path.lexists(project.root / relative):
+            if relative not in coordinates and occupied(relative):
                 raise RepositoryUpdateError(
                     "repository_update.skill_placement_conflict",
                     f"old-root file occupies inherited destination: {relative}",
@@ -331,6 +419,7 @@ def prospective_catalog_update_contents(
     take_upstream=frozenset(),
     keep_local=frozenset(),
     resolutions=None,
+    observation=None,
 ):
     """Read the selected exact lineage overlay without materializing any files."""
     from .project_updates import _local_bytes
@@ -354,7 +443,7 @@ def prospective_catalog_update_contents(
                 "repository_update.upstream_changed",
                 "prospective catalog bytes changed; re-plan",
             )
-        local = _local_bytes(root, item.path)
+        local = _local_bytes(root, item.path, observation)
         if (
             None
             if local is None
@@ -378,11 +467,12 @@ def _retired_local_authority_paths(
     prospective: InheritedCatalogPlan,
     baseline: dict[str, ContentIdentity],
     local: dict[str, ContentIdentity | None],
+    observation=None,
 ) -> frozenset[str]:
     """Keep a retired imported item whole when any surviving file diverged."""
 
     prospective_keys = {(item.kind, item.name) for item in prospective.items}
-    current = _required_imports(root)
+    current = _required_imports(root, observation)
     preserved: set[str] = set()
     for imported in current.imports:
         if (
@@ -405,9 +495,17 @@ def _updated_imports(
     planned: PlannedRepositoryLineageUpdate,
     *,
     excluded_paths: frozenset[str] = frozenset(),
+    observation=None,
+    materialized_at: str | None = None,
 ) -> CatalogImportsFile:
-    current = _required_imports(root)
-    planned_imports = catalog_imports_for_plan(planned.catalogs)
+    current = _required_imports(root, observation)
+    # The native (unbound) path keeps the original call exactly; only a bound
+    # instant (the layout content plan) is passed through.
+    planned_imports = (
+        catalog_imports_for_plan(planned.catalogs)
+        if materialized_at is None
+        else catalog_imports_for_plan(planned.catalogs, materialized_at=materialized_at)
+    )
     kept = tuple(
         imported
         for imported in current.imports
@@ -464,6 +562,115 @@ def _updated_imports(
     )
 
 
+def requested_follow_revision(
+    parent, provider, *, follow_ref=None, unpin=False, allow_major=False
+) -> str:
+    """The ONE parent-selector derivation of the public ``--follow-ref``,
+    ``--unpin`` and ``--allow-major`` flags (shared by the composite update
+    front door and the layout content owner). Typed refusals keep their
+    public codes and messages."""
+    from literate_ai.application.repository_parent_follow import (
+        is_exact_git_object_id,
+        next_release_line,
+    )
+    from literate_ai.contracts import RepositoryParentReference
+
+    selected = sum(bool(item) for item in (follow_ref, unpin, allow_major))
+    if selected == 0:
+        return parent.requested_revision
+    if selected > 1:
+        raise RepositoryUpdateError(
+            "cli.usage",
+            "use only one of --follow-ref, --unpin, or --allow-major",
+        )
+    if unpin:
+        if not is_exact_git_object_id(parent.requested_revision):
+            raise RepositoryUpdateError(
+                "repository_update.parent_not_pinned",
+                "parent requested_revision is already a moving selector; "
+                "use --follow-ref to change it",
+            )
+        return "HEAD"
+    if follow_ref:
+        try:
+            return RepositoryParentReference(
+                parent.repository_url, str(follow_ref)
+            ).requested_revision
+        except ValueError as exc:
+            raise RepositoryUpdateError(
+                "repository_lineage.source_invalid",
+                "follow-ref is not a safe Git revision selector",
+            ) from exc
+    heads = provider.list_remote_heads(parent.repository_url)
+    chosen = next_release_line(parent.requested_revision, heads)
+    if chosen is None:
+        raise RepositoryUpdateError(
+            "repository_update.no_newer_release_line",
+            "no newer release/X.Y.x line is available; already at the moving tip "
+            "or no release branches were advertised",
+        )
+    return chosen
+
+
+def composite_protected_paths(
+    files, *, take_upstream=frozenset(), keep_local=frozenset(), adopt_added=False
+) -> frozenset[str]:
+    """Validate the reviewed inherited-catalog choices and derive the paths
+    the framework template update must leave to parent authority.
+
+    Exactly the composite update's rules (``cli/project.py:_update_project``):
+    take-upstream only names planned conflicts, keep-local only planned
+    removals; local-only, conflict and preserved-dynamic paths stay protected
+    unless taken upstream, unadopted additions stay protected, and kept
+    removals stay protected."""
+    conflict_paths = frozenset(
+        item.path
+        for item in files
+        if item.classification is ProjectUpdateClassification.CONFLICT
+    )
+    invalid_take_upstream = tuple(sorted(take_upstream - conflict_paths))
+    if invalid_take_upstream:
+        raise RepositoryUpdateError(
+            "repository_update.take_upstream_not_conflict",
+            "take-upstream paths must be planned inherited-catalog conflicts: "
+            + ", ".join(invalid_take_upstream),
+        )
+    removable_paths = frozenset(
+        item.path
+        for item in files
+        if item.classification is ProjectUpdateClassification.UPSTREAM_ONLY
+        and item.upstream_identity is None
+    )
+    invalid_keep_local = tuple(sorted(keep_local - removable_paths))
+    if invalid_keep_local:
+        raise RepositoryUpdateError(
+            "repository_update.keep_local_not_removal",
+            "keep-local paths must be planned inherited-catalog removals: "
+            + ", ".join(invalid_keep_local),
+        )
+    protected_paths = frozenset(
+        item.path
+        for item in files
+        if (
+            (
+                item.classification
+                in {
+                    ProjectUpdateClassification.LOCAL_ONLY,
+                    ProjectUpdateClassification.CONFLICT,
+                    ProjectUpdateClassification.PRESERVED_DYNAMIC,
+                }
+                and item.path not in take_upstream
+            )
+            or (
+                item.classification is ProjectUpdateClassification.UPSTREAM_ADDED
+                and not adopt_added
+            )
+            or item.path in keep_local
+        )
+    )
+    return protected_paths
+
+
 class FilesystemRepositoryUpdateAdapter:
     """Re-resolve the recorded chain and classify every inherited catalog file."""
 
@@ -473,7 +680,11 @@ class FilesystemRepositoryUpdateAdapter:
         lineage_resolver: RepositoryLineageResolver = _default_lineage_resolver,
         catalog_planner: RepositoryCatalogPlanner = _default_catalog_planner,
         base_reader=None,
+        _observation=None,
     ) -> None:
+        # ``_observation``: a predecessor-bound reader (PROJECT-LAYOUT-001 S6):
+        # every project read below is answered by the PLANNED namespace.
+        self._observation = _observation
         self._base_reader = base_reader
         self._lineage_resolver = lineage_resolver
         self._catalog_planner = catalog_planner
@@ -481,17 +692,25 @@ class FilesystemRepositoryUpdateAdapter:
     def plan(
         self, selected: Path, *, reparent_plan: RepositoryReparentPlan | None = None
     ) -> PlannedRepositoryLineageUpdate:
+        observation = self._observation
         try:
-            project = discover_project(Path(selected))
+            project = (
+                discover_project(Path(selected))
+                if observation is None
+                else observation.project(Path(selected))
+            )
         except ProjectError as exc:
             raise RepositoryUpdateError(exc.code, exc.message) from exc
         if project is None:
             raise RepositoryUpdateError(
                 "project.not_found", f"no {PROJECT_FILENAME} found from {selected}"
             )
-        store = FilesystemRepositoryLineageStore(project.root)
         try:
-            selection, previous = store.load()
+            selection, previous = (
+                FilesystemRepositoryLineageStore(project.root).load()
+                if observation is None
+                else planned_lineage_authority(project.root, observation)
+            )
             if reparent_plan is not None:
                 if not isinstance(reparent_plan, RepositoryReparentPlan):
                     raise TypeError("prospective update requires a typed reparent plan")
@@ -534,20 +753,24 @@ class FilesystemRepositoryUpdateAdapter:
                 "repository update resolution returned inconsistent evidence",
             )
         try:
-            catalogs = _place_imported_catalogs(project, catalogs)
+            catalogs = _place_imported_catalogs(project, catalogs, observation)
         except ProjectError as exc:
             raise RepositoryUpdateError(exc.code, exc.message) from exc
         from .project_updates import _local_bytes
         from .update_merge import UpdateBases, enrich_merge, recover_bases
 
-        bases = UpdateBases(project.root)
-        baseline = _previous_inherited_files(project.root, previous)
+        bases = (
+            UpdateBases(project.root) if observation is None else observation.bases()
+        )
+        baseline = _previous_inherited_files(project.root, previous, observation)
         baseline.update(bases.identities("catalog"))
         upstream = _prospective_files(catalogs)
         paths = tuple(sorted(set(baseline) | set(upstream)))
-        local = {path: _local_identity(project.root, path) for path in paths}
+        local = {
+            path: _local_identity(project.root, path, observation) for path in paths
+        }
         retired_local = _retired_local_authority_paths(
-            project.root, previous, catalogs, baseline, local
+            project.root, previous, catalogs, baseline, local, observation
         )
         files = tuple(
             ProjectUpdateFile(
@@ -571,14 +794,14 @@ class FilesystemRepositoryUpdateAdapter:
             enrich_merge(
                 item,
                 bases.get(item.baseline_identity),
-                _local_bytes(project.root, item.path),
+                _local_bytes(project.root, item.path, observation),
                 prospective_content[item.path].content
                 if item.path in prospective_content
                 else None,
             )
             for item in files
         )
-        return PlannedRepositoryLineageUpdate(
+        planned = PlannedRepositoryLineageUpdate(
             RepositoryLineageUpdatePlan(
                 project.definition.identity,
                 previous,
@@ -587,6 +810,13 @@ class FilesystemRepositoryUpdateAdapter:
             ),
             catalogs,
         )
+        if observation is not None:
+            # S6 constraint 2: a predecessor-bound selection is prospective;
+            # every write entry refuses it (``apply`` below).
+            from .project_layout_predecessor import mark_prospective
+
+            mark_prospective(planned, observation._predecessor)
+        return planned
 
     def apply(
         self,
@@ -602,6 +832,12 @@ class FilesystemRepositoryUpdateAdapter:
     ) -> AppliedRepositoryLineageUpdate:
         """Apply safe inherited deltas and one optional final transaction stage."""
 
+        # S6 constraint 2: refuse a predecessor-bound (prospective) selection
+        # at the FIRST write entry, before any read or write, also on a native
+        # adapter after the predecessors published.
+        from .project_layout_predecessor import refuse_prospective
+
+        refuse_prospective(planned)
         if not isinstance(planned, PlannedRepositoryLineageUpdate):
             raise TypeError("repository update apply requires a typed plan")
         if not isinstance(take_upstream, frozenset) or any(
@@ -943,6 +1179,9 @@ class FilesystemRepositoryUpdateAdapter:
 
 __all__ = [
     "FilesystemRepositoryUpdateAdapter",
+    "composite_protected_paths",
+    "planned_lineage_authority",
+    "requested_follow_revision",
     "PlannedRepositoryLineageUpdate",
     "RepositoryUpdateError",
 ]

@@ -175,6 +175,8 @@ class FinalizationStepTests(unittest.TestCase):
 
     def test_residue_dispatch_is_closed_and_admits_nothing(self):
         self.assertIn("finalization", migration._SUCCESSOR_OWNERS)
+        self.assertIn("content", migration._SUCCESSOR_OWNERS)
+        self.assertIn("renewal", migration._SUCCESSOR_OWNERS)
         self.assertEqual(
             set(migration._residue_delegates()), migration._SUCCESSOR_OWNERS
         )

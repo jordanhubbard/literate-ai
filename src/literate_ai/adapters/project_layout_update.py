@@ -685,6 +685,10 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # the manifest move (S8-OWNER-CONTRACT.md).
     # Finalization (design §5.2 order 5) closes the Component source
     # namespaces the catalog/framework intents leave, after renewal.
+    # Content (design §5.2 step 7) plans LAST against the latest issued
+    # predecessor and applies through its own journal (G7).
+    from literate_ai.adapters.project_layout_content_step import content_step
+
     renewal: tuple[OwnerStep, ...] = ()
     if _RENEWAL_REGISTERED:
         from literate_ai.adapters.project_layout_renewal_step import renewal_step
@@ -697,6 +701,7 @@ def default_steps() -> tuple[OwnerStep, ...]:
         *renewal,
         finalization_step(),
         output_config_step(),
+        content_step(),
     )
 
 

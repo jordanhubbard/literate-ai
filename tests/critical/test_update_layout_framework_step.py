@@ -66,7 +66,7 @@ class FrameworkStepTests(LegacyFixture):
 
     def test_default_steps_register_the_framework_owner(self):
         names = [step.name for step in composer.default_steps()]
-        self.assertEqual(names, ["metadata", "catalog", "framework", "renewal", "finalization", "output/config"])
+        self.assertEqual(names, ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"])
         self.assertNotIn("framework", composer.PENDING_OWNERS)
 
     def test_framework_plans_against_the_metadata_predecessor(self):

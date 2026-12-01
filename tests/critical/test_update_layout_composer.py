@@ -123,7 +123,7 @@ class ComposerTests(unittest.TestCase):
         # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
             [row["owner"] for row in first["steps"]],
-            ["metadata", "catalog", "framework", "renewal", "finalization", "output/config"],
+            ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"],
         )
         # Members no registered owner's plan covers stay typed blockers (here
         # the framework owner blocks without a modelled origin; since the

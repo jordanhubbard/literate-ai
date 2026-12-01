@@ -15,6 +15,7 @@ from unittest.mock import patch
 from literate_ai.adapters import project_layout_update as composer
 from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
 from literate_ai.cli import main
+from literate_ai.cli.errors import CliFailure
 from literate_ai.cli.project import _update_layout_stage
 from tests.critical.test_update_layout_composer import census
 from tests.support.fixtures_test_repository_initialization_e2e import initialize_root
@@ -94,6 +95,26 @@ class UpdateLayoutCliTests(unittest.TestCase):
         self.assertEqual(census(root), before)
         code, packet = invoke("update", str(root / "docs"))
         self.assertEqual(packet["result"], result)
+
+    def test_unbound_content_flags_are_refused_never_ignored(self):
+        """Content FINDING: --follow/--allow-minor/--review-conflicts are not
+        bound by the combined plan, so the layout stage refuses them typed
+        before planning (no write, no silently ignored option)."""
+        root = self.copy(self.legacy)
+        before = census(root)
+        code, packet = invoke("update", str(root), "--review-conflicts")
+        self.assertNotEqual(code, 0, packet)
+        self.assertEqual(
+            packet["error"]["code"], "project.layout.update_option_unsupported"
+        )
+        for name in ("follow", "allow_minor", "review_conflicts"):
+            with self.subTest(flag=name):
+                with self.assertRaises(CliFailure) as raised:
+                    _update_layout_stage(namespace(root, **{name: True}))
+                self.assertEqual(
+                    raised.exception.code, "project.layout.update_option_unsupported"
+                )
+        self.assertEqual(census(root), before)
 
     def test_combined_plan_binds_the_content_update_choices(self):
         """Codex 5f41174fc finding 2: one identity binds content choices."""

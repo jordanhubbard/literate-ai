@@ -191,7 +191,9 @@ class ProjectUpdateFile:
         )
 
 
-@dataclass(frozen=True, slots=True)
+# ``weakref_slot``: a predecessor-bound plan is marked prospective by identity
+# (``project_layout_predecessor.mark_prospective``) so its mutator refuses it.
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class ProjectUpdatePlan:
     project_identity: ContentIdentity
     baseline_identity: ContentIdentity

@@ -46,6 +46,20 @@ def _project_path(root: Path, relative: str) -> Path:
 
 
 def _read_contract_at(framework_root, relative, contract_type, observation=None):
+    if observation is not None:
+        # Read THROUGH the observation: its reader owns the native (or
+        # predecessor-planned) facts of the coordinate. A live ``is_file``
+        # probe would answer for another namespace than the bytes it reads.
+        base = Path(framework_root).relative_to(observation.root).as_posix()
+        content = observation.read(
+            relative if base == "." else f"{base}/{relative}", optional=True
+        )
+        if content is None:
+            raise ProjectUpdateError(
+                "project.update_evidence_unavailable",
+                f"initialized-project evidence is unavailable: {relative}",
+            )
+        return _parse_contract_bytes(content, relative, contract_type, observation)
     path = _project_path(framework_root, relative)
     if not path.is_file():
         raise ProjectUpdateError(
@@ -53,15 +67,13 @@ def _read_contract_at(framework_root, relative, contract_type, observation=None)
             f"initialized-project evidence is unavailable: {relative}",
         )
     try:
-        content = (
-            path.read_bytes() if observation is None else observation.read(relative)
-        )
+        content = path.read_bytes()
     except OSError as exc:
         raise ProjectUpdateError(
             "project.update_evidence_unavailable",
             f"initialized-project evidence is unreadable: {relative}",
         ) from exc
-    return _parse_contract_bytes(content, relative, contract_type, observation)
+    return _parse_contract_bytes(content, relative, contract_type)
 
 
 def _parse_contract_bytes(content, relative, contract_type, observation=None):

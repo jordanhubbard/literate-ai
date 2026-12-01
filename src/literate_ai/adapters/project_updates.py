@@ -80,9 +80,30 @@ def _identity(content: bytes) -> ContentIdentity:
     return ContentIdentity(HashAlgorithm.SHA256, hashlib.sha256(content).hexdigest())
 
 
+def _planned_context(observation):
+    """The planned project context of a predecessor-bound observation, else None.
+
+    Only ``PredecessorUpdateObservation`` plans against a context that is not
+    the live one; every other reader keeps the live discovery it always used.
+    """
+    planned = getattr(observation, "planned_context", None)
+    return None if planned is None else planned()
+
+
+def _context(root: Path, observation=None):
+    planned = _planned_context(observation)
+    return ProjectConfigurationStore.context(root) if planned is None else planned
+
+
+def _framework_coordinate(root: Path, relative: str, observation=None) -> str:
+    """A framework-relative record as the observation's root-relative key."""
+    base = _context(root, observation).framework_root.relative_to(root).as_posix()
+    return relative if base == "." else f"{base}/{relative}"
+
+
 def _read_contract(root: Path, relative: str, contract_type, observation=None):
     return _read_contract_at(
-        ProjectConfigurationStore.context(root).framework_root,
+        _context(root, observation).framework_root,
         relative,
         contract_type,
         observation,
@@ -125,9 +146,11 @@ def _local_identity(
 def _catalog_import_paths(root: Path, observation=None) -> frozenset[str]:
     """Return destinations recorded as catalog-inherited, not template-scaffolded."""
 
-    root = ProjectConfigurationStore.context(root).framework_root
     if observation is not None:
-        raw = observation.read(CatalogImportsFile.PATH, optional=True)
+        raw = observation.read(
+            _framework_coordinate(root, CatalogImportsFile.PATH, observation),
+            optional=True,
+        )
         if raw is None:
             return frozenset()
         imports = CatalogImportsFile.from_dict(
@@ -137,6 +160,7 @@ def _catalog_import_paths(root: Path, observation=None) -> frozenset[str]:
             file.path for imported in imports.imports for file in imported.files
         )
 
+    root = ProjectConfigurationStore.context(root).framework_root
     imports_path = root / CatalogImportsFile.PATH
     if not imports_path.is_file():
         return frozenset()
@@ -190,7 +214,10 @@ def _project_owned_generation_input_paths(
             relative = manifest.relative_to(root).as_posix()
             if relative in imported_paths:
                 continue
-            if manifest.is_symlink() or not manifest.is_file():
+            if _planned_context(observation) is None and (
+                manifest.is_symlink() or not manifest.is_file()
+            ):
+                # A planned observation's reader refuses non-regular nodes itself.
                 raise ProjectUpdateError(
                     "project.update_local_component_invalid",
                     f"project-owned Component is not a regular file: {relative}",
@@ -219,8 +246,12 @@ def _project_owned_generation_input_paths(
             )
             for selector in selectors:
                 candidate = (
-                    configured_catalog_path(
-                        root, root, selector.uri, kind=selector.kind
+                    (
+                        configured_catalog_path(
+                            root, root, selector.uri, kind=selector.kind
+                        )
+                        if _planned_context(observation) is None
+                        else observation.catalog_path(selector.uri, selector.kind)
                     )
                     .relative_to(root)
                     .as_posix()
@@ -270,6 +301,12 @@ def _retained_legacy_shim_authority_paths(
     legitimately retires them.
     """
 
+    if _planned_context(observation) is not None:
+        # Predecessor-bound planning: the SAME decisions over the planned
+        # namespace (never a live probe answering for legacy coordinates).
+        return _planned_retained_shim_authority_paths(
+            root, observation, preserve_evidence=preserve_evidence, project=project
+        )
     context = ProjectConfigurationStore.context(root)
     inventory_path = context.framework_path(_LEGACY_HARNESS_INVENTORY_PATH)
     if inventory_path.is_symlink() or not inventory_path.is_file():
@@ -393,6 +430,230 @@ def _retained_legacy_shim_authority_paths(
         for path in authority_paths
         if (candidate := root.joinpath(*Path(path).parts)).is_file()
         and not candidate.is_symlink()
+    )
+
+
+def _planned_structural_layout(root: Path, observation, lift_shift: dict):
+    """``resolve_structural_layout`` answered by the PLANNED namespace.
+
+    Every guard of ``_layout_coordinates``/``resolve_legacy_layout``/
+    ``_require_declared_root_ownership`` is kept: the declaration is read and
+    parsed by its owner's reader through the planned view; the legacy
+    implementation keeps its historical coordinate; the wrapper coordinate is
+    the retained-scaffold owner's own projection over the predecessor's
+    snapshot/context pair; wrapper and implementation must be direct planned
+    directories (no link or non-directory ancestor); a declared wrapper must
+    carry the retained-harness role; declared root ownership must cover the
+    initialized framework files and every current planned metadata file, and
+    every owned path must be a direct planned file. Returns
+    ``(wrapper_component, implementation_directory)``."""
+    from literate_ai.adapters.retained_layout import (
+        read_retained_layout_declaration,
+    )
+    from literate_ai.adapters.retained_scaffold_coordinates import (
+        retained_scaffold_coordinate,
+    )
+    from literate_ai.contracts import ProjectInitializationBaseline
+    from literate_ai.contracts.paths import canonical_relative_posix_path
+
+    view = observation.retained_view()
+    declaration = read_retained_layout_declaration(root, _observation=view)
+
+    def directory(relative, message):
+        if relative != "." and not observation.is_planned_directory(relative):
+            raise RetainedLayoutError(message)
+
+    if declaration is None:
+        raw = lift_shift.get("implementation_directory")
+        try:
+            canonical_relative_posix_path(raw, label="retained implementation")
+        except (TypeError, ValueError) as exc:
+            raise RetainedLayoutError("retained implementation path is unsafe") from exc
+        if raw != f"{LEGACY_WRAPPER_COMPONENT}/implementation":
+            raise RetainedLayoutError(
+                "legacy implementation requires its historical coordinate"
+            )
+        directory(raw, "retained implementation is unavailable or redirected")
+        wrapper = retained_scaffold_coordinate(
+            root, LEGACY_WRAPPER_COMPONENT, _observation=view
+        )
+        directory(wrapper, "retained wrapper is unavailable or redirected")
+        return wrapper, raw
+    if (
+        lift_shift.get("implementation_directory")
+        != declaration.implementation_directory
+        or lift_shift.get("wrapper_component") != declaration.wrapper_component
+        or lift_shift.get("layout_identity") != declaration.identity
+        or lift_shift.get("previous_layout_identity")
+        != declaration.previous_layout_identity
+    ):
+        raise RetainedLayoutError(
+            "lift-and-shift evidence disagrees with the declared layout"
+        )
+    message = "declared retained layout is unavailable or redirected"
+    directory(declaration.wrapper_component, message)
+    directory(declaration.implementation_directory, message)
+    manifest = f"{declaration.wrapper_component}/component.md"
+    if not observation.is_planned_file(manifest):
+        raise RetainedLayoutError("selected wrapper Component is unavailable")
+    try:
+        authoring = parse_component_markdown(
+            root / manifest,
+            observation.read(manifest).decode("utf-8"),
+            project_root=root,
+        )
+    except (ComponentMarkdownError, UnicodeError, ValueError) as exc:
+        raise RetainedLayoutError(message) from exc
+    if "adoption-shim" not in authoring.profiles or not any(
+        item.name == "legacy.pipeline" for item in authoring.provides
+    ):
+        raise RetainedLayoutError(
+            "selected Component lacks the retained-harness role"
+        )
+    if declaration.implementation_directory == ".":
+        name = ".literate/initialization-baseline.json"
+        coordinate = retained_scaffold_coordinate(root, name, _observation=view)
+        if not observation.is_planned_file(coordinate):
+            raise RetainedLayoutError("root ownership lacks initialization baseline")
+        try:
+            baseline = ProjectInitializationBaseline.from_dict(
+                view.json_value(view.read(name), name)
+            )
+        except (TypeError, ValueError, UnicodeError) as exc:
+            raise RetainedLayoutError(message) from exc
+        owned = set(declaration.framework_owned_paths)
+        if not {item.path for item in baseline.files}.issubset(owned):
+            raise RetainedLayoutError("root ownership omits initialized framework files")
+        metadata = retained_scaffold_coordinate(root, ".literate", _observation=view)
+        for path in observation.paths_beneath(root / metadata):
+            if path.relative_to(root).as_posix() not in owned:
+                raise RetainedLayoutError("root ownership omits current metadata")
+        for relative in declaration.framework_owned_paths:
+            parent = relative.rsplit("/", 1)[0] if "/" in relative else "."
+            directory(parent, message)
+            if not observation.is_planned_file(relative):
+                raise RetainedLayoutError(
+                    "root ownership names a missing or redirected file"
+                )
+    return declaration.wrapper_component, declaration.implementation_directory
+
+
+def _planned_retained_shim_authority_paths(
+    root: Path, observation, *, preserve_evidence: bool, project=None
+) -> frozenset[str]:
+    """``_retained_legacy_shim_authority_paths`` over the PLANNED namespace:
+    the same inventory/lift-and-shift/declaration selection, catalog
+    coordinates, dependent and implementation presence, wrapper selection and
+    evidence globs, each answered by the predecessor-bound reader (whose live
+    answers are charged, bound and re-proved at close)."""
+    import fnmatch
+
+    from literate_ai.adapters.retained_layout import (
+        read_retained_layout_declaration,
+    )
+
+    context = _context(root, observation)
+    inventory = _framework_coordinate(root, _LEGACY_HARNESS_INVENTORY_PATH, observation)
+    if not observation.is_planned_file(inventory):
+        return frozenset()
+    lift_shift_name = ".literate/legacy-lift-shift.json"
+    lift_shift_path = _framework_coordinate(root, lift_shift_name, observation)
+    explicit_wrapper = False
+    wrapper_component = LEGACY_WRAPPER_COMPONENT
+    implementation = f"{LEGACY_WRAPPER_COMPONENT}/implementation"
+    if observation.is_planned_file(lift_shift_path):
+        try:
+            content = observation.read(lift_shift_path)
+            if len(content) > _MAXIMUM_UPDATE_INPUT_BYTES:
+                raise ValueError("lift-and-shift evidence exceeds update input limit")
+            lift_shift = observation.json_value(content, lift_shift_name)
+            if not isinstance(lift_shift, dict):
+                raise ValueError("lift-and-shift evidence must be an object")
+            explicit_wrapper = "wrapper_component" in lift_shift
+            wrapper_component, implementation = _planned_structural_layout(
+                root, observation, lift_shift
+            )
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ProjectUpdateError(
+                "project.update_retained_layout_invalid",
+                "retained lift-and-shift layout is invalid or redirected",
+            ) from exc
+    else:
+        try:
+            if (
+                read_retained_layout_declaration(
+                    root, _observation=observation.retained_view()
+                )
+                is not None
+            ):
+                raise RetainedLayoutError(
+                    "declared layout lacks lift-and-shift evidence"
+                )
+        except RetainedLayoutError as exc:
+            raise ProjectUpdateError(
+                "project.update_retained_layout_invalid",
+                "retained layout declaration is invalid or lacks "
+                "lift-and-shift evidence",
+            ) from exc
+    if project is None:
+        project = observation.project(root)
+
+    def catalog_coordinate(relative):
+        if context.framework_root == root:
+            return relative
+        kind, suffix = relative.split("/", 1)
+        roots = getattr(
+            project.definition,
+            {
+                "components": "component_roots",
+                "flavors": "flavor_roots",
+                "workflows": "workflow_roots",
+                "routing": "routing_roots",
+                "skills": "skill_roots",
+            }[kind],
+        )
+        candidates = [
+            f"{catalog}/{suffix}"
+            for catalog in roots
+            if observation.is_planned_file(f"{catalog}/{suffix}")
+        ]
+        if len(candidates) > 1:
+            raise ProjectUpdateError(
+                "project.update_retained_layout_invalid",
+                "retained shim authority is ambiguous in declared catalogs",
+            )
+        return candidates[0] if candidates else None
+
+    dependents = tuple(
+        catalog_coordinate(path) for path in _LEGACY_SHIM_DEPENDENT_PATHS
+    )
+    for relative in (implementation, *dependents):
+        if relative is None:
+            return frozenset()
+        if observation.node_kind(relative) in {None, "link"}:
+            return frozenset()
+    if context.framework_root != root and not explicit_wrapper:
+        manifest = catalog_coordinate(f"{LEGACY_WRAPPER_COMPONENT}/component.md")
+        if manifest is None:
+            return frozenset()
+        wrapper_component = manifest.rsplit("/", 1)[0]
+    authority_paths = {
+        f"{wrapper_component}/component.md",
+        *(catalog_coordinate(path) for path in _LEGACY_SHIM_FLAVOR_PATHS),
+    } - {None}
+    if preserve_evidence:
+        patterns = (
+            "component.lock.json",
+            "component.resolution-audit.json",
+            "component.resolution-audit.*.json",
+        )
+        # ``Path.glob`` of a direct pattern: direct children only.
+        for path in observation.direct_files(root / wrapper_component):
+            relative = path.relative_to(root).as_posix()
+            if any(fnmatch.fnmatchcase(path.name, item) for item in patterns):
+                authority_paths.add(relative)
+    return frozenset(
+        path for path in authority_paths if observation.is_planned_file(path)
     )
 
 
@@ -558,7 +819,7 @@ def _protect_dangling_roadmap_queue_owners(
     of applying it, so the operator resolves the collision explicitly.
     """
 
-    context = ProjectConfigurationStore.context(root)
+    context = _context(root, observation)
     relative = context.framework_root.relative_to(context.root).as_posix()
     namespace = RoadmapPaths.for_framework(None if relative == "." else relative)
     active_work_index = next(
@@ -749,6 +1010,11 @@ class FilesystemProjectUpdateAdapter:
             observation=observation,
             **({"placement": placement} if placement is not None else {}),
         )
+        if baseline.profile == "native" and _planned_context(observation) is not None:
+            raise ProjectUpdateError(
+                "project.update_predecessor_unsupported",
+                "a native profile is never planned against a layout predecessor",
+            )
         if baseline.profile == "native":
             imports_path = project.framework_root / CatalogImportsFile.PATH
             if (
@@ -769,7 +1035,11 @@ class FilesystemProjectUpdateAdapter:
             inherited = self._protected_paths
         else:
             imported = _catalog_import_paths(root, observation)
-            logical_skills = contained_catalog_coordinates(root)
+            logical_skills = (
+                contained_catalog_coordinates(root)
+                if _planned_context(observation) is None
+                else observation.catalog_coordinates()
+            )
             inherited = (
                 imported
                 | frozenset(logical_skills)
@@ -799,9 +1069,14 @@ class FilesystemProjectUpdateAdapter:
                 else set()
             )
             inherited |= _SHARED | retained_root
-        if (
-            project.framework_root != root
-            and (project.framework_root / "literate.release.json").is_file()
+        if project.framework_root != root and (
+            (project.framework_root / "literate.release.json").is_file()
+            if _planned_context(observation) is None
+            else observation.read(
+                _framework_coordinate(root, "literate.release.json", observation),
+                optional=True,
+            )
+            is not None
         ):
             inherited |= {"literate.release.json", "litai/literate.release.json"}
         paths = sorted((set(baseline_by_path) | set(upstream_content)) - inherited)

@@ -106,8 +106,6 @@ from literate_ai.application.project_update_work_items import (
 from literate_ai.application.project_updates import ProjectUpdateService
 from literate_ai.application.repository_lineage import resolve_repository_lineage
 from literate_ai.application.repository_parent_follow import (
-    is_exact_git_object_id,
-    next_release_line,
     parent_selector_kind,
 )
 from literate_ai.contracts import (
@@ -540,44 +538,18 @@ def _parent_selector_reports(lineage) -> list[dict[str, object]]:
 def _requested_follow_revision(
     args, parent, provider: GitRepositorySnapshotProvider
 ) -> str:
-    follow_ref = getattr(args, "follow_ref", None)
-    unpin = bool(getattr(args, "unpin", False))
-    allow_major = bool(getattr(args, "allow_major", False))
-    selected = sum(bool(item) for item in (follow_ref, unpin, allow_major))
-    if selected == 0:
-        return parent.requested_revision
-    if selected > 1:
-        raise CliFailure(
-            "cli.usage",
-            "use only one of --follow-ref, --unpin, or --allow-major",
+    from literate_ai.adapters.repository_updates import requested_follow_revision
+
+    try:
+        return requested_follow_revision(
+            parent,
+            provider,
+            follow_ref=getattr(args, "follow_ref", None),
+            unpin=bool(getattr(args, "unpin", False)),
+            allow_major=bool(getattr(args, "allow_major", False)),
         )
-    if unpin:
-        if not is_exact_git_object_id(parent.requested_revision):
-            raise CliFailure(
-                "repository_update.parent_not_pinned",
-                "parent requested_revision is already a moving selector; "
-                "use --follow-ref to change it",
-            )
-        return "HEAD"
-    if follow_ref:
-        try:
-            return RepositoryParentReference(
-                parent.repository_url, str(follow_ref)
-            ).requested_revision
-        except ValueError as exc:
-            raise CliFailure(
-                "repository_lineage.source_invalid",
-                "follow-ref is not a safe Git revision selector",
-            ) from exc
-    heads = provider.list_remote_heads(parent.repository_url)
-    chosen = next_release_line(parent.requested_revision, heads)
-    if chosen is None:
-        raise CliFailure(
-            "repository_update.no_newer_release_line",
-            "no newer release/X.Y.x line is available; already at the moving tip "
-            "or no release branches were advertised",
-        )
-    return chosen
+    except RepositoryUpdateError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
 
 
 def _attach_update_conflict_evidence(
@@ -741,7 +713,52 @@ _LAYOUT_FLAGS = (
     "recover",
     "declare_application",
     "rewrite_reference",
+    "provenance_time",
 )
+
+
+# Content flags the combined layout plan does NOT bind (refused, typed).
+_LAYOUT_UNBOUND_CONTENT_FLAGS = (
+    ("follow", "--follow"),
+    ("allow_minor", "--allow-minor"),
+    ("review_conflicts", "--review-conflicts"),
+)
+
+
+def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
+    """The exact acknowledged apply invocation for a reviewed layout plan:
+    every bound decision and content choice repeated, the identity and, when
+    the plan binds one, the reviewed provenance instant."""
+    import shlex
+
+    # The DISCOVERED project root, so the command is the same from any
+    # directory the plan was requested from.
+    words = ["litai", "update", str(root)]
+    for flag, name in (
+        ("--rewrite-reference", "rewrite_reference"),
+        ("--declare-application", "declare_application"),
+        ("--take-upstream", "take_upstream"),
+        ("--keep-local", "keep_local"),
+    ):
+        for value in getattr(args, name, None) or ():
+            words += [flag, str(value)]
+    for flag, name in (
+        ("--resolutions", "resolutions"),
+        ("--follow-ref", "follow_ref"),
+    ):
+        if getattr(args, name, None):
+            words += [flag, str(getattr(args, name))]
+    for flag, name in (
+        ("--adopt-added", "adopt_added"),
+        ("--unpin", "unpin"),
+        ("--allow-major", "allow_major"),
+    ):
+        if getattr(args, name, False):
+            words.append(flag)
+    words += ["--apply", "--acknowledge", "--expect-plan", identity]
+    if stamp is not None:
+        words += ["--provenance-time", stamp]
+    return shlex.join(words)
 
 
 def _update_layout_stage(args) -> dict[str, Any] | None:
@@ -848,16 +865,64 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "writes": False,
                 "exit_status": 1,
             }
-        plan = composer.plan_update_layout(
-            state.root, decisions, state=state, content=content()
-        )
+        from literate_ai.adapters.project_layout_content_step import content_inputs
+
+        # Every content flag is either bound into the ONE plan identity
+        # (``content_decisions``) or refused here, typed, before planning:
+        # never silently ignored. TEMPORARY: --review-conflicts (advisory,
+        # non-deterministic proposals that must never gain write authority;
+        # only the reviewed mechanical resolution bytes are bound) is not yet
+        # attached to the combined plan's conflict evidence. ``follow`` and
+        # ``allow_minor`` are legacy attributes, not registered public flags.
+        unbound = [
+            flag
+            for name, flag in _LAYOUT_UNBOUND_CONTENT_FLAGS
+            if getattr(args, name, None)
+        ]
+        if unbound:
+            raise CliFailure(
+                "project.layout.update_option_unsupported",
+                "a project that still needs containment does not accept "
+                + ", ".join(unbound)
+                + ": the combined containment update does not bind it yet",
+            )
+        choices = content()
+        resolutions = getattr(args, "resolutions", None)
+        try:
+            # The content owner joins the bound choices with the exact reviewed
+            # resolution bytes (its digest must equal the bound choice).
+            raw = None if resolutions is None else Path(resolutions).read_bytes()
+        except OSError as exc:
+            raise CliFailure(
+                "repository_update.resolutions_unreadable", str(exc)
+            ) from exc
+        # The repository fetch provider (its deadline policy) for the
+        # composite content of a project with parents; it fetches only parent
+        # snapshots whose identities the plans bind.
+        provider = _repository_fetch_provider(args)
+        # ONE import provenance instant per invocation (bound in the plan
+        # identity through the content owner's provenance row): the reviewed
+        # plan's instant when the operator repeats it, else now.
+        stamp = getattr(args, "provenance_time", None)
+        if stamp is None:
+            from datetime import UTC, datetime
+
+            stamp = datetime.now(UTC).isoformat()
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
+            plan = composer.plan_update_layout(
+                state.root, decisions, state=state, content=choices
+            )
         for key, paths in decisions.items():
             # A decision flag must name a listed blocker (cli precedent).
             listed = {row.get("path") for row in plan["blockers"]}
             if key == "rewrite_reference":
+                # Reference edits are the METADATA owner's rows (kind "edit",
+                # proof D); every owner's rows keep their own schema (content
+                # rows carry no kind), so only that owner's are read here.
                 listed |= {
                     effect["path"]
                     for row in plan["steps"]
+                    if row["owner"] == "metadata"
                     for effect in row["effects"]
                     if effect["kind"] == "edit"
                 }
@@ -875,6 +940,21 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
             "writes": False,
             "exit_status": 0 if plan["applicable"] else 1,
         }
+        binds_instant = any(
+            effect.get("proof") == "provenance"
+            for row in plan["steps"]
+            if row["owner"] == "content"
+            for effect in row["effects"]
+        )
+        if binds_instant:
+            # The plan binds this instant; apply must repeat it exactly.
+            value["provenance_time"] = stamp
+        value["apply_command"] = _layout_apply_command(
+            args,
+            state.root,
+            plan["update_plan_identity"],
+            stamp if binds_instant else None,
+        )
         if not getattr(args, "apply", False):
             return value
         if not getattr(args, "acknowledge", False) or not expected:
@@ -882,9 +962,27 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 "project.layout.acknowledgement_required",
                 "containing the project requires --acknowledge and --expect-plan",
             )
-        return composer.apply_update_layout(
-            state.root, expected, decisions, content=content()
-        )
+        if binds_instant and getattr(args, "provenance_time", None) is None:
+            # Never a silent stale loop: a plan that binds a provenance
+            # instant cannot be reproduced without the reviewed one.
+            raise CliFailure(
+                "project.layout.provenance_time_required",
+                "this plan binds an import provenance instant; repeat the reviewed "
+                "plan's provenance_time with --provenance-time (the reviewed plan "
+                "output shows it and its apply_command)",
+            )
+        if binds_instant and plan["update_plan_identity"] != expected:
+            raise CliFailure(
+                "project.layout.plan_stale",
+                f"with --provenance-time {stamp} the plan identity is "
+                f"{plan['update_plan_identity']}, not the reviewed {expected}: the "
+                "instant differs from the reviewed plan's provenance_time, or the "
+                "inputs changed after review; plan again",
+            )
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
+            return composer.apply_update_layout(
+                state.root, expected, decisions, content=choices
+            )
     except ProjectLayoutPlanError as exc:
         raise CliFailure(exc.code, exc.message) from exc
     except ProjectError as exc:
@@ -920,6 +1018,8 @@ def update_project_from_args(args) -> dict[str, Any]:
 
 
 def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
+    from literate_ai.adapters.repository_updates import composite_protected_paths
+
     try:
         project = discover_project(Path(args.path))
         if project is None:
@@ -1009,50 +1109,13 @@ def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
             )
         else:
             lineage_update = repository_updates.plan(Path(args.path))
-        conflict_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.CONFLICT
-        )
-        invalid_take_upstream = tuple(sorted(take_upstream - conflict_paths))
-        if invalid_take_upstream:
-            raise RepositoryUpdateError(
-                "repository_update.take_upstream_not_conflict",
-                "take-upstream paths must be planned inherited-catalog conflicts: "
-                + ", ".join(invalid_take_upstream),
-            )
-        removable_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.UPSTREAM_ONLY
-            and item.upstream_identity is None
-        )
-        invalid_keep_local = tuple(sorted(keep_local - removable_paths))
-        if invalid_keep_local:
-            raise RepositoryUpdateError(
-                "repository_update.keep_local_not_removal",
-                "keep-local paths must be planned inherited-catalog removals: "
-                + ", ".join(invalid_keep_local),
-            )
-        protected_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if (
-                (
-                    item.classification
-                    in {
-                        ProjectUpdateClassification.LOCAL_ONLY,
-                        ProjectUpdateClassification.CONFLICT,
-                        ProjectUpdateClassification.PRESERVED_DYNAMIC,
-                    }
-                    and item.path not in take_upstream
-                )
-                or (
-                    item.classification is ProjectUpdateClassification.UPSTREAM_ADDED
-                    and not getattr(args, "adopt_added", False)
-                )
-                or item.path in keep_local
-            )
+        # The ONE take-upstream / keep-local validation and protected-path
+        # derivation, shared with the layout content owner (predecessor mode).
+        protected_paths = composite_protected_paths(
+            lineage_update.contract.files,
+            take_upstream=take_upstream,
+            keep_local=keep_local,
+            adopt_added=getattr(args, "adopt_added", False),
         )
         report_progress("Classifying framework templates")
         # Resolve reviewed text choices before projecting the one complete
