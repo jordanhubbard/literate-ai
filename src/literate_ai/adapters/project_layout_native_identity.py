@@ -313,6 +313,7 @@ def _renewal(value, decode):
     if result.get("schema") not in (
         "literate-ai/catalog-producer-renewal@1",
         "literate-ai/catalog-producer-renewal@2",
+        "literate-ai/catalog-producer-renewal@3",
     ):
         raise ValueError("original catalog renewal schema required")
     result["entries"] = _rows(result["entries"], ("node", "after_node"), decode)
@@ -332,8 +333,9 @@ def catalog_renewal_native(value):
 
 def publication_record_wire(value):
     """Select the original pair owner's finite record format, never a callback."""
-    if type(value) is dict and value.get("schema") == (
-        "literate-ai/project-layout-framework-producer-renewal@1"
+    if type(value) is dict and value.get("schema") in (
+        "literate-ai/project-layout-framework-producer-renewal@1",
+        "literate-ai/project-layout-framework-producer-renewal@2",
     ):
         return value
     return catalog_renewal_wire(value)

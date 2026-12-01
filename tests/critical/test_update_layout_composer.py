@@ -123,10 +123,12 @@ class ComposerTests(unittest.TestCase):
         # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
             [row["owner"] for row in first["steps"]],
-            ["metadata", "catalog", "framework", "finalization", "output/config"],
+            ["metadata", "catalog", "framework", "renewal", "finalization", "output/config"],
         )
-        # Owners without predecessor-bound planning stay typed blockers; the
-        # plan is never applicable on a partial closure.
+        # Members no registered owner's plan covers stay typed blockers (here
+        # the framework owner blocks without a modelled origin; since the
+        # renewal merge PENDING_OWNERS is empty, so their ``owners`` is []);
+        # the plan is never applicable on a partial closure.
         self.assertFalse(first["applicable"])
         self.assertIn(
             "project.layout.owner_planning_pending",

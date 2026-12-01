@@ -79,9 +79,12 @@ class FinalizationStepTests(unittest.TestCase):
         )
 
     def test_registered_in_order_and_no_longer_pending(self):
+        # Renewal integration merge: renewal sits between framework and
+        # finalization (design §5.2) and no owner is pending any more.
         names = [step.name for step in composer.default_steps()]
-        self.assertEqual(names.index("finalization"), names.index("framework") + 1)
-        self.assertNotIn("finalization", composer.PENDING_OWNERS)
+        self.assertEqual(names.index("renewal"), names.index("framework") + 1)
+        self.assertEqual(names.index("finalization"), names.index("renewal") + 1)
+        self.assertEqual(composer.PENDING_OWNERS, ())
 
     def test_empty_closure_is_canonical_noop_and_issues_p_fin(self):
         previous = self._issued()
@@ -133,6 +136,8 @@ class FinalizationStepTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "project.layout.predecessor_invalid")
 
     def test_nonempty_closure_without_renewal_is_typed_blocker(self):
+        # Not reachable through default_steps since the renewal merge; kept
+        # through an EXPLICIT planned tuple that omits the renewal step.
         (self.root / "components" / "app").mkdir(parents=True)
         previous = self._issued((_record("components/app"),))
         plan = finalization.finalization_step().plan_after(
@@ -170,7 +175,9 @@ class FinalizationStepTests(unittest.TestCase):
 
     def test_residue_dispatch_is_closed_and_admits_nothing(self):
         self.assertIn("finalization", migration._SUCCESSOR_OWNERS)
-        self.assertEqual(set(migration._residue_delegates()), migration._SUCCESSOR_OWNERS)
+        self.assertEqual(
+            set(migration._residue_delegates()), migration._SUCCESSOR_OWNERS
+        )
         self.assertEqual(
             finalization.admit_finalization_residue(self.root, self.root, _FRAMEWORK),
             set(),
@@ -205,6 +212,7 @@ class ProspectiveProducerWriteTests(unittest.TestCase):
                 context=SimpleNamespace(),
                 current=lambda: None,
             )
+
             class _Prepared:  # weak-referenceable stand-in preparation
                 component_root = root / "c"
 
@@ -266,7 +274,9 @@ class FinalizationJourneyTests(LegacyFixture):
         step = plan["steps"][2]
         self.assertEqual(step["owner"], "finalization")
         self.assertEqual(step["effects"][0]["kind"], "finalization-no-op")
-        self.assertEqual(step["effects"][0]["framework"], plan["steps"][1]["plan_identity"])
+        self.assertEqual(
+            step["effects"][0]["framework"], plan["steps"][1]["plan_identity"]
+        )
         self.assertEqual(
             result["archived"]["finalization"]["retained_in"], ["catalog", "framework"]
         )
@@ -289,7 +299,7 @@ class NonEmptyIssueTests(LegacyFixture):
     """REAL non-empty P_fin issuance over the REAL metadata -> framework chain
     of the CURRENT-source converted e2e project (recorded wrapper Component
     with its lock/audit pair; converted origin modelled). Planning-level: the
-    native close needs the renewal step (separate branch, not merged)."""
+    native close needs the renewal step; this class's explicit chain omits it."""
 
     @classmethod
     def setUpClass(cls):
@@ -326,7 +336,9 @@ class NonEmptyIssueTests(LegacyFixture):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(
-            patch.object(res, "_read_current_origin", return_value=self.converted_origin)
+            patch.object(
+                res, "_read_current_origin", return_value=self.converted_origin
+            )
         )
         return stack.enter_context(
             composer.planned_steps(
@@ -358,14 +370,17 @@ class NonEmptyIssueTests(LegacyFixture):
                 self.root, selected_scopes=(source,), predecessor=value
             )
             self.assertFalse(
-                [path for path in observed if path == source or path.startswith(source + "/")]
+                [
+                    path
+                    for path in observed
+                    if path == source or path.startswith(source + "/")
+                ]
             )
         # Every closed row binds the live, unrenamed source directory node.
         for row in selection.plain()["effects"]:
-            self.assertEqual(
-                row["node"], list(directory_node(self.root / row["path"]))
-            )
-        # The step itself blocks typed until the renewal step is registered.
+            self.assertEqual(row["node"], list(directory_node(self.root / row["path"])))
+        # The step itself blocks typed when the chain omits the renewal step
+        # (this explicit tuple has none).
         plan = finalization.finalization_step().plan_after(self.root, {}, planned)
         self.assertFalse(plan.applicable)
         self.assertEqual(
@@ -397,6 +412,62 @@ class NonEmptyIssueTests(LegacyFixture):
         self.assertEqual(caught.exception.code, "project.layout.plan_stale")
         self.assertIn("metadata predecessor", caught.exception.message)
         self.assertEqual(foreign.read_bytes(), b"x")
+
+    def _journey(self, audit):
+        # REAL non-empty native close through the composer, with the renewal
+        # step REGISTERED (renewal integration merge): metadata -> framework
+        # -> renewal -> finalization on the converted fixture.
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_framework_resources as res
+        from literate_ai.adapters.project_layout_framework_step import framework_step
+        from literate_ai.adapters.project_layout_renewal_step import renewal_step
+        from tests.critical.test_update_layout_framework_predecessor import (
+            _REFERENCE,
+        )
+
+        steps = (
+            composer.MetadataStep(),
+            framework_step(),
+            renewal_step(),
+            finalization.finalization_step(),
+        )
+        decisions = {"rewrite_reference": (_REFERENCE,)}
+        with patch.object(
+            res, "_read_current_origin", return_value=self.converted_origin
+        ):
+            plan = composer.plan_update_layout(self.root, decisions, steps=steps)
+            self.assertTrue(plan["applicable"], plan["blockers"])
+            closing = plan["steps"][3]
+            self.assertEqual(closing["owner"], "finalization")
+            roots = sorted(row["path"] for row in closing["effects"][0]["effects"])
+            self.assertTrue(roots, "the converted fixture must close namespaces")
+            return roots, composer.apply_update_layout(
+                self.root,
+                plan["update_plan_identity"],
+                decisions,
+                steps=steps,
+                audit=audit,
+            )
+
+    def test_real_nonempty_native_close_applies_with_renewal_registered(self):
+        roots, result = self._journey(lambda *a, **k: ())
+        self.assertEqual(result["status"], "applied", result)
+        for source in roots:
+            self.assertFalse(os.path.lexists(self.root / source), source)
+
+    def test_real_nonempty_native_close_recovers_by_compensation(self):
+        manifest = (self.root / "literate.project.json").read_bytes()
+        roots, result = self._journey(lambda *a, **k: ("residue",))
+        self.assertEqual(result["status"], "compensated", result)
+        owners = [row["owner"] for row in result["compensation"]]
+        # Exactly once per applied owner, in reverse step order.
+        order = ["finalization", "renewal", "framework", "metadata"]
+        self.assertEqual(owners, [o for o in order if o in owners], result)
+        self.assertTrue({"finalization", "framework", "metadata"} <= set(owners))
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        for source in roots:
+            self.assertTrue((self.root / source).is_dir(), source)
 
 
 if __name__ == "__main__":

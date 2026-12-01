@@ -53,6 +53,24 @@ _SITES = {
     "adapters/project_layout_output_owner.py": {"enter": ("L6",)},
 }
 
+# Renewal integration merge (RENEWAL-INTEGRATION-PLAN §5). The renewal owners
+# have NO direct acquisition site: their only reservation is the continuation
+# owner's ``native._reserve`` (declared L3/L4 above). Their normal producer
+# reaches the Component lock/audit stores' own locks OUTSIDE the generic
+# Component fences (OPEN, recorded in IMPLEMENTATION-LOG "Integration
+# (core+renewal)"; not declared in the ledger).
+_RENEWAL_MODULES = (
+    "adapters/project_layout_catalog_renewal.py",
+    "adapters/project_layout_framework_renewal.py",
+    "adapters/project_layout_renewal_step.py",
+    "adapters/project_layout_renewal_security.py",
+    "adapters/project_layout_pair_publication.py",
+)
+_RENEWAL_RESERVATIONS = {
+    "adapters/project_layout_catalog_renewal.py": 1,
+    "adapters/project_layout_framework_renewal.py": 1,
+}
+
 
 class LedgerTests(unittest.TestCase):
     def test_inactive_ledger_changes_nothing(self):
@@ -139,6 +157,25 @@ class StaticAuditTests(unittest.TestCase):
                             }
                     self.assertTrue(set(levels) <= declared, (levels, declared))
 
+    def test_renewal_reserves_only_through_the_declared_continuation_site(self):
+        self.assertEqual(
+            _SITES["adapters/project_layout_continuation.py"]["_reserve"], ("L3", "L4")
+        )
+        for relative in _RENEWAL_MODULES:
+            tree = ast.parse((_SRC / relative).read_text(encoding="utf-8"))
+            with self.subTest(module=relative):
+                self.assertFalse(list(self._called(tree, self._CALLS)))
+                reserve = [
+                    call
+                    for call in self._called(tree, {"_reserve"})
+                    if getattr(call.func, "attr", None) == "_reserve"
+                    and getattr(call.func.value, "id", None) == "native"
+                ]
+                self.assertEqual(
+                    len(reserve), _RENEWAL_RESERVATIONS.get(relative, 0), relative
+                )
+                self.assertFalse(list(self._called(tree, {"_component_fences"})))
+
     def test_no_undeclared_os_acquisition_in_composed_owners(self):
         modules = (
             "adapters/project_layout_migration.py",
@@ -149,6 +186,9 @@ class StaticAuditTests(unittest.TestCase):
             "adapters/project_layout_catalog_step.py",
             "adapters/project_layout_framework_step.py",
             "adapters/project_layout_finalization_step.py",
+            # Renewal integration merge: the renewal owners and their shared
+            # security/publication helpers acquire NO OS lock directly.
+            *_RENEWAL_MODULES,
         )
         for relative in modules:
             tree = ast.parse((_SRC / relative).read_text(encoding="utf-8"))
@@ -291,14 +331,31 @@ class InversionDeadlockTests(unittest.TestCase):
                 # while that side still holds L5: bounded OS refusal).
                 context.Process(
                     target=_ordered_side,
-                    args=(("L2", l2), ("L5", l5), ready[0], go, done[1], done[0],
-                          results, "ordered"),
+                    args=(
+                        ("L2", l2),
+                        ("L5", l5),
+                        ready[0],
+                        go,
+                        done[1],
+                        done[0],
+                        results,
+                        "ordered",
+                    ),
                 ),
                 # Reversed: L5 then L2 -> typed lock_order BEFORE any OS call.
                 context.Process(
                     target=_ordered_side,
-                    args=(("L5", l5), ("L2", l2), ready[1], go, None, done[1],
-                          results, "reversed", done[0]),
+                    args=(
+                        ("L5", l5),
+                        ("L2", l2),
+                        ready[1],
+                        go,
+                        None,
+                        done[1],
+                        results,
+                        "reversed",
+                        done[0],
+                    ),
                 ),
             ]
             for process in processes:
@@ -314,7 +371,8 @@ class InversionDeadlockTests(unittest.TestCase):
                 process.kill()
             self.assertEqual(alive, [], "inverted acquisition deadlocked")
             self.assertEqual(
-                results["reversed"], "lock_order:project.layout.lock_order",
+                results["reversed"],
+                "lock_order:project.layout.lock_order",
                 dict(results),
             )
             # The ordered side tried while L5 was still held: bounded refusal.
@@ -322,8 +380,6 @@ class InversionDeadlockTests(unittest.TestCase):
             self.assertLess(results["ordered-seconds"], 30)
             self.assertLess(results["reversed-seconds"], 30)
             manager.shutdown()
-
-
 
 
 class WindowsHandoffOrderTests(unittest.TestCase):
@@ -512,15 +568,18 @@ class PublicCommandContentionTests(unittest.TestCase):
         _code, packet = invoke("update", str(root))
         expected = packet["result"]["update_plan_identity"]
         arguments = [
-            "update", str(root), "--apply", "--acknowledge", "--expect-plan", expected,
+            "update",
+            str(root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            expected,
         ]
         held, release = control / "held", control / "release"
         repository = Path(__file__).resolve().parents[2]
         environment = {
             **os.environ,
-            "PYTHONPATH": os.pathsep.join(
-                [str(repository / "src"), str(repository)]
-            ),
+            "PYTHONPATH": os.pathsep.join([str(repository / "src"), str(repository)]),
             "HOME": str(base / "home"),
         }
         (base / "home").mkdir()
@@ -528,9 +587,15 @@ class PublicCommandContentionTests(unittest.TestCase):
         def launch(*mode):
             return subprocess.Popen(
                 # -P: the script directory is not importable (PYTHONPATH is).
-                [sys.executable, *(["-P"] if sys.version_info >= (3, 11) else []),
-                 str(driver), *mode, str(held), str(release),
-                 *arguments],
+                [
+                    sys.executable,
+                    *(["-P"] if sys.version_info >= (3, 11) else []),
+                    str(driver),
+                    *mode,
+                    str(held),
+                    str(release),
+                    *arguments,
+                ],
                 cwd=base,
                 env=environment,
                 stdout=subprocess.PIPE,

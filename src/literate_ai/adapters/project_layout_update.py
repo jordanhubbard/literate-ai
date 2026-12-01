@@ -599,10 +599,11 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-# The renewal owner's step lives on its own branch; the integration merge sets
-# ``_RENEWAL_REGISTERED`` and drops "renewal" here in the same reviewed edit.
-PENDING_OWNERS = ("renewal",)
-_RENEWAL_REGISTERED = False
+# Empty since the renewal integration merge registered the renewal step;
+# ``_pending_owner_blockers`` stays for an explicit step tuple that omits a
+# registered owner.
+PENDING_OWNERS: tuple[str, ...] = ()
+_RENEWAL_REGISTERED = True
 
 
 def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
@@ -684,7 +685,7 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # Finalization (design §5.2 order 5) closes the Component source
     # namespaces the catalog/framework intents leave, after renewal.
     renewal: tuple[OwnerStep, ...] = ()
-    if _RENEWAL_REGISTERED:  # pragma: no cover - set by the renewal merge
+    if _RENEWAL_REGISTERED:
         from literate_ai.adapters.project_layout_renewal_step import renewal_step
 
         renewal = (renewal_step(),)
