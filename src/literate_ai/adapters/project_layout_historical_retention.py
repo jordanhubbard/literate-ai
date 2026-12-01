@@ -263,6 +263,8 @@ def rows_unchanged(retention: Retention) -> None:
     ctime and (strict rows) digest, and every protected child still present.
     Foreign children are the child-set rule's concern at V's closing check,
     not the archival's (V's own members are present by then)."""
+    if retention is None:
+        hr._fail("recovery_unanchored", "the protecting historical anchors are gone")
     found = []
     for protection in retention.protections:
         for line in hr.q_problems(retention.root, retention.journal,

@@ -1013,6 +1013,10 @@ class ProtectedRetentionTests(ProtectingFixture):
         self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
                          "project.layout.retained_member_changed")
 
+    def test_vanished_protection_refuses_typed(self):
+        self.assertEqual(self.code(lambda: self.hp.rows_unchanged(None)),
+                         "project.layout.recovery_unanchored")
+
     def test_u_anchor_tamper_refuses(self):
         planned = self.udir / hr.PLANNED_NAME
         os.chmod(planned, 0o644)
