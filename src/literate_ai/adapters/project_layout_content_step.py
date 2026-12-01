@@ -196,7 +196,11 @@ def local_edit_coordinates(steps) -> frozenset[str]:
     (``apply_bound``). Never by name or baseline membership."""
     out = set()
     for item in steps or ():
-        effects = item.get("effects", ()) if type(item) is dict else item.effects
+        effects = (
+            item.get("effects", ())
+            if type(item) is dict
+            else getattr(item, "effects", ())
+        )
         for effect in effects:
             row = effect.get("row") if type(effect) is dict else None
             if (
@@ -262,11 +266,14 @@ def _issue(private, identity: str, recompute) -> None:
     import weakref
 
     key = id(private)
-    _ISSUED_PLANS[key] = (
-        weakref.ref(private, lambda _ref, key=key: _ISSUED_PLANS.pop(key, None)),
-        identity,
-        recompute,
-    )
+
+    def retire(ref, key=key):
+        # Only THIS entry retires (an id may be reused by a later issue).
+        if _ISSUED_PLANS.get(key, (None,))[0] is ref:
+            del _ISSUED_PLANS[key]
+
+    # ``recompute`` captures no private object: it receives the live one.
+    _ISSUED_PLANS[key] = (weakref.ref(private, retire), identity, recompute)
 
 
 def _issued_dispositions(plan) -> dict[str, str]:
@@ -277,7 +284,9 @@ def _issued_dispositions(plan) -> dict[str, str]:
             "the content plan was not issued by this content owner",
         )
     _ref, identity, recompute = entry
-    dispositions, recomputed = recompute()
+    # The LIVE private object (from the weakref, never captured) and the
+    # OUTER StepPlan's actual effects: a copy with changed effects refuses.
+    dispositions, recomputed = recompute(plan.private, tuple(plan.effects))
     if identity != plan.plan_identity or recomputed != plan.plan_identity:
         raise ProjectLayoutPlanError(
             "local_edit_binding_invalid",
@@ -637,12 +646,11 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         composite, choices, effects, pending, local_edits
                     )
 
-                    def recompute(composite=composite, choices=dict(choices),
-                                  effects=effects, pending=pending,
-                                  coordinates=coordinates):
-                        mine = _composite_local_edits(composite, coordinates)
+                    def recompute(private, effects, choices=dict(choices),
+                                  pending=pending, coordinates=coordinates):
+                        mine = _composite_local_edits(private, coordinates)
                         return mine, _composite_identity(
-                            composite, choices, effects, pending, mine
+                            private, choices, effects, pending, mine
                         )
 
                     _issue(composite, identity, recompute)
@@ -691,11 +699,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             local_edits = local_edit_dispositions(plan.files, resolutions, coordinates)
             identity = _identity(plan, choices, effects, pending, local_edits)
 
-            def recompute(plan=plan, choices=dict(choices), effects=effects,
+            def recompute(private, effects, choices=dict(choices),
                           pending=pending, resolutions=dict(resolutions),
                           coordinates=coordinates):
-                mine = local_edit_dispositions(plan.files, resolutions, coordinates)
-                return mine, _identity(plan, choices, effects, pending, mine)
+                mine = local_edit_dispositions(
+                    private.files, resolutions, coordinates
+                )
+                return mine, _identity(private, choices, effects, pending, mine)
 
             _issue(plan, identity, recompute)
             return _step_plan(

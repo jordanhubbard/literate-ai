@@ -1027,7 +1027,9 @@ class LocalEditDispositionTests(_Journey):
         from literate_ai.adapters.update_merge import parse_resolutions
 
         self.base(conflict=True)
-        unresolved = self.planned(self.step())
+        # Without a P2-local placement the content plan is applicable, so the
+        # owner's conflict identity can be reviewed from it.
+        unresolved = self.planned(self.step(), local_edit=False)
         (item,) = [i for i in unresolved.private.files if i.path == self.EDITED]
         self.assertEqual(str(item.classification), "conflict")
         review = self.root.parent / "reviews.json"
@@ -1063,8 +1065,6 @@ class LocalEditDispositionTests(_Journey):
         identity refuse typed; a blocked plan binds nothing."""
         import dataclasses
 
-        from literate_ai.contracts import ProjectUpdateClassification
-
         self.base(conflict=False)
         step = self.step()
         planned = self.planned(step)
@@ -1076,12 +1076,9 @@ class LocalEditDispositionTests(_Journey):
                 private=dataclasses.replace(
                     planned.private,
                     files=tuple(
-                        dataclasses.replace(
-                            item, classification=ProjectUpdateClassification.LOCAL_ONLY
-                        )
-                        if item.path == self.EDITED
-                        else item
+                        item
                         for item in planned.private.files
+                        if item.path != self.EDITED
                     ),
                 ),
             ),
@@ -1102,6 +1099,38 @@ class LocalEditDispositionTests(_Journey):
         blocked = dataclasses.replace(planned, applicable=False)
         self.assertEqual(dict(step.binds_local_edits(blocked)), {})
 
+    def test_outer_plan_with_changed_effects_refuses(self):
+        """Counter (Codex): same issued private object, copied OUTER StepPlan
+        with changed effects (same identity) -> typed refusal."""
+        import dataclasses
+
+        self.base(conflict=False)
+        step = self.step()
+        planned = self.planned(step)
+        changed = dataclasses.replace(planned, effects=tuple(planned.effects[:-1]))
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            step.binds_local_edits(changed)
+        self.assertEqual(
+            raised.exception.code, "project.layout.local_edit_binding_invalid"
+        )
+
+    def test_issued_registry_entry_dies_with_the_plan(self):
+        """Counter (Codex lifecycle): the registry never keeps an issued plan
+        alive; dropping the plan removes its entry."""
+        import gc
+        import weakref
+
+        from literate_ai.adapters import project_layout_content_step as module
+
+        planned = self.planned(self.step())
+        key = id(planned.private)
+        alive = weakref.ref(planned.private)
+        self.assertIn(key, module._ISSUED_PLANS)
+        del planned
+        gc.collect()
+        self.assertIsNone(alive())
+        self.assertNotIn(key, module._ISSUED_PLANS)
+
     def test_drifted_contained_bytes_refuse_before_any_write(self):
         """Apply re-verifies the disposition against the moved bytes at the
         contained coordinate: drift is ``closure_changed`` before any write."""
@@ -1113,7 +1142,11 @@ class LocalEditDispositionTests(_Journey):
             {"owner": "framework", "effects": [self.placement()]},
             planned.to_dict(),
         ]
+        # The predecessor bytes the disposition was computed from (contained
+        # once the framework owner moved them; here only metadata applied).
         moved = self.root / "litai" / self.EDITED
+        if not moved.exists():
+            moved = self.root / self.EDITED
         moved.write_bytes(moved.read_bytes() + b"\nDrift after review.\n")
         before = census(self.root)
         with _Content.held(self):
