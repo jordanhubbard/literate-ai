@@ -575,9 +575,20 @@ The following are outside this ADR's claims:
 Proof bundle: `~/.local/share/fleet-migration/puck-volume/tmp/c2b-proofs/`. It holds the scripts, the raw
 reports and `SHA256SUMS`.
 
-- **The current manifest** has sha256 `a882c76d19a03dde48c949a112ed0402c50cece170356136a720acd58f533047`
-  and lists 192 files. It comes from ONE frozen union pass, `scripts/run_all.sh` with rc 0 in 34.5 s
-  (`raw/union-pass.log`).
+- **The current manifest** has sha256 `c635336aac802341993ae04cfd2948a09af43af08e3305a3b9daae3e96c07001`
+  and lists 193 files. The raw reports come from ONE frozen union pass, `scripts/run_all.sh` with rc 0 in
+  34.5 s (`raw/union-pass.log`).
+- **P9's publication helper was repaired after that pass**, for Codex's
+  `codex-c2-p9-foreign-canonical-directory-counter`: it now refuses BEFORE any publication effect when the
+  generation is not the witnessed node, when its parent is not the held canonical parent, or when custody or
+  the digest differ.
+  - The producer of the current P9 raw reports is archived byte-exact as
+    `raw-archive/p9_parity-53112aa9-produced-current-p9-raw.py`.
+  - The repaired helper is `c74d2e1a…e813`. Its positive path is unchanged and only refusal checks are
+    added, so per Codex no provider ladder was rerun.
+  - Codex's replay against the repaired helper (`codex-claude-review/c2-p9-foreign-replay-agent2/`)
+    returns `refused` with `refused_before_effect=[generation_is_witnessed_node]`. The foreign directory
+    received no database, and its data is preserved.
 - **The broker harness** `scripts/c2bbroker.py` is `da19f5b4…33bf`. It adds the directory namespace and the
   fd identity oracle. It **supersedes** `20fafe07…d919`, the harness Codex reviewed, so every P0–P10 result
   below needs Codex's review of this harness before it counts.
@@ -600,7 +611,7 @@ reports and `SHA256SUMS`.
 | P6 support | Simulated USER_NOTIF or ADDFD absence refuses typed before any stage. |
 | P7 inherited fds | Host fds at 70000 and 499999, and an alias on slot 1003, give EBADF, and the fixture is unchanged. The `keep_fd=70000` control does change the fixture. Codex's repair replay closed `c2-high-fd-counter`. |
 | P8 owner boundary | The owner uses the real core-15 `hold_witnessed_staging` and `create_witnessed_directory` and C2's `_write_held_file`, against a same-uid sibling peer. **control** (dumpable owner): the peer writes the stage and forges the digest through `/proc/O/fd`, and the owner ACCEPTS foreign bytes. **protected** (an exec-only sealed-loader re-exec, non-dumpable before any custody handle): every channel is denied, and the accepted bytes are authentic. **pathwrite** (the peer writes the stage by path): refused at linearization with `output_unauthentic`, and compensated. **postlin** (a write after linearization): not prevented, but detected by the currentness check. P8 runs with this session's own venv (`tmp/c2b-venv`, the pyproject dependencies). |
-| P9 non-empty parity | The configured provider, case A on the host versus case C under the broker, runs `init`, `status`, an edit, `sync` and `status`. All exits are 0, the shutdown witness holds on every command, and nothing is sticky. **plain** fixture: 14 nodes and 17 edges, then 15 and 19. **git** fixture: a `.gitignore`'d `build/`, a tracked-but-ignored file, an untracked file and an ignored log. The broker's snapshot is the PRODUCTION C2 inventory (`_source_paths`, git-visible). Counts are 17 nodes and 22 edges, then 18 and 24. In both modes the node and edge SETS equal the host's, the status counts are equal, and integrity is ok. **Publication:** after `init` and after `sync`, the bytes are sealed by the PRODUCTION `_seal_bytes` into a held `hold_witnessed_staging` area. That stage stays held through publication. The bytes go into a `create_witnessed_directory` generation via `renameat2(RENAME_NOREPLACE)` relative to held descriptors, and are re-read through the held descriptor afterwards. The process is non-dumpable, every descriptor is CLOEXEC, and each later command starts from the PUBLISHED bytes. `PARITY` also requires the published sync generation's graph to equal the host graph. **Modeled boundary (explicit):** the `renameat2` stands in for C2's journaled no-replace publication. The journal record, commit and compensation are not exercised by P9; P8 exercises the linearization and compensation. |
+| P9 non-empty parity | The configured provider, case A on the host versus case C under the broker, runs `init`, `status`, an edit, `sync` and `status`. All exits are 0, the shutdown witness holds on every command, and nothing is sticky. **plain** fixture: 14 nodes and 17 edges, then 15 and 19. **git** fixture: a `.gitignore`'d `build/`, a tracked-but-ignored file, an untracked file and an ignored log. The broker's snapshot is the PRODUCTION C2 inventory (`_source_paths`, git-visible). Counts are 17 nodes and 22 edges, then 18 and 24. In both modes the node and edge SETS equal the host's, the status counts are equal, and integrity is ok. **Publication:** after `init` and after `sync`, the bytes are sealed by the PRODUCTION `_seal_bytes` into a held `hold_witnessed_staging` area. That stage stays held through publication. The bytes go into a `create_witnessed_directory` generation via `renameat2(RENAME_NOREPLACE)` relative to held descriptors, and are re-read through the held descriptor afterwards. The process is non-dumpable, every descriptor is CLOEXEC, and each later command starts from the PUBLISHED bytes. `PARITY` also requires the published sync generation's graph to equal the host graph. **Modeled boundary (explicit):** the `renameat2` stands in for C2's journaled no-replace publication, and that boundary is UNQUALIFIED. The journal record, commit and compensation are not exercised by P9; P8 exercises the linearization and compensation. |
 | P10 x86_64 tables | Syscall numbers come from libseccomp 2.5.5 (`SCMP_ARCH_X86_64`), and every name resolves. The legacy path calls are served, and x32 and foreign arches KILL. A 607-instruction F1 is checked by an exhaustive interpreter: 2373 rows, 0 mismatches. The LIVE aarch64 F1 matches the same model with 0 mismatches. **Compiled, NOT executed on x86_64.** |
 
 ## Unmet obligations
