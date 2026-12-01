@@ -48,6 +48,9 @@ _LITERAL = b"\nRun `python skills/agent/checkout-git-repository/scripts/checkout
 _CURRENT_URL = "https://example.test/literate-ai.git"
 
 
+_REVIEWED_IDENTITY = next(iter(authority.REVIEWED_SOURCE_IDENTITIES))
+
+
 def _sha(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
@@ -96,7 +99,7 @@ def _provenance(**changes) -> bytes:
     record = {
         "schema": authority.PROVENANCE_SCHEMA,
         "project_id": "literate-ai",
-        "project_identity": _sha(b"{}\n"),
+        "project_identity": _REVIEWED_IDENTITY,
         "items": {f"{_KEY[0]}:{_KEY[1]}": dict(authority.REVIEWED[_KEY])},
         **changes,
     }
@@ -169,7 +172,7 @@ class ReplacementAuthorityOwnerTests(unittest.TestCase):
         (value,) = replacements
         self.assertEqual(value.origin, self.source)
         self.assertEqual(value.source.ref, f"git:{_CURRENT_URL}@{'c' * 40}")
-        self.assertEqual(value.source.project_identity, _sha(b"{}\n"))
+        self.assertEqual(value.source.project_identity, _REVIEWED_IDENTITY)
         rows = authority.public_rows(replacements, "litai/")
         self.assertEqual(
             {row["path"] for row in rows}, {"litai/" + _SKILL, "litai/" + _SCRIPT}
@@ -357,6 +360,7 @@ class PackagedReplacementResourceTests(unittest.TestCase):
             record["project_identity"],
             _sha((_REPO / "literate.project.json").read_bytes()),
         )
+        self.assertIn(record["project_identity"], authority.REVIEWED_SOURCE_IDENTITIES)
         replacements, refusals = self.admit(self.packaged)
         self.assertEqual(refusals, ())
         (value,) = replacements
@@ -445,10 +449,12 @@ class ReplacementDurabilityTests(unittest.TestCase):
 
     def test_applied_replacement_record_owns_its_paths(self):
         source = CatalogImportSource(
-            "literate-ai", _sha(b"{}\n"), f"git:{_CURRENT_URL}@{'c' * 40}", ()
+            "literate-ai", _REVIEWED_IDENTITY, f"git:{_CURRENT_URL}@{'c' * 40}", ()
         )
         owned = authority.replacement_owned_paths(
-            self.imports(source, dict(authority.REVIEWED[_KEY])), self.lineage
+            self.imports(source, dict(authority.REVIEWED[_KEY])),
+            self.lineage,
+            _CURRENT_URL,
         )
         self.assertEqual(owned, frozenset(authority.REVIEWED[_KEY]))
 
@@ -459,13 +465,15 @@ class ReplacementDurabilityTests(unittest.TestCase):
         an applied replacement (owned), while the historical record is not."""
         same = CatalogImportSource(
             "literate-ai",
-            _sha(b"{}\n"),
+            _REVIEWED_IDENTITY,
             f"git:{self.node.repository_url}@{'c' * 40}",
             (),
         )
         imports = self.imports(same, dict(authority.REVIEWED[_KEY]))
         self.assertEqual(
-            authority.replacement_owned_paths(imports, self.lineage),
+            authority.replacement_owned_paths(
+                imports, self.lineage, self.node.repository_url
+            ),
             frozenset(authority.REVIEWED[_KEY]),
         )
         from literate_ai.adapters.repository_updates import (
@@ -481,19 +489,63 @@ class ReplacementDurabilityTests(unittest.TestCase):
             f"git:{self.node.repository_url}@{self.node.resolved_revision}",
             (),
         )
+        pins = dict(authority.REVIEWED[_KEY])
         self.assertEqual(
             authority.replacement_owned_paths(
-                self.imports(inherited, dict(authority.REVIEWED[_KEY])), self.lineage
+                self.imports(inherited, pins), self.lineage, _CURRENT_URL
             ),
             frozenset(),
         )
         kept = CatalogImportSource(
-            "literate-ai", _sha(b"{}\n"), f"git:{_CURRENT_URL}@{'c' * 40}", ()
+            "literate-ai", _REVIEWED_IDENTITY, f"git:{_CURRENT_URL}@{'c' * 40}", ()
         )
         other = {path: _sha(content) for path, content in _earlier().items()}
         self.assertEqual(
-            authority.replacement_owned_paths(self.imports(kept, other), self.lineage),
+            authority.replacement_owned_paths(
+                self.imports(kept, other), self.lineage, _CURRENT_URL
+            ),
             frozenset(),
+        )
+
+    def test_unreviewed_provenance_with_the_same_pins_is_not_recognised(self):
+        """Codex int11 provenance counter: same pins, but an unrelated
+        project, an unrelated origin, or an arbitrary source digest."""
+        pins = dict(authority.REVIEWED[_KEY])
+        ref = f"git:{_CURRENT_URL}@{'d' * 40}"
+        for source in (
+            CatalogImportSource("unrelated-project", _REVIEWED_IDENTITY, ref, ()),
+            CatalogImportSource(
+                "literate-ai",
+                _REVIEWED_IDENTITY,
+                f"git:https://example.test/unrelated@{'d' * 40}",
+                (),
+            ),
+            CatalogImportSource("literate-ai", "sha256:" + "a" * 64, ref, ()),
+            CatalogImportSource(
+                "literate-ai", _REVIEWED_IDENTITY, f"git:{_CURRENT_URL}@main", ()
+            ),
+        ):
+            self.assertEqual(
+                authority.replacement_owned_paths(
+                    self.imports(source, pins), self.lineage, _CURRENT_URL
+                ),
+                frozenset(),
+                source,
+            )
+
+    def test_an_earlier_reviewed_revision_stays_recognised(self):
+        """Not tied to the running revision: a replacement an earlier
+        release applied (another revision of the same origin) is kept."""
+        earlier = CatalogImportSource(
+            "literate-ai", _REVIEWED_IDENTITY, f"git:{_CURRENT_URL}@{'0' * 40}", ()
+        )
+        self.assertEqual(
+            authority.replacement_owned_paths(
+                self.imports(earlier, dict(authority.REVIEWED[_KEY])),
+                self.lineage,
+                _CURRENT_URL,
+            ),
+            frozenset(authority.REVIEWED[_KEY]),
         )
 
 

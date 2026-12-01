@@ -68,6 +68,15 @@ REVIEWED = MappingProxyType(
     }
 )
 
+# The reviewed replacement provenance: the framework distribution and every
+# framework project identity a released distribution packaged as the source of
+# its replacement bytes. Append-only: a later release keeps recognising the
+# replacements earlier releases applied.
+REVIEWED_PROJECT_ID = "literate-ai"
+REVIEWED_SOURCE_IDENTITIES = frozenset(
+    {"sha256:9c4eac10c74ac360d969f6b3a3cf45ebade4325d6a838a7a8a55e62fa802f5bf"}
+)
+
 RESOURCE = "catalog_replacements"
 PROVENANCE = "provenance.json"
 PROVENANCE_SCHEMA = "literate-ai/catalog-replacement-provenance@1"
@@ -123,6 +132,14 @@ def _resource_paths() -> tuple[str, ...]:
     return (PROVENANCE, *sorted({path for pins in REVIEWED.values() for path in pins}))
 
 
+def installed_origin() -> ProjectInitializationOrigin:
+    """The CURRENT installed framework origin: the framework resource owner's
+    verified origin boundary (wheel-embedded for a wheel)."""
+    from literate_ai.adapters import project_layout_framework_resources as resources
+
+    return resources._read_current_origin()
+
+
 def installed_framework_tree(origin=None, resource_root=None) -> InstalledFrameworkTree:
     """The CURRENT installed framework origin (default: the framework resource
     owner's verified origin boundary, the wheel-embedded origin for a wheel)
@@ -134,7 +151,7 @@ def installed_framework_tree(origin=None, resource_root=None) -> InstalledFramew
     from literate_ai.adapters.project_layout_planning import _capture
 
     if origin is None:
-        origin = resources._read_current_origin()
+        origin = installed_origin()
     if type(origin) is not ProjectInitializationOrigin:
         _fail("catalog_replacement_unavailable", "exact installed origin required")
     if resource_root is None:
@@ -182,6 +199,8 @@ def _provenance(tree, key, pins, project_id):
         or set(record) != {"schema", "project_id", "project_identity", "items"}
         or record["schema"] != PROVENANCE_SCHEMA
         or record["project_id"] != project_id
+        or project_id != REVIEWED_PROJECT_ID
+        or record["project_identity"] not in REVIEWED_SOURCE_IDENTITIES
         or type(record["items"]) is not dict
         or record["items"].get(f"{key[0]}:{key[1]}") != dict(pins)
     ):
@@ -413,28 +432,44 @@ def _historical_nodes(source, lineage):
     ]
 
 
-def is_applied_replacement(item, lineage) -> bool:
+def is_applied_replacement(item, lineage, origin_url=None) -> bool:
     """An import record that IS an applied reviewed replacement: a reviewed
-    (kind, name), recorded files exactly the reviewed pins, a framework
-    source that names NO exact historical lineage node (so a same-repository
-    record at a different revision still counts; URL-only lineage matching is
-    not consulted)."""
+    (kind, name) whose recorded files are exactly the reviewed pins, whose
+    source is the REVIEWED replacement provenance (the reviewed framework
+    distribution, a reviewed source project identity, a Git revision of the
+    framework's own origin authority: ``origin_url`` continued through the
+    repository-origin authority; never required to be the running revision),
+    and which names NO exact historical lineage node (URL-only lineage
+    matching is not consulted). ``origin_url`` None = the installed origin."""
+    import re
+
+    from literate_ai.repository_urls import repository_origin_continues
+
     pins = REVIEWED.get((item.kind, item.name))
-    return (
+    source = item.source
+    url, revision = _split_ref(source.ref)
+    if not (
         pins is not None
         and len(item.files) == len(pins)
         and {row.path: row.identity for row in item.files} == dict(pins)
-        and _split_ref(item.source.ref)[0] is not None
-        and not item.source.transitive_ancestors
-        and not _historical_nodes(item.source, lineage)
-    )
+        and source.project_id == REVIEWED_PROJECT_ID
+        and source.project_identity in REVIEWED_SOURCE_IDENTITIES
+        and url is not None
+        and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is not None
+        and not source.transitive_ancestors
+        and not _historical_nodes(source, lineage)
+    ):
+        return False
+    if origin_url is None:
+        origin_url = installed_origin().repository_url
+    return repository_origin_continues(url, origin_url)
 
 
-def replacement_owned_paths(imports, lineage) -> frozenset[str]:
+def replacement_owned_paths(imports, lineage, origin_url=None) -> frozenset[str]:
     """Paths of every applied reviewed replacement record (local authority
     for the ordinary classifier: never rolled back to the parent's bytes)."""
     owned = set()
     for item in imports.imports:
-        if is_applied_replacement(item, lineage):
+        if is_applied_replacement(item, lineage, origin_url):
             owned.update(REVIEWED[(item.kind, item.name)])
     return frozenset(owned)

@@ -126,23 +126,20 @@ class _Journey:
         self.assertEqual(
             (contained / ".literate/repository-lineage.json").read_bytes(), lineage
         )
-        # Ordinary post-migration update with a local edit: no rollback.
+        # Ordinary post-migration update with a local edit, APPLIED, then a
+        # repeat apply: no rollback, every reviewed file present, the edit and
+        # the advanced provenance intact (no optional path).
         skill = contained / _SKILL
         edited = skill.read_bytes() + _NOTE
         skill.write_bytes(edited)
-        code, post = self.litai("update", str(root))
-        self.assertEqual(code, 0, post)
-        rows = [
-            row
-            for row in json.dumps(post["result"]).split('"path": ')
-            if row.startswith('"skills/agent/checkout-git-repository/')
-            or row.startswith('"litai/skills/agent/checkout-git-repository/')
-        ]
-        identity = post["result"].get("plan_identity") or post["result"].get(
-            "update_plan_identity"
-        )
-        if identity:
-            code, again = self.litai(
+        for attempt in ("ordinary", "repeat"):
+            code, post = self.litai("update", str(root))
+            self.assertEqual(code, 0, post)
+            identity = post["result"].get("plan_identity") or post["result"].get(
+                "update_plan_identity"
+            )
+            self.assertRegex(identity or "", r"^sha256:[0-9a-f]{64}$", (attempt, post))
+            code, applied = self.litai(
                 "update",
                 str(root),
                 "--apply",
@@ -150,13 +147,25 @@ class _Journey:
                 "--expect-plan",
                 identity,
             )
-            self.assertEqual(code, 0, again)
-        self.assertEqual(skill.read_bytes(), edited, rows)
-        after = json.loads((contained / ".literate/imports.json").read_bytes())
-        self.assertIn(item, after["imports"])
-        code, third = self.litai("update", str(root))
-        self.assertEqual(code, 0, third)
-        self.assertEqual(skill.read_bytes(), edited)
+            self.assertEqual(code, 0, (attempt, applied))
+            self.assertEqual(skill.read_bytes(), edited, attempt)
+            for path, pin in pins.items():
+                self.assertTrue((contained / path).is_file(), (attempt, path))
+                if path != _SKILL:
+                    self.assertEqual(
+                        _sha((contained / path).read_bytes()), pin, (attempt, path)
+                    )
+            after = json.loads((contained / ".literate/imports.json").read_bytes())
+            self.assertIn(item, after["imports"], attempt)
+            bases = json.loads((contained / ".literate/update-bases.json").read_bytes())
+            for path, pin in pins.items():
+                self.assertEqual(bases["catalog"][path], pin, (attempt, path))
+                self.assertEqual(
+                    bases["sources"][path], item["source"]["ref"], (attempt, path)
+                )
+            self.assertEqual(
+                (contained / ".literate/repository-parent.json").read_bytes(), parent
+            )
         return item
 
 
@@ -191,7 +200,8 @@ class Legacy131CatalogReplacementTests(_Journey, unittest.TestCase):
     def test_same_repository_origin_migration_then_ordinary_updates(self):
         """Codex int11 counter (same URL): the replacement authority's current
         origin is the lineage's OWN repository URL at the running revision
-        (modeled for the authority only), so URL-only lineage matching would
+        (the replacement authority's installed origin, modeled for that
+        authority only), so URL-only lineage matching would
         treat the advanced record as inherited. The migration, an ordinary
         update apply with a local edit, and a repeat keep the reviewed bytes,
         the edit and the record."""
@@ -199,26 +209,22 @@ class Legacy131CatalogReplacementTests(_Journey, unittest.TestCase):
 
         from literate_ai.contracts import ProjectInitializationOrigin
 
-        real = authority.installed_framework_tree
         root = self.projects["generated"].root
         lineage = json.loads((root / ".literate/repository-lineage.json").read_text())
         url = lineage["nodes"][0]["repository_url"]
 
-        def same(origin=None, resource_root=None):
+        def same():
             from literate_ai.adapters import project_layout_framework_resources as r
 
             running = r._read_current_origin()
-            return real(
-                origin=ProjectInitializationOrigin(
-                    url,
-                    running.git_revision,
-                    running.distribution_name,
-                    running.distribution_version,
-                ),
-                resource_root=resource_root,
+            return ProjectInitializationOrigin(
+                url,
+                running.git_revision,
+                running.distribution_name,
+                running.distribution_version,
             )
 
-        with patch.object(authority, "installed_framework_tree", same):
+        with patch.object(authority, "installed_origin", same):
             item = self.journey("generated")
         self.assertTrue(item["source"]["ref"].startswith(f"git:{url}@"))
 
