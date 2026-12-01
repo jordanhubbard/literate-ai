@@ -500,11 +500,11 @@ def _execute(
     part lacks a strict encoding or when the result/exception graph shares
     a node with an argument (that identity cannot be reproduced).
 
-    ``memo``/``clones`` span the WHOLE observation: a node already seen in
-    an earlier outcome encodes as an alias of it (sharing across owner calls
-    is observable) and is cloned to the same copy. A mutated argument that
-    reaches an already-seen node is unencodable (an alias would hide its
-    new state)."""
+    ``memo``/``clones`` span the WHOLE observation, so sharing across owner
+    calls is never silently equal. An outcome whose result, exception or
+    mutated argument reaches a node already seen in an earlier outcome is
+    UNENCODABLE: that node may carry new state, which an alias would hide
+    (the full proof runs instead)."""
     key = _strict(lambda: _key(name, args, kwargs))
     pristine = _strict(lambda: _clone((tuple(args), dict(kwargs))))
     if pristine is None:
@@ -521,8 +521,12 @@ def _execute(
         (index, value) for index, value in enumerate(arguments) if _mutable(value)
     )
     reached = _reach(mutated)
-    shares_args = bool(_reach((result, raised)) & _reach(arguments))
-    if reached & memo.keys() or shares_args:
+    returned = _reach((result, raised))
+    shares_args = bool(returned & _reach(arguments))
+    # A node already seen in an EARLIER outcome may carry new state (an
+    # owner, or DERIVE, changed it); an alias would hide that state, so such
+    # an outcome is unencodable and forces the full proof.
+    if reached & memo.keys() or returned & memo.keys() or shares_args:
         encoded = copied = None
     else:
         encoded = _strict(lambda: canonical((result, raised, mutated), memo))

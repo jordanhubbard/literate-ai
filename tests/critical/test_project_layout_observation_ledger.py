@@ -458,14 +458,56 @@ class CodexCounterTests(unittest.TestCase):
 
         holder = [None]
         self.assertTrue(current_identity(holder, derive))
-        self.assertTrue(current_identity(holder, derive))  # positive: reused
+        self.assertTrue(current_identity(holder, derive))
         with recording() as record:
             derive()
-        with serving(record.observation(True).outcomes, live=False):
-            self.assertTrue(derive())  # one identity map across deliveries
-        model["shared"] = False  # negative: equal values, broken sharing
+        # A node re-seen across owner calls is never claimed observable.
+        self.assertIsNone(record.observation(True))
+        model["shared"] = False  # equal values, broken sharing
         self.assertFalse(current_identity(holder, derive))
         self.assertFalse(derive())
+
+    def test_cross_call_sharing_without_reseen_nodes_stays_observable(self):
+        inner = {"k": 1}
+
+        @observed("model.first")
+        def first():
+            return {"p": [1]}
+
+        @observed("model.second")
+        def second():
+            return {"q": [2]}
+
+        with recording() as record:
+            first()
+            second()
+        self.assertIsNotNone(record.observation(None))
+        del inner
+
+    def test_mutation_of_an_already_returned_node_is_not_hidden(self):
+        shared = {}
+        model = {"x": 1}
+
+        @observed("model.a_set")
+        def a():
+            shared.clear()
+            shared["x"] = 1
+            return shared
+
+        @observed("model.b_set")
+        def b():
+            shared["x"] = model["x"]
+            return shared
+
+        def derive():
+            a()
+            return b()["x"]
+
+        holder = [None]
+        self.assertEqual(current_identity(holder, derive), 1)
+        model["x"] = 2
+        self.assertEqual(current_identity(holder, derive), 2)
+        self.assertEqual(derive(), 2)
 
     def test_mutated_argument_reaching_an_earlier_outcome_is_unencodable(self):
         @observed("model.source")
