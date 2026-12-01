@@ -88,6 +88,7 @@ _NR = {
 _ELF_MACHINE = {"aarch64": 183, "x86_64": 62}
 _AT_EMPTY_PATH = 0x1000
 _F_GET_SEALS = 1034
+_F_ADD_SEALS = 1033  # numeric: some CPython builds omit fcntl.F_ADD_SEALS
 _INPUT_SEALS = 0xF
 _LIBRARY = None
 
@@ -133,7 +134,7 @@ def _seal(label: str, data: bytes, mode: int) -> tuple[int, str]:
     while view:
         view = view[os.write(fd, view):]
     os.fchmod(fd, mode)
-    fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _INPUT_SEALS)
+    fcntl.fcntl(fd, _F_ADD_SEALS, _INPUT_SEALS)
     back = _read_exact(fd, os.fstat(fd).st_size)
     if fcntl.fcntl(fd, _F_GET_SEALS) != _INPUT_SEALS or back != data:
         os.close(fd)

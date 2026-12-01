@@ -2,9 +2,16 @@
 
 ADR 0082's x86_64 plan requires the native cells to execute BEFORE the
 release flag flips. ``source_intelligence_arch.QualificationGrant`` is that
-explicit, test-only capability. These controls prove that production cannot
-construct, receive or enable it, and that the release flag stays False.
+explicit, test-only capability. These controls show that the CURRENT
+``literate_ai`` package does not construct, pass or enable it, and that the
+release flags stay False.
+
+SCOPE OF THE AST CHECKS: they are LEXICAL checks over this package's source
+only. They prove nothing about arbitrary external Python callers (any code that
+imports the module can construct a grant); the protection is that no production
+entry (``run_provider``, the step, planning, the CLI process entry) accepts one.
 """
+
 
 from __future__ import annotations
 
@@ -227,3 +234,20 @@ class SupportProbeDescriptorLimitTests(unittest.TestCase):
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
         self.assertNotIn("probe_error", facts)
         self.assertIs(facts.get("close_range"), True)
+
+
+class NumericSealConstantsTests(unittest.TestCase):
+    """Found natively: a python-build-standalone CPython 3.14 (the aligned x86_64
+    worker's interpreter) has no ``fcntl.F_ADD_SEALS``/``F_SEAL_*`` names, so the
+    C2 modules use the numeric linux/fcntl.h values (lexical check)."""
+
+    def test_c2_modules_use_no_optional_fcntl_seal_names(self):
+        for name in ("source_intelligence_broker.py", "protected_owner.py"):
+            tree = ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
+            used = [
+                node.attr for node in ast.walk(tree)
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "fcntl" and "SEAL" in node.attr
+            ]
+            self.assertEqual(used, [], name)
+        self.assertEqual((sb.F_ADD_SEALS, sb.F_GET_SEALS, po._F_ADD_SEALS), (1033, 1034, 1033))

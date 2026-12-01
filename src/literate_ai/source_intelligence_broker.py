@@ -135,6 +135,9 @@ ADDFD_FLAG_SEND = 2
 FIONREAD = 0x541B
 F_GETPIPE_SZ = 1032
 F_GET_SEALS = 1034
+# Numeric (linux/fcntl.h): some CPython builds omit the fcntl seal names
+# (found natively: a python-build-standalone 3.14 on the x86_64 worker).
+F_ADD_SEALS = 1033
 PT_TRACEME, PT_CONT, PT_SYSCALL = 0, 7, 24
 PT_SETOPTIONS, PT_GETEVENTMSG, PT_GETSIGINFO = 0x4200, 0x4201, 0x4202
 PT_GETREGSET, PT_SETREGSET, PT_GET_SYSCALL_INFO = 0x4204, 0x4205, 0x420E
@@ -656,8 +659,8 @@ def seal_exact(label: str, data: bytes, mode: int, *, expected: str | None = Non
         os.fchmod(fd, mode)
         fcntl.fcntl(
             fd,
-            fcntl.F_ADD_SEALS,
-            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL,
+            F_ADD_SEALS,
+            INPUT_SEALS,  # WRITE | GROW | SHRINK | SEAL
         )
         status = os.fstat(fd)
         if fcntl.fcntl(fd, F_GET_SEALS) != INPUT_SEALS or status.st_size != len(data):
@@ -773,8 +776,8 @@ class ProviderNamespace:
                 fd = os.memfd_create("litai-c2-directory", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
                 self.proxies[key] = fd
                 os.ftruncate(fd, size)
-                fcntl.fcntl(fd, fcntl.F_ADD_SEALS, DIRECTORY_SEALS & ~1)
-                fcntl.fcntl(fd, fcntl.F_ADD_SEALS, 1)
+                fcntl.fcntl(fd, F_ADD_SEALS, DIRECTORY_SEALS & ~1)
+                fcntl.fcntl(fd, F_ADD_SEALS, 1)
                 if fcntl.fcntl(fd, F_GET_SEALS) != DIRECTORY_SEALS or os.fstat(fd).st_size != size:
                     _refuse(UNAVAILABLE, "a directory proxy has the wrong seal class")
                 self.directory_by_size[size] = key
