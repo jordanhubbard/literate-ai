@@ -51,14 +51,26 @@ _SITES = {
         "_component_fences": ("L5",),
     },
     "adapters/project_layout_output_owner.py": {"enter": ("L6",)},
+    # The Component lock/audit stores' OWN locks: the SAME coordinates the
+    # Component fences hold at L5 (operation lock, lock write lock, audit
+    # write lock). The renewal owners' normal producer reaches them outside
+    # the generic fences; ComponentStoreLockRuntimeTests records them.
+    "adapters/component_locks.py": {
+        "operation": ("L5",),
+        "restore_if_current": ("L5",),
+        "update": ("L5",),
+    },
+    "adapters/component_resolution_audits.py": {
+        "restore_if_current": ("L5",),
+        "update": ("L5",),
+    },
 }
 
 # Renewal integration merge (RENEWAL-INTEGRATION-PLAN §5). The renewal owners
 # have NO direct acquisition site: their only reservation is the continuation
 # owner's ``native._reserve`` (declared L3/L4 above). Their normal producer
 # reaches the Component lock/audit stores' own locks OUTSIDE the generic
-# Component fences (OPEN, recorded in IMPLEMENTATION-LOG "Integration
-# (core+renewal)"; not declared in the ledger).
+# Component fences; those store sites now declare L5 themselves (above).
 _RENEWAL_MODULES = (
     "adapters/project_layout_catalog_renewal.py",
     "adapters/project_layout_framework_renewal.py",
@@ -189,6 +201,9 @@ class StaticAuditTests(unittest.TestCase):
             # Renewal integration merge: the renewal owners and their shared
             # security/publication helpers acquire NO OS lock directly.
             *_RENEWAL_MODULES,
+            # The normal producer's Component stores (declared L5 sites).
+            "adapters/component_locks.py",
+            "adapters/component_resolution_audits.py",
         )
         for relative in modules:
             tree = ast.parse((_SRC / relative).read_text(encoding="utf-8"))
@@ -272,6 +287,146 @@ class EnforcedJourneyTests(LegacyFixture):
         self.assertEqual(result["status"], "compensated", result)
         (events,) = records
         self._assert_ordered(events)
+
+
+_COMPETE = """
+import sys
+from pathlib import Path
+from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
+try:
+    with exclusive_cache_lock(Path(sys.argv[1]), timeout_seconds=0):
+        print("acquired")
+except CacheLockError:
+    print("busy")
+"""
+
+
+def _compete(path) -> str:
+    """A competing writer in ANOTHER process on the store's exact lock."""
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "-c", _COMPETE, str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+
+
+@unittest.skipUnless(os.name == "posix", "exclusive legacy migration custody")
+class ComponentStoreLockRuntimeTests(unittest.TestCase):
+    """S7 (Codex lock gap): the REAL Component lock/audit store acquisitions
+    of a renewal journey (the normal producer through
+    ``renew_framework_component``, under the Root layout lease), recorded at
+    the stores' own ``exclusive_cache_lock`` calls, with the enforced ledger.
+
+    - Each store acquisition is declared L5 BEFORE its OS call (the newest
+      held row is that coordinate at L5), after L1 -> L2 -> L3 -> L4, with no
+      refusal and no duplicate.
+    - A competing writer in another process is excluded while the renewal
+      holds each store lock, and acquires once it is released.
+    - Under enforcement a store lock requested while L6 is held refuses typed
+      ``lock_order`` before the OS call."""
+
+    def setUp(self):
+        from tests.critical.test_project_layout_framework_producer_renewal import (
+            FrameworkProducerRenewalTests,
+        )
+
+        self.helper = FrameworkProducerRenewalTests("runTest")
+        self.addCleanup(self.helper.doCleanups)
+        self.project, self.public, self.endpoint, _ = self.helper.fixture()
+
+    def _instrument(self, rows, compete=False):
+        from literate_ai.adapters import component_locks, component_resolution_audits
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for module in (component_locks, component_resolution_audits):
+            real = module.exclusive_cache_lock
+
+            @contextmanager
+            def recording(path, *args, _real=real, **kwargs):
+                row = {"path": order._key(path), "held": order.held()}
+                rows.append(row)
+                with _real(path, *args, **kwargs):
+                    if compete:
+                        row["competitor"] = _compete(path)
+                    yield
+                row["released"] = True
+
+            stack.enter_context(patch.object(module, "exclusive_cache_lock", recording))
+
+    def test_renewal_store_locks_are_declared_l5_after_l1_to_l4(self):
+        from literate_ai.projects import ProjectConfigurationStore
+
+        rows = []
+        self._instrument(rows, compete=True)
+        with (
+            order.enforced() as events,
+            ProjectConfigurationStore.layout_lock(self.project.root),
+        ):
+            prepared = self.helper.prepare(self.project, self.endpoint)
+            result = self.helper.renew(
+                self.project, self.public, self.endpoint, prepared
+            )
+        self.assertTrue(result["writes"], result)
+        names = [Path(row["path"]).name for row in rows]
+        self.assertEqual(
+            names,
+            [
+                ".component.operation.write.lock",
+                ".component.resolution-audit.macos-host.json.write.lock",
+                ".component.lock.write.lock",
+            ],
+        )
+        for row in rows:
+            levels = [level for level, _ in row["held"]]
+            # Declared at the site BEFORE the OS call: newest row is L5 here.
+            self.assertEqual(row["held"][-1], ("L5", row["path"]), row)
+            for level in ("L1", "L2", "L3", "L4"):
+                self.assertIn(level, levels, row)
+            self.assertNotIn("L6", levels, row)
+            # Cooperative exclusion against another process, then release.
+            self.assertEqual(row["competitor"], "busy", row)
+            self.assertTrue(row["released"], row)
+            self.assertEqual(_compete(row["path"]), "acquired")
+        EnforcedJourneyTests._assert_ordered(self, events)
+        acquired = [(kind, level, key) for kind, level, key in events]
+        l5 = [row for row in acquired if row[:2] == ("acquire", "L5")]
+        self.assertEqual([key for *_, key in l5], [row["path"] for row in rows])
+        first_l5 = acquired.index(l5[0])
+        for level in ("L1", "L2", "L3", "L4"):
+            self.assertLess(
+                min(
+                    index
+                    for index, row in enumerate(acquired)
+                    if row[:2] == ("acquire", level)
+                ),
+                first_l5,
+            )
+
+    def test_store_lock_under_a_held_l6_refuses_before_the_os_call(self):
+        from literate_ai.adapters import component_lock_operations as operations
+        from literate_ai.projects import ProjectConfigurationStore
+
+        rows = []
+        self._instrument(rows)
+        store = operations.ComponentLockStore(
+            self.project.root / self.endpoint.destination_root
+        )
+        with (
+            order.enforced() as events,
+            ProjectConfigurationStore.layout_lock(self.project.root),
+            order.acquiring("L6", self.project.root / "cache.lock"),
+            self.assertRaises(order.LockOrderError),
+            store.operation(),
+        ):
+            self.fail("the store lock was acquired under L6")
+        self.assertEqual(rows, [])
+        self.assertIn(("refused", "L5", order._key(store.operation_lock_path)), events)
 
 
 def _declared(level, path):

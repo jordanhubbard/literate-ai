@@ -20,6 +20,7 @@ from literate_ai._filesystem import (
     require_safe_directory,
     stat_is_link_or_reparse,
 )
+from literate_ai._lock_order import acquiring
 from literate_ai.adapters.component_namespace import (
     ComponentNamespaceError,
     bind_component_namespace,
@@ -176,6 +177,7 @@ class ComponentLockStore:
         try:
             with (
                 component_mutation_gate(self),
+                acquiring("L5", self.operation_lock_path),  # S7: Component store lock
                 exclusive_cache_lock(self.operation_lock_path),
             ):
                 self._require_root_current()
@@ -214,6 +216,7 @@ class ComponentLockStore:
             _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
+                acquiring("L5", self.write_lock_path),  # S7: Component store lock
                 exclusive_cache_lock(self.write_lock_path),
             ):
                 _require_lifecycle_owner(self)
@@ -453,6 +456,7 @@ class ComponentLockStore:
             _require_lifecycle_owner(self)
             with (
                 component_mutation_gate(self),
+                acquiring("L5", self.write_lock_path),  # S7: Component store lock
                 exclusive_cache_lock(self.write_lock_path),
             ):
                 _require_lifecycle_owner(self)
