@@ -668,9 +668,24 @@ class LinearizationTests(_SourceIntelligence):
         plan = self.plan(steps)
         self.assertTrue(plan["applicable"], plan["blockers"])
         snapshots: dict[str, dict] = {}
-        result = self.apply(
-            plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
-        )
+        decoded: dict = {}
+        original = si.recover_source_intelligence
+
+        def recover(root, identity):
+            # The OWNER-DECODED journal at its own compensation (before the
+            # composer relocates litai/): the rolled-back node is recorded by
+            # node, bytes and mode, then located again in the retained result.
+            report = original(root, identity)
+            rolled = Path(report["journal"]) / "rolled-back" / "codegraph.db"
+            status = rolled.lstat()
+            decoded.update(report=report, node=(status.st_dev, status.st_ino),
+                           mode=status.st_mode, data=rolled.read_bytes())
+            return report
+
+        with patch.object(si, "recover_source_intelligence", recover):
+            result = self.apply(
+                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+            )
         self.assertEqual(result["status"], "compensated", result)
         # Detected at the first post-publication currentness point (the
         # by-path digest) or at the held-descriptor linearization re-read.
@@ -680,8 +695,22 @@ class LinearizationTests(_SourceIntelligence):
             result["error"],
         )
         self.assertEqual(result["compensation"][0], {"owner": si.OWNER, "status": "compensated"})
-        journal = si.journal_path(self.root, self.si_row(plan)["plan_identity"])
-        self.assertTrue((journal / "rolled-back" / "codegraph.db").exists())
+        self.assertTrue(decoded["report"]["complete"], decoded["report"])
+        self.assertIn(b"FOREIGN-PATH-WRITE", decoded["data"])  # the tampered node, kept as evidence
+        # After the WHOLE envelope compensation the SAME node (inode, mode,
+        # bytes) is retained under one of the result's retained coordinates.
+        found = []
+        for retained in result.get("retained") or ():
+            base = Path(retained) if os.path.isabs(retained) else self.root / retained
+            for directory, _dirs, files in os.walk(base):
+                for name in files:
+                    status = os.lstat(os.path.join(directory, name))
+                    if (status.st_dev, status.st_ino) == decoded["node"]:
+                        found.append(Path(directory) / name)
+        self.assertEqual(len(found), 1, result.get("retained"))
+        self.assertEqual(found[0].lstat().st_mode, decoded["mode"])
+        self.assertEqual(found[0].read_bytes(), decoded["data"])
+        self.assertFalse((self.root / "litai" / "codegraph.db").exists())  # pre-image: absence
         self.assertNotIn(si.OWNER, snapshots)
 
 
@@ -789,16 +818,10 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             )
         self.assertEqual(result["status"], "compensated", result)
         self.assertIn("command_timeout", result["error"]["message"])
-        retained = tuple(
-            os.path.relpath(r, self.root) if os.path.isabs(r) else r for r in result.get("retained") or ()
-        )
-        after = census(self.root)
-        outside = lambda rows: {
-            k: v for k, v in rows.items()
-            if not k.startswith(".litai-locks")
-            and not any(k == r or k.startswith(r.rstrip("/") + "/") for r in retained)
-        }
-        self.assertEqual(outside(after), outside(before))  # exact compensation
+        # The CANONICAL compensation census (the composer journeys' own
+        # helper): every node outside the result's retained coordinates
+        # equals the post-plan census; no prefix waiver.
+        self.assert_compensated_exactly(before, result)
         names = [name for name, _d in seen]
         start, end = names.index("owner-enter"), names.index("owner-exit")
         # derive_case_c checks the original budget at ENTRY: no discovery
@@ -1091,12 +1114,11 @@ class ProtectedRunnerTests(unittest.TestCase):
     def test_protected_cases_each_in_their_own_owner(self):
         for case in self.CASES:
             with self.subTest(case=case):
-                done = subprocess.run(
+                from tests.critical.c2_protected_runner import run_bound_to_parent
+
+                done = run_bound_to_parent(
                     [sys.executable, "-m", "tests.critical.c2_protected_runner", f"{__name__}.{case}"],
-                    capture_output=True,
-                    text=True,
                     timeout=900,
-                    env={k: v for k, v in os.environ.items() if k != "LITAI_PROTECTED_OWNER"},
                 )
                 sys.stderr.write(f"--- {case}\n" + done.stderr[-3000:])
                 self.assertIn("PROTECTED-WITNESS true", done.stdout, done.stdout[-1000:])

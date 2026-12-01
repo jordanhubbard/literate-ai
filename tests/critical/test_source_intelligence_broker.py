@@ -591,6 +591,48 @@ _OWNER_SCRIPT = textwrap.dedent(
 )
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux parent-death signal")
+class RunnerCascadeTests(unittest.TestCase):
+    """Stopping the outer runner must terminate its protected child (the
+    orphaned-case defect): a caller started through ``run_bound_to_parent``
+    is SIGKILLed; its bound child must not survive."""
+
+    def test_child_dies_with_its_stopped_caller(self):
+        directory = Path(tempfile.mkdtemp(prefix="c2-cascade-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        marker = directory / "child.pid"
+        caller = textwrap.dedent(
+            f"""
+            import sys
+            sys.path[:0] = [{str(Path(_SRC).parent)!r}, {_SRC!r}]
+            from tests.critical.c2_protected_runner import run_bound_to_parent
+            run_bound_to_parent([sys.executable, "-c",
+                "import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); time.sleep(120)"],
+                timeout=300)
+            """
+        )
+        process = subprocess.Popen([sys.executable, "-c", caller], cwd=Path(_SRC).parent)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        for _ in range(200):
+            if marker.exists() and marker.read_text():
+                break
+            process.wait(timeout=0.05) if process.poll() is not None else None
+            import time as _t
+            _t.sleep(0.05)
+        child = int(marker.read_text())
+        process.kill()  # stop ONLY the outer caller, by its exact pid
+        process.wait(timeout=10)
+        import time as _t
+        for _ in range(100):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            _t.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+
 @unittest.skipUnless(_LINUX_ARM, "Linux aarch64 protected owner entry")
 class ProtectedOwnerEntryTests(unittest.TestCase):
     def run_mode(self, mode, interpreter=None):

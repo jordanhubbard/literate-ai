@@ -11,10 +11,38 @@ original owner, one plan. The witness is never reset or recaptured.
 
 from __future__ import annotations
 
+import ctypes
+import os
+import signal
+import subprocess
 import sys
 import unittest
 
 from literate_ai import protected_owner as po
+
+PR_SET_PDEATHSIG = 1
+
+
+def _die_with_parent():  # runs in the child between fork and exec
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        os._exit(125)
+    if os.getppid() == 1:
+        os._exit(125)
+
+
+def run_bound_to_parent(argv, *, timeout: float):
+    """Start a protected case BOUND to its caller: PR_SET_PDEATHSIG(SIGKILL)
+    survives the protected re-exec, so stopping the caller kills the runner,
+    and the runner's traced provider dies with its tracer
+    (PTRACE_O_EXITKILL). Nothing is reparented and left running."""
+    return subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        preexec_fn=_die_with_parent,
+        env={k: v for k, v in os.environ.items() if k != po.ENVIRONMENT},
+    )
 
 
 def main(names: list[str]) -> int:
