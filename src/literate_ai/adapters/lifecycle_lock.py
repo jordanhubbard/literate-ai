@@ -235,6 +235,9 @@ def hold_project_lifecycle_lock(
 
     if current_lifecycle_owner(project_root) is not None:
         with borrow_project_lifecycle_lock(project_root, operation=operation) as lent:
+            from literate_ai._lock_order import borrowing
+
+            borrowing("L2", lent.lock_path)
             yield lent
         return
     with project_lifecycle_lock(project_root, operation=operation):
@@ -255,10 +258,13 @@ def hold_lifecycle_lock_coordinate(
     borrow it. It takes no layout reservation.
     """
 
+    from literate_ai._lock_order import acquiring, borrowing
+
     coordinate = Path(lock_path)
     for owner in reversed(_CONTEXT_OWNERS.get()):
         if owner.lock_path == coordinate and _owner_live(owner):
             # This context already holds the exact coordinate: borrow it.
+            borrowing("L2", coordinate)
             yield owner
             if not _owner_live(owner):
                 raise ProjectLifecycleLockError(
@@ -267,7 +273,7 @@ def hold_lifecycle_lock_coordinate(
                 )
             return
     acquired: list[int] = []
-    with exclusive_cache_lock(
+    with acquiring("L2", coordinate), exclusive_cache_lock(
         coordinate,
         timeout_seconds=0,
         on_locked=acquired.append,
@@ -427,6 +433,9 @@ def project_lifecycle_lock(
                         "lifecycle.project_changed",
                         "Native project layout changed before lifecycle acquisition",
                     )
+                from literate_ai._lock_order import acquiring
+
+                held.enter_context(acquiring("L2", lock_path))
                 held.enter_context(
                     exclusive_cache_lock(
                         lock_path,

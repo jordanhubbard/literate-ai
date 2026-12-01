@@ -28,6 +28,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from literate_ai._filesystem import require_safe_directory
@@ -380,16 +381,25 @@ class StepPlan:
     # Releases the genuine selection custody behind ``predecessor``; owned by
     # the composer's planning context (``planned_steps``), never by the step.
     close: Any = field(default=None, compare=False)
+    # A PLAN fact (content-4 spec): rows ``{path, owner, reason,
+    # renewal_command}`` (all non-empty str) the owner leaves pending
+    # qualification. Passed by keyword; aggregated by the composer after its
+    # fixed rows, in step order, so it is surfaced by the public plan and
+    # result and bound into ``update_plan_identity`` through the closure.
+    pending_qualification: tuple[dict, ...] = ()
 
     @property
     def closure(self) -> str:
-        return canonical_identity(
-            {
-                "owner": self.owner,
-                "plan_identity": self.plan_identity,
-                "effects": list(self.effects),
-            }
-        ).uri
+        value = {
+            "owner": self.owner,
+            "plan_identity": self.plan_identity,
+            "effects": list(self.effects),
+        }
+        # Only a non-empty channel enters the closure, so every existing
+        # owner closure (and envelope binding) is byte-identical.
+        if self.pending_qualification:
+            value["pending_qualification"] = list(self.pending_qualification)
+        return canonical_identity(value).uri
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -399,6 +409,7 @@ class StepPlan:
             "applicable": self.applicable,
             "effects": list(self.effects),
             "blockers": list(self.blockers),
+            "pending_qualification": list(self.pending_qualification),
         }
 
 
@@ -419,6 +430,17 @@ class OwnerStep:
     def plan(self, root: Path, decisions: dict) -> StepPlan:  # pragma: no cover
         raise NotImplementedError
 
+    def binds_local_edits(self, plan: StepPlan):
+        """P2-local conditional admission (content §5 b): the coordinates for
+        which THIS step's plan (``plan``, bound into its own plan identity)
+        holds the content owner's three-way disposition (local-only,
+        mergeable or conflict) computed against the SAME issued predecessor
+        chain, as ``{path: "local-only" | "mergeable" | "conflict"}`` (the
+        no-write ``local-only`` too, explicitly). Only a step planned AFTER
+        the framework step counts. Default: binds nothing, so a P2-local
+        placement stays a typed blocker."""
+        return MappingProxyType({})
+
     def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
         return self.plan(root, decisions)
 
@@ -433,6 +455,14 @@ class OwnerStep:
 
     def compensate(self, root: Path, plan_identity: str) -> dict:
         raise NotImplementedError
+
+    def compensate_after(
+        self, root: Path, plan_identity: str, successors: tuple
+    ) -> dict:
+        """Compensate knowing the LATER steps ``(owner, plan identity)``,
+        already compensated in reverse order (their retained residue may lie
+        inside this owner's effects). Default: the plain owner recovery."""
+        return self.compensate(root, plan_identity)
 
     def archive(self, root: Path, plan_identity: str) -> dict:
         raise NotImplementedError
@@ -542,6 +572,19 @@ class MetadataStep(OwnerStep):
 
         return recover_legacy_layout_migration(root, plan_identity, acknowledge=True)
 
+    def compensate_after(
+        self, root: Path, plan_identity: str, successors: tuple
+    ) -> dict:
+        from literate_ai.adapters.project_layout_migration import (
+            recover_legacy_layout_migration,
+        )
+
+        # G8 / design §7.2: the successors' retained residue in litai/ is
+        # admitted only by their own canonical decoders (recorded nodes).
+        return recover_legacy_layout_migration(
+            root, plan_identity, acknowledge=True, successor_journals=successors
+        )
+
     def archive(self, root: Path, plan_identity: str) -> dict:
         from literate_ai.adapters.project_layout_migration import (
             archive_completed_migration,
@@ -555,7 +598,10 @@ class MetadataStep(OwnerStep):
 
 # Owners whose predecessor-bound planning entrypoint (design §5.2, slice S6)
 # is not available yet. Their remaining legacy members are typed blockers.
-PENDING_OWNERS = ("catalog", "renewal", "finalization")
+# The renewal owner's step lives on its own branch; the integration merge sets
+# ``_RENEWAL_REGISTERED`` and drops "renewal" here in the same reviewed edit.
+PENDING_OWNERS = ("renewal",)
+_RENEWAL_REGISTERED = False
 
 
 def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
@@ -622,23 +668,35 @@ def planned_steps(root: Path, decisions: dict, selected: Sequence[OwnerStep]):
 
 def default_steps() -> tuple[OwnerStep, ...]:
     from literate_ai.adapters.project_layout_catalog_step import catalog_step
+    from literate_ai.adapters.project_layout_finalization_step import (
+        finalization_step,
+    )
     from literate_ai.adapters.project_layout_framework_step import framework_step
     from literate_ai.adapters.project_layout_output_owner import output_config_step
 
     # S6 (approved order, design §5.2): the catalog owner plans against P_meta
-    # (no-op when it continues nothing; typed blocker until it issues P_cat),
+    # (the canonical no-op when it continues nothing, else it issues P_cat),
     # the framework owner against the latest issued predecessor; both apply
     # natively after the metadata step (renewal successor once registered).
     # S8: the output/config owner after them; its plan is closure-equal across
-    # the manifest move (S8-OWNER-CONTRACT.md). Content (design §5.2 step 7)
-    # plans LAST against the latest issued predecessor and applies through
-    # its own journal (G7).
+    # the manifest move (S8-OWNER-CONTRACT.md).
+    # Finalization (design §5.2 order 5) closes the Component source
+    # namespaces the catalog/framework intents leave, after renewal.
+    # Content (design §5.2 step 7) plans LAST against the latest issued
+    # predecessor and applies through its own journal (G7).
     from literate_ai.adapters.project_layout_content_step import content_step
 
+    renewal: tuple[OwnerStep, ...] = ()
+    if _RENEWAL_REGISTERED:  # pragma: no cover - set by the renewal merge
+        from literate_ai.adapters.project_layout_renewal_step import renewal_step
+
+        renewal = (renewal_step(),)
     return (
         MetadataStep(),
         catalog_step(),
         framework_step(),
+        *renewal,
+        finalization_step(),
         output_config_step(),
         content_step(),
     )
@@ -685,6 +743,10 @@ def plan_update_layout(
             planned = list(planned)
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
+        local_blockers, plan["local_edit_dispositions"] = _local_edit_requirements(
+            selected, planned
+        )
+        blockers.extend(local_blockers)
         if steps is None and state.state == LEGACY:
             blockers.extend(
                 _pending_owner_blockers(planned[0], frozenset(_owner_covered(planned)))
@@ -713,6 +775,7 @@ def plan_update_layout(
                 "reason": "authority review marker becomes pending",
                 "renewal_command": "litai project documentation-review --record",
             },
+            *_step_pending_qualification(planned),
         ]
         plan["applicable"] = (
             bool(planned) and not blockers and all(item.applicable for item in planned)
@@ -731,9 +794,107 @@ def plan_update_layout(
             "state": plan["state"],
             "project_id": plan["project_id"],
             "blockers": plan["blockers"],
+            # Bound only when present: every other identity is unchanged.
+            **(
+                {"local_edit_dispositions": plan["local_edit_dispositions"]}
+                if plan.get("local_edit_dispositions")
+                else {}
+            ),
         }
     ).uri
     return plan
+
+
+_PENDING_KEYS = ("owner", "path", "reason", "renewal_command")
+
+
+def _local_edit_requirements(selected, planned):
+    """P2-local conditional admission (content §5 b).
+
+    REQUIRED coordinates come from the PLANNED side alone (every framework
+    placement row owned ``local-edit-framework-file``). Each must be bound by
+    exactly one step planned AFTER it whose ``binds_local_edits`` returns an
+    explicit disposition (``local-only`` included). A step/plan pairing
+    mismatch refuses typed; it never grants. Returns (blockers,
+    dispositions)."""
+    from literate_ai.adapters.project_layout_local_edit import DISPOSITIONS
+
+    required = {}
+    for index, item in enumerate(planned):
+        for effect in item.effects:
+            row = effect.get("row") if type(effect) is dict else None
+            if (
+                effect.get("kind") == "placements"
+                and type(row) is dict
+                and row.get("owner") == "local-edit-framework-file"
+            ):
+                required.setdefault(effect["path"], index)
+    if not required:
+        return [], {}
+    if len(selected) != len(planned) or any(
+        step.name != item.owner for step, item in zip(selected, planned, strict=True)
+    ):
+        _fail("local_edit_binding_invalid", "composer step/plan pairing differs")
+    bound = {}
+    for index, (step, item) in enumerate(zip(selected, planned, strict=True)):
+        mine = step.binds_local_edits(item)
+        if type(mine) not in (dict, MappingProxyType):
+            _fail("local_edit_binding_invalid", f"{step.name}: not a mapping")
+        for path, disposition in mine.items():
+            if type(path) is not str or disposition not in DISPOSITIONS:
+                _fail(
+                    "local_edit_binding_invalid",
+                    f"{step.name}: malformed local edit disposition",
+                )
+            if path not in required or index <= required[path]:
+                continue
+            if path in bound:
+                _fail("local_edit_binding_invalid", f"two dispositions for {path}")
+            bound[path] = {
+                "disposition": disposition,
+                "owner": item.owner,
+                "plan_identity": item.plan_identity,
+            }
+    blockers = [
+        {
+            "code": "project.layout.local_edit_disposition_pending",
+            "path": path,
+            "owner": "content",
+            "owners": ["content"],
+            "reason": (
+                "locally edited framework file (P2-local) needs the content "
+                "owner's three-way disposition before it can move"
+            ),
+        }
+        for path in sorted(required)
+        if path not in bound
+    ]
+    return blockers, dict(sorted(bound.items()))
+
+
+def _step_pending_qualification(planned) -> list[dict]:
+    """Each planned step's pending rows, in step order, shape-validated.
+
+    No dedupe by name and no filtering: a malformed row refuses typed
+    (``project.layout.pending_qualification_invalid``) rather than being
+    dropped, because a dropped pending would be a silent qualification."""
+    rows = []
+    for item in planned:
+        value = item.pending_qualification
+        if type(value) is not tuple:
+            _fail("pending_qualification_invalid", f"{item.owner}: not a tuple")
+        for row in value:
+            if (
+                type(row) is not dict
+                or tuple(sorted(row)) != _PENDING_KEYS
+                or any(type(row[key]) is not str or not row[key] for key in row)
+            ):
+                _fail(
+                    "pending_qualification_invalid",
+                    f"{item.owner}: malformed pending qualification row",
+                )
+            rows.append(dict(row))
+    return rows
 
 
 def _platform_path_blockers(root: Path, steps: list[dict]) -> list[dict]:
@@ -834,7 +995,12 @@ def apply_update_layout(
     selected = tuple(default_steps() if steps is None else steps)
     state = detect_layout_state(start)
     root = state.root
+    from literate_ai._lock_order import enforced
+
     with ExitStack() as locks:
+        # S7 (design §8.3): the global order is ENFORCED for every owner and
+        # compensation inside this envelope (typed bounded refusal).
+        locks.enter_context(enforced())
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))  # L1
         locks.enter_context(  # L2-legacy (borrowed by the metadata owner)
             hold_lifecycle_lock_coordinate(
@@ -847,6 +1013,27 @@ def apply_update_layout(
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed update plan is not applicable")
         bound = {row["owner"]: row for row in plan["steps"]}
+        # P2-local: ONE issued authorization for the re-planned, identity-
+        # checked whole plan; handed only to the step whose bound effects
+        # carry the P2-local placements (data, not a step name).
+        local_authorization, local_owner = None, None
+        if plan.get("local_edit_dispositions"):
+            from literate_ai.adapters.project_layout_local_edit import (
+                issue_local_edit_authorization,
+            )
+
+            (local_owner,) = {
+                row["owner"]
+                for row in plan["steps"]
+                for effect in row["effects"]
+                if type(effect.get("row")) is dict
+                and effect["row"].get("owner") == "local-edit-framework-file"
+            }
+            local_authorization = issue_local_edit_authorization(
+                update_plan_identity=expected,
+                framework_plan_identity=bound[local_owner]["plan_identity"],
+                dispositions=plan["local_edit_dispositions"],
+            )
         coordination = layout_coordination(root)
         _claim_container(coordination)
         declared = tuple(sorted(decisions.get("declare_application", ())))
@@ -863,6 +1050,9 @@ def apply_update_layout(
                 # while held: only these retire after release (durable, so a
                 # resumed finalization never claims a foreign replacement).
                 "lock_directories": _lock_directory_witness(root),
+                # The exact reviewed aggregate the public result reports; a
+                # recovery restores it from here, never re-derives it.
+                "pending_qualification": list(plan["pending_qualification"]),
                 "steps": [
                     {"owner": row["owner"], "plan_identity": row["plan_identity"]}
                     for row in plan["steps"]
@@ -880,7 +1070,17 @@ def apply_update_layout(
                 if step.successor:
                     # Native re-plan under L1 against the published
                     # predecessors; compared with the bound closure inside.
-                    outcome = step.apply_bound(root, bound[step.name], decisions, plan)
+                    outcome = step.apply_bound(
+                        root,
+                        bound[step.name],
+                        decisions,
+                        plan,
+                        **(
+                            {"local_edits": local_authorization}
+                            if step.name == local_owner
+                            else {}
+                        ),
+                    )
                     results.append({"owner": step.name, "status": "applied"})
                     del outcome
                     if after_step is not None:
@@ -1120,15 +1320,20 @@ def _compensate(root, selected, plan, coordination, *, release=None) -> dict:
     rows, retained = [], []
     complete = True
     identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
-    for step in reversed(tuple(selected)):
+    ordered = tuple(selected)
+    for index in reversed(range(len(ordered))):
+        step = ordered[index]
         identity = identities[step.name]
+        successors = tuple(
+            (later.name, identities[later.name]) for later in ordered[index + 1 :]
+        )
         try:
             if not step.applied(root, identity):
                 rows.append({"owner": step.name, "status": "refused_before_write"})
                 continue
             if step.contained_after() and release is not None:
                 release()
-            step.compensate(root, identity)
+            step.compensate_after(root, identity, successors)
             rows.append({"owner": step.name, "status": "compensated"})
         except (ProjectLayoutPlanError, ProjectError, OSError, ValueError) as exc:
             complete = False
@@ -1219,6 +1424,9 @@ def recover_update_layout(
     selected = tuple(default_steps() if steps is None else steps)
     root = detect_layout_state(start).root
     with ExitStack() as locks:
+        from literate_ai._lock_order import enforced
+
+        locks.enter_context(enforced())  # S7: same global order in recovery
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
@@ -1241,6 +1449,20 @@ def recover_update_layout(
             ],
             "update_plan_identity": expected,
         }
+        recorded = {}
+        if "pending_qualification" in envelope:
+            plan["pending_qualification"] = list(envelope["pending_qualification"])
+        else:
+            # A legacy @1 envelope recorded no aggregate: say so, typed, and
+            # never report an empty (silently qualified) list.
+            plan["pending_qualification"] = None
+            recorded["pending_qualification_unrecorded"] = {
+                "code": "project.layout.pending_qualification_unrecorded",
+                "reason": (
+                    "the retained update envelope predates the recorded "
+                    "pending aggregate; plan the update again to list them"
+                ),
+            }
         by_name = {step.name: step for step in selected}
         ordered = [by_name[row["owner"]] for row in envelope["steps"]]
         if envelope["state"] == "committed":
@@ -1253,9 +1475,12 @@ def recover_update_layout(
                     operation="update.recover",
                 )
             )
-            return _finalize_committed(
-                root, ordered, plan, envelope, coordination, locks, []
-            )
+            return {
+                **_finalize_committed(
+                    root, ordered, plan, envelope, coordination, locks, []
+                ),
+                **recorded,
+            }
         if envelope["state"] == "compensated":
             # Crash between the compensated marker and retirement.
             retire_compensated_envelope(coordination, root)
@@ -1265,6 +1490,7 @@ def recover_update_layout(
                 [],
                 status="compensated",
                 retained=_retained_artifacts(coordination),
+                **recorded,
             )
         locks.enter_context(
             hold_lifecycle_lock_coordinate(
@@ -1279,6 +1505,7 @@ def recover_update_layout(
             status="compensated" if compensation["complete"] else "recovery_required",
             retained=compensation["retained"],
             compensation=compensation["steps"],
+            **recorded,
         )
 
 
@@ -1291,7 +1518,7 @@ def _result(plan, envelope, steps, *, status, **extra) -> dict[str, Any]:
         "envelope_identity": envelope["identity"],
         "steps": steps,
         "full_containment": succeeded,
-        "pending_qualification": plan.get("pending_qualification", []),
+        "pending_qualification": plan["pending_qualification"],
         "qualification": False,
         "writes": True,
         "exit_status": 0 if succeeded else 1,

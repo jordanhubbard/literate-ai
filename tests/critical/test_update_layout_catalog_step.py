@@ -3,9 +3,9 @@
 Evidence: CURRENT-source generated LEGACY_ROOT_FIXTURE only (NOT published
 1.3.1, NOT native-platform). The fixture has no legacy-root imported catalog
 item (no imports producer record), so the catalog step is the bound
-imports-absent NO-OP; P_cat issuance (a continuing catalog) is not implemented
-and blocks typed. A REAL prospective catalog selection needs an imports-bearing
-legacy fixture (OPEN).
+imports-absent NO-OP. P_cat issuance, its bound apply and the REAL prospective
+catalog selection refusal are covered on an imports-bearing legacy fixture in
+``test_update_layout_catalog_pcat``.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ class CatalogStepTests(LegacyFixture):
 
     def test_default_steps_order_catalog_before_framework(self):
         names = [step.name for step in composer.default_steps()]
-        self.assertEqual(names, ["metadata", "catalog", "framework", "output/config"])
+        self.assertEqual(names, ["metadata", "catalog", "framework", "finalization", "output/config", "content"])
 
     def test_catalog_plans_a_bound_no_op_against_the_metadata_predecessor(self):
         plan = self.plan()

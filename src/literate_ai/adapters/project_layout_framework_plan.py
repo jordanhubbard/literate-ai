@@ -213,6 +213,20 @@ def decode_framework_authority_plan(value):
                 ):
                     _fail("recorded converter cannot impersonate other actions")
                 identity(row["source_proof"])
+            elif row["owner"] == "local-edit-framework-file":
+                # P2-local: exact current bytes, old coordinate -> litai/.
+                if (
+                    group != "placements"
+                    or coordinate.startswith("litai/")
+                    or row["destination"] != "litai/" + coordinate
+                    or row["logical"] != coordinate
+                    or row["projection"] != "original-bytes"
+                    or row["from"] != row["to"]
+                    or row["resource_identity"] != value["resource_selection_identity"]
+                ):
+                    _fail("P2-local placement cannot impersonate other actions")
+                identity(row["source_proof"])
+                identity(row["resource_identity"])
             elif row["owner"] == "original-component-producer":
                 if (
                     group != "placements"

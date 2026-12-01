@@ -11,6 +11,8 @@ import json
 import os
 import stat
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -282,6 +284,22 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
     )
 
 
+_CAPTURE_CHARGE = ContextVar("project_layout_capture_charge", default=None)
+
+
+@contextmanager
+def charged_captures(charge):
+    """Charge EVERY node the capture owner scans or stats (including nested
+    captures such as chain-currentness re-plans) to ``charge(root, relative)``
+    BEFORE the read, while this context is active (the operation's shared read
+    budget R). Outside it captures are unchanged."""
+    token = _CAPTURE_CHARGE.set(charge)
+    try:
+        yield
+    finally:
+        _CAPTURE_CHARGE.reset(token)
+
+
 def _capture(
     root: Path,
     *,
@@ -360,11 +378,23 @@ def _capture(
     observations: dict[str, dict[str, Any]] = {}
     contents: dict[str, bytes] = {}
     total = 0
+    charge = _CAPTURE_CHARGE.get()
+    if charge is not None:
+        charge(root, ".")
     device = root.lstat().st_dev
     pending = [root]
     while pending:
         directory = pending.pop()
+        if charge is not None and directory != root:
+            charge(root, directory.relative_to(root).as_posix())
         require_safe_directory(directory)
+        if (
+            charge is not None
+            and selected_scopes is not None
+            and directory != root
+        ):
+            # The nested Git-boundary probe is a real read: charged first.
+            charge(root, directory.relative_to(root).as_posix() + "/.git")
         if (
             selected_scopes is not None
             and directory != root
@@ -394,6 +424,8 @@ def _capture(
                     _fail("path_alias", "containment paths have a portable alias")
                 aliases.add(alias)
                 if directory == root and entry.name == ".git":
+                    if charge is not None:
+                        charge(root, ".git")  # charged before its stat
                     if stat_is_link_or_reparse(entry.stat(follow_symlinks=False)):
                         _fail("path_unsafe", "Git administration is redirected")
                     continue
@@ -407,6 +439,8 @@ def _capture(
             path = directory / name
             relative = path.relative_to(root).as_posix()
             canonical_relative_posix_path(relative, label="containment member")
+            if charge is not None:
+                charge(root, relative)
             named = path.lstat()
             if stat_is_link_or_reparse(named) or named.st_dev != device:
                 _fail("path_unsafe", f"containment member is redirected: {relative}")
@@ -1461,12 +1495,29 @@ def plan_contained_catalog_continuation(
     )
 
     transitions = capture_component_layout_transitions(observation, imports, lineage)
+    inventory, observations, contents = (
+        observation.inventory,
+        observation.observations,
+        observation.contents,
+    )
+    if lock_custody is not None:
+        # The metadata owner's custody-admitted lock coordinates are NOT
+        # catalog inputs (a predecessor's prospective view never has them):
+        # the ONE declared normalization removes exactly them and recomputes
+        # the inventory identity, so the native plan equals the bound one.
+        from literate_ai.adapters.project_layout_predecessor import (
+            normalize_owner_lock_inventory,
+        )
+
+        inventory, observations, contents = normalize_owner_lock_inventory(
+            dict(inventory), dict(observations), dict(contents)
+        )
     selection = select_contained_catalog_continuation(
         snapshot,
         context,
-        observation.inventory,
-        contents=observation.contents,
-        observations=observation.observations,
+        inventory,
+        contents=contents,
+        observations=observations,
         imports=imports,
         lineage=lineage,
         baseline=baseline,

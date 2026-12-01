@@ -424,7 +424,7 @@ def _plan_codegraph(plan: _Plan) -> None:
                 "path": "litai/codegraph.db",
                 "owner": "source intelligence",
                 "reason": "the status binding names the old database coordinate",
-                "renewal_command": "litai project source-intelligence status",
+                "renewal_command": "litai project source-intelligence sync",
             }
         )
 
@@ -1161,6 +1161,9 @@ def _acquire_gates(
         captured: list[int] = []
 
         def enter(local, coordinate=coordinate, captured=captured):
+            from literate_ai._lock_order import acquiring
+
+            local.enter_context(acquiring("L6", coordinate))  # S7: cache/runtime
             local.enter_context(
                 exclusive_cache_lock(
                     coordinate, timeout_seconds=0, on_locked=captured.append
@@ -2115,6 +2118,7 @@ def output_config_step():
                 plan["applicable"],
                 tuple(plan["blockers"]),
                 plan,
+                pending_qualification=tuple(plan["pending_qualification"]),
             )
 
         def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:

@@ -886,6 +886,9 @@ class ProjectConfigurationStore:
         existing = current_layout_lease(root)
         if existing is not None:
             require_layout_lease(existing, root)
+            from literate_ai._lock_order import borrowing
+
+            borrowing("L1", root)
             yield
             require_layout_lease(existing, root)
             return
@@ -1215,10 +1218,17 @@ class ProjectConfigurationStore:
         )
         descriptor = -1
         locked = False
+        ordered = False
         opened: os.stat_result | None = None
         try:
             if require_path is not None:
                 require_path(path)
+            from literate_ai._lock_order import acquiring
+
+            # S7: L1 (layout lease) or L4 (manifest write lock), declared here.
+            order = acquiring("L4" if _layout_lease_root is None else "L1", path)
+            order.__enter__()
+            ordered = True
             descriptor, locked, opened = self._open_and_acquire(path)
             if _layout_lease_root is None:
                 yield
@@ -1254,6 +1264,8 @@ class ProjectConfigurationStore:
                 os.close(descriptor)
             if opened is not None and _lock_cleanup_allowed(path, require_path):
                 self._remove_idle_lock(path, opened, require_path=require_path)
+            if ordered:
+                order.__exit__(None, None, None)
 
     def _open_and_acquire(self, path: Path) -> tuple[int, bool, os.stat_result]:
         """Open the lock file, take the exclusive lock, and verify identity.

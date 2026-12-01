@@ -1001,6 +1001,35 @@ def decode_catalog_continuation_plan(value):
     return copy.deepcopy(value)
 
 
+def bound_catalog_plan_identity(plan, token):
+    """The prospective identity of a NATIVE catalog ``plan`` under the ONE
+    declared normalization: ``framework_node`` -> the predecessor's planned
+    token, the canonical plan identity RECOMPUTED (never copied).
+
+    The native plan is planned over the lock-normalized inventory
+    (``normalize_owner_lock_inventory``), so every other field, including the
+    inventory identity, must already be the bound plan's. The reconstructed
+    prospective plan must pass the canonical PUBLIC codec.
+    """
+    plan = decode_catalog_continuation_plan(plan)
+    if (
+        type(plan["framework_node"]) is dict
+        or type(token) is not dict
+        or set(token) != {"planned", "mode"}
+    ):
+        _fail(
+            "continuation_plan_invalid",
+            "bound catalog identity needs a native plan and a planned token",
+        )
+    body = {
+        **{key: value for key, value in plan.items() if key != "plan_identity"},
+        "framework_node": token,
+    }
+    identity = canonical_identity(body).uri
+    decode_catalog_continuation_plan({**body, "plan_identity": identity})
+    return identity
+
+
 globals().update(
     _bind_native_identity_boundaries(
         globals(),

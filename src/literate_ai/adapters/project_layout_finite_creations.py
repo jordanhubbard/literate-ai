@@ -47,6 +47,17 @@ _BOOTSTRAP = "scripts/bootstrap_litai.py"
 _RESOURCE_CURRENT = require_current_framework_resources
 _RESOURCE_ORIGINAL = require_original_framework_resources
 _PROOF_ORIGINAL = require_original_initialized_framework_file_proof
+
+
+def _require_p2(proof):
+    """The bootstrap rewrite needs P2 base semantics (bytes == proved base):
+    the shared admission also admits P2-local, so require the EXACT type."""
+    from literate_ai.adapters.project_layout_framework_source_proofs import (
+        InitializedFrameworkFileProof,
+    )
+
+    if type(proof) is not InitializedFrameworkFileProof:
+        _fail("bootstrap helper requires an exact P2 initialized-file proof")
 _TRANSITION = reviewed_bootstrap_transition
 _CONSTANTS = tuple(
     (name, globals()[name])
@@ -64,6 +75,7 @@ def _alias(name):
 
 def _bootstrap_current(proof, resources):
     _PROOF_ORIGINAL(proof)
+    _require_p2(proof)
     if proof.resources is not resources or proof.logical != _BOOTSTRAP:
         _fail("helper requires the same original bootstrap source proof")
     nodes, contents = _capture(
@@ -424,6 +436,7 @@ def observe_original_finite_framework_creation(
         content, coordinates = _IGNORE, ()
     else:
         _PROOF_ORIGINAL(bootstrap_proof)
+        _require_p2(bootstrap_proof)
         if (
             bootstrap_proof.resources is not resources
             or bootstrap_proof.logical != _BOOTSTRAP
