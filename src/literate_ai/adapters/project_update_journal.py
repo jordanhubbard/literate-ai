@@ -936,27 +936,51 @@ def admit_content_residue(root: Path, base: Path) -> set[str]:
     if not os.path.lexists(literate):
         return admitted
     for journal in sorted(literate.iterdir()):
-        name = journal.name
-        if not name.startswith((_PREFIX, _STAGE)):
-            continue
-        try:
-            raw = json.loads(_read_bounded(journal / "intent.json")[0])
-            identity = raw["plan_identity"]
-            expected = (_PREFIX if name.startswith(_PREFIX) else _STAGE) + _digest(
-                identity
-            )
-            if name != expected:
-                continue
-            intent = _decode_intent(journal, identity)
-            members = _issued_members(
-                journal, intent, identity, rolled=name.startswith(_PREFIX)
-            )
-        except (KeyError, IndexError, TypeError, ValueError, OSError):
-            continue
-        prefix = journal.relative_to(base).as_posix()
-        admitted.add(prefix)
-        admitted.update(f"{prefix}/{member}" for member in members)
+        if journal.name.startswith((_PREFIX, _STAGE)):
+            admitted |= _admit_journal(base, journal, None)
     return admitted
+
+
+def admit_content_step_residue(root: Path, base: Path, expected: str) -> set[str]:
+    """``admit_content_residue`` bound to ONE EXPECTED content step identity
+    (the metadata rollback's closed successor dispatch): only that identity's
+    two canonical coordinates (rolled-back journal, crashed stage) under
+    ``base/.literate`` are examined, each by the same canonical decoder proof,
+    and the decoded intent must carry exactly ``expected``. Another content
+    journal (unrelated history) is never admitted; the caller then refuses
+    with it still in place."""
+    root, base = Path(root), Path(base)
+    literate = base / ".literate"
+    admitted: set[str] = set()
+    if type(expected) is not str or not expected:
+        return admitted
+    for name in (_PREFIX + _digest(expected), _STAGE + _digest(expected)):
+        journal = literate / name
+        if os.path.lexists(journal):
+            admitted |= _admit_journal(base, journal, expected)
+    return admitted
+
+
+def _admit_journal(base: Path, journal: Path, expected: str | None) -> set[str]:
+    name = journal.name
+    try:
+        raw = json.loads(_read_bounded(journal / "intent.json")[0])
+        identity = raw["plan_identity"]
+        if expected is not None and identity != expected:
+            return set()
+        canonical = (_PREFIX if name.startswith(_PREFIX) else _STAGE) + _digest(
+            identity
+        )
+        if name != canonical:
+            return set()
+        intent = _decode_intent(journal, identity)
+        members = _issued_members(
+            journal, intent, identity, rolled=name.startswith(_PREFIX)
+        )
+    except (KeyError, IndexError, TypeError, ValueError, OSError):
+        return set()
+    prefix = journal.relative_to(base).as_posix()
+    return {prefix, *(f"{prefix}/{member}" for member in members)}
 
 
 def _issued_members(
@@ -1026,6 +1050,7 @@ def _issued_members(
 __all__ = [
     "ContentJournal",
     "admit_content_residue",
+    "admit_content_step_residue",
     "applied_content_update",
     "effect_rows",
     "journal_name",

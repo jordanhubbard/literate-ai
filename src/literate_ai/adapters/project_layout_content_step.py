@@ -188,13 +188,64 @@ def _effects(plan, root, choices: dict, resolutions: dict, observation=None):
 _LOCAL_EDIT_DISPOSITIONS = ("local-only", "mergeable", "conflict")
 
 
-def local_edit_coordinates(steps) -> frozenset[str]:
-    """The P2-local coordinates the ISSUED chain carries: every framework
-    placement row owned ``local-edit-framework-file`` (the same rows the
-    composer derives its required set from). ``steps`` are the planned
-    StepPlans (``plan_after``) or the bound update plan's step dicts
-    (``apply_bound``). Never by name or baseline membership."""
-    out = set()
+_P2_LOCAL_OWNER = "local-edit-framework-file"
+
+
+def _chain(previous) -> tuple:
+    links, link = [], previous
+    while link is not None:
+        links.append(link)
+        link = link.previous
+    return tuple(links)
+
+
+def _p2_local_row(effect) -> tuple[str, str] | None:
+    """(source, destination) of ONE proved P2-local placement effect in the
+    framework owner's EXACT P_fw shape, or None when the effect is not a
+    P2-local placement. A row that claims the P2-local owner but does not
+    have that exact shape refuses typed (never silently dropped)."""
+    if type(effect) is not dict:
+        return None
+    row = effect.get("row")
+    if type(row) is not dict or row.get("owner") != _P2_LOCAL_OWNER:
+        return None
+    source = effect.get("path")
+    if (
+        effect.get("kind") != "placements"
+        or effect.get("proof") != "P_fw"
+        or type(source) is not str
+        or source.startswith("litai/")
+        or row.get("destination") != "litai/" + source
+        or row.get("logical") != source
+        or row.get("projection") != "original-bytes"
+        or type(row.get("to")) is not str
+        or row.get("from") != row.get("to")
+    ):
+        raise ProjectLayoutPlanError(
+            "local_edit_binding_invalid",
+            f"malformed P2-local placement row: {source!r}",
+        )
+    return source, row["destination"]
+
+
+def local_edit_placements(steps, previous=None) -> dict[str, str]:
+    """The PROVED P2-local placements of the issued chain, as
+    ``{destination: source}``: the content owner's classification is keyed by
+    the contained destination (``litai/<path>``, where the predecessor shows
+    the moved bytes), and the composer's requirement by the old source
+    coordinate. The join is EXACTLY the framework placement row (source path
+    and ``destination``), never a prefix rule, a name or baseline membership.
+
+    ``steps`` are the planned StepPlans (``plan_after``; ``previous`` is the
+    predecessor content plans against) or the bound update plan's step dicts
+    (``apply_bound``; the composer re-planned and identity-checked them).
+    At plan time every placement must ALSO be the issued P_fw link in
+    ``previous``'s chain: that link's step identity, the source removed, the
+    destination created with exactly the row's bytes. Two rows for one
+    destination or one source refuse typed."""
+    out: dict[str, str] = {}
+    sources: set[str] = set()
+    chain = None if previous is None else _chain(previous)
     for item in steps or ():
         effects = (
             item.get("effects", ())
@@ -202,45 +253,82 @@ def local_edit_coordinates(steps) -> frozenset[str]:
             else getattr(item, "effects", ())
         )
         for effect in effects:
-            row = effect.get("row") if type(effect) is dict else None
-            if (
-                type(effect) is dict
-                and effect.get("kind") == "placements"
-                and type(row) is dict
-                and row.get("owner") == "local-edit-framework-file"
-                and type(effect.get("path")) is str
-            ):
-                out.add(effect["path"])
-    return frozenset(out)
+            pair = _p2_local_row(effect)
+            if pair is None:
+                continue
+            source, destination = pair
+            if destination in out or source in sources:
+                raise ProjectLayoutPlanError(
+                    "local_edit_binding_invalid",
+                    f"two P2-local placements share {source} or {destination}",
+                )
+            if chain is not None:
+                _require_issued_placement(item, chain, source, destination, effect)
+            out[destination] = source
+            sources.add(source)
+    return dict(sorted(out.items()))
 
 
-def unresolved_local_edit_conflicts(files, resolutions, coordinates) -> list[str]:
+def _require_issued_placement(item, chain, source, destination, effect) -> None:
+    link = getattr(item, "predecessor", None)
+    if (
+        link is None
+        or not any(link is member for member in chain)
+        or link.owner != getattr(item, "owner", None)
+        or link.plan_identity != getattr(item, "plan_identity", None)
+        or source not in link.removed
+        or destination not in link.created
+        or destination not in link.contents
+        or "sha256:" + hashlib.sha256(link.contents[destination]).hexdigest()
+        != effect["row"]["to"]
+    ):
+        raise ProjectLayoutPlanError(
+            "local_edit_binding_invalid",
+            f"P2-local placement {source} is not the issued predecessor's",
+        )
+
+
+def local_edit_coordinates(steps) -> frozenset[str]:
+    """The old source coordinates of the chain's P2-local placements (the
+    composer's required keys)."""
+    return frozenset(local_edit_placements(steps).values())
+
+
+def unresolved_local_edit_conflicts(files, resolutions, placements) -> list[str]:
     return sorted(
         item.path
         for item in files
-        if item.path in coordinates
+        if item.path in placements
         and str(item.classification) == "conflict"
         and item.path not in resolutions
     )
 
 
-def local_edit_dispositions(files, resolutions, coordinates) -> dict[str, str]:
-    """The content owner's three-way disposition of every framework file it
-    planned that a locally edited (P2-local) framework placement may need:
-    ``local-only`` (no content write, explicit), ``mergeable`` (merged write at
-    the contained coordinate) and ``conflict`` ONLY when a reviewed resolution
-    for that path is bound; an unresolved conflict is never a binding (the
-    composer's ``local_edit_disposition_pending`` blocker stays). Keys are the
-    owner's logical framework paths, i.e. the old root coordinates."""
+def local_edit_dispositions(files, resolutions, placements) -> dict[str, str]:
+    """The content owner's three-way disposition of every P2-local file,
+    keyed by the composer's OLD source coordinate. ``placements`` is
+    ``{destination: source}`` (``local_edit_placements``); the classification
+    and the resolution are the content owner's own, at the contained
+    destination. ``local-only`` (no content write, explicit), ``mergeable``
+    (merged write at the destination) and ``conflict`` ONLY when a reviewed
+    resolution for that path is bound; an unresolved conflict is never a
+    binding (the composer's ``local_edit_disposition_pending`` stays).
+    A destination the owner did not classify binds nothing."""
     out = {}
     for item in files:
-        if item.path not in coordinates:
+        source = placements.get(item.path)
+        if source is None:
             continue
+        if source in out:
+            raise ProjectLayoutPlanError(
+                "local_edit_binding_invalid",
+                f"two classifications map to {source}",
+            )
         value = str(item.classification)
         if value in ("local-only", "mergeable"):
-            out[item.path] = value
+            out[source] = value
         elif value == "conflict" and item.path in resolutions:
-            out[item.path] = value
+            out[source] = value
     return dict(sorted(out.items()))
 
 
@@ -295,7 +383,18 @@ def _issued_dispositions(plan) -> dict[str, str]:
     return dispositions
 
 
-def _identity(plan, choices: dict, effects, pending=(), local_edits=None) -> str:
+def _local_record(local_edits, placements) -> dict:
+    # Bound only when the chain carries P2-local placements, so every other
+    # content identity is unchanged.
+    record = {"local_edit_dispositions": dict(local_edits or {})}
+    if placements:
+        record["local_edit_placements"] = dict(placements)
+    return record
+
+
+def _identity(
+    plan, choices: dict, effects, pending=(), local_edits=None, placements=None
+) -> str:
     return canonical_identity(
         {
             "owner": OWNER,
@@ -303,7 +402,7 @@ def _identity(plan, choices: dict, effects, pending=(), local_edits=None) -> str
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
-            "local_edit_dispositions": dict(local_edits or {}),
+            **_local_record(local_edits, placements),
         }
     ).uri
 
@@ -376,7 +475,7 @@ def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]
 
 
 def _composite_identity(
-    composite, choices: dict, effects, pending=(), local_edits=None
+    composite, choices: dict, effects, pending=(), local_edits=None, placements=None
 ) -> str:
     return canonical_identity(
         {
@@ -385,7 +484,7 @@ def _composite_identity(
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
-            "local_edit_dispositions": dict(local_edits or {}),
+            **_local_record(local_edits, placements),
         }
     ).uri
 
@@ -395,11 +494,11 @@ def _composite_framework_resolutions(composite) -> dict:
     return {p: r for p, r in composite.resolutions.items() if p in paths}
 
 
-def _composite_local_edits(composite, coordinates) -> dict[str, str]:
+def _composite_local_edits(composite, placements) -> dict[str, str]:
     return local_edit_dispositions(
         composite.framework.files,
         _composite_framework_resolutions(composite),
-        coordinates,
+        placements,
     )
 
 
@@ -615,7 +714,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     observation.project(Path(root)).definition
                 )
                 pending = () if pending is None else (pending,)
-                coordinates = local_edit_coordinates(planned)
+                placements = local_edit_placements(planned, previous)
                 if refused:
                     observation.close()
                     identity = canonical_identity(
@@ -637,20 +736,20 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     unresolved = unresolved_local_edit_conflicts(
                         composite.framework.files,
                         _composite_framework_resolutions(composite),
-                        coordinates,
+                        placements,
                     )
                     if unresolved:
                         return _local_edit_conflict_blocked(StepPlan, unresolved)
-                    local_edits = _composite_local_edits(composite, coordinates)
+                    local_edits = _composite_local_edits(composite, placements)
                     identity = _composite_identity(
-                        composite, choices, effects, pending, local_edits
+                        composite, choices, effects, pending, local_edits, placements
                     )
 
                     def recompute(private, effects, choices=dict(choices),
-                                  pending=pending, coordinates=coordinates):
-                        mine = _composite_local_edits(private, coordinates)
+                                  pending=pending, placements=dict(placements)):
+                        mine = _composite_local_edits(private, placements)
                         return mine, _composite_identity(
-                            private, choices, effects, pending, mine
+                            private, choices, effects, pending, mine, placements
                         )
 
                     _issue(composite, identity, recompute)
@@ -692,20 +791,22 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 return StepPlan(self.name, identity, (), False, blockers)
             mark_prospective(plan, previous)
             unresolved = unresolved_local_edit_conflicts(
-                plan.files, resolutions, coordinates
+                plan.files, resolutions, placements
             )
             if unresolved:
                 return _local_edit_conflict_blocked(StepPlan, unresolved)
-            local_edits = local_edit_dispositions(plan.files, resolutions, coordinates)
-            identity = _identity(plan, choices, effects, pending, local_edits)
+            local_edits = local_edit_dispositions(plan.files, resolutions, placements)
+            identity = _identity(plan, choices, effects, pending, local_edits, placements)
 
             def recompute(private, effects, choices=dict(choices),
                           pending=pending, resolutions=dict(resolutions),
-                          coordinates=coordinates):
+                          placements=dict(placements)):
                 mine = local_edit_dispositions(
-                    private.files, resolutions, coordinates
+                    private.files, resolutions, placements
                 )
-                return mine, _identity(private, choices, effects, pending, mine)
+                return mine, _identity(
+                    private, choices, effects, pending, mine, placements
+                )
 
             _issue(plan, identity, recompute)
             return _step_plan(
@@ -740,16 +841,17 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 live = self._adapter().plan(root)
                 resolutions = {} if raw is None else parse_resolutions(raw, live.files)
                 effects = _effects(live, root, choices, resolutions)
+                # The bound (re-planned, identity-checked) framework rows; the
+                # dispositions are recomputed from the MOVED bytes at each
+                # destination, so drift there is closure_changed here.
+                placements = local_edit_placements((plan or {}).get("steps"))
                 if _identity(
                     live,
                     choices,
                     effects,
                     _live_pending(root),
-                    local_edit_dispositions(
-                        live.files,
-                        resolutions,
-                        local_edit_coordinates((plan or {}).get("steps")),
-                    ),
+                    local_edit_dispositions(live.files, resolutions, placements),
+                    placements,
                 ) != bound["plan_identity"] or list(
                     effects
                 ) != list(bound["effects"]):
@@ -831,14 +933,14 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     materialized_at=stamps[0] if len(stamps) == 1 else None,
                 )
                 effects = effect_rows(list(composite.writes))
+                placements = local_edit_placements((plan or {}).get("steps"))
                 if _composite_identity(
                     composite,
                     choices,
                     effects,
                     _live_pending(root),
-                    _composite_local_edits(
-                        composite, local_edit_coordinates((plan or {}).get("steps"))
-                    ),
+                    _composite_local_edits(composite, placements),
+                    placements,
                 ) != bound[
                     "plan_identity"
                 ] or effects != list(bound["effects"]):
@@ -951,6 +1053,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
 __all__ = [
     "OWNER",
     "local_edit_coordinates",
+    "local_edit_placements",
     "local_edit_dispositions",
     "SOURCE_INTELLIGENCE_RENEWAL",
     "canonical_provenance_time",

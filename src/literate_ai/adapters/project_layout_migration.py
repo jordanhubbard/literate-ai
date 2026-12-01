@@ -1226,11 +1226,12 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
 # delegate pinned (function object and code) on first use; no caller- or
 # plugin-supplied callback. Decoder: ``(root, base, plan_identity) ->
 # set[str]`` of names relative to ``base`` (placed ``litai`` or ``future``).
-# EXTENSION POINT (integrator, content merge): add ``"content"`` here with
-# an adapter binding the EXPECTED content step identity to the content
-# owner's canonical decoder (its ``admit_content_residue(root, base)`` scans
-# journals; the adapter must never admit unrelated history).
-_SUCCESSOR_OWNERS = frozenset({"catalog", "finalization", "framework"})
+# Content (content merge, BATCH-PLAN "CONTENT->CORE RESIDUE"): the content
+# owner's ``admit_content_step_residue(root, base, expected)`` examines ONLY
+# the EXPECTED content step identity's canonical journal coordinates and
+# decodes them with its one canonical decoder; unrelated history is never
+# admitted.
+_SUCCESSOR_OWNERS = frozenset({"catalog", "content", "finalization", "framework"})
 
 
 def _residue_delegates():
@@ -1243,9 +1244,13 @@ def _residue_delegates():
     from literate_ai.adapters.project_layout_framework_transaction import (
         admit_framework_residue,
     )
+    from literate_ai.adapters.project_update_journal import (
+        admit_content_step_residue,
+    )
 
     return {
         "catalog": admit_catalog_residue,
+        "content": admit_content_step_residue,
         "finalization": admit_finalization_residue,
         "framework": admit_framework_residue,
     }
