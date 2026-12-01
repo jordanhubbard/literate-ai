@@ -27,7 +27,10 @@ from literate_ai.adapters._processes import (
     terminate_process_tree,
 )
 from literate_ai.adapters.evidence_files import _access
-from literate_ai.adapters.evidence_staging import EvidenceStagingError
+from literate_ai.adapters.evidence_staging import (
+    EvidenceStageRewriteRefused,
+    EvidenceStagingError,
+)
 from literate_ai.adapters.project_runtime import (
     ProjectRuntimeError,
     project_inspection_staging,
@@ -522,6 +525,41 @@ def _write_held_exact(
         os.close(descriptor)
 
 
+# The exact sibling entries SQLite itself creates and removes while the
+# unmodified provider's ``status`` holds the staged database open.
+_SQLITE_STATUS_TRANSIENTS = (
+    "codegraph.db-journal",
+    "codegraph.db-wal",
+    "codegraph.db-shm",
+)
+# Header fields a journal-mode transition commit writes: the read/write
+# format versions (18, 19), the file change counter (24..27), the
+# version-valid-for number (92..95) and SQLITE_VERSION_NUMBER (96..99).
+_SQLITE_TRANSITION_OFFSETS = frozenset((18, 19, *range(24, 28), *range(92, 100)))
+
+
+def _sqlite_journal_mode_transition(before: bytes, after: bytes) -> bool:
+    """True only for SQLite's own rollback-to-WAL journal-mode transition of
+    the same database: equal size, identical bytes outside the header fields
+    that commit writes, the WAL format versions (2, 2), and the
+    version-valid-for number equal to the new change counter. Every page,
+    including the rest of page 1, is unchanged."""
+    if len(before) != len(after) or len(after) < 100:
+        return False
+    if before[:16] != b"SQLite format 3\x00" or after[:16] != before[:16]:
+        return False
+    if before[18:20] not in (b"\x01\x01", b"\x02\x02") or after[18:20] != b"\x02\x02":
+        return False
+    if after[24:28] != after[92:96]:
+        return False
+    changed = (
+        index for index in range(100) if before[index] != after[index]
+    )
+    if any(index not in _SQLITE_TRANSITION_OFFSETS for index in changed):
+        return False
+    return before[100:] == after[100:]
+
+
 _BROKER_PROJECT = "/proj"
 _BROKER_DATA = "/proj/litai"
 _BROKER_OUTPUTS = (
@@ -773,7 +811,7 @@ class _CodeGraphCommandEngine:
             database_identity, live_database_identity = self._copy_database_snapshot(
                 root, database, shadow_index / "codegraph.db", _stage=stage
             )
-            status = self._status(shadow)
+            status = self._status_in_custody(shadow, shadow_index, stage)
             require_current()
             self._require_source_unchanged(root, inventory)
             self._require_safe_database(root, database, allow_missing=False)
@@ -1190,6 +1228,37 @@ class _CodeGraphCommandEngine:
             ) from exc
         node, held = _write_held_exact(stage_fd, "codegraph.db", sealed, mode)
         return "sha256:" + hashlib.sha256(sealed).hexdigest(), node, held
+
+    def _status_in_custody(self, shadow, shadow_index, stage):
+        """The UNMODIFIED provider ``status`` under explicit stage/writer
+        custody of the staged database (the supported contained route).
+
+        CodeGraph 1.6.2 ``status`` opens the database read-write with
+        ``journal_mode=WAL`` (no read-only CLI option exists). On the sealed
+        rollback-journal copy, SQLite therefore commits a journal-mode
+        transition: it creates and removes ``-journal``, ``-wal`` and
+        ``-shm`` and rewrites only header fields. Those three exact siblings
+        are this writer's transients, and ``_sqlite_journal_mode_transition``
+        is its exact admitted byte change. Any other entry, a replaced node,
+        a remaining transient or any other byte change is refused, and
+        disposal stays exact."""
+        if stage is None:
+            return self._status(shadow)
+        relative = (shadow_index / "codegraph.db").relative_to(stage.path).as_posix()
+        try:
+            with stage.rewritten(
+                relative,
+                transients=_SQLITE_STATUS_TRANSIENTS,
+                admit=_sqlite_journal_mode_transition,
+                limit=self.maximum_snapshot_bytes,
+            ):
+                return self._status(shadow)
+        except EvidenceStageRewriteRefused as error:
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_database_changed",
+                "the staged CodeGraph database changed beyond SQLite's "
+                "journal-mode transition while status ran; stage retained",
+            ) from error
 
     @contextmanager
     def _status_workspace(self, root, require_current):

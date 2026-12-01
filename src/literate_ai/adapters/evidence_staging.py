@@ -31,8 +31,32 @@ class EvidenceStagingError(ValueError):
     pass
 
 
+class EvidenceStageRewriteRefused(EvidenceStagingError):
+    """An external native writer changed a held created file beyond the
+    caller's exact admitted change (the node itself was kept and retained)."""
+
+
 def _fail(message):
     raise EvidenceStagingError("evidence staging: " + message)
+
+
+def _read_held(descriptor, limit):
+    """Read a held regular descriptor from offset 0 to EOF, EXACTLY bounded:
+    the observed size must fit ``limit`` before any read, each read asks for
+    at most the remaining budget plus one byte, and any growth past the
+    bound refuses."""
+    if os.fstat(descriptor).st_size > limit:
+        _fail("external writer custody exceeds its read bound; preserved")
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    chunks, total = [], 0
+    while True:
+        chunk = os.read(descriptor, min(1 << 20, limit - total + 1))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > limit:
+            _fail("external writer custody exceeds its read bound; preserved")
+        chunks.append(chunk)
 
 
 def _value(node, native):
@@ -252,6 +276,94 @@ class EvidenceStage:
                             "Stage final read handle closure refused: " + str(error)
                         )
 
+    @contextmanager
+    def rewritten(self, relative, *, transients, admit, limit):
+        """Explicit custody for ONE external native writer of an original,
+        closed, created file (for example an unmodified SQLite client that
+        opens a staged database read-write).
+
+        The stage must be exact on entry, with no other writer. The created
+        file is pinned by a held read descriptor, and its pre-image is read
+        through that pin. ``transients`` names the EXACT sibling entries the
+        writer may create and remove during the scope (none may exist on
+        entry). Nothing else is admitted. After the scope the created node
+        must be the same native node with the same mode, owner and link
+        count, and ``admit(before, after)`` must accept the exact byte
+        change, read through a STRICT reader (on Windows: no write sharing)
+        held open across the postimage read, the admission and the final
+        exact-stage check. A transient still present is refused and the stage
+        is preserved (never deleted). Any other entry stays unknown and is
+        refused by the full exact-stage check. Only on acceptance does the
+        new closed postimage replace the recorded one."""
+        if not callable(admit) or type(limit) is not int or limit <= 0:
+            raise TypeError("an admit rule and a positive read bound are required")
+        state = _state(self)
+        self.require_output(state.path)
+        if state.active:
+            _fail("another original stage writer is live; preserved")
+        parts = _parts(relative)
+        expected = state.nodes.get(parts)
+        if expected is None or stat.S_ISDIR(expected[1][0]):
+            _fail("an original closed created file is required; preserved")
+        names = tuple(transients)
+        if len(set(names)) != len(names) or parts[-1] in names:
+            _fail("transient names must be distinct siblings; preserved")
+        siblings = []
+        for name in names:
+            if type(name) is not str:
+                raise TypeError("transient names must be strings")
+            _name(name)
+            sibling = parts[:-1] + (name,)
+            if sibling in state.nodes:
+                _fail("a transient name is already a recorded node; preserved")
+            siblings.append(sibling)
+        state.known()
+        for sibling in siblings:
+            try:
+                state.access.metadata(sibling)
+            except FileNotFoundError:
+                continue
+            _fail("a transient name exists before the writer; preserved")
+        access = state.access
+        if isinstance(access, _WindowsAccess):
+            import msvcrt
+
+            handle = access.kernel.open_reparse_aware(
+                str(state.path.joinpath(*parts)), share_delete=False, share_write=True
+            )
+            try:
+                reader = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            except BaseException:
+                access.kernel.close(handle)
+                raise
+        else:
+            reader = access.open(parts, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        token = object()
+        primary = before = None
+        try:
+            if tuple(_descriptor_identity(access, reader)) != tuple(expected[0]):
+                _fail("created file changed before writer custody; preserved")
+            before = _read_held(reader, limit)
+            if _entry(access, parts) != expected:
+                _fail("created file changed while its pre-image was read; preserved")
+            state.active.add(token)
+            yield
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            try:
+                if token in state.active:
+                    _rewritten_close(state, parts, siblings, expected, reader, before, admit, limit)
+            except BaseException as error:
+                state.broken = True
+                if primary is None:
+                    raise
+                primary.add_note("External writer closure refused: " + str(error))
+            finally:
+                state.active.discard(token)
+                os.close(reader)
+
     def write(self, relative, content, *, durable=False):
         if type(durable) is not bool:
             raise TypeError("stage durability selection must be boolean")
@@ -307,6 +419,51 @@ class EvidenceStage:
             }
             if observed != state.nodes:
                 _fail("archive source differs from actual created postimages")
+
+
+def _rewritten_close(state, parts, siblings, expected, reader, before, admit, limit):
+    """Close one external writer's custody (``EvidenceStage.rewritten``)."""
+    access = state.access
+    state.current()
+    for sibling in siblings:
+        try:
+            access.metadata(sibling)
+        except FileNotFoundError:
+            continue
+        state.broken = True
+        _fail("the external writer left a transient entry; preserved")
+    native = tuple(expected[0])
+    if tuple(_descriptor_identity(access, reader)) != native:
+        _fail("created file changed under writer custody; preserved")
+    # The STRICT reader (Windows: share_write=False) is the closed-writer
+    # witness. It stays open across the postimage read, the admission and the
+    # final exact-stage check, so no writer can reopen the node meanwhile.
+    strict = access.open(parts, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if tuple(_descriptor_identity(access, strict)) != native:
+            _fail("created file was replaced under writer custody; preserved")
+        node, named = access.metadata(parts)
+        if tuple(named) != native:
+            _fail("created name changed under writer custody; preserved")
+        value = _value(node, named)
+        kept = (0, 1, 2, 6)  # mode, uid, gid, link count; size and times may change
+        if tuple(value[1][i] for i in kept) != tuple(expected[1][i] for i in kept):
+            _fail("created file mode, owner or links changed; preserved")
+        after = _read_held(strict, limit)
+        if _entry(access, parts) != value:
+            _fail("created file changed while its postimage was read; preserved")
+        if after != before and admit(before, after) is not True:
+            state.broken = True
+            raise EvidenceStageRewriteRefused(
+                "evidence staging: the external writer changed the created file "
+                "beyond its admitted change; preserved"
+            )
+        state.nodes[parts] = value
+        state.known()
+        if tuple(_descriptor_identity(access, strict)) != native:
+            _fail("created file was replaced under writer custody; preserved")
+    finally:
+        os.close(strict)
 
 
 def _dispose(owner):
