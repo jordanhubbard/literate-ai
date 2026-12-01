@@ -1,6 +1,9 @@
-"""Windows closed provider broker: positive mechanism DESIGN, UNQUALIFIED (ADR 0082 §12).
+"""Windows closed provider broker: DESIGN + mocked orchestration + unexecuted Win32 ports (ADR 0082 §12).
 
-NOTHING here has executed on Windows. Every production entry refuses typed
+Status words, exactly: the orchestration is unit-tested with MOCK ports; the
+real Win32 ports (``Win32Ports``, ctypes) are written but have NEVER EXECUTED
+(no Windows run yet); output authenticity is BLOCKED; production refuses
+typed. NOTHING here has executed on Windows. Every production entry refuses typed
 (``project.source_intelligence_confinement_unavailable``) BEFORE any process,
 job or file custody exists; that refusal is an OPEN release blocker, never
 completion. The orchestration below is real code over an injectable API port
@@ -115,16 +118,13 @@ def protected_object_sddl(user_sid: str, *, thread: bool = False) -> str:
 
 STATUS = {
     "platform": "windows",
-    "implemented": [
-        "typed launch plan (job limits, restricted low-integrity token, protected process/thread descriptors)",
-        "exact inherited-handle allowlist",
-        "reparse/junction refusal of every input (stat_is_link_or_reparse)",
-        "held FILE_SHARE_READ input custody bound by file id",
-        "suspended launch, job assignment before resume",
-        "job completion-port shutdown witness within the original deadline",
-    ],
+    "design": "job object, restricted low-IL token, OWNER RIGHTS process/thread DACL, held share-read "
+    "inputs bound by file id, exact inherited-handle allowlist, reparse refusal, suspended launch "
+    "assigned before resume, completion-port active-zero witness",
+    "orchestration": "unit-tested with mock ports only",
+    "win32_ports": "Win32Ports written (ctypes) but NEVER EXECUTED; not reviewed",
     "qualified": False,
-    "unqualified_reason": "never executed on Windows; no native Windows run is authorized here",
+    "unqualified_reason": "never executed on Windows; native qualification not yet run",
     "blocked": "same-user by-path output authenticity (no unprivileged mechanism; proposals only)",
 }
 
@@ -295,12 +295,196 @@ class WindowsBroker:
         raise AssertionError("unreachable")  # pragma: no cover
 
 
+class Win32Ports:  # pragma: no cover - Windows only; NEVER EXECUTED (unreviewed)
+    """The real Win32 boundary for ``WindowsBroker`` (ctypes, loaded lazily so
+    this module imports everywhere). UNEXECUTED: no Windows run has happened;
+    it must pass native qualification before any claim."""
+
+    GENERIC_READ = 0x80000000
+    OPEN_EXISTING = 3
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    TOKEN_ALL_ACCESS = 0xF01FF
+    TOKEN_USER = 1
+    TOKEN_INTEGRITY_LEVEL = 25
+    SE_GROUP_INTEGRITY = 0x20
+    JOB_EXTENDED_LIMITS = 9
+    JOB_UI_RESTRICTIONS = 4
+    JOB_COMPLETION_PORT = 7
+    FILE_ID_INFO = 18
+    HANDLE_LIST = 0x00020002
+    CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    INFINITE = 0xFFFFFFFF
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, self.wt = ctypes, wintypes
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.adv = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    def _check(self, result):
+        if not result:
+            code = self.ctypes.get_last_error()
+            raise OSError(code, f"Win32 error {code}")
+        return result
+
+    def user_sid(self) -> str:
+        c, wt = self.ctypes, self.wt
+        token = wt.HANDLE()
+        self._check(self.adv.OpenProcessToken(self.k32.GetCurrentProcess(), 0x0008, c.byref(token)))
+        try:
+            size = wt.DWORD()
+            self.adv.GetTokenInformation(token, self.TOKEN_USER, None, 0, c.byref(size))
+            buffer = c.create_string_buffer(size.value)
+            self._check(self.adv.GetTokenInformation(token, self.TOKEN_USER, buffer, size, c.byref(size)))
+            sid = c.cast(buffer, c.POINTER(c.c_void_p))[0]
+            text = wt.LPWSTR()
+            self._check(self.adv.ConvertSidToStringSidW(c.c_void_p(sid), c.byref(text)))
+            try:
+                return text.value
+            finally:
+                self.k32.LocalFree(text)
+        finally:
+            self.k32.CloseHandle(token)
+
+    def lstat(self, path: str):
+        return os.lstat(path)
+
+    def open_held(self, path: str, share: int):
+        handle = self.k32.CreateFileW(
+            self.ctypes.c_wchar_p(path), self.GENERIC_READ, share, None, self.OPEN_EXISTING,
+            self.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+        if handle in (None, 0, self.ctypes.c_void_p(-1).value):
+            code = self.ctypes.get_last_error()
+            raise OSError(code, f"CreateFileW failed ({code}): {path}")
+        return handle, self.file_id(handle)
+
+    def file_id(self, handle: int) -> tuple:
+        buffer = self.ctypes.create_string_buffer(24)  # FILE_ID_INFO: u64 volume + 16-byte id
+        self._check(self.k32.GetFileInformationByHandleEx(handle, self.FILE_ID_INFO, buffer, 24))
+        return (int.from_bytes(buffer.raw[:8], "little"), buffer.raw[8:24].hex())
+
+    def create_job(self, limits: int, ui_limits: int, active: int):
+        c = self.ctypes
+        job = self._check(self.k32.CreateJobObjectW(None, None))
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64 layout): basic limit info
+        # (LimitFlags at offset 16, ActiveProcessLimit at 24) + io + sizes.
+        info = c.create_string_buffer(144)
+        c.memmove(c.addressof(info) + 16, int(limits).to_bytes(4, "little"), 4)
+        c.memmove(c.addressof(info) + 24, int(active).to_bytes(4, "little"), 4)
+        self._check(self.k32.SetInformationJobObject(job, self.JOB_EXTENDED_LIMITS, info, 144))
+        ui = c.c_uint32(ui_limits)
+        self._check(self.k32.SetInformationJobObject(job, self.JOB_UI_RESTRICTIONS, c.byref(ui), 4))
+        port = self._check(self.k32.CreateIoCompletionPort(c.c_void_p(-1), None, 0, 1))
+        association = (c.c_void_p * 2)(job, port)  # CompletionKey, CompletionPort
+        self._check(self.k32.SetInformationJobObject(job, self.JOB_COMPLETION_PORT, association, 16))
+        return job, port
+
+    def restricted_token(self, spec: dict) -> int:
+        c, wt = self.ctypes, self.wt
+        own = wt.HANDLE()
+        self._check(self.adv.OpenProcessToken(self.k32.GetCurrentProcess(), self.TOKEN_ALL_ACCESS, c.byref(own)))
+        try:
+            deny = []
+            for text in spec["deny_only"]:
+                sid = c.c_void_p()
+                self._check(self.adv.ConvertStringSidToSidW(c.c_wchar_p(text), c.byref(sid)))
+                deny.append(sid)
+            attributes = (c.c_void_p * (2 * len(deny)))(*[v for sid in deny for v in (sid.value, 0)])
+            restricted = wt.HANDLE()
+            self._check(self.adv.CreateRestrictedToken(
+                own, spec["flags"], len(deny), attributes, 0, None, 0, None, c.byref(restricted)
+            ))
+            level = c.c_void_p()
+            self._check(self.adv.ConvertStringSidToSidW(c.c_wchar_p(spec["integrity"]), c.byref(level)))
+            label = (c.c_void_p * 2)(level.value, self.SE_GROUP_INTEGRITY)  # TOKEN_MANDATORY_LABEL
+            self._check(self.adv.SetTokenInformation(
+                restricted, self.TOKEN_INTEGRITY_LEVEL, label, c.sizeof(label) + self.adv.GetLengthSid(level)
+            ))
+            return restricted.value
+        finally:
+            self.k32.CloseHandle(own)
+
+    def _descriptor(self, sddl: str):
+        c = self.ctypes
+        pointer = c.c_void_p()
+        self._check(self.adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            c.c_wchar_p(sddl), 1, c.byref(pointer), None
+        ))
+        attributes = (c.c_uint32 * 6)()  # SECURITY_ATTRIBUTES: nLength, pad, lpSD, bInherit
+        c.memmove(c.addressof(attributes), (24).to_bytes(4, "little"), 4)
+        c.memmove(c.addressof(attributes) + 8, pointer.value.to_bytes(8, "little"), 8)
+        return attributes, pointer
+
+    def create_suspended(self, plan, token: int):
+        import subprocess
+
+        c = self.ctypes
+        size = c.c_size_t()
+        self.k32.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
+        attributes = c.create_string_buffer(size.value)
+        self._check(self.k32.InitializeProcThreadAttributeList(attributes, 1, 0, c.byref(size)))
+        handles = (c.c_void_p * len(plan.inherited))(*plan.inherited)
+        self._check(self.k32.UpdateProcThreadAttribute(
+            attributes, 0, self.HANDLE_LIST, handles, c.sizeof(handles), None, None
+        ))
+        process_sa, process_sd = self._descriptor(plan.process_sddl)
+        thread_sa, thread_sd = self._descriptor(plan.thread_sddl)
+        # STARTUPINFOEXW (x64): cb, ..., hStdInput/Output/Error, lpAttributeList.
+        startup = c.create_string_buffer(112)
+        c.memmove(c.addressof(startup), (112).to_bytes(4, "little"), 4)
+        c.memmove(c.addressof(startup) + 60, (0x100).to_bytes(4, "little"), 4)  # STARTF_USESTDHANDLES
+        for index, handle in enumerate(plan.inherited[:3]):
+            c.memmove(c.addressof(startup) + 80 + 8 * index, int(handle).to_bytes(8, "little"), 8)
+        c.memmove(c.addressof(startup) + 104, c.addressof(attributes).to_bytes(8, "little"), 8)
+        environment = "".join(f"{k}={v}\0" for k, v in plan.environment) + "\0"
+        information = (c.c_void_p * 3)()  # hProcess, hThread, ids
+        command = c.create_unicode_buffer(subprocess.list2cmdline(plan.argv))
+        try:
+            self._check(self.adv.CreateProcessAsUserW(
+                token, None, command, process_sa, thread_sa, True,
+                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
+                c.c_wchar_p(environment), None, startup, information,
+            ))
+        finally:
+            self.k32.DeleteProcThreadAttributeList(attributes)
+            self.k32.LocalFree(process_sd)
+            self.k32.LocalFree(thread_sd)
+        return information[0], information[1]
+
+    def assign(self, job: int, process: int) -> None:
+        self._check(self.k32.AssignProcessToJobObject(job, process))
+
+    def resume(self, thread: int) -> None:
+        if self.k32.ResumeThread(thread) == 0xFFFFFFFF:
+            self._check(0)
+
+    def wait_job_message(self, port: int, timeout_ms: int):
+        c, wt = self.ctypes, self.wt
+        message, key, overlapped = wt.DWORD(), c.c_void_p(), c.c_void_p()
+        if not self.k32.GetQueuedCompletionStatus(
+            port, c.byref(message), c.byref(key), c.byref(overlapped), max(0, int(timeout_ms))
+        ):
+            return None
+        return message.value
+
+    def terminate_job(self, job: int) -> None:
+        self.k32.TerminateJobObject(job, 1)
+
+    def close(self, handle: int) -> None:
+        self.k32.CloseHandle(handle)
+
+
 def require_windows_support(deadline) -> None:
     """The production entry on Windows: typed refusal before ANY custody."""
     deadline.require("support probe")
     _refuse(
         UNAVAILABLE,
-        "the Windows closed provider broker is implemented as an UNQUALIFIED design "
+        "the Windows closed provider broker is an UNQUALIFIED design with mocked orchestration "
+        "and unexecuted Win32 ports "
         f"({STATUS['unqualified_reason']}; blocked: {STATUS['blocked']}); "
         "an open release blocker, not completion",
     )
@@ -315,6 +499,7 @@ __all__ = [
     "WindowsBroker",
     "WindowsLaunchPlan",
     "WindowsPorts",
+    "Win32Ports",
     "plan_launch",
     "protected_object_sddl",
     "require_no_reparse",
