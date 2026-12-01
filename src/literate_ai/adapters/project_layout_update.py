@@ -735,7 +735,44 @@ def _owner_covered(planned: Sequence[StepPlan]) -> set[str]:
             path = row.get("path") if isinstance(row, dict) else None
             if type(path) is str:
                 covered.add(path)
+        covered.update(_closed_coordination(item))
     return covered
+
+
+def _closed_coordination(item: StepPlan) -> set[str]:
+    """int12: the finalization owner's EXACT bound source coordination members
+    (its issued, applicable closure statement's ``source-namespace`` rows).
+    Only the listed files directly inside the row's own namespace count: a
+    foreign or extra coordination file there stays owner-pending (no name
+    pattern, no namespace prefix)."""
+    from literate_ai.adapters.project_layout_finalization_step import (
+        OWNER as FINALIZATION,
+    )
+
+    if item.owner != FINALIZATION or not item.applicable or item.blockers:
+        return set()
+    paths = set()
+    for statement in item.effects:
+        if not isinstance(statement, dict) or type(statement.get("effects")) not in (
+            list,
+            tuple,
+        ):
+            continue
+        for row in statement["effects"]:
+            if not isinstance(row, dict) or row.get("kind") != "source-namespace":
+                continue
+            source = row.get("path")
+            members = row.get("coordination")
+            if type(source) is not str or type(members) not in (list, tuple):
+                continue
+            for path in members:
+                if (
+                    type(path) is str
+                    and path.startswith(source + "/")
+                    and "/" not in path[len(source) + 1 :]
+                ):
+                    paths.add(path)
+    return paths
 
 
 def _owner_retained(planned: Sequence[StepPlan]) -> dict[str, dict]:

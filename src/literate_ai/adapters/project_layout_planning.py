@@ -398,8 +398,15 @@ def _capture(
     pending = [root]
     while pending:
         directory = pending.pop()
+        # int12 (DEV cProfile prof4, first 300 s checkpoint of one S1 plan,
+        # instrumented: 778k pathlib ``relative_to`` calls from here, ~70 s
+        # inclusive): the directory's root-relative POSIX prefix is computed ONCE
+        # per scanned directory; each member's coordinate is that prefix plus
+        # its single scandir name (identical string; every read, stat, link,
+        # device, alias, bound and stamp check below is unchanged).
+        base = "" if directory == root else directory.relative_to(root).as_posix() + "/"
         if charge is not None and directory != root:
-            charge(root, directory.relative_to(root).as_posix())
+            charge(root, base[:-1])
         require_safe_directory(directory)
         if (
             charge is not None
@@ -442,7 +449,7 @@ def _capture(
                     if stat_is_link_or_reparse(entry.stat(follow_symlinks=False)):
                         _fail("path_unsafe", "Git administration is redirected")
                     continue
-                relative = (directory / entry.name).relative_to(root).as_posix()
+                relative = base + entry.name
                 if selected(relative):
                     children.append(entry.name)
         if census is not None:
@@ -450,7 +457,7 @@ def _capture(
             census[key] = tuple(sorted(names))
         for name in sorted(children):
             path = directory / name
-            relative = path.relative_to(root).as_posix()
+            relative = base + name
             canonical_relative_posix_path(relative, label="containment member")
             if charge is not None:
                 charge(root, relative)

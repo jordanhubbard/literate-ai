@@ -130,6 +130,27 @@ def require_original_finalization(value) -> FinalizationSelection:
     return value
 
 
+def _coordination(record) -> list[str]:
+    """int12: the EXACT original source coordination members this row's
+    closer holds and retires with the namespace. Derived from the closing
+    record through the placing owners' ONE inventory function
+    (``_coordination_coordinates``: the same coordinates their journals bind
+    as ``source_coordination`` and ``component_namespace_closing`` holds),
+    never from a name pattern or a walk of the live namespace."""
+    from literate_ai.adapters.project_layout_continuation import (
+        _coordination_coordinates,
+    )
+
+    source = record["source_root"]
+    members = sorted(_coordination_coordinates([record]).values())
+    if any(
+        not path.startswith(source + "/") or "/" in path[len(source) + 1 :]
+        for path in members
+    ):
+        _fail("closure_changed", "source coordination escapes its namespace")
+    return members
+
+
 def _record_row(owner: str, record, node) -> dict:
     return {
         "kind": "source-namespace",
@@ -138,6 +159,7 @@ def _record_row(owner: str, record, node) -> dict:
         "destination": record["destination_root"],
         "manifest_identity": record["manifest_identity"],
         "target_names": list(record["target_names"]),
+        "coordination": _coordination(record),
         "node": list(node),
         "proof": _PROOF,
     }

@@ -194,6 +194,124 @@ class FinalizationStepTests(unittest.TestCase):
         step.compensate(self.root, _FRAMEWORK)
         self.assertEqual(sorted(os.listdir(self.root)), before)
 
+    # int12 (a)(i): the composer counts EXACTLY the finalization owner's bound
+    # source coordination members (from its issued selection), never a name
+    # pattern or the namespace prefix.
+    _LOCKS = (
+        "components/app/.component.lock.write.lock",
+        "components/app/.component.operation.write.lock",
+        "components/app/.component.resolution-audit.python.json.write.lock",
+    )
+
+    def _closing_plan(self):
+        from literate_ai.adapters.project_layout_continuation import (
+            _coordination_coordinates,
+        )
+
+        (self.root / "components" / "app").mkdir(parents=True)
+        record = _record("components/app")
+        previous = self._issued((record,))
+        selection = finalization.plan_finalization(
+            self.root, {"framework": _FRAMEWORK}, previous
+        )
+        statement = selection.plain()
+        (row,) = statement["effects"]
+        # The row's coordination IS the placing owners' one inventory.
+        self.assertEqual(
+            row["coordination"],
+            sorted(_coordination_coordinates([record]).values()),
+        )
+        self.assertEqual(tuple(row["coordination"]), self._LOCKS)
+        return composer.StepPlan(
+            "finalization", canonical_identity(statement).uri, (statement,), True
+        )
+
+    def _held(self, paths):
+        return composer.StepPlan(
+            "metadata",
+            "sha256:" + "0" * 64,
+            (),
+            True,
+            (),
+            {
+                "move": {},
+                "held": [
+                    {"path": path, "role": "coordination candidate"} for path in paths
+                ],
+            },
+        )
+
+    def test_bound_coordination_members_are_owner_covered(self):
+        plan = self._closing_plan()
+        planned = (self._held(self._LOCKS), plan)
+        covered = composer._owner_covered(planned)
+        self.assertTrue(set(self._LOCKS) <= covered)
+        # Not the namespace prefix: only the exact members.
+        self.assertNotIn("components/app", covered)
+        self.assertEqual(
+            composer._pending_owner_blockers(planned[0], frozenset(covered)), ()
+        )
+
+    def test_foreign_or_extra_write_lock_in_the_namespace_stays_pending(self):
+        plan = self._closing_plan()
+        extra = (
+            "components/app/.foreign.write.lock",
+            # Same name family, a target the record does not select.
+            "components/app/.component.resolution-audit.rust.json.write.lock",
+            "components/app/nested/.component.lock.write.lock",
+        )
+        planned = (self._held((*self._LOCKS, *extra)), plan)
+        pending = composer._pending_owner_blockers(
+            planned[0], frozenset(composer._owner_covered(planned))
+        )
+        self.assertEqual(sorted(row["path"] for row in pending), sorted(extra))
+        self.assertTrue(
+            all(
+                row["code"] == "project.layout.owner_planning_pending"
+                for row in pending
+            )
+        )
+
+    def test_unbound_or_forged_coordination_covers_nothing(self):
+        plan = self._closing_plan()
+        (statement,) = plan.effects
+        blocked = composer.StepPlan(
+            "finalization", plan.plan_identity, plan.effects, False
+        )
+        self.assertEqual(composer._closed_coordination(blocked), set())
+        other = composer.StepPlan("content", plan.plan_identity, plan.effects, True)
+        self.assertEqual(composer._closed_coordination(other), set())
+        escaping = {
+            **statement,
+            "effects": [
+                {
+                    **statement["effects"][0],
+                    "coordination": [
+                        "components/other/.component.lock.write.lock",
+                        "components/app/../x.write.lock",
+                        "components/app/deeper/.component.lock.write.lock",
+                    ],
+                }
+            ],
+        }
+        forged = composer.StepPlan(
+            "finalization", plan.plan_identity, (escaping,), True
+        )
+        self.assertEqual(composer._closed_coordination(forged), set())
+
+    def test_coordination_is_bound_into_the_closure_identity(self):
+        plan = self._closing_plan()
+        (statement,) = plan.effects
+        changed = {
+            **statement,
+            "effects": [
+                {**statement["effects"][0], "coordination": list(self._LOCKS[:2])}
+            ],
+        }
+        self.assertNotEqual(
+            canonical_identity(changed).uri, canonical_identity(statement).uri
+        )
+
 
 class ProspectiveProducerWriteTests(unittest.TestCase):
     def test_marked_preparation_never_reaches_the_write_path(self):

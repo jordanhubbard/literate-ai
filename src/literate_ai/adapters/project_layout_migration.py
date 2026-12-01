@@ -867,6 +867,79 @@ def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
     return selected
 
 
+# STARTER ACCEPTANCE ORACLE RULE (metadata owner, int12; for review). The
+# 1.3.1 initializer writes exactly ONE verifier-owned acceptance oracle for its
+# starter sample (``project_initialization._write_starter_acceptance_oracle``)
+# at the FRAMEWORK-relative coordinate below; readers resolve it through
+# ``component_acceptance.oracle_path`` -> ``framework_path(verification/
+# acceptance)``, and the contained scaffold lists it as a framework state file
+# (``project_scaffold_placement._STATE_FILES``). It is verifier INPUT, not a
+# signed receipt: it moves byte-identical (from == to) as framework metadata,
+# beside ``verification/current.json``'s history move. Admitted only when:
+#   1. the coordinate is exactly ``_V131_STARTER_ORACLE`` (finite inventory of
+#      one; no other ``verification/acceptance`` member, no name pattern);
+#   2. ``verification`` and ``samples`` are CURRENTLY declared framework roots
+#      (``_declared_placeholder_root``);
+#   3. the observed bytes equal the project's OWN initialization-baseline
+#      record for that coordinate (``provenance.initialization`` == observed
+#      identity; an edited, foreign or unrecorded file is not admitted), with no
+#      import/catalog/framework base record, outside the application partition,
+#      a regular single-link file;
+#   4. the bytes parse as ``component-acceptance-oracle@1`` naming the starter
+#      Component ``hello-component``;
+#   5. neither ``verification`` nor ``verification/acceptance`` is an
+#      independent child in either layout (no ``.git``, root manifest or
+#      ``litai/`` contained manifest in it).
+# Anything else stays held as a typed ``owner_planning_pending`` blocker.
+_V131_STARTER_ORACLE = "verification/acceptance/hello-component.json"
+_STARTER_ORACLE_SCHEMA = "literate-ai/component-acceptance-oracle@1"
+_STARTER_COMPONENT = "hello-component"
+_INDEPENDENT_CHILD_MARKERS = (".git", PROJECT_FILENAME, "litai/" + PROJECT_FILENAME)
+
+
+def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]:
+    path = _V131_STARTER_ORACLE
+    row = files.get(path)
+    provenance = (row or {}).get("provenance") or {}
+    if (
+        row is None
+        or row.get("role") == "application"
+        or not _declared_placeholder_root(definition, "verification")
+        or not _declared_placeholder_root(definition, "samples")
+        or provenance.get("initialization") is None
+        or provenance.get("initialization") != row.get("identity")
+        or provenance.get("imports")
+        or provenance.get("catalog_base") is not None
+        or provenance.get("framework_base") is not None
+        # Finite independent-child protection in BOTH layouts: no ancestor
+        # below the root may carry Git authority (directory or gitdir file),
+        # a root manifest, or a canonical contained manifest.
+        or any(
+            os.path.lexists(root / parent / marker)
+            for parent in ("verification", "verification/acceptance")
+            for marker in _INDEPENDENT_CHILD_MARKERS
+        )
+    ):
+        return set()
+    node = os.lstat(root / path)
+    if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1:
+        return set()
+    _node, content, _mode = _file(root / path)
+    if _identity(content) != row.get("identity"):
+        return set()
+    try:
+        document = json.loads(content)
+    except (ValueError, RecursionError):
+        return set()
+    if (
+        type(document) is not dict
+        or document.get("schema") != _STARTER_ORACLE_SCHEMA
+        or document.get("component") != _STARTER_COMPONENT
+    ):
+        return set()
+    return {path}
+
+
 def _read_selection(
     root: Path,
     references: tuple[str, ...],
@@ -988,6 +1061,7 @@ def _read_selection(
                 )
     selected = (set(_SOURCES) & files.keys()) | set(skill_coordinates)
     selected |= _initializer_placeholders(root, snapshot.definition, files)
+    selected |= _initializer_starter_oracle(root, snapshot.definition, files)
     if receipt == _LEGACY_RECEIPT and receipt in files:
         selected.add(_LEGACY_RECEIPT)
     if place_release_policy:
@@ -2170,12 +2244,16 @@ def _load_journal(
             files
         )
         expected_paths.update(placeholders)
+        # int12: the ONE starter acceptance oracle moves byte-identical.
+        oracle = {_V131_STARTER_ORACLE} & set(files)
+        expected_paths.update(oracle)
         if (
             any(
                 files[path]["from"] != _EMPTY_IDENTITY
                 or files[path]["to"] != _EMPTY_IDENTITY
                 for path in placeholders
             )
+            or any(files[path]["from"] != files[path]["to"] for path in oracle)
             or intent["schema"] != JOURNAL_SCHEMA
             or canonical_identity(intent).uri != identity
             or plan["plan_identity"] != expected
