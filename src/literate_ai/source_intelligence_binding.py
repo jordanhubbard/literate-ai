@@ -29,8 +29,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from literate_ai.project_source_index import ProjectSourceIntelligenceError, read_finite
+from literate_ai.source_intelligence_arch import PROFILES
 
 SHAPE = "project.source_intelligence_provider_shape_unsupported"
+# A KNOWN architecture profile whose CodeGraph bundle has no REVIEWED shape
+# row yet (no reviewed shim/launcher bytes pinned for it): typed refusal
+# before any discovery read. Never completion; an open release blocker.
+PROFILE_UNREVIEWED = "project.source_intelligence_profile_unreviewed"
 UNAVAILABLE = "project.source_intelligence_command_unavailable"
 CHANGED = "project.source_intelligence_command_changed"
 SHIM_SHEBANG = "#!/usr/bin/env node"
@@ -38,7 +43,26 @@ LAUNCHER_EXEC = (
     'exec "$DIR/node" --liftoff-only --disable-warning=ExperimentalWarning '
     '"$DIR/lib/dist/bin/codegraph.js" "$@"'
 )
-PACKAGES = {"aarch64": "@colbymchenry/codegraph-linux-arm64"}
+# Node's platform package per profile (the installed package's
+# optionalDependencies name these; ``npm-shim.js`` dispatches to them).
+PACKAGES = {
+    "aarch64": "@colbymchenry/codegraph-linux-arm64",
+    "x86_64": "@colbymchenry/codegraph-linux-x64",
+}
+# PUBLISHED REGISTRY METADATA ONLY (the npm packument's ``dist`` record for
+# the pinned version, read from the local npm cache; the TARBALL BYTES were
+# NOT available locally and were NOT fetched: no pinned CodeGraph acquisition
+# path exists). It anchors a FUTURE review; it is NOT a reviewed shape, and
+# without a REVIEWED_SHAPES row the profile refuses ``profile_unreviewed``.
+ACQUISITION_ANCHORS = {
+    ("x86_64", "1.6.2"): {
+        "package": "@colbymchenry/codegraph-linux-x64",
+        "tarball": "https://registry.npmjs.org/@colbymchenry/codegraph-linux-x64/-/codegraph-linux-x64-1.6.2.tgz",
+        "integrity": "sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzBnNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==",
+        "shasum": "7fca3d49db06571846ca98bca778c4ee6e83553c",
+        "file_count": 1321,
+    },
+}
 # REVIEWED SHAPES (Codex counter codex-c2-binding-unreviewed-chain-counter):
 # the WHOLE shim body and the WHOLE launcher text must be byte-identical to a
 # reviewed release. The shim's dispatch (require.resolve(pkg + '/bin/codegraph'),
@@ -62,9 +86,10 @@ LAUNCHER_ASSIGNMENTS = (
 NODE_FLAGS = ("--liftoff-only", "--disable-warning=ExperimentalWarning")
 BUNDLE = "/cg"
 ENTRY = BUNDLE + "/lib/dist/bin/codegraph.js"
-LD_CACHE = "/etc/ld.so.cache"
+LD_CACHE = "/etc/ld.so.cache"  # the namespace key
+LD_CACHE_HOST = LD_CACHE  # the host file read once (a test seam; same path)
 CACHE_MAGIC = b"glibc-ld.so.cache1.1"
-CACHE_AARCH64_FLAGS = 0x0A03
+CACHE_AARCH64_FLAGS = PROFILES["aarch64"].ld_cache_flags  # 0x0A03
 MAXIMUM_BUNDLE_FILES = 20_000
 MAXIMUM_BUNDLE_BYTES = 1 << 30
 
@@ -121,11 +146,15 @@ class CaseCBinding:
         return tuple(sorted(roots))
 
 
-def _elf(path: str) -> dict:
-    """PT_INTERP, DT_NEEDED and RPATH/RUNPATH of a little-endian ELF64."""
+def _elf(path: str, machine: int | None = None) -> dict:
+    """PT_INTERP, DT_NEEDED and RPATH/RUNPATH of a little-endian ELF64 whose
+    ``e_machine`` is the profile's (a foreign-architecture image refuses)."""
     data = _read(path)
-    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         _shape(f"a bound provider image is not little-endian ELF64: {path}")
+    (e_machine,) = struct.unpack_from("<H", data, 18)
+    if machine is not None and e_machine != machine:
+        _shape(f"a bound provider image is not the profile's ELF machine ({e_machine}): {path}")
     (program_offset,) = struct.unpack_from("<Q", data, 32)
     entry_size, count = struct.unpack_from("<HH", data, 54)
     headers = [struct.unpack_from("<IIQQQQQQ", data, program_offset + i * entry_size) for i in range(count)]
@@ -165,20 +194,27 @@ def _elf(path: str) -> dict:
     return {"interpreter": interpreter, "needed": needed}
 
 
-def _ld_cache(path: str = LD_CACHE) -> dict[str, str]:
-    """soname -> first aarch64 entry of the new-format ``ld.so.cache``."""
-    data = _read(path, 64 << 20)
-    if not data.startswith(CACHE_MAGIC):
+def _ld_cache(path: str | None = None, flags: int = CACHE_AARCH64_FLAGS) -> dict[str, str]:
+    """soname -> first entry with the profile's ``flags`` (aarch64 0x0A03,
+    x86_64 0x0303) of the new-format ``ld.so.cache``. Bounded: the entry
+    table and every string must lie inside the file."""
+    data = _read(path or LD_CACHE_HOST, 64 << 20)
+    if not data.startswith(CACHE_MAGIC) or len(data) < 48:
         _shape("the host ld.so.cache is not the reviewed new format")
     (count,) = struct.unpack_from("<I", data, 20)
+    if 48 + count * 24 > len(data):
+        _shape("the host ld.so.cache entry table exceeds the file")
     resolved: dict[str, str] = {}
 
     def text(offset):
-        return data[offset : data.index(b"\0", offset)].decode()
+        end = data.find(b"\0", offset)
+        if offset >= len(data) or end < 0:
+            _shape("the host ld.so.cache has an out-of-bounds string")
+        return data[offset:end].decode()
 
     for position in range(count):
-        flags, key, value, _os, _hwcap = struct.unpack_from("<iIIIQ", data, 48 + position * 24)
-        if flags == CACHE_AARCH64_FLAGS:
+        entry_flags, key, value, _os, _hwcap = struct.unpack_from("<iIIIQ", data, 48 + position * 24)
+        if entry_flags == flags:
             resolved.setdefault(text(key), text(value))
     return resolved
 
@@ -211,8 +247,16 @@ def _derive(command, search_path, machine) -> CaseCBinding:
 
     machine = machine or platform.machine()
     package = PACKAGES.get(machine)
-    if package is None:
+    profile = PROFILES.get(machine)
+    if package is None or profile is None:
         _shape(f"no reviewed CodeGraph bundle shape for {machine}")
+    if not any(row_machine == machine for row_machine, _version in REVIEWED_SHAPES):
+        # Implemented machinery, NO reviewed bytes: refuse before ANY read.
+        raise ProjectSourceIntelligenceError(
+            PROFILE_UNREVIEWED,
+            f"the {machine} CodeGraph profile has no reviewed shim/launcher shape; "
+            "reviewed bundle bytes must be pinned before it can bind (open blocker)",
+        )
     configured = shutil.which(command, path=search_path)
     if configured is None:
         raise ProjectSourceIntelligenceError(
@@ -287,18 +331,18 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     addon = os.path.join(root, "lib", "kernel", "codegraph-kernel.node")
     for item in (node, addon, os.path.join(root, "package.json")):
         _require_regular(item)
-    node_elf = _elf(node)
+    node_elf = _elf(node, profile.elf_machine)
     interpreter = node_elf["interpreter"]
     if not interpreter or not interpreter.startswith("/"):
         _shape("the bundled node has no absolute PT_INTERP loader")
-    cache = _ld_cache()
+    cache = _ld_cache(LD_CACHE_HOST, profile.ld_cache_flags)
     loader_real = os.path.realpath(interpreter)
 
     def closure(image: str) -> dict[str, str]:
         seen: dict[str, str] = {}
         queue = [image]
         while queue:
-            for name in _elf(queue.pop())["needed"]:
+            for name in _elf(queue.pop(), profile.elf_machine)["needed"]:
                 if name in seen:
                     continue
                 location = cache.get(name)
@@ -318,7 +362,7 @@ def _derive(command, search_path, machine) -> CaseCBinding:
 
     bind(BUNDLE + "/node", node, 0o555)
     bind(BUNDLE + "/package.json", os.path.join(root, "package.json"), 0o444)
-    bind(LD_CACHE, LD_CACHE, 0o444)
+    bind(LD_CACHE, LD_CACHE_HOST, 0o444)
     for name, location in sorted(libraries.items()):
         if os.path.realpath(location) == loader_real:
             continue  # the loader satisfies its own soname
@@ -344,7 +388,15 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get("version")
     if version != shape_version:
         _shape("the CodeGraph bundle version changed while it was bound")
-    loader_digest, loader_size = _file_digest(loader_real)
+    loader_bytes = _read(loader_real)
+    if (
+        len(loader_bytes) < 64
+        or loader_bytes[:4] != b"\x7fELF"
+        or struct.unpack_from("<H", loader_bytes, 18)[0] != profile.elf_machine
+    ):
+        _shape("the PT_INTERP loader is not the profile's ELF machine")
+    loader_digest = "sha256:" + hashlib.sha256(loader_bytes).hexdigest()
+    loader_size = len(loader_bytes)
     loader = BoundFile(interpreter, loader_real, loader_digest, loader_size, 0o100)
     env_digest = _file_digest(os.path.realpath("/usr/bin/env"))[0] if os.path.exists("/usr/bin/env") else None
     path_node = shutil.which("node", path=search_path)
@@ -396,4 +448,4 @@ def seal_binding(binding: CaseCBinding, deadline=None):
     return loader, sealed
 
 
-__all__ = ["BoundFile", "CaseCBinding", "derive_case_c", "seal_binding"]
+__all__ = ["BoundFile", "CaseCBinding", "PROFILE_UNREVIEWED", "derive_case_c", "seal_binding"]

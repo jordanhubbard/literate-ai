@@ -42,7 +42,11 @@ from dataclasses import dataclass
 ENVIRONMENT = "LITAI_PROTECTED_OWNER"
 SCHEMA = "literate-ai/c2-protected-owner@1"
 UNAVAILABLE = "project.source_intelligence_confinement_unavailable"
-SUPPORTED_ARCHITECTURES = ("aarch64",)
+SUPPORTED_ARCHITECTURES = ("aarch64",)  # QUALIFIED (native entry executed + reviewed)
+# IMPLEMENTED but UNQUALIFIED: the x86_64 PT_INTERP re-exec (syscall numbers
+# from libseccomp 2.5.5, EM_X86_64 loader check) is compiled/unit-tested
+# only; it never executes until a native x86_64 qualification is reviewed.
+IMPLEMENTED_ARCHITECTURES = ("aarch64", "x86_64")
 _MAXIMUM_INPUTS = 1 << 20
 
 
@@ -77,7 +81,11 @@ _FIRST_PLAN: dict[int, str] = {}
 
 # Self-contained primitives (stdlib only, so the entry works for any
 # supported interpreter before the package's dependencies are imported).
-_NR = {"aarch64": {"close_range": 436, "execveat": 281}}
+_NR = {
+    "aarch64": {"close_range": 436, "execveat": 281},
+    "x86_64": {"close_range": 436, "execveat": 322},
+}
+_ELF_MACHINE = {"aarch64": 183, "x86_64": 62}
 _AT_EMPTY_PATH = 0x1000
 _F_GET_SEALS = 1034
 _INPUT_SEALS = 0xF
@@ -133,7 +141,7 @@ def _seal(label: str, data: bytes, mode: int) -> tuple[int, str]:
     return fd, "sha256:" + hashlib.sha256(back).hexdigest()
 
 
-def interpreter_of(path: str) -> str | None:
+def interpreter_of(path: str, machine: str | None = None) -> str | None:
     """ONLY the ``PT_INTERP`` loader path of a little-endian ELF64 (bounded
     header parse). Used for the protected OWNER's own interpreter, whose
     RPATH/RUNPATH is irrelevant to it (the loader resolves the interpreter's
@@ -144,6 +152,9 @@ def interpreter_of(path: str) -> str | None:
         header = stream.read(64)
         if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
             return None
+        (e_machine,) = struct.unpack_from("<H", header, 18)
+        if machine is not None and e_machine != _ELF_MACHINE.get(machine):
+            return None  # an interpreter of a foreign ELF machine never re-execs
         (program_offset,) = struct.unpack_from("<Q", header, 32)
         entry_size, count = struct.unpack_from("<HH", header, 54)
         if not 0 < count <= 128 or entry_size < 56:
@@ -223,6 +234,14 @@ def reexec_protected(arguments) -> None:
     global _ENTRY_FAILURE
     if ENVIRONMENT in os.environ or _WITNESS is not None or _ENTRY_SEEN:
         return
+    if sys.platform.startswith("linux") and platform.machine() in IMPLEMENTED_ARCHITECTURES and (
+        platform.machine() not in SUPPORTED_ARCHITECTURES
+    ):
+        _ENTRY_FAILURE = (
+            f"{UNAVAILABLE}: the {platform.machine()} protected owner entry is implemented "
+            "but unqualified (never executed natively; an open release blocker)"
+        )
+        return
     if not sys.platform.startswith("linux") or platform.machine() not in SUPPORTED_ARCHITECTURES:
         _ENTRY_FAILURE = f"no protected owner entry on {sys.platform}/{platform.machine()}"
         return
@@ -231,7 +250,7 @@ def reexec_protected(arguments) -> None:
 
         numbers = _NR[platform.machine()]
         executable = os.path.realpath(sys.executable)
-        interpreter = interpreter_of(executable)
+        interpreter = interpreter_of(executable, platform.machine())
         if not interpreter or not interpreter.startswith("/"):
             _ENTRY_FAILURE = f"{UNAVAILABLE}: the interpreter {executable} has no absolute PT_INTERP loader"
             return

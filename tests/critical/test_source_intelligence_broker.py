@@ -22,7 +22,6 @@ evidence, not native-provider or kernel acceptance.
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import platform
@@ -33,6 +32,11 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+try:  # POSIX only (Windows discovery must still import this module)
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 from literate_ai import source_intelligence_broker as sb
 from literate_ai.project_source_index import ProjectSourceIntelligenceError
@@ -543,6 +547,10 @@ class FiniteReaderTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
 
 
+@unittest.skipUnless(
+    hasattr(os, "mkfifo") and hasattr(__import__("signal"), "SIGALRM"),
+    "POSIX FIFO/alarm controls (the Windows reader seam has its own native obligation)",
+)
 class StepReaderTests(unittest.TestCase):
     """Codex counter codex-c2-step-preimage-budget-and-fifo-counter: EVERY
     read of the source-intelligence STEP (applied pre-image, published,

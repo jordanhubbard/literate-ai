@@ -1,8 +1,10 @@
 """Closed provider broker: the production confinement owner (ADR 0082).
 
 REQUIRED source intelligence runs the configured CodeGraph provider (case C,
-``source_intelligence_binding``) under this broker on Linux aarch64 ONLY.
-Every other platform and architecture refuses typed BEFORE any execution
+``source_intelligence_binding``) under this broker. The broker is parameterized by a reviewed architecture
+profile (``source_intelligence_arch``). Only a QUALIFIED profile executes:
+Linux aarch64. The Linux x86_64 profile is implemented and unit-tested only
+and refuses typed BEFORE any execution, like every other platform
 (``project.source_intelligence_confinement_unavailable``): Linux x86_64
 execution and the macOS/Windows positive mechanisms are OPEN release
 blockers, never completion.
@@ -42,7 +44,6 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import fcntl
 import hashlib
 import json
 import math
@@ -59,6 +60,18 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from literate_ai.project_source_index import ProjectSourceIntelligenceError
+from literate_ai.source_intelligence_arch import (
+    AARCH64,
+    PROFILES,
+    X32_SYSCALL_BIT,
+    ArchProfile,
+    profile_for,
+)
+
+try:  # POSIX only; the module must stay importable on Windows (typed refusal)
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 UNAVAILABLE = "project.source_intelligence_confinement_unavailable"
 DEADLINE_EXPIRED = "project.source_intelligence_command_timeout"
@@ -143,46 +156,9 @@ DIRECTORY_SIZE_BASE = 1 << 44
 THREAD_CLONE_FLAGS = 0x3D0F00
 FD_COPY_OUT, FD_COPY_IN, FD_IMAGE, FD_HANDOVER = 1000, 1001, 1002, 1003
 
-SYSCALLS = {
-    "getcwd": 17, "eventfd2": 19, "epoll_create1": 20, "epoll_ctl": 21,
-    "epoll_pwait": 22, "dup": 23, "dup3": 24, "fcntl": 25, "ioctl": 29,
-    "flock": 32, "mknodat": 33, "mkdirat": 34, "unlinkat": 35, "symlinkat": 36,
-    "linkat": 37, "umount2": 39, "mount": 40, "pivot_root": 41, "statfs": 43,
-    "fstatfs": 44, "truncate": 45, "ftruncate": 46, "fallocate": 47,
-    "faccessat": 48, "chdir": 49, "fchdir": 50, "chroot": 51, "fchmod": 52,
-    "fchmodat": 53, "fchownat": 54, "fchown": 55, "openat": 56, "close": 57,
-    "pipe2": 59, "getdents64": 61, "lseek": 62, "read": 63, "write": 64,
-    "readv": 65, "writev": 66, "pread64": 67, "pwrite64": 68, "preadv": 69,
-    "pwritev": 70, "pselect6": 72, "ppoll": 73, "readlinkat": 78,
-    "newfstatat": 79, "fstat": 80, "fsync": 82, "fdatasync": 83,
-    "utimensat": 88, "capget": 90, "exit": 93, "exit_group": 94, "waitid": 95,
-    "set_tid_address": 96, "unshare": 97, "futex": 98, "set_robust_list": 99,
-    "nanosleep": 101, "clock_gettime": 113, "clock_getres": 114,
-    "clock_nanosleep": 115, "ptrace": 117, "sched_getscheduler": 120,
-    "sched_getparam": 121, "sched_getaffinity": 123, "sched_yield": 124,
-    "kill": 129, "tkill": 130, "tgkill": 131, "sigaltstack": 132,
-    "rt_sigsuspend": 133, "rt_sigaction": 134, "rt_sigprocmask": 135,
-    "rt_sigreturn": 139, "uname": 160, "getrusage": 165, "umask": 166,
-    "prctl": 167, "gettimeofday": 169, "getpid": 172, "getppid": 173,
-    "getuid": 174, "geteuid": 175, "getgid": 176, "getegid": 177, "gettid": 178,
-    "sysinfo": 179, "socket": 198, "socketpair": 199, "bind": 200,
-    "listen": 201, "accept": 202, "connect": 203, "sendto": 206,
-    "recvfrom": 207, "setsockopt": 208, "getsockopt": 209, "shutdown": 210,
-    "sendmsg": 211, "recvmsg": 212, "brk": 214, "munmap": 215, "mremap": 216,
-    "clone": 220, "execve": 221, "mmap": 222, "mprotect": 226, "madvise": 233,
-    "recvmmsg": 243, "wait4": 260, "prlimit64": 261, "name_to_handle_at": 264,
-    "open_by_handle_at": 265, "setns": 268, "sendmmsg": 269,
-    "process_vm_readv": 270, "process_vm_writev": 271, "kcmp": 272,
-    "renameat2": 276, "seccomp": 277, "getrandom": 278, "memfd_create": 279,
-    "execveat": 281, "userfaultfd": 282, "membarrier": 283, "statx": 291,
-    "rseq": 293, "pidfd_send_signal": 424, "io_uring_setup": 425,
-    "io_uring_enter": 426, "io_uring_register": 427, "open_tree": 428,
-    "move_mount": 429, "fsopen": 430, "pidfd_open": 434, "clone3": 435,
-    "close_range": 436, "openat2": 437, "pidfd_getfd": 438, "faccessat2": 439,
-    "epoll_pwait2": 441, "memfd_secret": 447,
-}
+SYSCALLS = AARCH64.syscalls  # the qualified profile's table (ADR 0082 §3)
 SYSCALL_NAMES = {number: name for name, number in SYSCALLS.items()}
-XATTR_NUMBERS = tuple(range(5, 17))  # setxattr .. fremovexattr
+XATTR_NUMBERS = AARCH64.xattr_numbers  # setxattr .. fremovexattr
 
 # --------------------------------------------------------------------------
 # Reviewed policy tables (ADR 0082 §3). Data only; compiled below.
@@ -281,24 +257,32 @@ def _ret(value) -> _Program:
     return block
 
 
-def compile_f1(cookie: int) -> bytes:
-    """F1: the closed, default-deny provider policy (ADR 0082 §3)."""
+def compile_f1(cookie: int, arch: ArchProfile = AARCH64) -> bytes:
+    """F1: the closed, default-deny provider policy (ADR 0082 §3) for one
+    reviewed architecture profile. The aarch64 program is byte-identical to
+    the one P2-P11 exercised (the profile adds no rows there)."""
+    numbers = arch.syscalls
     low, high = cookie & 0xFFFFFFFF, cookie >> 32
     program = _Program()
     program.load(4)
-    program.jeq(AUDIT_ARCH_AARCH64, 1, 0)
+    program.jeq(arch.audit_arch, 1, 0)
     program.ret(RET_KILL_PROCESS)
     program.load(0)
-    for name in KERNEL_ALLOWED + STAGE_ONLY:
-        program.when(SYSCALLS[name], _ret(RET_ALLOW))
-    for name in REFUSED_EPERM:
-        program.when(SYSCALLS[name], _ret(RET_ERRNO | errno.EPERM))
-    for number in XATTR_NUMBERS:
+    if arch.kill_x32:
+        # The x32 ABI shares AUDIT_ARCH_X86_64: any number with the x32 bit
+        # (and everything above it) KILLS (ADR 0082 §12).
+        program.op(0x35, X32_SYSCALL_BIT, 0, 1)  # jge
+        program.ret(RET_KILL_PROCESS)
+    for name in KERNEL_ALLOWED + arch.kernel_allowed_extra + STAGE_ONLY:
+        program.when(numbers[name], _ret(RET_ALLOW))
+    for name in REFUSED_EPERM + arch.refused_eperm_extra:
+        program.when(numbers[name], _ret(RET_ERRNO | errno.EPERM))
+    for number in arch.xattr_numbers:
         program.when(number, _ret(RET_ERRNO | errno.EPERM))
-    for name in REFUSED_ENOSYS:
-        program.when(SYSCALLS[name], _ret(RET_ERRNO | errno.ENOSYS))
+    for name in REFUSED_ENOSYS + arch.refused_enosys_extra:
+        program.when(numbers[name], _ret(RET_ERRNO | errno.ENOSYS))
     for name in SIGNAL_CHECKED:
-        program.when(SYSCALLS[name], _ret(RET_TRACE | SYSCALLS[name]))
+        program.when(numbers[name], _ret(RET_TRACE | numbers[name]))
     clone = _Program()  # exactly the glibc thread flags, else EPERM
     clone.load(16)
     clone.jeq(THREAD_CLONE_FLAGS, 0, 3)
@@ -306,20 +290,20 @@ def compile_f1(cookie: int) -> bytes:
     clone.jeq(0, 0, 1)
     clone.ret(RET_ALLOW)
     clone.ret(RET_ERRNO | errno.EPERM)
-    program.when(SYSCALLS["clone"], clone)
+    program.when(numbers["clone"], clone)
     for name, offset, allowed, denial in (
         ("ioctl", 24, IOCTL_ALLOWED, errno.ENOTTY),
         ("fcntl", 24, FCNTL_ALLOWED, errno.EINVAL),
         ("prctl", 16, PRCTL_ALLOWED, errno.EPERM),
         ("socketpair", 16, (1,), errno.EPERM),
-    ):
+    ) + tuple(arch.argument_checked_extra):
         block = _Program()
         block.load(offset)
         for value in allowed:
             block.jeq(value, 0, 1)
             block.ret(RET_ALLOW)
         block.ret(RET_ERRNO | denial)
-        program.when(SYSCALLS[name], block)
+        program.when(numbers[name], block)
     limit = _Program()  # prlimit64 on pid 0 only
     limit.load(16)
     limit.jeq(0, 0, 3)
@@ -327,7 +311,7 @@ def compile_f1(cookie: int) -> bytes:
     limit.jeq(0, 0, 1)
     limit.ret(RET_ALLOW)
     limit.ret(RET_ERRNO | errno.EPERM)
-    program.when(SYSCALLS["prlimit64"], limit)
+    program.when(numbers["prlimit64"], limit)
     for name in NULL_PATH_FORMS:
         # The broker's own fd-only rewrite: cookie in x5 AND args[1] == NULL.
         # A provider NULL path without the cookie is traced (served).
@@ -342,38 +326,39 @@ def compile_f1(cookie: int) -> bytes:
         block.jeq(0, 0, 1)
         block.ret(RET_ALLOW)
         block.ret(RET_ERRNO | errno.EPERM)
-        block.ret(RET_TRACE | SYSCALLS[name])
-        program.when(SYSCALLS[name], block)
+        block.ret(RET_TRACE | numbers[name])
+        program.when(numbers[name], block)
     for name in DESCRIPTOR_SERVED:
-        program.when(SYSCALLS[name], _ret(RET_TRACE | SYSCALLS[name]))
-    for name in PATH_SERVED:
+        program.when(numbers[name], _ret(RET_TRACE | numbers[name]))
+    for name in PATH_SERVED + arch.legacy_served:
         block = _Program()  # cookie -> USER_NOTIF (descriptor answer), else TRACE
         block.load(56)
         block.jeq(low, 0, 3)
         block.load(60)
         block.jeq(high, 0, 1)
         block.ret(RET_USER_NOTIF)
-        block.ret(RET_TRACE | SYSCALLS[name])
-        program.when(SYSCALLS[name], block)
+        block.ret(RET_TRACE | numbers[name])
+        program.when(numbers[name], block)
     program.ret(RET_TRACE | DEFAULT_TRACE_DATA)
     return program.assemble()
 
 
-def compile_f2() -> bytes:
+def compile_f2(arch: ArchProfile = AARCH64) -> bytes:
     """F2: installed after the listener hand-over; refuses the hand-over
     calls from then on (stacked filters take the strictest result)."""
     program = _Program()
     program.load(0)
     for name in STAGE_ONLY:
-        program.when(SYSCALLS[name], _ret(RET_ERRNO | errno.EPERM))
+        program.when(arch.syscalls[name], _ret(RET_ERRNO | errno.EPERM))
     program.ret(RET_ALLOW)
     return program.assemble()
 
 
-def policy_identity() -> str:
-    """The policy identity (tables and the compiled bytes with a zero cookie)."""
+def policy_identity(arch: ArchProfile = AARCH64) -> str:
+    """The policy identity (tables and the compiled bytes with a zero cookie).
+    The aarch64 rows are unchanged; another profile adds its own rows."""
     rows = {
-        "arch": "aarch64",
+        "arch": arch.name,
         "kernel_allowed": list(KERNEL_ALLOWED),
         "stage_only": list(STAGE_ONLY),
         "descriptor_served": list(DESCRIPTOR_SERVED),
@@ -385,10 +370,22 @@ def policy_identity() -> str:
         "ioctl": list(IOCTL_ALLOWED),
         "fcntl": list(FCNTL_ALLOWED),
         "prctl": list(PRCTL_ALLOWED),
-        "f1": hashlib.sha256(compile_f1(0)).hexdigest(),
-        "f2": hashlib.sha256(compile_f2()).hexdigest(),
+        "f1": hashlib.sha256(compile_f1(0, arch)).hexdigest(),
+        "f2": hashlib.sha256(compile_f2(arch)).hexdigest(),
         "kernel_view_absent": sorted(KERNEL_VIEW_ABSENT),
     }
+    if arch is not AARCH64:
+        rows.update(
+            audit_arch=arch.audit_arch,
+            kill_x32=arch.kill_x32,
+            numbers=sorted(arch.syscalls.items()),
+            kernel_allowed_extra=list(arch.kernel_allowed_extra),
+            refused_eperm_extra=list(arch.refused_eperm_extra),
+            refused_enosys_extra=list(arch.refused_enosys_extra),
+            argument_checked_extra=[[n, o, list(v), e] for n, o, v, e in arch.argument_checked_extra],
+            legacy_served=list(arch.legacy_served),
+            stat_layout=arch.stat_layout,
+        )
     return _digest(rows)
 
 
@@ -453,7 +450,9 @@ def dumpable() -> int:
 # Support (refuses BEFORE any execution; distinct from deadline expiry)
 
 
-SUPPORTED_ARCHITECTURES = ("aarch64",)
+# QUALIFIED profiles only (native positive executed and reviewed). x86_64 is
+# implemented but unqualified: it refuses typed before any probe or stage.
+SUPPORTED_ARCHITECTURES = tuple(name for name, item in PROFILES.items() if item.qualified)
 
 
 def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = None) -> dict:
@@ -465,6 +464,7 @@ def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = N
     facts: dict[str, Any] = {"platform": sys.platform, "arch": platform.machine()}
     if not sys.platform.startswith("linux") or platform.machine() not in SUPPORTED_ARCHITECTURES:
         return facts
+    numbers = profile_for().syscalls
     reader, writer = os.pipe2(os.O_CLOEXEC)
     pid = os.fork()
     if pid == 0:  # pragma: no cover - disposable child
@@ -478,12 +478,12 @@ def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = N
                 simulate()
             for label, action in (("user_notif", RET_USER_NOTIF), ("trace", RET_TRACE)):
                 value = ctypes.c_uint32(action)
-                code = library.syscall(SYSCALLS["seccomp"], 2, 0, ctypes.byref(value))
+                code = library.syscall(numbers["seccomp"], 2, 0, ctypes.byref(value))
                 result[f"action_{label}"] = code == 0
             allow = _Program()
             allow.ret(RET_ALLOW)
             _code, header = _filter_pointer(allow.assemble())
-            listener = library.syscall(SYSCALLS["seccomp"], 1, 8, header)
+            listener = library.syscall(numbers["seccomp"], 1, 8, header)
             result["new_listener"] = listener >= 0
             if listener >= 0:
                 try:
@@ -494,11 +494,11 @@ def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = N
             spare = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             buffer = ctypes.create_string_buffer(256)
             result["null_path_statx"] = (
-                library.syscall(SYSCALLS["statx"], spare, None, AT_EMPTY_PATH, 0x7FF, buffer) == 0
+                library.syscall(numbers["statx"], spare, None, AT_EMPTY_PATH, 0x7FF, buffer) == 0
             )
             high = fcntl.fcntl(spare, fcntl.F_DUPFD_CLOEXEC, 4000)
             closed = library.syscall(
-                SYSCALLS["close_range"], ctypes.c_uint(high), ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
+                numbers["close_range"], ctypes.c_uint(high), ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
             )
             result["close_range"] = closed == 0 and not _fd_open(high)
         except BaseException as exc:  # noqa: BLE001 - reported as a fact
@@ -540,7 +540,22 @@ def require_support(deadline: Deadline, *, simulate=None) -> dict:
     """Typed refusal BEFORE any provider execution when a required feature is
     absent. Missing NULL-path statx is a typed refusal (an OPEN blocker for
     that cell), never a new kernel minimum and never a fallback."""
+    if sys.platform.startswith("win"):  # UNQUALIFIED design; typed refusal
+        from literate_ai.source_intelligence_windows import require_windows_support
+
+        require_windows_support(deadline)
+    if sys.platform == "darwin":  # BLOCKED (creating custody); typed refusal
+        from literate_ai.source_intelligence_darwin import require_darwin_support
+
+        require_darwin_support(deadline)
     facts = support_facts(deadline, simulate=simulate)
+    profile = PROFILES.get(facts["arch"]) if facts["platform"].startswith("linux") else None
+    if profile is not None and not profile.qualified:
+        _refuse(
+            UNAVAILABLE,
+            f"{profile.unqualified_reason}; refused before any execution "
+            "(an open release blocker, not completion)",
+        )
     if not facts["platform"].startswith("linux") or facts["arch"] not in SUPPORTED_ARCHITECTURES:
         _refuse(
             UNAVAILABLE,
@@ -854,8 +869,11 @@ class OutputStore:
 
 
 class Ports:
-    def __init__(self, pidfd_getter: Callable[[], int | None] = lambda: None):
+    def __init__(
+        self, pidfd_getter: Callable[[], int | None] = lambda: None, arch: ArchProfile = AARCH64
+    ):
         self._pidfd = pidfd_getter
+        self.arch = arch
 
     def ptrace(self, request, tid, address=None, data=None) -> int:
         result = _libc().ptrace(request, tid, address, data)
@@ -867,20 +885,32 @@ class Ports:
         return result
 
     def registers(self, tid) -> list[int]:
-        buffer = (ctypes.c_uint64 * 34)()
-        vector = (ctypes.c_uint64 * 2)(ctypes.addressof(buffer), 272)
+        words = self.arch.regset_words
+        buffer = (ctypes.c_uint64 * words)()
+        vector = (ctypes.c_uint64 * 2)(ctypes.addressof(buffer), words * 8)
         self.ptrace(PT_GETREGSET, tid, NT_PRSTATUS, ctypes.addressof(vector))
+        if vector[1] != words * 8:
+            raise OSError(errno.EIO, "the tracee register set is not the profile's layout")
         return list(buffer)
 
     def set_registers(self, tid, registers) -> None:
-        buffer = (ctypes.c_uint64 * 34)(*[value & 0xFFFFFFFFFFFFFFFF for value in registers])
-        vector = (ctypes.c_uint64 * 2)(ctypes.addressof(buffer), 272)
+        words = self.arch.regset_words
+        if len(registers) != words:
+            raise ValueError("a register set of the wrong profile layout")
+        buffer = (ctypes.c_uint64 * words)(*[value & 0xFFFFFFFFFFFFFFFF for value in registers])
+        vector = (ctypes.c_uint64 * 2)(ctypes.addressof(buffer), words * 8)
         self.ptrace(PT_SETREGSET, tid, NT_PRSTATUS, ctypes.addressof(vector))
 
     def set_number(self, tid, number) -> None:
-        value = ctypes.c_int(number)
-        vector = (ctypes.c_uint64 * 2)(ctypes.addressof(value), 4)
-        self.ptrace(PT_SETREGSET, tid, NT_ARM_SYSTEM_CALL, ctypes.addressof(vector))
+        if self.arch.number_regset is not None:  # aarch64: NT_ARM_SYSTEM_CALL
+            value = ctypes.c_int(number)
+            vector = (ctypes.c_uint64 * 2)(ctypes.addressof(value), 4)
+            self.ptrace(PT_SETREGSET, tid, self.arch.number_regset, ctypes.addressof(vector))
+            return
+        # x86_64: the number IS orig_rax in NT_PRSTATUS (-1 skips the call).
+        registers = self.registers(tid)
+        registers[self.arch.nr] = number & 0xFFFFFFFFFFFFFFFF
+        self.set_registers(tid, registers)
 
     def operation(self, tid) -> int:
         buffer = ctypes.create_string_buffer(96)
@@ -959,6 +989,11 @@ class Broker:
     The only other threads are the deadline watchdog (it sends SIGKILL via
     the pidfd) and the bounded stdout/stderr drains."""
 
+    # The qualified profile unless the instance names another (a broker made
+    # without __init__, as unit harnesses do, stays the aarch64 profile).
+    arch: ArchProfile = AARCH64
+    sys = AARCH64.syscalls
+
     def __init__(
         self,
         namespace: ProviderNamespace,
@@ -970,14 +1005,19 @@ class Broker:
         deadline: Deadline,
         ports: Ports | None = None,
         stream_limit: int = STREAM_LIMIT,
+        arch: ArchProfile | None = None,
     ):
+        # The provider runs on THIS host's architecture: one reviewed profile
+        # for the policy, the registers, the rewind and the stat layout.
+        self.arch = arch or profile_for() or AARCH64
+        self.sys = self.arch.syscalls
         self.namespace = namespace
         self.outputs = outputs
         self.loader = loader
         self.argv = list(argv)
         self.environment = dict(environment)
         self.deadline = deadline
-        self.ports = ports or Ports(lambda: getattr(self, "pidfd", None))
+        self.ports = ports or Ports(lambda: getattr(self, "pidfd", None), self.arch)
         self.stream_limit = stream_limit
         self.cookie = int.from_bytes(os.urandom(8), "little") | 1
         self.cwd = namespace.cwd
@@ -1016,6 +1056,8 @@ class Broker:
     # ----------------------------------------------------------- launch
     def launch(self) -> None:
         self.deadline.require("provider launch")
+        if not self.arch.qualified or self.arch is not profile_for():
+            _refuse(UNAVAILABLE, self.arch.unqualified_reason or "the broker profile is not this host's")
         library = _libc()
         co_r, co_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
         os.set_blocking(co_w, True)  # provider end blocks; broker end never does
@@ -1025,8 +1067,9 @@ class Broker:
         out_r, out_w = os.pipe2(os.O_CLOEXEC)
         err_r, err_w = os.pipe2(os.O_CLOEXEC)
         parent_socket, child_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        f1_code, f1 = _filter_pointer(compile_f1(self.cookie))
-        f2_code, f2 = _filter_pointer(compile_f2())
+        f1_code, f1 = _filter_pointer(compile_f1(self.cookie, self.arch))
+        f2_code, f2 = _filter_pointer(compile_f2(self.arch))
+        numbers = self.sys
         argv = [item.encode() for item in self.argv]
         envp = [f"{key}={value}".encode() for key, value in sorted(self.environment.items())]
         c_argv = (ctypes.c_char_p * (len(argv) + 1))(*argv, None)
@@ -1050,7 +1093,7 @@ class Broker:
                 for kept in keep + [None]:
                     low, high = previous + 1, 0xFFFFFFFF if kept is None else kept - 1
                     if low <= high and library.syscall(
-                        SYSCALLS["close_range"], ctypes.c_uint(low), ctypes.c_uint(high), ctypes.c_uint(0)
+                        numbers["close_range"], ctypes.c_uint(low), ctypes.c_uint(high), ctypes.c_uint(0)
                     ) != 0:
                         os._exit(126)
                     if kept is not None:
@@ -1066,14 +1109,14 @@ class Broker:
                 os.kill(os.getpid(), signal.SIGSTOP)
                 if library.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
                     os._exit(121)
-                listener = library.syscall(SYSCALLS["seccomp"], 1, 8, f1)
+                listener = library.syscall(numbers["seccomp"], 1, 8, f1)
                 if listener < 0:
                     os._exit(122)
                 socket.send_fds(handover, [b"L"], [listener])
                 os.close(listener)
-                if library.syscall(SYSCALLS["seccomp"], 1, 0, f2) != 0:
+                if library.syscall(numbers["seccomp"], 1, 0, f2) != 0:
                     os._exit(123)
-                library.syscall(SYSCALLS["execveat"], FD_IMAGE, empty, c_argv, c_envp, AT_EMPTY_PATH)
+                library.syscall(numbers["execveat"], FD_IMAGE, empty, c_argv, c_envp, AT_EMPTY_PATH)
                 os._exit(124)
             except BaseException:
                 os._exit(125)
@@ -1267,11 +1310,12 @@ class Broker:
 
     def _matches(self, pending: _Pending, tid: int, registers: list[int]) -> bool:
         number, arguments, pointer = pending.expect
+        arch = self.arch
         return (
             tid in self.tids
-            and registers[REG_NR] == number
-            and tuple(registers[:6]) == arguments
-            and registers[REG_PC] == pointer
+            and registers[arch.nr] == number
+            and tuple(arch.arguments(registers)) == arguments
+            and registers[arch.pc] == pointer
         )
 
     def _seccomp(self, tid: int, data: int) -> None:
@@ -1293,8 +1337,9 @@ class Broker:
                 return
             self._refuse_reentry(tid, pending, registers, data)
             return
-        number = registers[REG_NR]
-        name = SYSCALL_NAMES.get(number)
+        arch = self.arch
+        number = registers[arch.nr]
+        name = arch.names.get(number)
         if data == DEFAULT_TRACE_DATA:
             label = name or str(number)
             if label not in BENIGN_UNLISTED:
@@ -1304,28 +1349,38 @@ class Broker:
         if name is None or data != number:
             self._abort(f"trace_data_mismatch:{number}:{data}")
             return
+        arguments = arch.arguments(registers)
         if name in SIGNAL_CHECKED:
-            target_ok = registers[0] == self.leader if name == "tgkill" else registers[0] in self.tids
+            target = arguments[0]
+            target_ok = target == self.leader if name == "tgkill" else target in self.tids
             if target_ok:
                 self.ports.resume(tid)
             else:
                 self._skip(tid, registers, -errno.EPERM)
             return
-        self.pending[tid] = _Pending("gen", registers, generator=self._handler(name, registers))
+        # A legacy path call (x86_64 ``open``, ``stat``, ...) is answered as its
+        # ``*at`` form; the ORIGINAL registers stay the pending request.
+        handled, view, legacy = arch.canonical(name, arguments)
+        if legacy:
+            self._count(self.served, f"legacy:{name}")
+        self.pending[tid] = _Pending(
+            "gen", registers, generator=self._handler(handled, view, legacy=legacy)
+        )
         self._advance(tid, None)
 
     def _refuse_reentry(self, tid, pending, registers, data) -> None:
         expected = pending.expect[0] if pending.expect else None
+        names, observed = self.arch.names, registers[self.arch.nr]
         self.ports.set_number(tid, -1)  # the unexpected call can never run
         self._abort(
             "reentry_mismatch:"
-            f"{SYSCALL_NAMES.get(expected, expected)}->"
-            f"{SYSCALL_NAMES.get(registers[REG_NR], registers[REG_NR])}:{pending.kind}:{data}"
+            f"{names.get(expected, expected)}->"
+            f"{names.get(observed, observed)}:{pending.kind}:{data}"
         )
 
     def _skip(self, tid, registers, value) -> None:
         changed = list(registers)
-        changed[0] = value & 0xFFFFFFFFFFFFFFFF
+        changed[self.arch.result] = value & 0xFFFFFFFFFFFFFFFF
         self.ports.set_registers(tid, changed)
         self.ports.set_number(tid, -1)
         self.ports.resume(tid)
@@ -1343,20 +1398,21 @@ class Broker:
         self._inject(tid, number, arguments)
 
     def _inject(self, tid: int, number: int, arguments) -> None:
+        arch = self.arch
         pending = self.pending[tid]
         registers = list(pending.saved)
-        for position, value in enumerate(arguments):
-            registers[position] = value & 0xFFFFFFFFFFFFFFFF
+        values = list(arguments) + list(arch.arguments(pending.saved))[len(arguments):]
+        arch.place_arguments(registers, values)
         if pending.at == "entry":
             self.ports.set_registers(tid, registers)
             self.ports.set_number(tid, number)
             pending.at = "exit"
             self.ports.step_syscall(tid)
             return
-        registers[REG_PC] = pending.saved[REG_PC] - 4  # re-execute the svc
-        registers[REG_NR] = number
+        # Re-execute the syscall instruction (svc / syscall) with ``number``.
+        arch.rewind_to(registers, number, pending.saved[arch.pc])
         self.ports.set_registers(tid, registers)
-        pending.expect = (number, tuple(registers[:6]), pending.saved[REG_PC])
+        pending.expect = (number, tuple(arch.arguments(registers)), pending.saved[arch.pc])
         self.ports.step_syscall(tid)
 
     def _on_syscall_stop(self, tid: int) -> None:
@@ -1380,12 +1436,13 @@ class Broker:
         if operation != OP_EXIT:
             self._abort("unexpected_syscall_operation")
             return
+        arch = self.arch
         if pending.kind == "gen":
-            self._advance(tid, _signed(registers[0]))
+            self._advance(tid, _signed(registers[arch.result]))
             return
         if pending.kind in ("fd_done", "restore"):
-            registers[5] = pending.saved[5]  # scrub the cookie
-            registers[1] = pending.saved[1]  # and a NULL-path rewrite
+            registers[arch.args[5]] = pending.saved[arch.args[5]]  # scrub the cookie
+            registers[arch.args[1]] = pending.saved[arch.args[1]]  # and a NULL-path rewrite
             self.ports.set_registers(tid, registers)
             del self.pending[tid]
             self.ports.resume(tid)
@@ -1394,9 +1451,11 @@ class Broker:
         self._abort(f"unexpected_exit_stop:{pending.kind}")
 
     def _answer(self, tid: int, answer) -> None:
+        arch = self.arch
         pending = self.pending[tid]
         saved, at = pending.saved, pending.at
         kind = answer[0]
+        original = (saved[arch.nr], tuple(arch.arguments(saved)), saved[arch.pc])
         if kind in ("errno", "value"):
             value = -answer[1] if kind == "errno" else answer[1]
             del self.pending[tid]
@@ -1404,7 +1463,7 @@ class Broker:
                 self._skip(tid, saved, value)
             else:
                 registers = list(saved)
-                registers[0] = value & 0xFFFFFFFFFFFFFFFF
+                registers[arch.result] = value & 0xFFFFFFFFFFFFFFFF
                 self.ports.set_registers(tid, registers)
                 self.ports.resume(tid)
             self._release(tid)
@@ -1416,21 +1475,19 @@ class Broker:
                 self._release(tid)
                 return
             registers = list(saved)
-            registers[REG_PC] -= 4
+            arch.rewind_to(registers, saved[arch.nr], saved[arch.pc])
             self.ports.set_registers(tid, registers)
-            self.pending[tid] = _Pending(
-                "reentry", saved, expect=(saved[REG_NR], tuple(saved[:6]), saved[REG_PC])
-            )
+            self.pending[tid] = _Pending("reentry", saved, expect=original)
             self.ports.resume(tid)
             return
         if kind in ("fd", "rewrite_null"):
             registers = list(saved)
-            registers[5] = self.cookie
+            registers[arch.args[5]] = self.cookie
             if kind == "rewrite_null":
-                registers[1] = 0
+                registers[arch.args[1]] = 0
                 self.counters["rewrites"] += 1
             if at == "exit":
-                registers[REG_PC] -= 4
+                arch.rewind_to(registers, saved[arch.nr], saved[arch.pc])
             self.ports.set_registers(tid, registers)
             follow = _Pending(
                 "restore" if kind == "rewrite_null" else "fd",
@@ -1438,7 +1495,7 @@ class Broker:
                 descriptor=None if kind == "rewrite_null" else answer[1:4],
             )
             if at == "exit":
-                follow.expect = (saved[REG_NR], tuple(registers[:6]), saved[REG_PC])
+                follow.expect = (saved[arch.nr], tuple(arch.arguments(registers)), saved[arch.pc])
             self.pending[tid] = follow
             self.ports.step_syscall(tid)
             if at == "entry" and kind == "fd":
@@ -1457,13 +1514,15 @@ class Broker:
         identifier, task, _flags, number, arch, pointer = struct.unpack_from("<QIIiIQ", raw)
         arguments = struct.unpack_from("<6Q", raw, 32)
         saved = pending.saved
+        profile = self.arch
         if (
             task != tid
-            or number != saved[REG_NR]
-            or arch != AUDIT_ARCH_AARCH64
-            or pointer != saved[REG_PC]
+            or number != saved[profile.nr]
+            or arch != profile.audit_arch
+            or pointer != saved[profile.pc]
             or arguments[5] != self.cookie
-            or tuple(arguments[:5]) != tuple(value & 0xFFFFFFFFFFFFFFFF for value in saved[:5])
+            or tuple(arguments[:5])
+            != tuple(value & 0xFFFFFFFFFFFFFFFF for value in profile.arguments(saved)[:5])
         ):
             _ioctl(self.listener, NOTIF_SEND, struct.pack("<QqiI", identifier, 0, -errno.EPERM, 0))
             self._abort("notification_mismatch")
@@ -1491,7 +1550,7 @@ class Broker:
                 self._stick("copy_out_interference")
                 return errno.EFAULT
             length = PAGE - (pointer & (PAGE - 1))
-            written = yield (SYSCALLS["write"], [FD_COPY_OUT, pointer, length])
+            written = yield (self.sys["write"], [FD_COPY_OUT, pointer, length])
             if written < 0:
                 return errno.EFAULT
             if written == 0 or written > length or pipe_pending(self.co_r) != written:
@@ -1532,7 +1591,7 @@ class Broker:
             if written <= 0:
                 self._stick("copy_in_stalled")
                 return errno.EFAULT
-            count = yield (SYSCALLS["read"], [FD_COPY_IN, pointer + offset, written])
+            count = yield (self.sys["read"], [FD_COPY_IN, pointer + offset, written])
             self.counters["copy_in_chunks"] += 1
             if count != written:
                 leftover = pipe_pending(self.ci_w)
@@ -1551,14 +1610,14 @@ class Broker:
         size, cursor restored). Returns (directory key, cursor), None (not a
         directory proxy) or an errno."""
         self.counters["oracle"] += 1
-        seals = yield (SYSCALLS["fcntl"], [fd, F_GET_SEALS, 0])
+        seals = yield (self.sys["fcntl"], [fd, F_GET_SEALS, 0])
         if seals == -errno.EBADF:
             return errno.EBADF
         if seals != DIRECTORY_SEALS:
             return None
-        cursor = yield (SYSCALLS["lseek"], [fd, 0, os.SEEK_CUR])
-        size = yield (SYSCALLS["lseek"], [fd, 0, os.SEEK_END])
-        restored = yield (SYSCALLS["lseek"], [fd, cursor, os.SEEK_SET])
+        cursor = yield (self.sys["lseek"], [fd, 0, os.SEEK_CUR])
+        size = yield (self.sys["lseek"], [fd, 0, os.SEEK_END])
+        restored = yield (self.sys["lseek"], [fd, cursor, os.SEEK_SET])
         key = self.namespace.directory_by_size.get(size)
         if cursor < 0 or size < 0 or restored != cursor or key is None:
             self._stick("oracle_inconsistent")
@@ -1582,7 +1641,7 @@ class Broker:
         self._count(self.refused, f"{name}:{errno.errorcode.get(code, code)}")
         return ("errno", code)
 
-    def _handler(self, name: str, a: list[int]):
+    def _handler(self, name: str, a: list[int], *, legacy: bool = False):
         namespace, outputs = self.namespace, self.outputs
         if name == "getcwd":
             text = self.cwd.encode() + b"\0"
@@ -1598,13 +1657,16 @@ class Broker:
                 return ("continue",)
             if isinstance(found, int):
                 return ("errno", found)
-            failed = yield from self._g_copy_in(self._pack_stat(self._stat(found[0])), a[1])
+            failed = yield from self._g_copy_in(self._stat_bytes(self._stat(found[0])), a[1])
             return ("errno", failed) if failed else ("value", 0)
         position = 0 if name in ("truncate", "chdir", "execve") else 1
         dirfd = AT_FDCWD if position == 0 else _fd_argument(a[0])
         path = yield from self._g_string(a[position])
         if isinstance(path, int):
             return ("errno", path)
+        if legacy and path == "":
+            # A legacy path call has no AT_EMPTY_PATH form: the kernel's ENOENT.
+            return self._deny(name, path, errno.ENOENT)
         if name == "execveat":
             if (
                 not self.exec_done
@@ -1677,7 +1739,7 @@ class Broker:
             status = self._stat(key)
             if status is None:
                 return self._deny(name, key, errno.ENOENT)
-            data = self._pack_stat(status) if name == "newfstatat" else self._pack_statx(status)
+            data = self._stat_bytes(status) if name == "newfstatat" else self._pack_statx(status)
             failed = yield from self._g_copy_in(data, a[2] if name == "newfstatat" else a[4])
             self._count(self.served, name)
             return ("errno", failed) if failed else ("value", 0)
@@ -1752,7 +1814,7 @@ class Broker:
         failed = yield from self._g_copy_in(bytes(packed), buffer)
         if failed:
             return ("errno", failed)
-        moved = yield (SYSCALLS["lseek"], [fd, index, os.SEEK_SET])
+        moved = yield (self.sys["lseek"], [fd, index, os.SEEK_SET])
         if moved != index:
             self._stick("listing_cursor_update_failed")
             return ("errno", errno.EIO)
@@ -1774,12 +1836,12 @@ class Broker:
 
     @staticmethod
     def _pack_stat(status) -> bytes:
-        kind, mode, size, inode = status
-        return struct.pack(
-            "<QQIIIIQQqiiqqQqQqQII", 0xC2B, inode, mode, 2 if kind == "directory" else 1,
-            os.getuid(), os.getgid(), 0, 0, size, 4096, 0, (size + 511) // 512,
-            0, 0, 0, 0, 0, 0, 0, 0,
-        )
+        """The generic (aarch64) ``struct stat`` answer."""
+        return AARCH64.pack_stat(status, os.getuid(), os.getgid())
+
+    def _stat_bytes(self, status) -> bytes:
+        """``struct stat`` in THIS profile's layout (x86_64 differs)."""
+        return self.arch.pack_stat(status, os.getuid(), os.getgid())
 
     @staticmethod
     def _pack_statx(status) -> bytes:
@@ -1831,7 +1893,7 @@ class Broker:
             dict(self.served),
             dict(self.refused),
             {
-                "policy": policy_identity(),
+                "policy": policy_identity(self.arch),
                 "namespace": self.namespace.identity(),
                 "launch": _digest(
                     {"argv": self.argv, "environment": sorted(

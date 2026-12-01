@@ -549,12 +549,32 @@ def read_finite(
     regular file and, when given, the ORIGINAL observation
     ``(dev, ino, size)``; read EXACTLY the observed size in bounded chunks,
     each charged to ``deadline``; a 1-byte growth probe must see EOF; a
-    closing fstat must equal the opening one. Anything else refuses ``code``."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_BINARY", 0)
+    closing fstat must equal the opening one. Anything else refuses ``code``.
+
+    WINDOWS SEAM (unqualified; no native Windows run): there is no O_NOFOLLOW
+    or O_NONBLOCK, and no filesystem FIFO is reachable by a regular path. The
+    final component is observed first with ``stat_is_link_or_reparse`` (a
+    symlink, junction or any reparse point refuses) and the opened file's
+    identity must equal that observation."""
+    windows = os.name == "nt"
+    if windows:  # pragma: no cover - exercised on Windows only
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    else:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_BINARY", 0)
     if deadline is not None:
         # BEFORE the open (Codex counter codex-c2-empty-input-expiry-counter):
         # an expired budget never opens, and a zero-size input cannot succeed.
         deadline.require("bounded input open")
+    observed = None
+    if windows:  # pragma: no cover - exercised on Windows only
+        from literate_ai._filesystem import stat_is_link_or_reparse
+
+        try:
+            observed = os.lstat(path)
+        except OSError as exc:
+            raise ProjectSourceIntelligenceError(code, f"a bounded input is unavailable: {path}") from exc
+        if stat_is_link_or_reparse(observed) or not stat.S_ISREG(observed.st_mode):
+            raise ProjectSourceIntelligenceError(code, f"a bounded input is a link or reparse point: {path}")
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -563,6 +583,10 @@ def read_finite(
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode):
             raise ProjectSourceIntelligenceError(code, f"a bounded input is not a regular file: {path}")
+        if observed is not None and (opened.st_dev, opened.st_ino) != (
+            observed.st_dev, observed.st_ino
+        ):  # pragma: no cover - Windows only
+            raise ProjectSourceIntelligenceError(code, f"a bounded input was substituted: {path}")
         if expected is not None and (opened.st_dev, opened.st_ino, opened.st_size) != tuple(expected):
             raise ProjectSourceIntelligenceError(code, f"a bounded input was substituted: {path}")
         size = opened.st_size
