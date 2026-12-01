@@ -52,40 +52,42 @@ def digest(content: bytes) -> str:
 
 
 class ObservedPathCustody:
-    """M.OBSERVE (d): ONE operation's no-follow link/reparse observation.
+    """One update-base DECODE's no-follow link/reparse observation.
 
     ``initialized_records._project_path`` proves that no component of a
     project coordinate is a link or reparse point by ``lstat``-ing every
-    prefix. One metadata planning operation decodes the same update-base
-    checkpoint several times (scope pruning, inventory, reference base
-    transition), and every decode walked every entry twice (scopes and
-    sources). This record observes each distinct prefix coordinate AT MOST
-    ONCE per operation: the first use charges the active operation ledger
-    (``charged_captures``) BEFORE the ``lstat`` and records the verdict;
-    every later use DERIVES the same walk, in the same order and with the
-    same typed ``project.update_path_unsafe`` error, from that record.
+    prefix. A checkpoint decode walked every entry twice (scopes, then
+    sources), re-probing shared prefixes for every entry. With this record a
+    decode probes each distinct prefix coordinate once, in first-use order,
+    charging the active operation ledger (``charged_captures``) BEFORE each
+    ``lstat``, and derives later walks of the SAME decode from the record.
 
-    It is write-once and operation-scoped: never persisted, never shared
-    across operations, and it never substitutes an index, a directory stamp
-    or a name/subtree rule for the probe. Every operation (notably each
-    predecessor ``current()`` re-proof, which runs a fresh ``_read_selection``)
-    constructs a fresh instance. A probe that raises (anything but absence)
-    records nothing, so a later use repeats it and raises again.
+    Freshness: the record never outlives its decode. When the decode has
+    consumed it, ``still_equal`` re-probes every recorded coordinate (charged
+    again) AFTER the last derived walk, i.e. no earlier than the original
+    code's last live walk of that coordinate. Any difference, or any probe
+    that raises, discards the derived result and the caller re-runs the
+    original per-walk decode (``walking``) against the live tree, so its
+    result and typed error are exactly today's. Each decode boundary of an
+    operation (pruning, inventory, reference transition) builds its own
+    record. Never persisted; no index, stamp or name/subtree substitution.
+
+    ``memo=False`` is the original per-walk proof (every walk probes every
+    prefix) with each probe charged before the I/O: the fallback.
     """
 
-    __slots__ = ("_links",)
+    __slots__ = ("_links", "_memo")
 
-    def __init__(self) -> None:
-        self._links: dict[str, bool] = {}
+    def __init__(self, *, memo: bool = True) -> None:
+        self._links: dict[str, tuple[Path, str, bool]] = {}
+        self._memo = memo
 
     @property
     def observed(self) -> int:
-        """How many distinct coordinates this operation has probed."""
+        """How many distinct coordinates this decode has probed."""
         return len(self._links)
 
     def project_path(self, root: Path, relative: str) -> Path:
-        from literate_ai._filesystem import path_is_link_or_reparse
-
         from .project_updates import ProjectUpdateError
 
         path = root
@@ -94,20 +96,37 @@ class ObservedPathCustody:
             path /= part
             prefix = part if not prefix else prefix + "/" + part
             key = os.fspath(path)
-            link = self._links.get(key)
-            if link is None:
-                charge = _operation_charge()
-                if charge is not None:
-                    charge(root, prefix)
-                link = path_is_link_or_reparse(path)
-                self._links[key] = link
-            if link:
+            row = self._links.get(key) if self._memo else None
+            if row is None:
+                row = (root, prefix, _charged_link_probe(root, prefix, path))
+                if self._memo:
+                    self._links[key] = row
+            if row[2]:
                 raise ProjectUpdateError(
                     "project.update_path_unsafe",
                     "initialized framework path crosses a link or reparse point: "
                     f"{relative}",
                 )
         return path
+
+    def still_equal(self) -> bool:
+        """Re-probe every recorded coordinate now; False on any difference."""
+        for key, (root, prefix, link) in self._links.items():
+            try:
+                if _charged_link_probe(root, prefix, Path(key)) != link:
+                    return False
+            except OSError:
+                return False
+        return True
+
+
+def _charged_link_probe(root: Path, prefix: str, path: Path) -> bool:
+    from literate_ai._filesystem import path_is_link_or_reparse
+
+    charge = _operation_charge()
+    if charge is not None:
+        charge(root, prefix)
+    return path_is_link_or_reparse(path)
 
 
 def _operation_charge():
@@ -140,38 +159,31 @@ def safe_path(
 
 
 class UpdateBases:
-    def __init__(
-        self,
-        root: Path,
-        *,
-        custody: ObservedPathCustody | None = None,
-        context=None,
-    ):
+    def __init__(self, root: Path, *, observe_once: bool = False):
         """Read the live checkpoint.
 
-        ``custody``/``context``: the calling planning operation's own single
-        observation (link verdicts, project context); omitted, both are
-        observed here as before. Mutating owners never pass them.
+        ``observe_once`` (planning readers): this read and decode probe each
+        distinct link/reparse prefix once (``ObservedPathCustody``) instead
+        of once per entry walk. Writers keep the per-walk proof.
         """
         from .project_updates import ProjectUpdateError
 
         self.root = root
-        if context is None:
-            context = ProjectConfigurationStore.context(root)
-        elif context.root != root:
-            raise ValueError("update bases context belongs to another root")
+        context = ProjectConfigurationStore.context(root)
         self.checkpoint = (
             context.framework_path(CHECKPOINT).relative_to(root).as_posix()
         )
         self.metadata_prefix = (
             context.framework_path(".literate").relative_to(root).as_posix() + "/"
         )
-        path = safe_path(root, self.checkpoint, custody)
+        path = safe_path(root, self.checkpoint)
         if path.is_file() and path.stat().st_size > MAX_BYTES:
             raise ProjectUpdateError(
                 "project.update_base_oversized", "update baseline exceeds byte limit"
             )
-        self._decode(path.read_bytes() if path.is_file() else None, custody=custody)
+        self._decode(
+            path.read_bytes() if path.is_file() else None, observe_once=observe_once
+        )
 
     @classmethod
     def from_observed(
@@ -181,7 +193,7 @@ class UpdateBases:
         *,
         maximum_entries: int | None = None,
         context=None,
-        custody: ObservedPathCustody | None = None,
+        observe_once: bool = False,
     ) -> UpdateBases:
         """Decode an already bounded observation without reopening its checkpoint.
 
@@ -202,7 +214,9 @@ class UpdateBases:
         result.metadata_prefix = (
             context.framework_path(".literate").relative_to(root).as_posix() + "/"
         )
-        result._decode(content, maximum_entries=maximum_entries, custody=custody)
+        result._decode(
+            content, maximum_entries=maximum_entries, observe_once=observe_once
+        )
         return result
 
     def _decode(
@@ -210,7 +224,32 @@ class UpdateBases:
         content: bytes | None,
         *,
         maximum_entries: int | None = None,
-        custody: ObservedPathCustody | None = None,
+        observe_once: bool = False,
+    ) -> None:
+        """Decode; ``observe_once`` probes each link prefix once, then
+        re-proves the record after use and otherwise falls back to the
+        original per-walk decode (see ``ObservedPathCustody``)."""
+        if not observe_once:
+            self._decode_with(content, maximum_entries, None)
+            return
+        from .project_updates import ProjectUpdateError
+
+        custody = ObservedPathCustody()
+        try:
+            self._decode_with(content, maximum_entries, custody)
+        except (ProjectUpdateError, OSError):
+            # Refusals are never derived from the record: the original walk
+            # decides them against the live tree (charged probes).
+            self._decode_with(content, maximum_entries, ObservedPathCustody(memo=False))
+            return
+        if not custody.still_equal():
+            self._decode_with(content, maximum_entries, ObservedPathCustody(memo=False))
+
+    def _decode_with(
+        self,
+        content: bytes | None,
+        maximum_entries: int | None,
+        custody: ObservedPathCustody | None,
     ) -> None:
         from .project_updates import ProjectUpdateError
 

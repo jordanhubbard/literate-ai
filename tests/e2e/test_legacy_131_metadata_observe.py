@@ -1,11 +1,13 @@
-"""Published-1.3.1 FIXTURE evidence: metadata M.OBSERVE (one observation per operation).
+"""Published-1.3.1 FIXTURE evidence: update-base decode link custody (metadata).
 
 One metadata selection (``_read_selection``) decodes the update-base checkpoint
 for scope pruning, the inventory and the reference base transition. Each decode
-used to walk every entry's link/reparse prefixes twice (scopes and sources),
-so the S1 copy spent ~5.9k of ~9.6k stat calls per proof there. The selection
-now observes each distinct coordinate ONCE (``ObservedPathCustody``), charged
-before I/O to the active operation ledger, and derives every decode from it.
+walked every entry's link/reparse prefixes twice (scopes and sources), so the
+S1 copy spent ~5.9k of ~9.6k stat calls per proof there. Each decode now
+probes each distinct coordinate once, charged before I/O to the active
+operation ledger, re-proves the record after use and otherwise falls back to
+the original walk (``ObservedPathCustody``). This is a narrower update-base
+prefix optimization, NOT the full M.OBSERVE/pure-DERIVE contract.
 
 Counters here: probe/charge ledger per operation; byte-identical plan, content
 and typed refusals against the original per-decode walk; every predecessor
@@ -16,6 +18,7 @@ Metadata-owner level only. FIXTURE evidence only: not qualification. A missing
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import shutil
@@ -118,24 +121,25 @@ class Legacy131MetadataObserveTests(unittest.TestCase):
             return type(exc).__name__, exc.code, str(exc)
         self.fail("expected a typed refusal")
 
-    def test_one_selection_probes_each_update_base_coordinate_once(self):
+    def test_each_decode_probes_each_coordinate_once_and_reproves_it(self):
         root = self.copy()
         expected = {str(root / path) for path in self.entry_prefixes(root)}
         with self.ledger() as log:
             plan, _ = self.select(root)
         self.assertTrue(plan["applicable"])
-        probes = [path for kind, path in log if kind == "probe"]
-        self.assertEqual(len(probes), len(set(probes)), "a coordinate re-probed")
+        probes = collections.Counter(path for kind, path in log if kind == "probe")
         self.assertEqual(set(probes), expected)
-        # The S1 checkpoint names hundreds of entries; three decodes used to
-        # walk each twice (~5.9k probes). One observation is the prefix set.
-        self.assertLess(len(probes), 1000)
-        charged = set()
+        # Three decode boundaries (pruning, inventory, reference transition),
+        # each: one observation + one after-use re-proof per coordinate. The
+        # original walked every entry's prefixes twice per decode (~5.9k).
+        self.assertEqual(set(probes.values()), {6})
+        charged = collections.Counter()
         for kind, path in log:
             if kind == "charge":
-                charged.add(path)
+                charged[path] += 1
             else:
-                self.assertIn(path, charged, f"probe before its charge: {path}")
+                self.assertGreater(charged[path], 0, f"probe before charge: {path}")
+                charged[path] -= 1
 
     def test_plan_content_and_identity_equal_the_original_walk(self):
         root = self.copy()
@@ -145,32 +149,34 @@ class Legacy131MetadataObserveTests(unittest.TestCase):
         self.assertEqual(after[0], before[0])
         self.assertEqual(after[1], before[1])
 
-    def test_placeholder_and_oracle_probes_are_observed_once_and_charged(self):
-        from literate_ai.adapters import project_layout_migration as migration
-        from literate_ai.adapters.project_layout_planning import (
-            charged_captures,
-            plan_project_layout,
-        )
-        from literate_ai.projects import ProjectConfigurationStore
+    def test_link_appearing_between_decode_boundaries_refuses_identically(self):
+        # Mid-operation namespace change: after the pruning decode, an
+        # update-base prefix becomes a symlink before the inventory decode.
+        from literate_ai.adapters import update_merge
 
-        root = self.copy()
-        files = {row["path"]: row for row in plan_project_layout(root)["members"]}
-        definition = ProjectConfigurationStore.discover(root).definition
-        charged = []
-        with charged_captures(lambda _root, relative: charged.append(relative)):
-            probes = migration._observe_initializer_probes(root, files)
-        self.assertEqual(len(charged), len(set(charged)))
-        self.assertEqual(set(charged), {*probes["exists"], *probes["nodes"]})
-        with self.assertRaises(TypeError):
-            probes["exists"]["x"] = True
-        self.assertEqual(
-            migration._initializer_placeholders(root, definition, files, probes),
-            migration._initializer_placeholders(root, definition, files),
-        )
-        self.assertEqual(
-            migration._initializer_starter_oracle(root, definition, files, probes),
-            {migration._V131_STARTER_ORACLE},
-        )
+        decode = update_merge.UpdateBases._decode
+        refusals = []
+        for original in (True, False):
+            root = self.copy()
+            value = json.loads((root / _CHECKPOINT).read_bytes())
+            entry = sorted(value["catalog"] or value["framework"])[0]
+            parent = (root / entry).parent
+            calls = []
+
+            def mutate(bases, *args, parent=parent, calls=calls, **kwargs):
+                decode(bases, *args, **kwargs)
+                calls.append(1)
+                if len(calls) == 1:
+                    moved = parent.with_name(parent.name + ".real")
+                    parent.rename(moved)
+                    parent.symlink_to(moved, target_is_directory=True)
+
+            with (
+                self.original_walk() if original else _nothing(),
+                patch.object(update_merge.UpdateBases, "_decode", mutate),
+            ):
+                refusals.append(self.refusal(lambda root=root: self.select(root)))
+        self.assertEqual(refusals[0], refusals[1])
 
     def test_every_currentness_reproof_observes_afresh(self):
         from literate_ai.adapters import project_layout_predecessor as predecessor
@@ -182,9 +188,9 @@ class Legacy131MetadataObserveTests(unittest.TestCase):
         for _ in range(2):
             with self.ledger() as log:
                 value.require_current()
-            probes = [path for kind, path in log if kind == "probe"]
-            self.assertEqual(len(probes), len(set(probes)))
+            probes = collections.Counter(path for kind, path in log if kind == "probe")
             self.assertEqual(set(probes), expected)
+            self.assertEqual(set(probes.values()), {6})
 
     def test_changed_candidate_refusal_is_identical_to_the_original(self):
         from literate_ai.adapters import project_layout_predecessor as predecessor
