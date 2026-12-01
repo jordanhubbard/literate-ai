@@ -187,9 +187,9 @@ class OriginalComponentOpeningTests(unittest.TestCase):
         original = ProjectConfigurationStore._open_and_acquire
         calls = []
 
-        def acquire(instance, path):
+        def acquire(instance, path, **options):
             calls.append(path)
-            return original(instance, path)
+            return original(instance, path, **options)
 
         with patch.object(ProjectConfigurationStore, "_open_and_acquire", acquire):
             with ProjectConfigurationStore.layout_lock(self.root):

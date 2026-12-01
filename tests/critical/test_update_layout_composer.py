@@ -654,6 +654,70 @@ class PendingQualificationChannelTests(unittest.TestCase):
             "project.layout.pending_qualification_unrecorded",
         )
 
+    def test_real_canonical_v1_envelope_recovers_unrecorded_typed(self):
+        """REAL @1 fixture (CURRENT-source, not published 1.3.1): the apply
+        publishes a genuine canonical @1 envelope through the actual staged
+        exclusive publisher with the @1 schema and the @1 record (no
+        ``pending_qualification`` field; the historical @1 publisher at
+        5799fba28^ differs from today's only by that field's check and the
+        schema constant). The process crashes after commit (live envelope) or
+        after the envelope's archival (decoded from history); recovery decodes
+        the on-disk @1 record with the real strict decoder (no decoded-value
+        substitution) and reports ``pending_qualification: null`` plus the
+        typed ``pending_qualification_unrecorded``."""
+        import json
+
+        from literate_ai.adapters import project_layout_update_envelope as stored
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+
+        original = stored.publish_envelope
+
+        def publish_v1(coordination, record):
+            record = {
+                key: value
+                for key, value in record.items()
+                if key != "pending_qualification"
+            }
+            with (
+                patch.object(stored, "SCHEMA", stored.SCHEMA_V1),
+                patch.object(stored, "_pending_rows_valid", lambda _rows: True),
+            ):
+                return original(coordination, record)
+
+        class Crash(BaseException):
+            pass
+
+        for stage in ("committed", "envelope-archived"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                plan = self._with((_PENDING,))
+
+                def crash(owner, stage=stage):
+                    if owner == stage:
+                        raise Crash
+
+                with patch.object(stored, "publish_envelope", publish_v1):
+                    with self.assertRaises(Crash):
+                        self.apply(plan, after_step=crash, audit=passing_audit)
+                if stage == "committed":
+                    record = stored.envelope_path(layout_coordination(self.root))
+                    raw = json.loads((record / "envelope.json").read_bytes())
+                else:
+                    (raw,) = stored.find_archived_committed(
+                        self.root, update_plan_identity=plan["update_plan_identity"]
+                    )
+                self.assertEqual(raw["schema"], stored.SCHEMA_V1)
+                self.assertNotIn("pending_qualification", raw)
+                result = composer.recover_update_layout(
+                    self.root, plan["update_plan_identity"], steps=self.steps
+                )
+                self.assertEqual(result["status"], "applied", result)
+                self.assertIsNone(result["pending_qualification"])
+                self.assertEqual(
+                    result["pending_qualification_unrecorded"]["code"],
+                    "project.layout.pending_qualification_unrecorded",
+                )
+
     def test_envelope_decoder_is_strict_about_the_pending_aggregate(self):
         import json
 

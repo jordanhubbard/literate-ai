@@ -443,6 +443,142 @@ class CatalogPredecessorTests(unittest.TestCase):
                     [p for p in published if ".literate" not in p.parts], published
                 )
 
+    def _stage_swap_counter(self, prefix, arm):
+        """Real substitution of an owner's top stage (core-15 Codex leads):
+        the stage path is renamed outside and a FOREIGN 0700 stage with
+        pre-made 0700 areas is installed, so that any path-based staged write
+        would land in it. ``arm(swap)`` decides WHEN. Returns the outcome."""
+        from literate_ai.adapters import project_layout_filesystem as common
+
+        record = {}
+
+        def swap():
+            held = [root for root, _fds in common._HELD_STAGE.get()]
+            if record or len(held) != 1 or not held[0].name.startswith(prefix):
+                return
+            stage = held[0]
+            original = self.root.parent / f"original{prefix}"
+            record.update(stage=stage, original=original)
+            os.rename(stage, original)
+            stage.mkdir(mode=0o700)
+            for area in os.listdir(original):
+                (stage / area).mkdir(mode=0o700)
+            record["foreign"] = {
+                str(path.relative_to(stage)): path.lstat().st_ino
+                for path in [stage, *stage.iterdir()]
+            }
+            record["original_members"] = sorted(os.listdir(original))
+
+        plan = self.plan()
+        with arm(swap):
+            try:
+                record["result"] = self.apply(plan)
+            except Exception as error:  # the outcome is asserted below
+                record["error"] = error
+        return record
+
+    def _assert_stage_swap_refused(self, record, typed=True):
+        self.assertIn("stage", record, "the substitution was never injected")
+        outcome = record.get("result")
+        if outcome is not None:
+            self.assertNotEqual(outcome.get("status"), "applied", outcome)
+        if typed:
+            text = repr(record.get("error")) + repr(outcome)
+            self.assertIn("project.layout.directory_creation_unproved", text)
+        stage = record["stage"]
+        # The foreign stage and every foreign area are untouched (empty).
+        self.assertEqual(
+            {
+                str(path.relative_to(stage)): path.lstat().st_ino
+                for path in [stage, *stage.iterdir()]
+            },
+            record["foreign"],
+        )
+        for area in stage.iterdir():
+            self.assertEqual(os.listdir(area), [], area)
+        # The owner's original stage is preserved with its areas.
+        self.assertTrue(record["original"].is_dir())
+        self.assertTrue(
+            set(record["original_members"]) <= set(os.listdir(record["original"]))
+        )
+
+    def test_stage_swapped_after_the_helper_returns_is_never_written(self):
+        from contextlib import contextmanager
+
+        from literate_ai.adapters import project_layout_filesystem as common
+
+        real = common.hold_witnessed_staging
+        for prefix in (".catalog-placement-", ".framework-placement-"):
+            with self.subTest(owner=prefix):
+                self.setUp()
+
+                @contextmanager
+                def arm(swap, real=real):
+                    @contextmanager
+                    def holding(*arguments, **keywords):
+                        with real(*arguments, **keywords) as value:
+                            swap()
+                            yield value
+
+                    with patch.object(common, "hold_witnessed_staging", holding):
+                        yield
+
+                self._assert_stage_swap_refused(self._stage_swap_counter(prefix, arm))
+
+    def test_stage_swapped_at_the_first_source_read_is_never_written(self):
+        # Codex lead: the replacement is injected in the FIRST source read
+        # AFTER the initial stage binding, before the first payload open.
+        from contextlib import contextmanager
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        real = migration._file
+        for prefix in (".catalog-placement-", ".framework-placement-"):
+            with self.subTest(owner=prefix):
+                self.setUp()
+
+                @contextmanager
+                def arm(swap, real=real):
+                    def reading(path):
+                        swap()
+                        return real(path)
+
+                    with patch.object(migration, "_file", reading):
+                        yield
+
+                self._assert_stage_swap_refused(self._stage_swap_counter(prefix, arm))
+
+    def test_stage_swapped_at_journal_metadata_capture_is_never_published(self):
+        # Codex lead: the swap is injected while the intent's journal metadata
+        # is assembled (after the last stage binding). The journal node is the
+        # HELD stage's creation witness, so the strict native publication
+        # refuses the foreign stage, which is left unchanged.
+        from contextlib import contextmanager
+
+        from literate_ai.adapters import project_layout_continuation as catalog
+        from literate_ai.adapters import project_layout_framework_transaction as tx
+
+        for prefix, module, name in (
+            (".catalog-placement-", catalog, "_source_coordination"),
+            (".framework-placement-", tx, "_creation_witnesses"),
+        ):
+            with self.subTest(owner=prefix):
+                self.setUp()
+
+                @contextmanager
+                def arm(swap, module=module, name=name):
+                    real = getattr(module, name)
+
+                    def capturing(*arguments, **keywords):
+                        swap()
+                        return real(*arguments, **keywords)
+
+                    with patch.object(module, name, capturing):
+                        yield
+
+                record = self._stage_swap_counter(prefix, arm)
+                self._assert_stage_swap_refused(record, typed=False)
+
 
 class OwnerLockNormalizationTests(unittest.TestCase):
     """The ONE declared lock normalization is exact (synthetic inventories)."""
@@ -488,6 +624,54 @@ class OwnerLockNormalizationTests(unittest.TestCase):
                 self.assertEqual(
                     raised.exception.code, "project.layout.predecessor_invalid"
                 )
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class TransientEarlierInputCounterTests(unittest.TestCase):
+    setUp = CatalogPredecessorTests.setUp  # same fixture, no inherited tests
+    """Codex counter for the bracketed currentness proof (ae6949e91): an
+    earlier link's bound input (P_meta: the legacy root census) CHANGES inside
+    the later link's callback (P_cat re-plan) BEFORE that re-plan's nested
+    P_meta proof, and is RESTORED before the outer proof exits. The nested
+    proof must detect it (typed plan_stale); a transient invalid earlier input
+    is never silently consumed."""
+
+    def test_transient_earlier_input_inside_the_later_callback_is_refused(self):
+        from literate_ai.adapters import project_layout_predecessor as pred
+
+        original = pred.issue_predecessor
+        transient = self.root / "transient-metadata-input.txt"
+        armed = []
+
+        def issue(**values):
+            if values["owner"] == "catalog":
+                callback = values["current"]
+
+                def current():
+                    if not armed:
+                        return callback()
+                    transient.write_bytes(b"transient\n")
+                    try:
+                        return callback()
+                    finally:
+                        transient.unlink()
+
+                values["current"] = current
+            return original(**values)
+
+        with modeled_origin(), patch.object(pred, "issue_predecessor", issue):
+            with composer.planned_steps(
+                self.root, _DECISIONS, self.steps[:2]
+            ) as planned:
+                _metadata, catalog = planned
+                self.assertTrue(catalog.applicable, catalog.blockers)
+                catalog.predecessor.require_current()  # unarmed: current
+                armed.append(True)
+                with self.assertRaises(ProjectLayoutPlanError) as caught:
+                    catalog.predecessor.require_current()
+        self.assertEqual(caught.exception.code, "project.layout.plan_stale")
+        self.assertIn("metadata predecessor", caught.exception.message)
+        self.assertFalse(transient.exists())
 
 
 if __name__ == "__main__":

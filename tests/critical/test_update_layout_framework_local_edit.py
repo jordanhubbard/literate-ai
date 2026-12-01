@@ -173,13 +173,18 @@ class LocalEditFrameworkFileTests(LegacyFixture):
         from literate_ai.adapters import project_layout_local_edit as local
 
         for name, forge in (
-            ("absent", lambda **_kw: None),
+            ("absent", lambda *_args: None),
             (
                 "forged",
-                lambda **kw: local.LocalEditAuthorization(
-                    kw["update_plan_identity"],
-                    kw["framework_plan_identity"],
-                    local.MappingProxyType(dict(kw["dispositions"])),
+                lambda issued, framework, _binding: local.LocalEditAuthorization(
+                    issued.update_plan_identity,
+                    framework.plan_identity,
+                    local.MappingProxyType(
+                        {
+                            path: local.MappingProxyType(dict(row))
+                            for path, row in issued.local_edit_dispositions.items()
+                        }
+                    ),
                     "sha256:" + "4" * 64,
                 ),
             ),
@@ -294,6 +299,159 @@ class LocalEditGuardTests(unittest.TestCase):
 
         with self.assertRaises(ProjectLayoutPlanError):
             composer._local_edit_requirements((framework, Malformed()), planned)
+
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class DirectIssuerCustodyTests(LegacyFixture):
+    """Codex direct-issuer counter (codex-local-edit-direct-issuer-counter.json):
+    invented identities, owner or dispositions never obtain an accepted token;
+    only the composer's issued custody objects do (CORE ISSUER CUSTODY)."""
+
+    def setUp(self):
+        super().setUp()
+        edited = self.root / _EDITED
+        edited.write_bytes(edited.read_bytes() + b"\nA local project note.\n")
+        commit(self.root)
+
+    def issued(self, binder=None):
+        steps = (
+            composer.MetadataStep(),
+            framework_step(),
+            binder or DispositionStep(),
+        )
+        with modeled_origin():
+            plan, issued = composer._plan_update_layout(
+                self.root, _DECISIONS, steps=steps
+            )
+        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertEqual(issued.update_plan_identity, plan["update_plan_identity"])
+        return issued, issued.planned[1], issued.planned[2]
+
+    def refused(self, *args, **kwargs):
+        from literate_ai.adapters import project_layout_local_edit as local
+
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            local.issue_local_edit_authorization(*args, **kwargs)
+        self.assertIn(
+            raised.exception.code,
+            {
+                "project.layout.local_edit_disposition_pending",
+                "project.layout.local_edit_binding_invalid",
+            },
+        )
+
+    def test_codex_counter_invented_identities_and_owner_are_refused(self):
+        from literate_ai.adapters import project_layout_local_edit as local
+
+        invented = {
+            "update_plan_identity": "sha256:" + "1" * 64,
+            "framework_plan_identity": "sha256:" + "2" * 64,
+            "dispositions": {
+                _EDITED: {
+                    "disposition": "local-only",
+                    "owner": "invented-content-owner",
+                    "plan_identity": "sha256:" + "3" * 64,
+                }
+            },
+        }
+        self.refused(**invented)
+        # Nothing was registered, so the mutating owner's boundary refuses
+        # a token built from the same invented data.
+        token = local.LocalEditAuthorization(
+            invented["update_plan_identity"],
+            invented["framework_plan_identity"],
+            local.MappingProxyType(
+                {_EDITED: local.MappingProxyType(invented["dispositions"][_EDITED])}
+            ),
+            "sha256:" + "4" * 64,
+        )
+        with self.assertRaises(ProjectLayoutPlanError):
+            local.require_local_edit_authorization(
+                token,
+                framework_plan_identity=invented["framework_plan_identity"],
+                paths={_EDITED},
+            )
+
+    def test_constructed_update_plan_custody_is_refused(self):
+        issued, framework, binding = self.issued()
+        forged = composer.IssuedUpdatePlan(
+            issued.update_plan_identity,
+            issued.selected,
+            issued.planned,
+            issued.closures,
+            issued.local_edit_dispositions,
+        )
+        self.refused(forged, framework, binding)
+
+    def test_foreign_or_copied_step_plans_are_refused(self):
+        import dataclasses
+
+        issued, framework, binding = self.issued()
+        self.refused(issued, dataclasses.replace(framework), binding)
+        self.refused(issued, framework, dataclasses.replace(binding))
+        self.refused(issued, binding, framework)  # order: binding after framework
+        invented = composer.StepPlan(
+            "invented-content-owner", "sha256:" + "3" * 64, ()
+        )
+        self.refused(issued, framework, invented)
+
+    def test_mutated_closure_after_issue_is_refused(self):
+        issued, framework, binding = self.issued()
+        row = next(
+            effect["row"]
+            for effect in framework.effects
+            if type(effect.get("row")) is dict
+            and effect["row"].get("owner") == "local-edit-framework-file"
+        )
+        row["projection"] = "invented"
+        self.refused(issued, framework, binding)
+
+    def test_binding_step_that_no_longer_binds_is_refused(self):
+        binder = DispositionStep()
+        issued, framework, binding = self.issued(binder)
+        binder.bound = frozenset()
+        self.refused(issued, framework, binding)
+
+    def test_issued_custody_yields_the_accepted_token(self):
+        from literate_ai.adapters import project_layout_local_edit as local
+
+        issued, framework, binding = self.issued()
+        token = local.issue_local_edit_authorization(issued, framework, binding)
+        self.assertEqual(
+            {path: dict(row) for path, row in token.dispositions.items()},
+            {
+                _EDITED: {
+                    "disposition": "local-only",
+                    "owner": binding.owner,
+                    "plan_identity": binding.plan_identity,
+                }
+            },
+        )
+        self.assertIs(
+            local.require_local_edit_authorization(
+                token,
+                framework_plan_identity=framework.plan_identity,
+                paths={_EDITED},
+            ),
+            token,
+        )
+
+
+    def test_registries_have_a_finite_lifetime(self):
+        import gc
+
+        from literate_ai.adapters import project_layout_local_edit as local
+
+        issued, framework, binding = self.issued()
+        token = local.issue_local_edit_authorization(issued, framework, binding)
+        plan_key, token_key = id(issued), id(token)
+        self.assertIn(plan_key, composer._ISSUED_UPDATE_PLANS)
+        self.assertIn(token_key, local._ISSUED)
+        del issued, framework, binding, token
+        gc.collect()
+        self.assertNotIn(plan_key, composer._ISSUED_UPDATE_PLANS)
+        self.assertNotIn(token_key, local._ISSUED)
 
 
 if __name__ == "__main__":

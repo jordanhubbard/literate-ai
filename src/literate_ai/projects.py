@@ -1151,7 +1151,7 @@ class ProjectConfigurationStore:
         )
 
     @staticmethod
-    def _acquire_exclusive(descriptor: int) -> None:
+    def _acquire_exclusive(descriptor: int, *, immediate: bool = False) -> None:
         """Take an exclusive advisory lock on byte 0, blocking until acquired.
 
         POSIX uses a single blocking ``flock(LOCK_EX)`` -- byte-for-byte the
@@ -1165,6 +1165,23 @@ class ProjectConfigurationStore:
         if os.name != "nt":
             import fcntl
 
+            if immediate:
+                # L1 layout lease (design §8.3 invariant c): a BOUNDED wait.
+                # Brief contention still serializes (competing creators: the
+                # loser then fails its own check), but a held L1 refuses typed
+                # at the ``_lock`` deadline instead of blocking without bound.
+                deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+                while True:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        return
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise ProjectError(
+                                "project.layout_lock_busy",
+                                "another layout operation holds this project",
+                            ) from None
+                        time.sleep(_LOCK_RETRY_SECONDS)
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             return
         import msvcrt
@@ -1229,7 +1246,9 @@ class ProjectConfigurationStore:
             order = acquiring("L4" if _layout_lease_root is None else "L1", path)
             order.__enter__()
             ordered = True
-            descriptor, locked, opened = self._open_and_acquire(path)
+            descriptor, locked, opened = self._open_and_acquire(
+                path, immediate=_layout_lease_root is not None
+            )
             if _layout_lease_root is None:
                 yield
             else:
@@ -1267,7 +1286,9 @@ class ProjectConfigurationStore:
             if ordered:
                 order.__exit__(None, None, None)
 
-    def _open_and_acquire(self, path: Path) -> tuple[int, bool, os.stat_result]:
+    def _open_and_acquire(
+        self, path: Path, *, immediate: bool = False
+    ) -> tuple[int, bool, os.stat_result]:
         """Open the lock file, take the exclusive lock, and verify identity.
 
         Returns ``(descriptor, locked, opened)`` with the exclusive lock held.
@@ -1376,7 +1397,7 @@ class ProjectConfigurationStore:
                 # cleanly. This must remain blocking (not timeout-bounded) on
                 # POSIX so the loser surfaces ``manifest_stale``, never
                 # ``manifest_lock``.
-                self._acquire_exclusive(descriptor)
+                self._acquire_exclusive(descriptor, immediate=immediate)
                 locked = True
                 try:
                     observed = path.lstat()

@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import weakref
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -721,6 +722,64 @@ def plan_update_layout(
     provider inputs) so that the ONE public ``update_plan_identity`` binds
     them together with the layout closure.
     """
+    plan, _issued = _plan_update_layout(
+        start, decisions, steps=steps, state=state, content=content
+    )
+    return plan
+
+
+# The composer's ISSUED update plans (identity registry, never a value): the
+# only custody from which a P2-local authorization can be issued.
+_ISSUED_UPDATE_PLANS: dict[int, weakref.ref] = {}
+
+
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class IssuedUpdatePlan:
+    """The composer's own whole-plan custody: the exact step objects, their
+    exact StepPlans and each closure as bound into ``update_plan_identity``,
+    plus the P2-local dispositions that identity binds. Created only by the
+    composer's planning (registered by object identity); a constructed or
+    copied instance is not issued."""
+
+    update_plan_identity: str
+    selected: tuple
+    planned: tuple
+    closures: tuple
+    local_edit_dispositions: MappingProxyType
+
+
+def require_issued_update_plan(value) -> IssuedUpdatePlan:
+    """Registry-checked custody; every StepPlan closure is recomputed and must
+    equal the closure the update plan identity bound (no later mutation)."""
+    issued = _ISSUED_UPDATE_PLANS.get(id(value))
+    if (
+        type(value) is not IssuedUpdatePlan
+        or issued is None
+        or issued() is not value
+        or len(value.selected) != len(value.planned)
+        or len(value.planned) != len(value.closures)
+        or any(
+            item.closure != closure
+            for item, closure in zip(value.planned, value.closures, strict=True)
+        )
+    ):
+        _fail(
+            "local_edit_binding_invalid",
+            "not the composer's issued update plan custody",
+        )
+    return value
+
+
+def _plan_update_layout(
+    start: Path,
+    decisions: dict | None = None,
+    *,
+    steps: Sequence[OwnerStep] | None = None,
+    state: LayoutState | None = None,
+    content: dict | None = None,
+) -> tuple[dict[str, Any], IssuedUpdatePlan | None]:
+    """``plan_update_layout`` plus the composer's issued custody (LEGACY or
+    PARTIAL only; else ``None``)."""
     decisions = dict(decisions or {})
     content = dict(content or {})
     state = detect_layout_state(start) if state is None else state
@@ -737,6 +796,7 @@ def plan_update_layout(
         "writes": False,
         "qualification": False,
     }
+    selected, planned = (), []
     if state.state in {LEGACY, PARTIAL}:
         selected = tuple(default_steps() if steps is None else steps)
         with planned_steps(root, decisions, selected) as planned:
@@ -802,7 +862,29 @@ def plan_update_layout(
             ),
         }
     ).uri
-    return plan
+    if state.state not in {LEGACY, PARTIAL}:
+        return plan, None
+    issued = IssuedUpdatePlan(
+        plan["update_plan_identity"],
+        selected,
+        tuple(planned),
+        tuple(item.closure for item in planned),
+        MappingProxyType(
+            {
+                path: MappingProxyType(dict(row))
+                for path, row in plan.get("local_edit_dispositions", {}).items()
+            }
+        ),
+    )
+    key = id(issued)
+
+    def _drop(ref, key=key):
+        # Captures only the key; removes only its OWN entry.
+        if _ISSUED_UPDATE_PLANS.get(key) is ref:
+            del _ISSUED_UPDATE_PLANS[key]
+
+    _ISSUED_UPDATE_PLANS[key] = weakref.ref(issued, _drop)
+    return plan, issued
 
 
 _PENDING_KEYS = ("owner", "path", "reason", "renewal_command")
@@ -1007,7 +1089,9 @@ def apply_update_layout(
                 _lifecycle_coordinate(root, root), operation="update.layout"
             )
         )
-        plan = plan_update_layout(root, decisions, steps=steps, content=content)
+        plan, issued_plan = _plan_update_layout(
+            root, decisions, steps=steps, content=content
+        )
         if plan["update_plan_identity"] != expected:
             _fail("plan_stale", "update inputs changed after review; plan again")
         if not plan["applicable"]:
@@ -1022,17 +1106,37 @@ def apply_update_layout(
                 issue_local_edit_authorization,
             )
 
-            (local_owner,) = {
-                row["owner"]
-                for row in plan["steps"]
-                for effect in row["effects"]
-                if type(effect.get("row")) is dict
-                and effect["row"].get("owner") == "local-edit-framework-file"
+            # The issuer recomputes everything from the issued custody: it is
+            # handed objects (the issued update plan, the framework StepPlan
+            # carrying the P2-local placements, the binding step's StepPlan),
+            # never IDs, owners or a disposition mapping.
+            frameworks = [
+                item
+                for item in issued_plan.planned
+                if any(
+                    type(effect.get("row")) is dict
+                    and effect["row"].get("owner") == "local-edit-framework-file"
+                    for effect in item.effects
+                )
+            ]
+            binders = {
+                (row["owner"], row["plan_identity"])
+                for row in plan["local_edit_dispositions"].values()
             }
+            bindings = [
+                item
+                for item in issued_plan.planned
+                if (item.owner, item.plan_identity) in binders
+            ]
+            if len(frameworks) != 1 or len(binders) != 1 or len(bindings) != 1:
+                _fail(
+                    "local_edit_binding_invalid",
+                    "P2-local needs exactly one framework plan and one binding step",
+                )
+            framework_item, binding_item = frameworks[0], bindings[0]
+            local_owner = framework_item.owner
             local_authorization = issue_local_edit_authorization(
-                update_plan_identity=expected,
-                framework_plan_identity=bound[local_owner]["plan_identity"],
-                dispositions=plan["local_edit_dispositions"],
+                issued_plan, framework_item, binding_item
             )
         coordination = layout_coordination(root)
         _claim_container(coordination)
