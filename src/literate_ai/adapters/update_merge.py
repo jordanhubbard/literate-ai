@@ -53,35 +53,39 @@ def digest(content: bytes) -> str:
 
 
 class ObservedPathCustody:
-    """One update-base DECODE's no-follow link/reparse observation.
+    """One update-base DECODE's no-follow link/reparse walk.
 
     ``initialized_records._project_path`` proves that no component of a
     project coordinate is a link or reparse point by ``lstat``-ing every
-    prefix. A checkpoint decode walked every entry twice (scopes, then
-    sources), re-probing shared prefixes for every entry. With this record a
-    decode probes each distinct prefix coordinate once, in first-use order,
-    charging the active operation ledger (``charged_captures``) BEFORE each
-    ``lstat``, and derives later walks of the SAME decode from the record.
+    prefix. EVERY walk of every entry still probes EVERY prefix live, charging
+    the active operation ledger (``charged_captures``) BEFORE each ``lstat``,
+    in the original order and with the original errors: a link verdict is
+    never reused, not even within one decode (Codex counter: a prefix that
+    becomes a link and is restored between two walks of the same decode must
+    refuse the second walk exactly as the original does).
 
-    Freshness: the record never outlives its decode. When the decode has
-    consumed it, ``still_equal`` re-probes every recorded coordinate (charged
-    again) AFTER the last derived walk, i.e. no earlier than the original
-    code's last live walk of that coordinate. Any difference, or any probe
-    that raises, discards the derived result and the caller re-runs the
-    original per-walk decode (``walking``) against the live tree, so its
-    result and typed error are exactly today's. Each decode boundary of an
-    operation (pruning, inventory, reference transition) builds its own
-    record. Never persisted; no index, stamp or name/subtree substitution.
+    What a decode shares is PURE PATH ARITHMETIC only (``_walk_parts``):
+    ``safe_path``'s own parse of the coordinate and each prefix's joined
+    ``Path`` and ``fspath`` key, built once per decode from immutable
+    standard-type inputs. No probe result, stamp or freshness is cached.
 
-    ``memo=False`` is the original per-walk proof (every walk probes every
-    prefix) with each probe charged before the I/O: the fallback.
+    ``still_equal`` (after the decode) re-probes every first-observed
+    coordinate, charged again; a difference, or any probe that raises,
+    discards the result and the caller re-runs the original per-walk decode
+    against the live tree. Never persisted.
+
+    ``memo=False`` is the original per-walk proof without the record: the
+    fallback.
     """
 
-    __slots__ = ("_links", "_memo")
+    __slots__ = ("_links", "_memo", "_paths")
 
     def __init__(self, *, memo: bool = True) -> None:
         self._links: dict[str, tuple[Path, str, bool]] = {}
         self._memo = memo
+        # PATH ARITHMETIC ONLY (never a probe result): (root, prefix) ->
+        # (joined path, its fspath key), for this decode's own walks.
+        self._paths: dict[tuple[str, str], tuple[Path, str]] = {}
 
     @property
     def observed(self) -> int:
@@ -96,13 +100,54 @@ class ObservedPathCustody:
         for part in Path(relative).parts:
             path /= part
             prefix = part if not prefix else prefix + "/" + part
-            key = os.fspath(path)
-            row = self._links.get(key) if self._memo else None
-            if row is None:
-                row = (root, prefix, _charged_link_probe(root, prefix, path))
-                if self._memo:
-                    self._links[key] = row
-            if row[2]:
+            link = _charged_link_probe(root, prefix, path)
+            if self._memo:
+                self._links.setdefault(os.fspath(path), (root, prefix, link))
+            if link:
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    "initialized framework path crosses a link or reparse point: "
+                    f"{relative}",
+                )
+        return path
+
+    def _walk_parts(self, root: Path, relative: str, parts) -> Path:
+        """``project_path`` for a coordinate ``safe_path`` already parsed.
+
+        Identical probes, charges, order and errors: every prefix of every
+        walk is charged and probed live with the same (root, prefix, path) as
+        ``project_path``. Only the pure path arithmetic is shared: ``parts`` is
+        ``safe_path``'s own ``PurePosixPath`` parse (equal to
+        ``PosixPath(relative).parts``), and each prefix's joined ``Path`` and
+        ``fspath`` key are built once per decode. Anything but the standard
+        POSIX types (or the per-walk fallback) takes the original walk."""
+        if (
+            not self._memo
+            or type(root) is not _POSIX_PATH
+            or type(relative) is not str
+            or type(parts) is not tuple
+            or not parts
+            or any(type(part) is not str for part in parts)
+        ):
+            return self.project_path(root, relative)
+        from .project_updates import ProjectUpdateError
+
+        base = os.fspath(root)
+        path = root
+        prefix = ""
+        paths = self._paths
+        for part in parts:
+            prefix = part if not prefix else prefix + "/" + part
+            joined = paths.get((base, prefix))
+            if joined is None:
+                path = path / part
+                joined = (path, os.fspath(path))
+                paths[(base, prefix)] = joined
+            else:
+                path = joined[0]
+            link = _charged_link_probe(root, prefix, path)
+            self._links.setdefault(joined[1], (root, prefix, link))
+            if link:
                 raise ProjectUpdateError(
                     "project.update_path_unsafe",
                     "initialized framework path crosses a link or reparse point: "
@@ -156,17 +201,27 @@ def safe_path(
     ):
         raise ProjectUpdateError("project.update_path_unsafe", "unsafe update path")
     if custody is not None:
+        if (
+            type(custody) is ObservedPathCustody
+            and ObservedPathCustody.project_path is _ORIGINAL_PROJECT_PATH
+        ):
+            # Reuse this function's own parse (no second Path parse).
+            return custody._walk_parts(root, relative, parsed.parts)
         return custody.project_path(root, relative)
     return _project_path(root, relative)
+
+
+_POSIX_PATH = type(Path("/")) if os.name == "posix" else None
+_ORIGINAL_PROJECT_PATH = ObservedPathCustody.project_path
 
 
 class UpdateBases:
     def __init__(self, root: Path, *, observe_once: bool = False):
         """Read the live checkpoint.
 
-        ``observe_once`` (planning readers): this read and decode probe each
-        distinct link/reparse prefix once (``ObservedPathCustody``) instead
-        of once per entry walk. Writers keep the per-walk proof.
+        ``observe_once`` (planning readers): this read and decode walk with
+        ``ObservedPathCustody`` (every prefix still probed live at every walk;
+        only pure path arithmetic is shared). Writers keep the plain walk.
         """
         from .project_updates import ProjectUpdateError
 
@@ -228,9 +283,9 @@ class UpdateBases:
         maximum_entries: int | None = None,
         observe_once: bool = False,
     ) -> None:
-        """Decode; ``observe_once`` probes each link prefix once, then
-        re-proves the record after use and otherwise falls back to the
-        original per-walk decode (see ``ObservedPathCustody``)."""
+        """Decode; ``observe_once`` walks with ``ObservedPathCustody`` (live
+        probes at every walk), re-proves the record after use and otherwise
+        falls back to the original per-walk decode."""
         if not observe_once:
             self._decode_with(content, maximum_entries, None)
             return
