@@ -149,6 +149,18 @@ class PredecessorUpdateObservation:
         """Charge one live node to the shared bound before touching it."""
         if relative in self._charged:
             return
+        # The operation's SHARED G3 ledger first (design §9): the same node
+        # charged once there, before the I/O; an exhausted ledger refuses
+        # before this reader records or touches it. The content owner plans
+        # inside ``framework_read_budget`` (content step ``plan_after``).
+        from literate_ai.adapters.project_layout_framework_observation import (
+            _OPERATION,
+            _charge_framework_read,
+        )
+
+        state = _OPERATION.get()
+        if state is not None:
+            _charge_framework_read(state, Path(self.root), relative)
         if len(self._charged) >= _MAX_LIVE_NODES:
             _unsupported(
                 f"content planning exceeds its shared live read bound of "
@@ -180,12 +192,38 @@ class PredecessorUpdateObservation:
                     "project.update_file_oversized",
                     f"content input exceeds the size limit: {relative}",
                 )
+            # Core's safe open (``project_layout_filesystem._read``): a node
+            # substituted between the lstat and the open (a FIFO or device)
+            # never blocks the opener; the descriptor must be a regular file
+            # whose stamp (node included) equals the observed one.
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
             flags |= getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(path, flags), "rb") as stream:
-                if _stamp(os.fstat(stream.fileno())) != _stamp(before):
+            descriptor = os.open(path, flags)
+            try:
+                opened = os.fstat(descriptor)
+                if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(
+                    before
+                ):
                     _changed(f"content input changed while opened: {relative}")
-                content = stream.read(_MAXIMUM_UPDATE_INPUT_BYTES + 1)
+                if hasattr(os, "set_blocking"):
+                    os.set_blocking(descriptor, True)
+                # Unbuffered, exact requests (G3-A discipline, as core's
+                # readers): no read(2) asks beyond the observed size, then ONE
+                # one-byte growth probe.
+                limit = min(before.st_size, _MAXIMUM_UPDATE_INPUT_BYTES)
+                chunks, seen = [], 0
+                while seen < limit:
+                    chunk = os.read(descriptor, min(1024 * 1024, limit - seen))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    seen += len(chunk)
+                if seen == limit and os.read(descriptor, 1):
+                    _changed(f"content input grew while read: {relative}")
+                content = b"".join(chunks)
+            finally:
+                os.close(descriptor)
             stamp = _stamp(before)
             if _stamp(path.lstat()) != stamp or len(content) != before.st_size:
                 _changed(f"content input changed while read: {relative}")

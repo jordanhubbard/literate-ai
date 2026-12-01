@@ -668,6 +668,17 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             return MappingProxyType(_issued_dispositions(plan))
 
         def plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
+            """Plan inside the operation's shared G3 read ledger (a nested
+            entry reuses an active one): every live node the content
+            observation reads is charged there before the I/O."""
+            from literate_ai.adapters.project_layout_framework_observation import (
+                framework_read_budget,
+            )
+
+            with framework_read_budget():
+                return self._plan_after(root, decisions, planned)
+
+        def _plan_after(self, root: Path, decisions: dict, planned) -> StepPlan:
             from literate_ai.adapters.catalog_import import CatalogImportError
             from literate_ai.adapters.project_layout_composite_content import (
                 plan_composite_content,
