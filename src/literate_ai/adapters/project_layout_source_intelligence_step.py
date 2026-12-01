@@ -83,12 +83,17 @@ _RECORDS = (
     "publish-intent.json",
     "published.json",
     "applied.json",
-    "build-shadow.json",
-    "check-shadow.json",
     "rolled-back.json",
     "completed.json",
 )
+# The RETIRED prototype's shadow records (ADR 0082: no shadow project, no
+# host scratch). The production owner never issues them, so they carry NO
+# authority: their presence refuses admission and nothing under a named node
+# is waived (Codex counter codex-c2-retired-shadow-residue-decoder-counter).
+_RETIRED_RECORDS = ("build-shadow.json", "check-shadow.json")
 _MAX_RECORD = 64 * 1024
+_MAX_DATABASE = 1024 * 1024 * 1024  # project_source_index's snapshot bound
+_RECOVERY_SECONDS = 120.0
 _DATABASE = "codegraph.db"
 
 
@@ -146,18 +151,48 @@ def _dir_node(path: Path) -> list[int]:
     return [value.st_dev, value.st_ino]
 
 
-def _read_file(path: Path) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags)
+def _read_file(
+    path: Path,
+    deadline,
+    *,
+    limit: int = _MAX_DATABASE,
+    failure: str = "foreign_state",
+    expected: tuple | None = None,
+) -> bytes:
+    """EVERY step read (applied, pre-image, published, record) is the finite
+    reader (Codex counter codex-c2-step-preimage-budget-and-fifo-counter):
+    the caller's budget is checked BEFORE the open (an expired budget never
+    opens), the open is O_NONBLOCK|O_NOFOLLOW (a FIFO swapped in refuses, it
+    never blocks), the read is bounded by the OBSERVED size and by ``limit``
+    (checked before any byte is read), each chunk is charged, and a growth
+    probe plus a closing identity check must hold. Expiry stays the typed
+    ``command_timeout``; any other refusal is ``failure``."""
+    from literate_ai import project_source_index as psi
+    from literate_ai.source_intelligence_broker import DEADLINE_EXPIRED
+
+    if deadline is None:
+        raise TypeError("a source-index step read requires its operation's budget")
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            _fail("foreign_state", f"not a regular file: {path}")
-        chunks = []
-        while chunk := os.read(descriptor, 1024 * 1024):
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(descriptor)
+        return psi.read_finite(
+            path,
+            limit=limit,
+            code="project.source_intelligence_database_changed",
+            deadline=deadline,
+            expected=expected,
+        )
+    except psi.ProjectSourceIntelligenceError as exc:
+        if exc.code == DEADLINE_EXPIRED:
+            raise
+        raise ProjectLayoutPlanError(failure, f"{exc.code}: {exc.message}: {path}") from exc
+
+
+def _recovery_budget():
+    """Recovery, archive and residue admission run OUTSIDE any apply
+    interval (often after it expired or died): each such operation gets its
+    OWN fresh finite budget, never a reused, possibly expired apply budget."""
+    from literate_ai.source_intelligence_broker import Deadline
+
+    return Deadline(_RECOVERY_SECONDS)
 
 
 def _flush(directory: Path) -> None:
@@ -204,8 +239,10 @@ def _write_record(path: Path, value: dict, *, journal_node=None) -> None:
         os.close(directory)
 
 
-def _read_record(path: Path) -> dict:
-    data = _read_file(path)
+def _read_record(path: Path, deadline) -> dict:
+    # The 64 KiB bound is enforced on the OBSERVED size BEFORE any byte is
+    # read (no unbounded read first).
+    data = _read_file(path, deadline, limit=_MAX_RECORD, failure="recovery_conflict")
     if len(data) > _MAX_RECORD:
         _fail("recovery_conflict", f"oversized source-index record: {path.name}")
     try:
@@ -263,11 +300,18 @@ def _noop(StepPlan):
     return StepPlan(OWNER, identity, (), True)
 
 
-def _image(path: Path) -> dict | None:
+def _image(path: Path, deadline) -> dict | None:
     if not os.path.lexists(path):
         return None
-    node = _file_node(path)
-    return {"identity": _sha(_read_file(path)), "mode": stat.S_IMODE(node[2])}
+    value = path.lstat()
+    if stat_is_link_or_reparse(value) or not stat.S_ISREG(value.st_mode):
+        _fail("foreign_state", f"not a direct regular file: {path}")
+    # Bound to the OBSERVED node and size: a swap after the lstat (another
+    # inode, a FIFO, growth) refuses typed and never blocks.
+    content = _read_file(
+        path, deadline, expected=(value.st_dev, value.st_ino, value.st_size)
+    )
+    return {"identity": _sha(content), "mode": stat.S_IMODE(value.st_mode)}
 
 
 def _provider(policy):
@@ -328,7 +372,7 @@ def _blocked(StepPlan, code: str, message: str):
     return StepPlan(OWNER, identity, (), False, rows)
 
 
-def _predicted_pre_image(root: Path, planned) -> dict | None:
+def _predicted_pre_image(root: Path, planned, deadline) -> dict | None:
     """The database the earlier owners leave at ``litai/codegraph.db``: the
     source of a bound ``move`` row to it (the output/config owner), else a
     database already there, else absent."""
@@ -344,8 +388,8 @@ def _predicted_pre_image(root: Path, planned) -> dict | None:
     if len(sources) > 1:
         _fail("ownership_ambiguous", "two owners move a database to litai/codegraph.db")
     if sources:
-        return _image(root / sources[0])
-    return _image(root / TARGET)
+        return _image(root / sources[0], deadline)
+    return _image(root / TARGET, deadline)
 
 
 def _sidecars_present(root: Path, planned=()) -> list[str]:
@@ -383,10 +427,13 @@ def plan_source_intelligence(root: Path, planned, StepPlan):
         # bounded by the PLANNING operation's own budget.
         from literate_ai.source_intelligence_broker import Deadline
 
-        binding = provider.engine.provider_binding(Deadline(provider.engine.timeout_seconds))
+        # Planning's OWN budget (read-only, outside any apply interval): the
+        # same object bounds the binding and the predicted pre-image read.
+        planning = Deadline(provider.engine.timeout_seconds)
+        binding = provider.engine.provider_binding(planning)
         runtime = provider._validated_version(binding.version)
         executable = binding.identity
-        before = _predicted_pre_image(root, planned)
+        before = _predicted_pre_image(root, planned, planning)
     except ProjectSourceIntelligenceError as exc:
         return _blocked(StepPlan, exc.code, exc.message)
     except ProjectLayoutPlanError as exc:
@@ -599,8 +646,8 @@ def _held_journal(root: Path, identity: str, effect: dict, litai_node):
         yield journal, witnesses
 
 
-def _decode_intent(journal: Path, identity: str) -> dict:
-    intent = _read_record(journal / "intent.json")
+def _decode_intent(journal: Path, identity: str, deadline) -> dict:
+    intent = _read_record(journal / "intent.json", deadline)
     if (
         intent.get("schema") != SCHEMA
         or intent.get("plan_identity") != identity
@@ -640,7 +687,9 @@ def _live_effect(root: Path, policy, deadline, provider=None) -> dict:
     # exactly it.
     binding = provider.engine.provider_binding(deadline)
     runtime = provider._validated_version(binding.version)
-    return _effect(policy, _image(root / TARGET), runtime, binding.identity)
+    # The SAME original budget bounds the pre-image read: expiry inside the
+    # binding return refuses here BEFORE any open.
+    return _effect(policy, _image(root / TARGET, deadline), runtime, binding.identity)
 
 
 def require_protected_update_owner(expected: str) -> None:
@@ -726,7 +775,7 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
             or current.manifest_path != snapshot.manifest_path
         ):
             _fail("plan_stale", "the project manifest changed during the build")
-        if _image(target) != before:
+        if _image(target, deadline) != before:
             _fail("plan_stale", "the bound litai/codegraph.db pre-image changed")
         for name in SIDECARS:
             if os.path.lexists(root / name):
@@ -804,6 +853,9 @@ def _apply_held(
         staged_node = _file_node(staged.path)
         if tuple(staged_node[:2]) != tuple(staged.sealed_node):
             _fail("foreign_state", "the sealed source index is not the owner's node")
+        # The sealed size, observed ONCE on the held descriptor: every later
+        # by-path re-read of the published name is bounded by it.
+        sealed_size = os.fstat(staged.held_fd).st_size
         _write_record(
             journal / "staged.json",
             {"node": list(staged_node), "identity": staged.identity},
@@ -832,9 +884,10 @@ def _apply_held(
             _require_update_custody(root)
             if store.read().content != snapshot.content:
                 _fail("plan_stale", "the project manifest changed during the check")
-            if _file_node(target) != staged_node or _sha(_read_file(target)) != (
-                staged.identity
-            ):
+            published = _file_node(target)
+            if published != staged_node or _sha(
+                _read_file(target, deadline, expected=(*staged_node[:2], sealed_size))
+            ) != staged.identity:
                 _fail("foreign_state", "the published CodeGraph database changed")
             for name in SIDECARS:
                 if os.path.lexists(root / name):
@@ -859,7 +912,9 @@ def _apply_held(
         # A mismatch refuses; the composer's canonical compensation moves the
         # published node out by its recorded node (no unlink).
         deadline.require("final publication checks")
-        if not _linearized(target, staged.held_fd, staged_node, staged.identity):
+        if not _linearized(
+            target, staged.held_fd, staged_node, staged.identity, deadline=deadline
+        ):
             _fail(
                 "output_unauthentic",
                 "project.source_intelligence_output_unauthentic: the published "
@@ -886,8 +941,15 @@ def _apply_held(
     return {**report, "journal": str(journal)}
 
 
-def _linearized(target: Path, held_fd: int, node, identity: str) -> bool:
+def _linearized(target: Path, held_fd: int, node, identity: str, *, deadline) -> bool:
+    """The held-descriptor re-read, FINITE: bounded by the size observed on
+    the held descriptor, each chunk charged to the ORIGINAL budget, a growth
+    probe past that size and a closing identity check (Codex counter
+    codex-c2-step-preimage-budget-and-fifo-counter). Any change is False."""
+    deadline.require("linearization")
     status = os.fstat(held_fd)
+    if not stat.S_ISREG(status.st_mode):
+        return False
     try:
         named = os.stat(target, follow_symlinks=False)
     except OSError:
@@ -895,11 +957,23 @@ def _linearized(target: Path, held_fd: int, node, identity: str) -> bool:
     if (named.st_dev, named.st_ino) != (status.st_dev, status.st_ino) or (
         status.st_dev, status.st_ino) != tuple(node[:2]):
         return False
-    digest, offset = hashlib.sha256(), 0
-    while chunk := os.pread(held_fd, 1 << 20, offset):
+    digest, offset, size = hashlib.sha256(), 0, status.st_size
+    while offset < size:
+        deadline.require("linearization read")
+        chunk = os.pread(held_fd, min(1 << 20, size - offset), offset)
+        if not chunk:
+            return False  # shrank while read
         digest.update(chunk)
         offset += len(chunk)
-    return offset == status.st_size and "sha256:" + digest.hexdigest() == identity
+    deadline.require("linearization growth probe")
+    if os.pread(held_fd, 1, size):
+        return False  # grew beyond the observed size
+    closing = os.fstat(held_fd)
+    if (closing.st_size, closing.st_mtime_ns, closing.st_ino) != (
+        status.st_size, status.st_mtime_ns, status.st_ino
+    ):
+        return False
+    return "sha256:" + digest.hexdigest() == identity
 
 
 class _Plan:  # a minimal StepPlan stand-in for the no-op identity
@@ -921,7 +995,8 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
     journal = journal_path(root, identity)
     if not os.path.lexists(journal):
         return {"complete": True, "restored": [], "foreign": []}
-    intent = _decode_intent(journal, identity)
+    budget = _recovery_budget()
+    intent = _decode_intent(journal, identity, budget)
     if os.path.lexists(journal / "completed.json"):
         _fail("recovery_conflict", "a completed source-index journal never rolls back")
     target = root / TARGET
@@ -930,7 +1005,7 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
 
     def record(name):
         path = journal / name
-        return _read_record(path) if os.path.lexists(path) else None
+        return _read_record(path, budget) if os.path.lexists(path) else None
 
     def node_at(path):
         return list(_file_node(path)) if os.path.lexists(path) else None
@@ -954,8 +1029,8 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
     if gate is not None and node_at(lock) == gate["node"]:
         _move(lock, journal / "gates-retired" / f"codegraph-gate-{gate['node'][1]}.lock",
               gate["node"], litai_node, areas["gates-retired"])
-    # Our own build/check shadows and an unpublished sealed database are
-    # PRESERVED in this journal (never removed; reported as residue).
+    # An unpublished sealed database is PRESERVED in this journal (never
+    # removed; reported as residue). There are no shadows (retired).
     stage = journal / "stage"
     if _dir_node(stage) != intent["areas"]["stage"]:
         _fail("recovery_conflict", "the source-index stage was replaced")
@@ -984,7 +1059,7 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
             foreign.append(TARGET)
     if not foreign:
         before = intent["effect"]["before"]
-        if _image(target) != before:
+        if _image(target, budget) != before:
             foreign.append(TARGET)
     complete = not foreign
     if complete and not os.path.lexists(journal / "rolled-back.json"):
@@ -1005,7 +1080,7 @@ def archive_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
     journal = journal_path(root, identity)
     if not os.path.lexists(journal):
         return {"journal": None, "retained": False}
-    intent = _decode_intent(journal, identity)
+    intent = _decode_intent(journal, identity, _recovery_budget())
     if os.path.lexists(journal / "rolled-back.json"):
         _fail("recovery_conflict", "a rolled-back source-index journal never commits")
     if not os.path.lexists(journal / "applied.json"):
@@ -1035,18 +1110,24 @@ def admit_source_index_residue(root: Path, base: Path, expected: str) -> set[str
     if not os.path.lexists(journal):
         return set()
     try:
-        intent = _decode_intent(journal, expected)
+        budget = _recovery_budget()
+        intent = _decode_intent(journal, expected, budget)
         if not os.path.lexists(journal / "rolled-back.json"):
             return set()
-        members = _issued_members(journal, intent)
+        members = _issued_members(journal, intent, budget)
     except (ProjectLayoutPlanError, KeyError, TypeError, ValueError, OSError):
         return set()
     prefix = journal.relative_to(base).as_posix()
     return {prefix, *(f"{prefix}/{member}" for member in members)}
 
 
-def _issued_members(journal: Path, intent: dict) -> set[str]:
+def _issued_members(journal: Path, intent: dict, deadline) -> set[str]:
     names = set(os.listdir(journal))
+    if names & set(_RETIRED_RECORDS):
+        _fail(
+            "foreign_state",
+            "a retired shadow record is not issued by the production owner",
+        )
     if not names <= {"intent.json", *_AREAS, *_RECORDS}:
         _fail("foreign_state", "source-index journal membership differs")
     for area in _AREAS:
@@ -1055,7 +1136,7 @@ def _issued_members(journal: Path, intent: dict) -> set[str]:
 
     def record(name):
         path = journal / name
-        return _read_record(path) if os.path.lexists(path) else None
+        return _read_record(path, deadline) if os.path.lexists(path) else None
 
     expected_leaves = {area: {} for area in _AREAS}
     gate = record("gate.json")
@@ -1069,29 +1150,12 @@ def _issued_members(journal: Path, intent: dict) -> set[str]:
         expected_leaves["rolled-back"][_DATABASE] = published["node"]
     elif staged is not None:
         expected_leaves["stage"][_DATABASE] = staged["node"]
-    # The PRESERVED owner shadows (build in stage/, check in inspect/): the
-    # top node must be the recorded creation node; everything below it is
-    # this owner's snapshot copy plus its own provider run's outputs.
-    shadows = {}
-    for area, name in (("stage", "build-shadow.json"), ("inspect", "check-shadow.json")):
-        row = record(name)
-        if row is not None:
-            shadows[(area, row["name"])] = row["node"]
-            shadows[(area, row["scratch"])] = row["scratch_node"]
+    # No shadow authority: a self-asserted record naming CURRENT nodes is not
+    # issuance; every leaf must be an issued node recorded by this owner.
     members = set(names)
     for area in _AREAS:
         for leaf in os.listdir(journal / area):
             path = journal / area / leaf
-            if (area, leaf) in shadows:
-                if _dir_node(path) != list(shadows[(area, leaf)]):
-                    _fail("foreign_state", f"source-index shadow replaced: {leaf}")
-                members.add(f"{area}/{leaf}")
-                for directory, dirs, files in os.walk(path, followlinks=False):
-                    for child in (*dirs, *files):
-                        members.add(
-                            (Path(directory) / child).relative_to(journal).as_posix()
-                        )
-                continue
             node = expected_leaves[area].get(leaf)
             if node is None or list(_file_node(path)) != node:
                 _fail("foreign_state", f"unissued source-index member: {area}/{leaf}")

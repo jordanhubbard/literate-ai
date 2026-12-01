@@ -521,14 +521,14 @@ class FiniteReaderTests(unittest.TestCase):
         held = os.open(target, os.O_RDONLY)
         self.addCleanup(os.close, held)
         node = (os.fstat(held).st_dev, os.fstat(held).st_ino)
-        self.assertTrue(_linearized(target, held, node, identity))
+        self.assertTrue(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
         with open(target, "r+b") as stream:
             stream.write(b"FOREIGN")
-        self.assertFalse(_linearized(target, held, node, identity))
+        self.assertFalse(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
         replacement = self.base / "other.db"
         replacement.write_bytes(b"SEALED-BYTES" * 100)
         os.replace(replacement, target)
-        self.assertFalse(_linearized(target, held, node, identity))
+        self.assertFalse(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
 
     def test_expired_deadline_stops_the_read(self):
         from literate_ai import project_source_index as psi
@@ -541,6 +541,280 @@ class FiniteReaderTests(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             psi.read_finite(path, limit=1 << 20, code="x.changed", deadline=deadline)
         self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
+
+
+class StepReaderTests(unittest.TestCase):
+    """Codex counter codex-c2-step-preimage-budget-and-fifo-counter: EVERY
+    read of the source-intelligence STEP (applied pre-image, published,
+    held-final, record) is the finite reader under its operation's budget.
+    Short helper-level controls against the actual step functions; the
+    provider binding and effect construction are modeled where named."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="c2-step-reader-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        import signal as _signal
+
+        # No control may hang: a blocking open/read would trip this alarm.
+        previous = _signal.signal(_signal.SIGALRM, self._hung)
+        _signal.alarm(10)
+        self.addCleanup(_signal.signal, _signal.SIGALRM, previous)
+        self.addCleanup(_signal.alarm, 0)
+
+    @staticmethod
+    def _hung(*_args):
+        raise AssertionError("a step read blocked (no finite reader)")
+
+    def _opens(self):
+        from unittest.mock import patch
+
+        from literate_ai import project_source_index as psi
+
+        opened = []
+        real_open = os.open
+        return opened, patch.object(
+            psi.os, "open", lambda *a, **k: opened.append(a[0]) or real_open(*a, **k)
+        )
+
+    def test_expiry_inside_the_binding_return_refuses_before_the_pre_image_open(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+
+        litai = self.base / "litai"
+        litai.mkdir()
+        (litai / "codegraph.db").write_bytes(b"PRE-IMAGE")
+        clock = _Clock()
+        deadline = sb.Deadline(5, clock=clock)
+
+        def binding(budget):  # MODELED binding return: the same budget expires
+            self.assertIs(budget, deadline)
+            clock.now += 10
+            return SimpleNamespace(version="1.6.2", identity="sha256:modeled")
+
+        provider = SimpleNamespace(
+            engine=SimpleNamespace(provider_binding=binding),
+            _validated_version=lambda version: version,
+        )
+        opened, opener = self._opens()
+        with opener, patch.object(si, "_effect", lambda *a: a):
+            with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+                si._live_effect(self.base, None, deadline, provider)
+        self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
+        self.assertEqual(opened, [])
+
+    def test_fifo_swapped_in_after_the_image_lstat_refuses_without_blocking(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        target = self.base / "codegraph.db"
+        target.write_bytes(b"PRE-IMAGE")
+        real = si.stat_is_link_or_reparse
+
+        def swap(value):  # the boundary right after the node observation
+            target.unlink()
+            os.mkfifo(target)
+            return real(value)
+
+        with patch.object(si, "stat_is_link_or_reparse", swap):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                si._image(target, sb.Deadline(30))
+        self.assertIn("foreign_state", raised.exception.code)
+
+    def test_published_reread_of_a_fifo_or_another_node_refuses(self):
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        target = self.base / "codegraph.db"
+        target.write_bytes(b"SEALED")
+        observed = target.stat()
+        expected = (observed.st_dev, observed.st_ino, observed.st_size)
+        keep = os.open(target, os.O_RDONLY)  # the sealed inode stays alive
+        self.addCleanup(os.close, keep)
+        target.unlink()
+        os.mkfifo(target)  # require_published's by-path re-read
+        with self.assertRaises(ProjectLayoutPlanError):
+            si._read_file(target, sb.Deadline(30), expected=expected)
+        target.unlink()
+        target.write_bytes(b"SEALED")  # same bytes, another node
+        with self.assertRaises(ProjectLayoutPlanError):
+            si._read_file(target, sb.Deadline(30), expected=expected)
+
+    def test_growth_during_a_step_read_refuses(self):
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        target = self.base / "codegraph.db"
+        target.write_bytes(b"abcd")
+
+        class Grow:
+            def require(self, stage):
+                with open(target, "ab") as stream:
+                    stream.write(b"+")
+
+        with self.assertRaises(ProjectLayoutPlanError):
+            si._read_file(target, Grow())
+
+    def test_linearization_is_finite_and_refuses_a_fifo_name_or_growth(self):
+        import hashlib
+
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+
+        target = self.base / "codegraph.db"
+        target.write_bytes(b"SEALED" * 10)
+        identity = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+        held = os.open(target, os.O_RDONLY)
+        self.addCleanup(os.close, held)
+        node = (os.fstat(held).st_dev, os.fstat(held).st_ino)
+        self.assertTrue(si._linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+
+        class Grow:
+            def require(self, stage):
+                if stage == "linearization growth probe":
+                    with open(target, "ab") as stream:
+                        stream.write(b"+")
+
+        self.assertFalse(si._linearized(target, held, node, identity, deadline=Grow()))
+        clock = _Clock()
+        expired = sb.Deadline(1, clock=clock)
+        clock.now += 2
+        with self.assertRaises(ProjectSourceIntelligenceError) as raised:
+            si._linearized(target, held, node, identity, deadline=expired)
+        self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
+        moved = self.base / "kept.db"
+        os.rename(target, moved)
+        os.mkfifo(target)
+        self.assertFalse(si._linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+
+    def test_an_oversized_record_refuses_before_any_byte_is_read(self):
+        from unittest.mock import patch
+
+        from literate_ai import project_source_index as psi
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        record = self.base / "intent.json"
+        record.write_bytes(b"{" + b" " * (si._MAX_RECORD + 1) + b"}")
+        reads = []
+        real_read = os.read
+        with patch.object(psi.os, "read", lambda *a: reads.append(a) or real_read(*a)):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                si._read_record(record, sb.Deadline(30))
+        self.assertIn("recovery_conflict", raised.exception.code)
+        self.assertEqual(reads, [])
+
+    def test_recovery_uses_its_own_fresh_finite_budget(self):
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        budget = si._recovery_budget()
+        self.assertFalse(budget.expired())
+        self.assertIsNot(budget, si._recovery_budget())
+        fifo = self.base / "intent.json"
+        os.mkfifo(fifo)
+        with self.assertRaises(ProjectLayoutPlanError):
+            si._read_record(fifo, budget)
+
+    def test_a_step_read_without_a_budget_is_a_programming_error(self):
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+
+        target = self.base / "x.db"
+        target.write_bytes(b"x")
+        with self.assertRaises(TypeError):
+            si._read_file(target, None)
+
+
+class RetiredShadowDecoderTests(unittest.TestCase):
+    """Codex counter codex-c2-retired-shadow-residue-decoder-counter: the
+    retired prototype's build/check shadow records carry NO authority in the
+    production residue decoder. A self-asserted record naming CURRENT foreign
+    nodes refuses, and every foreign artifact is preserved."""
+
+    def setUp(self):
+        from literate_ai.adapters import project_layout_source_intelligence_step as si
+
+        self.si = si
+        self.base = Path(tempfile.mkdtemp(prefix="c2-shadow-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.journal = self.base / "journal"
+        self.journal.mkdir()
+        for area in si._AREAS:
+            (self.journal / area).mkdir()
+        self.intent = {"areas": {a: si._dir_node(self.journal / a) for a in si._AREAS}}
+
+    def _foreign(self, area):
+        top = self.journal / area / "foreign"
+        (top / "deep").mkdir(parents=True)
+        (top / "operator-owned.txt").write_bytes(b"operator")
+        (top / "deep" / "more.txt").write_bytes(b"more")
+        return top
+
+    def _record(self, name, value):
+        from literate_ai.contracts import canonical_json_bytes
+
+        (self.journal / name).write_bytes(canonical_json_bytes(value))
+
+    def _snapshot(self):
+        return sorted(
+            (str(p.relative_to(self.base)), p.read_bytes() if p.is_file() else None)
+            for p in self.base.rglob("*")
+        )
+
+    def test_unissued_foreign_member_refuses(self):
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        self._foreign("stage")
+        before = self._snapshot()
+        with self.assertRaises(ProjectLayoutPlanError):
+            self.si._issued_members(self.journal, self.intent, sb.Deadline(30))
+        self.assertEqual(self._snapshot(), before)
+
+    def test_self_asserted_shadow_record_naming_current_nodes_refuses(self):
+        from unittest.mock import patch
+
+        from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+        for record, area in (("build-shadow.json", "stage"), ("check-shadow.json", "inspect")):
+            with self.subTest(record=record):
+                top = self._foreign(area)
+                scratch = self.journal / area / "scratch"
+                scratch.mkdir()
+                self._record(record, {
+                    "name": "foreign", "node": self.si._dir_node(top),
+                    "scratch": "scratch", "scratch_node": self.si._dir_node(scratch),
+                })
+                before = self._snapshot()
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    self.si._issued_members(self.journal, self.intent, sb.Deadline(30))
+                self.assertIn("retired shadow", raised.exception.message)
+                # The canonical admission entry admits NOTHING.
+                rolled = self.journal / "rolled-back.json"
+                rolled.write_bytes(b"{}")
+                with patch.object(self.si, "_journal_in", lambda *a: self.journal), patch.object(
+                    self.si, "_decode_intent", lambda *a: self.intent
+                ):
+                    admitted = self.si.admit_source_index_residue(self.base, self.base, "sha256:x")
+                rolled.unlink()
+                self.assertEqual(admitted, set())
+                self.assertEqual(self._snapshot(), before)
+                (self.journal / record).unlink()
+                shutil.rmtree(top)
+                scratch.rmdir()
+
+    def test_the_issued_owner_members_are_still_admitted(self):
+        lock = self.journal / "gates-retired"
+        gate_file = lock / "placeholder"
+        gate_file.write_bytes(b"gate")
+        node = list(self.si._file_node(gate_file))
+        gate_file.rename(lock / f"codegraph-gate-{node[1]}.lock")
+        self._record("gate.json", {"path": "x", "node": node, "content": "g"})
+        members = self.si._issued_members(self.journal, self.intent, sb.Deadline(30))
+        self.assertIn(f"gates-retired/codegraph-gate-{node[1]}.lock", members)
+        self.assertNotIn("build-shadow.json", self.si._RECORDS)
+        self.assertNotIn("check-shadow.json", self.si._RECORDS)
 
 
 _OWNER_SCRIPT = textwrap.dedent(

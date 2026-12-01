@@ -742,7 +742,12 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             return originals["seal"](item, deadline)
 
         def read(path, **options):
-            seen.append(("read", options.get("deadline")))
+            # The STEP's own reads (pre-image, published, records) are
+            # labelled separately (Codex counter
+            # codex-c2-step-preimage-budget-and-fifo-counter): they too must
+            # carry the ONE original budget inside the apply interval.
+            step = str(path).endswith("litai/codegraph.db") or "source-index-" in str(path)
+            seen.append(("step-read" if step else "read", options.get("deadline")))
             return originals["read"](path, **options)
 
         def run(*arguments, **options):
@@ -793,9 +798,11 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         original = inside[0][1]
         self.assertIsNotNone(original)
         self.assertEqual([(n, d) for n, d in inside if d is not original], [])
-        self.assertTrue({"derive", "seal", "read", "run", "support"} <= {n for n, _d in inside})
+        self.assertTrue(
+            {"derive", "seal", "read", "step-read", "run", "support"} <= {n for n, _d in inside}
+        )
         self.assertEqual([n for n, _d in seen[end + 1 :]], [])
-        self.assertEqual({n for n, _d in seen[:start]} - {"derive", "read"}, set())
+        self.assertEqual({n for n, _d in seen[:start]} - {"derive", "read", "step-read"}, set())
 
     def test_expiry_during_the_applied_binding_is_typed_with_no_later_effect(self):
         steps = self.steps()
