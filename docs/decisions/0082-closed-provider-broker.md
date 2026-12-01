@@ -1,8 +1,8 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
-- Status: Proposed. This is a design draft for independent review. It contains no production code, and
-  the C2 HOLD is unchanged. Bounded proofs back it (see Evidence). Nothing here is acceptance, and nothing
-  lifts the hold.
+- Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review (see "Production
+  status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
+  acceptance, nothing is a platform waiver, and root must review the exact production source first.
 - Date: 2026-11-30
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: PROJECT-LAYOUT-001 C2 (required source intelligence; a release blocker while refused)
@@ -554,6 +554,133 @@ A run records:
 
 Pids, descriptors, inodes, the cookie and addresses are excluded. A constructed record is never
 evidence that a run happened.
+
+## Production status
+
+Codex's final harness review (`C2-ADR0082-FINAL-HARNESS-REVIEW.md`) directed the Linux aarch64 production
+owner and canonical-owner integration. It is implemented on `work/project-layout-001-content-c2`
+(`pl-content-wt-c2`) as the update's own reviewed owner step. The proof harness was NOT copied; the
+production modules were written fresh:
+
+- `src/literate_ai/source_intelligence_broker.py`: policy tables and F1/F2, the support probe, sealed inputs,
+  the namespace and its per-parent index, the tracer and the shutdown witness;
+- `src/literate_ai/source_intelligence_binding.py`: case A to case C derivation (§1);
+- `src/literate_ai/protected_owner.py`: the protected update-owner entry (§10);
+- `project_source_index.py` (`build_staged`, `_seal_bytes`, `read_finite`) and the source-intelligence step
+  (linearization, one deadline, protected-owner precondition).
+
+The refuted user and mount namespace isolation, the shadow project and the host scratch are RETIRED.
+
+**Repairs from the final review, each with its control:**
+
+1. **Bounded copy-in.** The broker's copy-in end is non-blocking. Each chunk is at most the pipe's CURRENT
+   free capacity, and the provider's read is injected for exactly the bytes queued, so neither side blocks.
+   Every chunk is charged to the original deadline, and sizes are not narrowed. Control: a real pipe at
+   exactly 65536 capacity with 65537 bytes transfers in two scheduled chunks; 1 MiB, 8 MiB+3 and a
+   capacity change to 4096 mid-transfer also pass (`CopyInTransferTests`). Codex replay CLOSED at broker
+   `2a0424a8`.
+2. **Re-entry validation.** Every permitted re-entry of a rewound call, whether at the seccomp stop or at
+   the syscall-entry stop, must equal the pending original exactly: the number, all six arguments, the task
+   and the instruction pointer. Anything else sets the number to -1 and kills the provider, with no
+   `PT_CONT`. The ADDFD notification check also compares the instruction pointer and the architecture.
+   Control: pending fstat, observed openat (`ReentryValidationTests`). Codex replay CLOSED at `2a0424a8`.
+3. **One original deadline.** `Deadline` is created once in the step's apply, BEFORE the applied
+   re-binding. The SAME object reaches the binding reads, the seal, the support probe, the stage hand-over,
+   every command, copy-in chunk, notification wait and shutdown witness, the currentness checks, the
+   publication and the linearization and commit checks. There are no fixed poll extensions and no separate
+   shutdown budgets. Expiry is `project.source_intelligence_command_timeout`, distinct from
+   unsupported-before-execution, with no fallback and no retry. Controls: `DeadlineTests` and
+   `DeadlinePlumbingTests` (the same object inside the apply-owner interval; expiry during the applied
+   re-binding gives a typed timeout and exact compensation). The binding budget is a per-operation
+   `ContextVar`. Codex closed the overlap and caller-plumbing counters.
+4. **Immutable inputs and the protected owner.**
+   - `litai update --apply` re-execs at the process boundary through a sealed, execute-only `PT_INTERP`
+     loader memfd. The new mm is non-dumpable (`dumpable=2`, suidsafe: the ptrace-access gate denies
+     same-uid peers).
+   - The first package import, before any other module opens a descriptor, verifies four things: the exact
+     descriptor table; the sealed original inputs, re-read from the actual memfd; that `/proc/self/exe` is
+     that loader's node; and the process start time.
+   - The witness is an immutable snapshot, admitted by identity and re-proved at EVERY custody use: pid,
+     entry thread, lifetime, loader node and snapshot digest. The reviewed `--expect-plan` identity must
+     equal the applied plan.
+   - Every provider input is written into a memfd exactly and READ BACK, and the identity is the digest of
+     the read-back bytes. So are the pre-image seed and the sealed output, which uses `_write_held_exact`.
+   - Codex closed the self-issued marker, late `PR_SET_DUMPABLE`, fork, thread, copy and native-entry
+     counters. The extra entry descriptors were diagnosed: libffi's static-trampoline descriptor opened by
+     ctypes after the exec, plus the listing descriptor.
+   - A non-CLI harness entry with no `--expect-plan` binds its FIRST applied plan once. The test runner uses
+     one protected process per case.
+5. **Canonical publication and compensation.**
+   - The core-15 held witnessed journal (`hold_witnessed_staging`) is held through publication, the check,
+     the LINEARIZATION re-read and the commit record.
+   - Publication uses the journaled no-replace moves bound to the recorded parent nodes.
+   - Linearization: before `applied.json`, the published name must still be the sealed node, and that
+     node's bytes, re-read through the HELD descriptor, must equal the acceptance digest. Otherwise the
+     owner refuses with `output_unauthentic`, and the composer's canonical compensation moves the published
+     node out by its recorded node. There is no unlink.
+   - An output-point swap of the stage refuses, the sealed node stays in the held original, and a foreign
+     database is never written.
+   - Controls: `LinearizationTests`, `OutputPointTests`, `RequiredRollbackTests`.
+6. **Per-parent index.** The immutable index is built once per namespace. Preprocessing is counted against
+   the declared bounds. Emitted entries and bytes are charged. A cursor past the end refuses
+   (`NamespaceIndexTests`).
+7. **No new kernel minimum.** A missing NULL-path statx, USER_NOTIF, ADDFD, close_range or listener gives a
+   typed `confinement_unavailable` naming the feature, before execution (`SupportTests`).
+   - Every architecture other than aarch64 refuses typed. That refusal is an OPEN blocker, not completion.
+   - No dedicated users, privileged helpers, sysctl changes or new principals.
+8. **Case A is never executed on the C2 route**, not even `--version`. The runtime version is the reviewed
+   bundle's bound version.
+   - The binding requires byte-identical reviewed shim and launcher bodies, and checks every launcher
+     assignment and argument.
+   - It models Node's resolution: the nearest `node_modules/<pkg>` must be the installed package's nested
+     platform dependency; the installed package's name, version, bin and optionalDependencies are checked;
+     and the platform `package.json` must have exactly the reviewed keys, with no `exports`, `main` or
+     `type`.
+   - All binding, snapshot and pre-image reads use the finite reader: non-blocking, no-follow, the
+     observation required, exact size, a growth probe and a closing fstat, each chunk charged to the
+     deadline.
+   - Codex closed the shape, package-exports, case A execution, FIFO and overlap counters.
+
+**Production evidence.**
+
+- **Production commits** on `work/project-layout-001-content-c2`:
+  - `ba2fae9f1` is the owner;
+  - `2a5f84b03`, `0d814e4b0` and `8d103333f` are test-harness repairs only. The production source hashes
+    are unchanged.
+- **Pinned production sources:**
+  - broker `2a0424a8`;
+  - binding `13e94c17`;
+  - protected owner `cfa121b6`;
+  - `project_source_index` `5e2055be`;
+  - step `ed180009`.
+- **Union proof pass.** `c2b-proofs/scripts/run_all.sh` returned rc 0 in 62.8 s (log `cf329b40…`). The fresh
+  manifest `SHA256SUMS` is `4b6312c131affb9e81daa002d2e5876bb26a929a0aa716c9845c677ba1901ea1` (326 files). The previous raw tree is archived as
+  `raw-archive/union3-a07ccdf8`.
+  - It re-pins the proofs to the production source through the new **P11**: the PRODUCTION modules run
+    inside a real protected owner re-exec, with ONE original deadline.
+  - **P11 plain:** PARITY true, 15 nodes and 19 edges for both the host and the broker.
+  - **P11 git:** PARITY true, 18 nodes and 24 edges.
+  - **P9** (harness) reproduces its earlier results.
+  - The **P3, P4, P7 and P8** negative controls hold.
+- **Focused production units** run with `pl-core-venv`: `test_source_intelligence_broker` and
+  `test_update_layout_source_intelligence`. The protected journeys each run in their own protected owner.
+  - **At `ba2fae9f1`:** 66 tests in 1051 s (log `96097072…`). 8 of the 10 protected native cases passed.
+    The 2 failures were test defects: a retained-DB coordinate, and a census helper.
+  - **At `0d814e4b0`:** the run was STOPPED-UNQUALIFIED as a development run, before the canonical census
+    helper and the cascade race fix were in.
+  - **At `8d103333f`:** only the short cascade controls ran. A full focused run is OWED, after Codex reviews
+    the remaining test implementation.
+  - **The whole-envelope canonical compensation census is OPEN on this branch.** int4's `census_delta`
+    needs the composer's `retained_coordination` rows, which exist only on the integration branch.
+
+**Unmet (release-blocking, unchanged by this work):**
+
+- root's review of the exact production source;
+- Linux x86_64 execution;
+- macOS and Windows positive mechanisms;
+- scale and full-repository qualification;
+- the published-1.3.1 and native full-release journeys;
+- independent review of the union pass.
 
 ## Not claimed
 
