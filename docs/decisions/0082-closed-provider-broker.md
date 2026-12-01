@@ -1892,9 +1892,56 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
       until Codex's review of the native bridge closes, so no second re-pin is needed. Manifest `162205f1` is
       unchanged.
     - **Still NOT implemented:**
-      - the private window station/desktop creation;
+      - the private window station/desktop creation (implemented in item 11);
       - the reviewed transitive System32/KnownDlls tables (W13 census);
       - a per-open byte-range-lock Key.
+11. **Codex native-call review of `9d708f0d2`, repaired at `4b6ea1334`** (source review only; UNQUALIFIED;
+    nothing executed on Windows). Before this repair, the c2 wiring existed only in the plan. It is not called
+    complete until the native read-backs pass.
+    - **Token.** `Win32Ports.restricted_token` now APPLIES the c2 policy:
+      - the default DACL, through `SetTokenInformation(TokenDefaultDacl)`;
+      - the token object's protected DACL, through `SetKernelObjectSecurity` with `PROTECTED_DACL`.
+      It then READS BOTH BACK: the exact ACL bytes of `TokenDefaultDacl`, and through `GetKernelObjectSecurity`
+      the object's ACL and its protected flag. On any mismatch it refuses and closes the token. A half policy
+      refuses, and the 2a spec is unchanged.
+    - **Desktop.**
+      - `create_private_desktop` CREATES the per-run window station (`CWF_CREATE_ONLY`, so it never attaches
+        to an existing, possibly peer-created station) and its desktop, with the c2 protected descriptors.
+      - It switches the process window station only around `CreateDesktopW`, and restores it on every path.
+      - It WITNESSES both objects by handle: names, exact DACL bytes and the protected flag. On any mismatch
+        it closes both.
+      - `WindowsLaunchPlan.desktop` binds `lpDesktop`, and `create_suspended` passes it.
+      - The `PrivateDesktop` custody is held through the run and closed after it.
+    - **Plan check.** `MediatedWindowsBroker` validates the FULL canonical c2 plan BEFORE any desktop, job or
+      child exists:
+      - the job, UI and active-process limits;
+      - the process and thread SDDL;
+      - the token and the desktop spec, compared whole;
+      - `lpDesktop`;
+      - the creation flags: only `DEBUG_ONLY_THIS_PROCESS|DETACHED_PROCESS|CREATE_NO_WINDOW` is allowed, and it
+        is the only set that passes through;
+      - inheritance, which must be stdio only.
+      There is no fallback to 2a or to `WinSta0`.
+    - **Tests.**
+      - Positive fixtures carry the real canonical SDDL.
+      - 15 negatives refuse with no port call: empty or wrong SDDL; the 2a, (c) and SYSTEM-only tokens; the
+        interactive or another run's desktop; the flags, limits and inheritance.
+      - The REAL `Win32Ports` token, desktop and `create_suspended` paths run against a recording fake-DLL
+        kernel. What is applied equals what is read back. An ignored default DACL refuses, and so does a
+        tampered desktop DACL. The window station is restored on every path, and unlisted flags are dropped.
+    - **Native rows still owed:** W12-token-default-dacl-c2, W12-desktop-write-dac-c2, and the
+      private-desktop positive.
+    - **Run and sha256.** Focused, detached: "203 run, 2 skipped, OK, 22.344 s, RC 0"
+      (`tmp/c2-q7-raw/dev6.log` `d4060f6d…`).
+
+      | File | sha256 |
+      |---|---|
+      | `source_intelligence_windows_nt` | `04c5cee4d465595a9334ae36c238f88fcb3d7601a1cf8a469023ea63be7141c9` |
+      | `source_intelligence_windows` | `94414faf482a23cbe339c9af15d523d278ac069a587103e9960734d2c564bc6a` |
+      | NT tests | `e408377e…` |
+
+    - **Union.** The P11 re-pin stays DEFERRED until Codex closes the bridge review, and the union does not
+      cover HEAD.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
