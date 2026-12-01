@@ -575,25 +575,18 @@ The following are outside this ADR's claims:
 Proof bundle: `~/.local/share/fleet-migration/puck-volume/tmp/c2b-proofs/`. It holds the scripts, the raw
 reports and `SHA256SUMS`.
 
-- **The current manifest** has sha256 `c635336aac802341993ae04cfd2948a09af43af08e3305a3b9daae3e96c07001`
-  and lists 193 files. The raw reports come from ONE frozen union pass, `scripts/run_all.sh` with rc 0 in
-  34.5 s (`raw/union-pass.log`).
-- **P9's publication helper was repaired after that pass**, for Codex's
-  `codex-c2-p9-foreign-canonical-directory-counter`: it now refuses BEFORE any publication effect when the
-  generation is not the witnessed node, when its parent is not the held canonical parent, or when custody or
-  the digest differ.
-  - The producer of the current P9 raw reports is archived byte-exact as
-    `raw-archive/p9_parity-53112aa9-produced-current-p9-raw.py`.
-  - The repaired helper is `c74d2e1a…e813`. Its positive path is unchanged and only refusal checks are
-    added, so per Codex no provider ladder was rerun.
-  - Codex's replay against the repaired helper (`codex-claude-review/c2-p9-foreign-replay-agent2/`)
-    returns `refused` with `refused_before_effect=[generation_is_witnessed_node]`. The foreign directory
-    received no database, and its data is preserved.
+- **The current manifest** has sha256 `a07ccdf8a4ef7cd7b08d0afc0ccdcb7d7127d53e0290cc3a03492e2cfd50cd64`
+  and lists 254 files. Every raw report comes from ONE final union pass, `scripts/run_all.sh` with rc 0 in
+  31.6 s (`raw/union-pass.log` `098e0f4f…`). P9's raw reports are produced by the repaired publication
+  helper `p9_parity.py` `c74d2e1a…e813`, on which Codex's independent foreign-directory replay is CLOSED
+  (`codex-c2-p9-foreign-canonical-directory-repair-replay.json`). That closure is for that proof-helper
+  counter only.
 - **The broker harness** `scripts/c2bbroker.py` is `da19f5b4…33bf`. It adds the directory namespace and the
   fd identity oracle. It **supersedes** `20fafe07…d919`, the harness Codex reviewed, so every P0–P10 result
   below needs Codex's review of this harness before it counts.
-- **Earlier raw trees are archived, not deleted.** They are under `raw-archive/manifest-93a07324/` and
-  `raw-archive/union1-42c8710d/`, the latter being a superseded first union pass before the publication fix.
+- **Earlier raw trees are archived, not deleted.** They are under `raw-archive/manifest-93a07324/`,
+  `raw-archive/union1-42c8710d/` (a superseded first union pass before the publication fix) and
+  `raw-archive/union2-c635336a/` (the pass whose P9 came from helper `53112aa9`, archived with that source).
   The raw tree of manifest `33d7faf3…` was overwritten by an earlier concurrent run and is not recoverable;
   that is disclosed here.
 - **No positive here is production acceptance.**
@@ -611,7 +604,7 @@ reports and `SHA256SUMS`.
 | P6 support | Simulated USER_NOTIF or ADDFD absence refuses typed before any stage. |
 | P7 inherited fds | Host fds at 70000 and 499999, and an alias on slot 1003, give EBADF, and the fixture is unchanged. The `keep_fd=70000` control does change the fixture. Codex's repair replay closed `c2-high-fd-counter`. |
 | P8 owner boundary | The owner uses the real core-15 `hold_witnessed_staging` and `create_witnessed_directory` and C2's `_write_held_file`, against a same-uid sibling peer. **control** (dumpable owner): the peer writes the stage and forges the digest through `/proc/O/fd`, and the owner ACCEPTS foreign bytes. **protected** (an exec-only sealed-loader re-exec, non-dumpable before any custody handle): every channel is denied, and the accepted bytes are authentic. **pathwrite** (the peer writes the stage by path): refused at linearization with `output_unauthentic`, and compensated. **postlin** (a write after linearization): not prevented, but detected by the currentness check. P8 runs with this session's own venv (`tmp/c2b-venv`, the pyproject dependencies). |
-| P9 non-empty parity | The configured provider, case A on the host versus case C under the broker, runs `init`, `status`, an edit, `sync` and `status`. All exits are 0, the shutdown witness holds on every command, and nothing is sticky. **plain** fixture: 14 nodes and 17 edges, then 15 and 19. **git** fixture: a `.gitignore`'d `build/`, a tracked-but-ignored file, an untracked file and an ignored log. The broker's snapshot is the PRODUCTION C2 inventory (`_source_paths`, git-visible). Counts are 17 nodes and 22 edges, then 18 and 24. In both modes the node and edge SETS equal the host's, the status counts are equal, and integrity is ok. **Publication:** after `init` and after `sync`, the bytes are sealed by the PRODUCTION `_seal_bytes` into a held `hold_witnessed_staging` area. That stage stays held through publication. The bytes go into a `create_witnessed_directory` generation via `renameat2(RENAME_NOREPLACE)` relative to held descriptors, and are re-read through the held descriptor afterwards. The process is non-dumpable, every descriptor is CLOEXEC, and each later command starts from the PUBLISHED bytes. `PARITY` also requires the published sync generation's graph to equal the host graph. **Modeled boundary (explicit):** the `renameat2` stands in for C2's journaled no-replace publication, and that boundary is UNQUALIFIED. The journal record, commit and compensation are not exercised by P9; P8 exercises the linearization and compensation. |
+| P9 non-empty parity | The configured provider, case A on the host versus case C under the broker, runs `init`, `status`, an edit, `sync` and `status`. All exits are 0, the shutdown witness holds on every command, and nothing is sticky. **plain** fixture: 14 nodes and 17 edges, then 15 and 19. **git** fixture: a `.gitignore`'d `build/`, a tracked-but-ignored file, an untracked file and an ignored log. The broker's snapshot is the PRODUCTION C2 inventory (`_source_paths`, git-visible). Counts are 17 nodes and 22 edges, then 18 and 24. In both modes the node and edge SETS equal the host's, the status counts are equal, and integrity is ok. **Publication:** after `init` and after `sync`, the bytes are sealed by the PRODUCTION `_seal_bytes` into a held `hold_witnessed_staging` area. That stage stays held through publication. The bytes go into a `create_witnessed_directory` generation via `renameat2(RENAME_NOREPLACE)` relative to held descriptors, and are re-read through the held descriptor afterwards. The process is non-dumpable, every descriptor is CLOEXEC, and each later command starts from the PUBLISHED bytes. `PARITY` also requires the published sync generation's graph to equal the host graph. **Modeled boundary (explicit):** the `renameat2` stands in for C2's journaled no-replace publication, and that boundary is UNQUALIFIED: it is not the canonical owner and not a release waiver. The journal record, commit and compensation are not exercised by P9; P8 exercises the linearization and compensation. |
 | P10 x86_64 tables | Syscall numbers come from libseccomp 2.5.5 (`SCMP_ARCH_X86_64`), and every name resolves. The legacy path calls are served, and x32 and foreign arches KILL. A 607-instruction F1 is checked by an exhaustive interpreter: 2373 rows, 0 mismatches. The LIVE aarch64 F1 matches the same model with 0 mismatches. **Compiled, NOT executed on x86_64.** |
 
 ## Unmet obligations
@@ -619,9 +612,10 @@ reports and `SHA256SUMS`.
 These are implementation and proof obligations, not open choices.
 
 1. **Codex review of the new harness** (`da19f5b4`), of `p9_parity.py` and `p10_x86_64_tables.py`, and of
-   the P0–P10 outputs under manifest `a882c76d…3047`. Until then none of them count.
-2. **The canonical journaled publication in P9.** P9 models it with `renameat2` (see Evidence). The
-   production owner must publish through C2's journal, with this linearization re-read before the commit.
+   the P0–P10 outputs under manifest `a07ccdf8…cd64`. Until then none of them count.
+2. **The canonical journaled publication.** P9 models it with `renameat2` (see Evidence); that boundary is
+   UNQUALIFIED and is not a release waiver. The production owner must publish through C2's real canonical
+   owners and journal, with this linearization re-read before the commit.
 3. **A reviewed production owner** implementing §1–§13 (including the owner re-exec of §10), with its own
    counters.
 4. **The platform positives.** None of these is a waiver; each is release-blocking:
