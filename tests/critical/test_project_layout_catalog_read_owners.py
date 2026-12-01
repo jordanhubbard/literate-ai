@@ -15,6 +15,7 @@ which is owed. ``CATALOG_OBSERVATION_PROVEN`` stays False.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import io
 import os
 import stat
@@ -31,6 +32,7 @@ from literate_ai.adapters import (
 )
 from literate_ai.adapters import project_layout_component_transition as t
 from literate_ai.adapters import project_layout_framework_predecessor as framework
+from literate_ai.adapters import project_layout_migration as migration
 from literate_ai.adapters import project_layout_native_security as security
 from literate_ai.adapters import project_layout_observation as ledger
 from literate_ai.adapters import project_layout_predecessor as predecessors
@@ -552,6 +554,84 @@ class NamespaceAndSecurityOwnerTests(_OwnerCase):
                 lambda: M.nodes.update({"/r/x": (_stat(stat.S_IFREG | 0o600, 1), b"")}),
                 ["native_security.identity"],
             )
+
+
+class ChargedProbeOwnerTests(_OwnerCase):
+    """Codex strict-guard finding (journey1 S1 tree): migration.charged_probe
+    took the primitive (os.lstat / os.path.lexists) as an owner ARGUMENT, so a
+    guarded primitive changed the key and strict serving raised
+    ObservationMismatch at owner 18 with no I/O. The probe kind is now a
+    fixed owner name and the primitive is resolved inside the owner."""
+
+    def _fake_os(self, charges):
+        def lstat(path):
+            charges.append(("probe", str(path)))
+            return M.lstat(path)
+
+        def lexists(path):
+            charges.append(("probe", str(path)))
+            M.touch(("lexists", str(path)))
+            return str(path) in M.nodes
+
+        return types.SimpleNamespace(
+            lstat=lstat, path=types.SimpleNamespace(lexists=lexists)
+        )
+
+    def test_no_callable_in_the_owner_key(self):
+        for owner in (migration._charged_lstat, migration._charged_lexists):
+            self.assertEqual(
+                list(inspect.signature(owner).parameters), ["root", "relative"]
+            )
+        self.assertFalse(hasattr(migration, "_charged"))
+
+    def test_charged_probes_with_the_primitive_replaced_by_a_guard(self):
+        from literate_ai.adapters.project_layout_planning import _CAPTURE_CHARGE
+
+        charges = []
+        token = _CAPTURE_CHARGE.set(lambda root, rel: charges.append(("charge", rel)))
+        M.nodes["/r/a.md"] = (_stat(_REG, 1), b"")
+        try:
+            with mock.patch.object(migration, "os", self._fake_os(charges)):
+
+                def derive():
+                    present = migration._charged_lexists(_P("/r"), "x/.git")
+                    node = migration._charged_lstat(_P("/r"), "a.md")
+                    return present, node.st_ino
+
+                with recording() as record:
+                    value = derive()
+                # Charging precedes each probe, in the original order.
+                self.assertEqual(
+                    charges,
+                    [
+                        ("charge", "x/.git"),
+                        ("probe", "/r/x/.git"),
+                        ("charge", "a.md"),
+                        ("probe", "/r/a.md"),
+                    ],
+                )
+                observation = record.observation(value)
+                self.assertEqual(
+                    [o.name for o in observation.outcomes],
+                    ["migration.charged_lexists", "migration.charged_lstat"],
+                )
+            # The strict guard REPLACES the primitives with different
+            # callables: the keys are unchanged and nothing is executed.
+            guard = types.SimpleNamespace(
+                lstat=lambda p: self.fail("guarded lstat reached"),
+                path=types.SimpleNamespace(
+                    lexists=lambda p: self.fail("guarded lexists reached")
+                ),
+            )
+            with mock.patch.object(migration, "os", guard):
+                with serving(observation.outcomes, live=False):
+                    self.assertEqual(derive(), value)
+            with mock.patch.object(migration, "os", self._fake_os([])):
+                self.assertTrue(observe_again(observation)[0])
+                M.nodes["/r/x/.git"] = (_stat(_DIR, 5), b"")  # negative -> positive
+                self.assertFalse(observe_again(observation)[0])
+        finally:
+            _CAPTURE_CHARGE.reset(token)
 
 
 class GateTests(unittest.TestCase):

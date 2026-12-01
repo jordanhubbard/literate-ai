@@ -850,20 +850,30 @@ def _declared_placeholder_root(definition, name: str) -> bool:
     return definition.test_receipt == _LEGACY_RECEIPT
 
 
-@_owner("migration.charged_probe")
-def _charged(root: Path, relative: str, probe):
-    """Charge the active operation ledger BEFORE one stat-family probe.
-
-    The probe itself, its position in the selector's short-circuit order and
-    its error are unchanged; this only makes the read visible to the ledger
-    (G3-A: every stat'ed coordinate is charged before the I/O).
-    """
+def _charge(root: Path, relative: str) -> None:
+    """Charge the active operation ledger BEFORE one stat-family probe
+    (G3-A: every stat'ed coordinate is charged before the I/O)."""
     from literate_ai.adapters.project_layout_planning import _CAPTURE_CHARGE
 
     charge = _CAPTURE_CHARGE.get()
     if charge is not None:
         charge(root, relative)
-    return probe(root / relative)
+
+
+# Fixed named read owners, one per probe kind: the primitive is resolved
+# INSIDE the owner (never an owner argument), so the observation key is
+# (name, root, relative) only. The probe, its position in the selector's
+# short-circuit order and its error are unchanged.
+@_owner("migration.charged_lstat")
+def _charged_lstat(root: Path, relative: str):
+    _charge(root, relative)
+    return os.lstat(root / relative)
+
+
+@_owner("migration.charged_lexists")
+def _charged_lexists(root: Path, relative: str):
+    _charge(root, relative)
+    return os.path.lexists(root / relative)
 
 
 def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
@@ -889,12 +899,12 @@ def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
             or provenance.get("framework_base") is not None
             or provenance.get("initialization") is not None
             or any(
-                _charged(root, f"{name}/{marker}", os.path.lexists)
+                _charged_lexists(root, f"{name}/{marker}")
                 for marker in (".git", PROJECT_FILENAME)
             )
         ):
             continue
-        node = _charged(root, path, os.lstat)
+        node = _charged_lstat(root, path)
         if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1 or node.st_size:
             continue
         selected.add(path)
@@ -949,13 +959,13 @@ def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]
         # below the root may carry Git authority (directory or gitdir file),
         # a root manifest, or a canonical contained manifest.
         or any(
-            _charged(root, f"{parent}/{marker}", os.path.lexists)
+            _charged_lexists(root, f"{parent}/{marker}")
             for parent in ("verification", "verification/acceptance")
             for marker in _INDEPENDENT_CHILD_MARKERS
         )
     ):
         return set()
-    node = _charged(root, path, os.lstat)
+    node = _charged_lstat(root, path)
     if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1:
         return set()
     _node, content, _mode = _file(root / path)
