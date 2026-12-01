@@ -501,11 +501,14 @@ def support_facts(
             result["null_path_statx"] = (
                 library.syscall(numbers["statx"], spare, None, AT_EMPTY_PATH, 0x7FF, buffer) == 0
             )
-            high = fcntl.fcntl(spare, fcntl.F_DUPFD_CLOEXEC, 4000)
+            # Any fresh slot above ``spare`` (never a fixed number: a fixed
+            # 4000 fails under a default RLIMIT_NOFILE soft limit of 1024 and
+            # would be a FALSE "unsupported"; found natively on x86_64).
+            high = fcntl.fcntl(spare, fcntl.F_DUPFD_CLOEXEC, spare + 1)
             closed = library.syscall(
                 numbers["close_range"], ctypes.c_uint(high), ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(0)
             )
-            result["close_range"] = closed == 0 and not _fd_open(high)
+            result["close_range"] = closed == 0 and not _fd_open(high) and _fd_open(spare)
         except BaseException as exc:  # noqa: BLE001 - reported as a fact
             result["probe_error"] = type(exc).__name__
         os.write(writer, json.dumps(result).encode())

@@ -209,3 +209,21 @@ class GatesStillRefuseWithoutTheGrantTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(sb.sys.platform.startswith("linux") and sb.platform.machine() in sb.SUPPORTED_ARCHITECTURES, "native probe")
+class SupportProbeDescriptorLimitTests(unittest.TestCase):
+    """Found natively on x86_64: the probe dup'ed to a FIXED slot 4000, so a default
+    RLIMIT_NOFILE soft limit of 1024 gave a FALSE ``close_range`` absence."""
+
+    def test_the_probe_holds_under_a_default_descriptor_limit(self):
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(1024, hard), hard))
+        try:
+            facts = sb.support_facts(sb.Deadline(30))
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.assertNotIn("probe_error", facts)
+        self.assertIs(facts.get("close_range"), True)
