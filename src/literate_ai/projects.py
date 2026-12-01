@@ -1166,16 +1166,22 @@ class ProjectConfigurationStore:
             import fcntl
 
             if immediate:
-                # L1 layout lease (design §8.1/§8.3 invariant c): POSIX refuses
-                # immediately instead of waiting without a bound.
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise ProjectError(
-                        "project.layout_lock_busy",
-                        "another layout operation holds this project",
-                    ) from None
-                return
+                # L1 layout lease (design §8.3 invariant c): a BOUNDED wait.
+                # Brief contention still serializes (competing creators: the
+                # loser then fails its own check), but a held L1 refuses typed
+                # at the ``_lock`` deadline instead of blocking without bound.
+                deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+                while True:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        return
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise ProjectError(
+                                "project.layout_lock_busy",
+                                "another layout operation holds this project",
+                            ) from None
+                        time.sleep(_LOCK_RETRY_SECONDS)
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             return
         import msvcrt

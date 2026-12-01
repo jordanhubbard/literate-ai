@@ -480,7 +480,7 @@ class PublicCommandContentionTests(unittest.TestCase):
     """Design §8.4 row 2 (the concurrent-``litai update`` cell): two REAL
     public ``litai update --apply`` processes on one project, order enforced
     (the winner holds L1 inside apply before the loser starts). The loser gets
-    the typed immediate L1 refusal and writes nothing; the winner is
+    the typed bounded L1 refusal and writes nothing; the winner is
     unaffected. CURRENT-source LEGACY_ROOT_FIXTURE; NOT native. The other
     §8.4 row-2 commands (rebuild, lock, project layout apply, flavor add,
     cache cleaning, source-intelligence status) remain OPEN."""
@@ -551,29 +551,29 @@ class PublicCommandContentionTests(unittest.TestCase):
         self.addCleanup(lambda: loser.poll() is None and loser.kill())
         try:
             out, err = loser.communicate(timeout=120)
+            lost = json.loads(out)
+            self.assertNotEqual(lost["code"], 0, lost)
+            # Design §8.3 invariant (c): L1 is a BOUNDED wait ending in a typed
+            # refusal. Before this repair the POSIX flock blocked until the
+            # winner released.
+            self.assertEqual(
+                lost["packet"]["error"]["code"],
+                "project.layout_lock_busy",
+                (lost, held.read_text()),
+            )
+            self.assertLess(lost["seconds"], 60)
+            # The loser wrote nothing; checked while the winner is STILL
+            # paused holding L1.
+            self.assertEqual(census(root), before)
         finally:
             release.write_text("go")
-        lost = json.loads(out)
-        self.assertNotEqual(lost["code"], 0, lost)
-        # Design §8.1: L1 on POSIX refuses IMMEDIATELY (invariant c). Before
-        # this repair the blocking flock waited until the winner released.
-        self.assertEqual(
-            lost["packet"]["error"]["code"],
-            "project.layout_lock_busy",
-            (lost, held.read_text()),
-        )
-        self.assertLess(lost["seconds"], 30)
-        # The loser wrote nothing while the winner held L1.
-        self.assertEqual(census(root), before)
         out, err = winner.communicate(timeout=300)
         won = json.loads(out)
-        # The winner's own outcome is its typed plan result, untouched by the
-        # loser (never a lock refusal).
-        self.assertNotEqual(
-            won["packet"].get("error", {}).get("code"), "project.layout_lock_busy", won
-        )
-        self.assertNotEqual(
-            won["packet"].get("error", {}).get("code"), "project.layout.lock_order", won
+        # The winner's EXACT own outcome on this blocked fixture: its typed
+        # plan_blocked inside L1 (exit 2), untouched by the loser.
+        self.assertEqual(won["code"], 2, won)
+        self.assertEqual(
+            won["packet"]["error"]["code"], "project.layout.plan_blocked", won
         )
 
 

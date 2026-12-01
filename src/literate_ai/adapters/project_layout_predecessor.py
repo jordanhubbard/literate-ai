@@ -29,7 +29,6 @@ from __future__ import annotations
 import os
 import stat
 import weakref
-from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
@@ -78,31 +77,9 @@ class PlannedPredecessor:
         ).uri
 
     def require_current(self) -> None:
-        """Prove this link and every earlier link current.
-
-        BRACKETED proof (P_cat currentness performance, semantics kept): the
-        earlier links are proved BEFORE this link's own callback (so the
-        earliest stale link refuses first, as before) and AGAIN after it.
-        While the callback runs (it re-plans this owner and re-reads its
-        inputs), a nested request to prove one of THOSE SAME earlier link
-        objects is satisfied by that bracket instead of being recomputed at
-        every inner read boundary: every read inside the callback is preceded
-        and followed by a full proof of the earlier chain. Any other link
-        (this one, a successor, or a freshly issued object) is proved in
-        full, every time."""
         from literate_ai.adapters.retained_layout import RetainedLayoutError
 
         require_original_predecessor(self)
-        if id(self) in _BRACKETED.get():
-            return
-        earlier = []
-        link = self.previous
-        while link is not None:
-            earlier.append(link)
-            link = link.previous
-        if self.previous is not None:
-            self.previous.require_current()
-        token = _BRACKETED.set(_BRACKETED.get() | {id(link) for link in earlier})
         try:
             self._current()
         except RetainedLayoutError as exc:
@@ -115,8 +92,6 @@ class PlannedPredecessor:
                 f"the {self.owner} predecessor's recorded inputs are no longer "
                 f"valid: {exc}",
             ) from exc
-        finally:
-            _BRACKETED.reset(token)
         if self.previous is not None:
             self.previous.require_current()
 
@@ -131,11 +106,6 @@ class PlannedPredecessor:
 
 
 _FIELDS = tuple(field.name for field in fields(PlannedPredecessor))
-# ids of the earlier links whose proof brackets the running callback (the
-# objects stay alive: the running link references them through ``previous``).
-_BRACKETED: ContextVar[frozenset] = ContextVar(
-    "litai_predecessor_bracketed", default=frozenset()
-)
 
 
 def _admissions():

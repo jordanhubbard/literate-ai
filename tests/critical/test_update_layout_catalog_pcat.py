@@ -490,5 +490,52 @@ class OwnerLockNormalizationTests(unittest.TestCase):
                 )
 
 
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class TransientEarlierInputCounterTests(unittest.TestCase):
+    setUp = CatalogPredecessorTests.setUp  # same fixture, no inherited tests
+    """Codex counter for the bracketed currentness proof (ae6949e91): an
+    earlier link's bound input (P_meta: the legacy root census) CHANGES inside
+    the later link's callback (P_cat re-plan) BEFORE that re-plan's nested
+    P_meta proof, and is RESTORED before the outer proof exits. The nested
+    proof must detect it (typed plan_stale); a transient invalid earlier input
+    is never silently consumed."""
+
+    def test_transient_earlier_input_inside_the_later_callback_is_refused(self):
+        from literate_ai.adapters import project_layout_predecessor as pred
+
+        original = pred.issue_predecessor
+        transient = self.root / "transient-metadata-input.txt"
+        armed = []
+
+        def issue(**values):
+            if values["owner"] == "catalog":
+                callback = values["current"]
+
+                def current():
+                    if not armed:
+                        return callback()
+                    transient.write_bytes(b"transient\n")
+                    try:
+                        return callback()
+                    finally:
+                        transient.unlink()
+
+                values["current"] = current
+            return original(**values)
+
+        with modeled_origin(), patch.object(pred, "issue_predecessor", issue):
+            with composer.planned_steps(
+                self.root, _DECISIONS, self.steps[:2]
+            ) as planned:
+                _metadata, catalog = planned
+                self.assertTrue(catalog.applicable, catalog.blockers)
+                catalog.predecessor.require_current()  # unarmed: current
+                armed.append(True)
+                with self.assertRaises(ProjectLayoutPlanError) as caught:
+                    catalog.predecessor.require_current()
+        self.assertEqual(caught.exception.code, "project.layout.plan_stale")
+        self.assertIn("metadata predecessor", caught.exception.message)
+        self.assertFalse(transient.exists())
+
 if __name__ == "__main__":
     unittest.main()
