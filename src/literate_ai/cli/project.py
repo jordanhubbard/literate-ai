@@ -1402,8 +1402,34 @@ def parent_readme_from_args(args) -> dict[str, Any]:
 
 
 def documentation_review_from_args(args) -> dict[str, Any]:
-    """Calculate or atomically record the validated current review marker."""
+    """Calculate or atomically record the validated current review marker.
 
+    The operation purpose (ADR 0081) is resolved, reconciled with the
+    environment nested calls inherit, and propagated before any validation
+    runs. The reconciled value decides the route; every route is canonical
+    while no composition profile is reviewed.
+    """
+
+    from literate_ai.adapters.documentation_composition import (
+        documentation_review_route,
+    )
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+    )
+
+    try:
+        purpose = resolve_operation_purpose(getattr(args, "purpose", None))
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
+    if documentation_review_route(purpose).composed:
+        raise CliFailure(
+            "project.documentation_composition_unavailable",
+            "the composed documentation route is not built; refusing rather "
+            "than reporting a canonical result as composed",
+        )
     try:
         selected = Path(args.path)
         if not getattr(args, "record", False):

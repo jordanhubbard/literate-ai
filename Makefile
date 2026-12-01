@@ -114,6 +114,19 @@ ifeq ($(origin INSTALLED_E2E_REQUIRE_CLEAN),command line)
 $(error INSTALLED_E2E_REQUIRE_CLEAN is set only by release-check; do not pass it to make)
 endif
 
+# ADR 0081 operation purpose. A command-line value would override the release
+# value in every recursive Make, so refuse one: the purpose comes only from the
+# environment or from release-check. When release-check is requested, every goal
+# of this invocation and every nested Make (the checkpointed gate runner) gets
+# release-fresh, which dominates a development value in the environment.
+ifeq ($(origin LITAI_OPERATION_PURPOSE),command line)
+$(error LITAI_OPERATION_PURPOSE is set only by the environment or release-check; do not pass it to make)
+endif
+ifneq ($(filter release-check,$(MAKECMDGOALS)),)
+override LITAI_OPERATION_PURPOSE := release-fresh
+export LITAI_OPERATION_PURPOSE
+endif
+
 export PATH := $(abspath $(OPENSPEC_RUNTIME_DIR)/node_modules/.bin):$(PATH)
 export PUPPETEER_CACHE_DIR := $(abspath $(PUPPETEER_CACHE_DIR))
 export PYTHON_ENV
@@ -390,6 +403,9 @@ release: python-version $(RUNTIME_PREREQUISITE) ## Check the exact plan in RELEA
 
 # Refuse stale review authority before native qualification. The ordered gate list
 # retains its later driver-review so intervening source drift still refuses.
+# Target-specific as well, so the prerequisites (documentation-review runs BEFORE
+# the recipe) and an indirect caller get release-fresh too.
+release-check: override export LITAI_OPERATION_PURPOSE := release-fresh
 release-check: python-version $(RUNTIME_PREREQUISITE) schema-check driver-review runner-review documentation-review ## Preflight authority, then run every release gate from gate one (no resume).
 	INSTALLED_E2E_REQUIRE_CLEAN=1 BUILD_DIR="$(BUILD_DIR)" OBJ_DIR="$(OBJ_DIR)" QUALIFIED_WHEEL_MANIFEST="$(RELEASE_QUALIFIED_WHEEL_MANIFEST)" NATIVE_ROOT_FIXTURE_ARCHIVES="$(NATIVE_ROOT_FIXTURE_ARCHIVES)" RELEASE_NATIVE_ROOT_QUALIFICATION="$(RELEASE_NATIVE_ROOT_QUALIFICATION)" $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_gates.py --state "$(RELEASE_CHECKPOINT)" --make "$(MAKE)" $(if $(NATIVE_ROOT_QUALIFICATION_SELECTED),--require-gate wheel-check,) $(RELEASE_GATES)
 

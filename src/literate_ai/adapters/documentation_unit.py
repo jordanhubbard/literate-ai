@@ -241,6 +241,9 @@ class DocumentationUnitObservation:
     child_runs: int = 0
     loaded_modules: tuple = ()
     runtime: dict = field(default_factory=dict)
+    # Present only when requested and the outcome is a PASS (ADR 0081): the
+    # no-open currentness witness of exactly this observation's inputs.
+    stamp_catalog: object = None
 
     @property
     def unknown(self) -> bool:
@@ -257,6 +260,9 @@ class DocumentationUnitObservation:
             "io": [list(item) for item in self.io],
             "child_runs": self.child_runs,
             "runtime": dict(self.runtime),
+            "stamp_catalog": (
+                None if self.stamp_catalog is None else self.stamp_catalog.identity
+            ),
         }
 
 
@@ -353,8 +359,14 @@ def observe_project_documentation_unit(
     timeout_seconds: float = DEFAULT_UNIT_TIMEOUT_SECONDS,
     clock: Callable[[], float] = time.monotonic,
     deadline_monotonic: float | None = None,
+    stamp_catalog: bool = False,
 ) -> DocumentationUnitObservation:
     """Run the documentation unit fresh over a loaded project, or Unknown.
+
+    ``stamp_catalog=True`` (ADR 0081, inactive: no production caller) also
+    captures the stamp catalog of a PASS inside this same lifetime, between
+    two successful rechecks of the held closure and two re-observations of
+    every served resolution.
 
     One capability lifetime: the closure (files, absences and held directory
     descriptors) is created here, stays open through the unit runs and the
@@ -479,6 +491,14 @@ def observe_project_documentation_unit(
             values["requested"] = True
             return None
 
+        if stamp_catalog and toolchain is None:
+            from .builders.python import BuildError
+            from .roadmap_unit import _default_toolchain
+
+            try:
+                toolchain = _default_toolchain(max(deadline - clock(), 1e-9))
+            except BuildError as exc:
+                return unknown(f"runtime_unavailable:{exc.code}")
         run = run_fresh_unit(
             _documentation_spec(),
             extras=extras,
@@ -528,6 +548,34 @@ def observe_project_documentation_unit(
             source, destination = key.split("\0", 1)
             if answer(source, destination) != served:
                 return unknown("resolution_changed", **values)
+        catalog = None
+        if stamp_catalog and outcome.status == "pass":
+            from .documentation_stamps import StampUnavailable
+
+            try:
+                catalog = _capture_stamp_catalog(
+                    project,
+                    resolved_root,
+                    paths,
+                    skill_relative,
+                    resolutions,
+                    toolchain,
+                    io,
+                )
+                # The stamps lie between two successful rechecks of the exact
+                # pinned bytes and two re-observations of every resolution.
+                closure.require_unchanged()
+            except StampUnavailable as exc:
+                return unknown(f"stamp:{exc.reason}", **values)
+            except PinnedInputClosureError as exc:
+                return unknown(f"data_changed:{exc.code}", **values)
+            io.append(
+                ("recheck", "closure", "held-descriptor+pin", closure.listing_count)
+            )
+            for key, served in tuple(resolutions.items()):
+                source, destination = key.split("\0", 1)
+                if answer(source, destination) != served:
+                    return unknown("resolution_changed", **values)
         # Build the COMPLETE result (identity and runtime projection included)
         # first; the original expiry is checked LAST, immediately before the
         # return, so no late work can follow the check.
@@ -538,6 +586,7 @@ def observe_project_documentation_unit(
             data_closure_identity=closure.identity,
             io=tuple(io),
             runtime=dict(result.get("runtime") or {}),
+            stamp_catalog=catalog,
             **values,
         )
         if deadline - clock() <= 0:
@@ -545,6 +594,58 @@ def observe_project_documentation_unit(
         return observed
     finally:
         closure.release()
+
+
+def _capture_stamp_catalog(
+    project, root: Path, paths, skill_relative: str, resolutions, toolchain, io
+):
+    """Stamp every coordinate this observation consumed (ADR 0081 P_D)."""
+
+    from .documentation_stamps import (
+        StampCatalogBuilder,
+        StampUnavailable,
+        documentation_link_coordinates,
+    )
+    from .roadmap_unit import _package_root
+
+    executable = getattr(toolchain, "runtime_executable", None)
+    if type(executable) is not str or not os.path.isabs(executable):
+        raise StampUnavailable("runtime_executable_unknown")
+    builder = StampCatalogBuilder(
+        {"project": root, "unit": _package_root(), "runtime": Path("/")}
+    )
+    builder.add_all(
+        "project", (path.relative_to(root).as_posix() for path in paths), "content"
+    )
+    builder.add("project", skill_relative, "content")
+    builder.add_all(
+        "project",
+        (item[1] for item in io if item[0] == "list" and item[2] == "held-descriptor"),
+        "listing",
+    )
+    from literate_ai.projects import PROJECT_FILENAME
+
+    builder.add("project", PROJECT_FILENAME, "definition")
+    builder.add("project", "litai/" + PROJECT_FILENAME, "definition")
+    for key, served in resolutions.items():
+        source, destination = key.split("\0", 1)
+        builder.add(
+            "project", documentation_link_coordinates(source, destination), "target"
+        )
+        if served[0] == "ok" and type(served[1]) is str:
+            builder.add("project", served[1], "target")
+    builder.add_all(
+        "unit",
+        (item.relative_path for item in APPROVED_DOCUMENTATION_UNIT_MODULES),
+        "unit",
+    )
+    for candidate in {executable, os.path.realpath(executable)}:
+        builder.add("runtime", candidate.lstrip("/"), "runtime")
+
+    def record(kind: str, coordinate: str, amount: int) -> None:
+        io.append((kind, coordinate, "stamp-capture", amount))
+
+    return builder.capture(record)
 
 
 def project_documentation_unit_parity(project, *, toolchain=None) -> dict[str, object]:

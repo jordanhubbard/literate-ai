@@ -131,6 +131,34 @@ from .roadmap_unit import (
 
 UNIT_COORDINATE = "roadmap-dependencies"
 UNIT_PIPELINE = (UNIT_COORDINATE,)
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumerPinShape:
+    """The per-contract pin shape the owner accepts for one consumer (ADR 0081).
+
+    ``C_R`` is the only REGISTERED shape, with exactly its previous values, so
+    the roadmap consumer's behaviour and identities are unchanged. The
+    documentation (``C_D``) and composition (``C_C``) shapes are defined but
+    not registered: the owner refuses their documents until their exact
+    contracts, signer instances and counters are reviewed.
+    """
+
+    coordinate: str
+    pipeline: tuple[str, ...]
+    kind: PinKind
+
+
+ROADMAP_PIN_SHAPE = ConsumerPinShape(
+    UNIT_COORDINATE, UNIT_PIPELINE, PinKind.DOCUMENTATION_AUTHORITY
+)
+DOCUMENTATION_PIN_SHAPE = ConsumerPinShape(
+    "documentation-graph", ("documentation-graph",), PinKind.DOCUMENTATION_AUTHORITY
+)
+COMPOSITION_PIN_SHAPE = ConsumerPinShape(
+    "documentation-authority", ("documentation-authority",), PinKind.COMPOSITION
+)
+REGISTERED_PIN_SHAPES = (ROADMAP_PIN_SHAPE,)
 # Open until a reviewed native-input argument or same-execution mediation closes
 # them (S4d). While this set is nonempty the production gate is never empty.
 NATIVE_RESIDUALS_PENDING_REVIEW = frozenset(
@@ -641,7 +669,11 @@ def _now(clock: Callable[[], float]) -> int:
     return int(clock())
 
 
-def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocuments:
+def _require_documents(
+    documents: BoundUnitDocuments | None, shape: ConsumerPinShape = ROADMAP_PIN_SHAPE
+) -> BoundUnitDocuments:
+    if shape not in REGISTERED_PIN_SHAPES:
+        raise DevelopmentEvidenceUnknown("consumer_shape_unregistered")
     if documents is None:
         raise DevelopmentEvidenceUnknown("unit_not_passed")
     if type(documents) is not BoundUnitDocuments:
@@ -652,10 +684,10 @@ def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocumen
         type(pin) is not Pin
         or type(contract) is not ContentIdentity
         or type(documents.target) is not ContentIdentity
-        or pin.kind is not PinKind.DOCUMENTATION_AUTHORITY
-        or pin.coordinate != UNIT_COORDINATE
-        or pin.pipeline != UNIT_PIPELINE
-        or pin.declared_inputs != UNIT_PIPELINE
+        or pin.kind is not shape.kind
+        or pin.coordinate != shape.coordinate
+        or pin.pipeline != shape.pipeline
+        or pin.declared_inputs != shape.pipeline
         or pin.own_identity != contract
         or type(documents.receipt) is not ProjectTestReceipt
         or type(documents.binding) is not TestedPinBinding
@@ -1689,6 +1721,11 @@ __all__ = [
     "NATIVE_POLICY_MISMATCH_RESIDUAL",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
     "REUSE_RESIDUALS_PENDING_REVIEW",
+    "COMPOSITION_PIN_SHAPE",
+    "DOCUMENTATION_PIN_SHAPE",
+    "REGISTERED_PIN_SHAPES",
+    "ROADMAP_PIN_SHAPE",
+    "ConsumerPinShape",
     "UNIT_COORDINATE",
     "UNIT_PIPELINE",
     "BoundUnitDocuments",

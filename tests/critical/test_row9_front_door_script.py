@@ -171,16 +171,23 @@ class ConfiguredRouteTests(_SignedFixture):
         )
         commit_fixture(self.root, "fixture")
         # The isolated per-measurement TEST configuration, selected the way the
-        # routing contract says: LITAI_CONFIG_DIR / LITAI_STATE_DIR only.
+        # routing contract says: LITAI_CONFIG_DIR / LITAI_STATE_DIR only. The
+        # route also requires the explicit development purpose (ADR 0081), so
+        # no fresh-forcing CI signal may remain.
         isolated = mock.patch.dict(
             os.environ,
             {
                 "LITAI_CONFIG_DIR": str(self.inputs.config_root),
                 "LITAI_STATE_DIR": str(self.inputs.state_root),
+                "LITAI_OPERATION_PURPOSE": "development",
             },
         )
         isolated.start()
         self.addCleanup(isolated.stop)
+        from literate_ai.operation_purpose import FRESH_FORCING_ENVIRONMENT
+
+        for name in FRESH_FORCING_ENVIRONMENT:
+            os.environ.pop(name, None)
 
     def counted_units(self):
         """Count every real unit start (the gate) and process start."""
@@ -238,6 +245,23 @@ class ConfiguredRouteTests(_SignedFixture):
                 self.assertEqual(script_main(self.root), expected)
         # One real unit per run, never a SKIP, never a retry, never canonical.
         self.assertEqual((len(units), canonical_calls), (2, []))
+
+    def test_release_fresh_dominates_the_engaged_test_profile(self) -> None:
+        """The SAME engaged TEST profile under release-fresh (the environment
+        release-check exports, or CI): canonical, no unit, nothing published."""
+        self.assertTrue(subgate.routing_hint().engaged)
+        for environ in (
+            {"LITAI_OPERATION_PURPOSE": "release-fresh"},
+            {"LITAI_OPERATION_PURPOSE": "development", "CI": "true"},
+        ):
+            with self.subTest(environ=environ):
+                units, counting = self.counted_units()
+                with counting, mock.patch.dict(os.environ, environ):
+                    self.assertEqual(script_main(self.root), canonical(self.root))
+                self.assertEqual(units, [])
+                self.assertFalse(
+                    [p for p in self.inputs.index_root.rglob("*") if p.is_file()]
+                )
 
 
 if __name__ == "__main__":

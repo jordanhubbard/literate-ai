@@ -1,11 +1,14 @@
 # ADR 0081: Covered semantic composition for project documentation
 
 - Status: Proposed, revised after the independent design review of
-  2026-12-01 (TEST-CACHE-001 row 2). The direction is accepted for the
-  documentation consumer. The graph-core extraction, the read and list port
-  and the fresh-only unit are authorized and built (see Implementation
-  status). Reuse is NOT approved. This ADR grants no reuse, SKIP, signing
-  activation, key, trust or acceptance, and it closes no row.
+  2026-12-01 (TEST-CACHE-001 row 2) and the R2 direction of the same day.
+  The direction is accepted for the documentation consumer. The graph-core
+  extraction, the read and list port and the fresh-only unit are built. The
+  operation-purpose guard is built and active. The per-contract core, the
+  resource scope, the exact `C_D` and `C_C` contracts and the stamp-catalog
+  `P_D` selection are built INACTIVE (see Implementation status). Reuse is
+  NOT approved. This ADR grants no reuse, SKIP, signing activation, key,
+  trust or acceptance, and it closes no row.
 - Date: 2026-12-01
 - Decision owners: directing user and literate-ai maintainers
 - Roadmap: TEST-CACHE-001 row 2 in
@@ -81,12 +84,16 @@ the exact source, and qualified on the frozen candidate.
   `_documentation_catalog` through an explicit route argument. Every other
   `validate_project` caller keeps the canonical in-process step unchanged. The
   route engages only when BOTH of these hold:
-  - the caller declares the explicit operation purpose `development` (see
-    *Fresh release purpose*); and
-  - the operator-private `development-evidence.json` names the reviewed
-    composition profile `documentation-authority@1`, read through the existing
-    bootstrap reader as `row9_roadmap_subgate.routing_hint` does.
-  Anything else is canonical.
+  - the operation's RESOLVED purpose is `development` (see *Fresh release
+    purpose*: any `release-fresh` source dominates); and
+  - the operator-private `development-evidence.json` names the composition
+    profile `documentation-authority@1`, AND that profile is in
+    `REVIEWED_COMPOSITION_PROFILES`.
+  Anything else is canonical. `REVIEWED_COMPOSITION_PROFILES` is empty, so
+  today every route is canonical and no configuration is read for it. If the
+  route ever resolved to composed before the composed run exists, the command
+  refuses (`project.documentation_composition_unavailable`) rather than
+  report a canonical result as composed.
 - **Reused values.** A reused semantic value is the original validated typed
   result, with every participant and the current authority bound. It is never
   a caller-supplied PASS or a cached authority marker. Authority provenance,
@@ -100,41 +107,66 @@ the exact source, and qualified on the frozen candidate.
 
 ### Fresh release purpose
 
-Environment and CI heuristics are not the authority. The authority is an
-explicit, typed operation purpose that the caller supplies before any
-prerequisite runs:
+Environment and CI heuristics are not the authority that enables a route. The
+authority is an explicit, typed operation purpose that the caller supplies
+before any prerequisite runs (`literate_ai/operation_purpose.py`):
 
-- **Values.** `LITAI_OPERATION_PURPOSE` is `release-fresh` or `development`.
-  Any other non-empty value refuses. Absent means canonical, so the default is
-  fresh.
-- **Engagement.** A reuse route engages only for `development`. The
-  documentation-review command also takes `--purpose`. An explicit
-  `--purpose release-fresh` wins over the environment.
+- **Values.** `LITAI_OPERATION_PURPOSE` and `--purpose` take
+  `release-fresh` or `development`. Any other non-empty value refuses, even
+  when the other source says `release-fresh`. Absent means canonical, so the
+  default is fresh.
+- **Dominance, both directions.** `release-fresh` from ANY source wins over
+  `development` from any other source:
+  - a `release-fresh` environment with a `development` argument is
+    `release-fresh`;
+  - a `development` environment with a `release-fresh` argument is
+    `release-fresh`;
+  - a recognised CI environment (`CI`, `GITHUB_ACTIONS` or `GITLAB_CI` set to
+    a true value) is `release-fresh`. CI is an additional fresh-only signal,
+    never an enabling one.
+
+  A development hint (a configuration naming a profile) is never a purpose.
+  A resolved `release-fresh` operation never reads the hint at all.
+- **Nested calls.** Before acting, each caller propagates its purpose into
+  the environment its nested calls inherit, and acts on the value the
+  propagation returns. Propagation first RECONCILES the resolved purpose with
+  the destination's CURRENT purpose and CI signal under the same dominance,
+  validating both. So a cached `development` resolution can never downgrade a
+  nested `release-fresh` scope, and an invalid destination refuses with
+  nothing written. Both callers (`check_roadmap_dependencies.py` and
+  `litai project documentation-review`) call it inside their typed purpose
+  handler and use only the reconciled value.
 - **Make prerequisites.** `release-check` lists `documentation-review` as a
-  prerequisite. That prerequisite runs BEFORE the recipe sets its release
-  environment, so recipe-only environment misses it. `release-check` therefore
-  sets a target-specific exported `LITAI_OPERATION_PURPOSE := release-fresh`.
-  Make applies target-specific variables to the target's prerequisites, and
-  `export` passes the value to every nested `make` that
-  `run_checkpointed_gates.py` starts. A developer shell that exports
-  `development` is overridden for the whole release tree.
-- **Controls required.** A test must show that an opted-in configuration
-  cannot make `release-check`, its prerequisites, its nested gates, or CI
-  take a reuse route. It must also show that the direct canonical public
-  behaviour is unchanged.
+  prerequisite, which runs BEFORE the recipe sets its release environment.
+  The Makefile therefore:
+  - sets an exported `override LITAI_OPERATION_PURPOSE := release-fresh` for
+    the WHOLE invocation whenever `release-check` is a goal, so a prerequisite
+    built earlier for another goal (`make documentation-review
+    release-check`) also gets it;
+  - also sets it as a target-specific exported override on `release-check`,
+    which Make applies to its prerequisites;
+  - refuses a command-line `LITAI_OPERATION_PURPOSE`, because a command-line
+    value would override the release value in every recursive Make.
 
-**Audit of the existing roadmap route.** `scripts/check_roadmap_dependencies.py`
-is the first recipe line of `documentation-check`. `documentation-check` is in
-`RELEASE_GATES` and in `validate-preflight`. Today that script engages the
-row-9 route when `routing_hint()` alone is engaged. On a host with a reviewed
-profile, a release run could therefore take the development route. That
-breaks the same fresh-release obligation. Its failure and deadline rules
-already follow the row-9 contract. The route is inert on sparky today, because
-`development-evidence.json` is absent there (existence check only). The
-required change is narrow: the route must also require purpose `development`.
-Its development semantics, failure rules and deadline rules stay exactly as
-they are. This is recorded here and is not yet changed, because changing a
-reviewed route needs its own exact source review.
+  `run_checkpointed_gates.py` passes its environment unchanged, so every
+  nested gate Make sees `release-fresh`. A developer shell that exports
+  `development` is overridden for the whole release tree.
+- **Controls.** The tests evaluate the REAL Makefile lines with GNU Make
+  (prerequisite, recipe and nested Make; both goal orders; command-line
+  refusal; non-release targets keep the environment value). They show that an
+  engaged TEST profile under `release-fresh` or CI takes the canonical
+  roadmap route with no unit and nothing published, and that the direct
+  canonical behaviour is unchanged.
+
+**Roadmap route (changed).** `scripts/check_roadmap_dependencies.py` is the
+first recipe line of `documentation-check`, which is in `RELEASE_GATES` and
+in `validate-preflight`. It used to engage the row-9 route on `routing_hint()`
+alone, so on a host with a reviewed profile a release run could have taken
+the development route. It now resolves and reconciles the purpose first and
+engages the route only for a reconciled `development` AND an engaged hint. An
+invalid purpose is a typed Unknown (exit 2) before any check. The route's
+development semantics, failure rules and deadline rules are unchanged. Its
+configured-route tests now declare `development` explicitly.
 
 ### Participants and dependency edges
 
@@ -159,10 +191,28 @@ both, not an edge. Changing it changes both pins, so both run.
 | Unit bytes, bootstrap, runtime target, mediation policy, consumer profile | its own | its own |
 
 `P_C` reads no project file. That alone does not establish that its inputs
-are covered, because it runs in process. `C_C` therefore needs its own
-reviewed execution, input and trusted-computing-base contract. Its inputs are
-the owner-issued participant outcomes (typed, from this operation) and the
-participant binding documents. It never takes raw caller values.
+are covered, because it runs in process. `C_C` therefore has its own
+execution, input and trusted-computing-base contract
+(`contracts/documentation_composition.py`, `composition_contract_document`):
+
+- **Execution.** In process, entry
+  `documentation_composition:compose_participant_outcomes`. It reads no file,
+  environment, clock or randomness.
+- **TCB.** The composition module, its contract module and the identity
+  module. `APPROVED_COMPOSITION_TCB` is EMPTY, so the final linearization
+  never accepts a composition (`composition-contract-unreviewed`) until the
+  exact bytes are reviewed.
+- **Inputs.** Exactly one owner-issued `ParticipantOutcome` per participant.
+  Only the operation's resource scope can issue one, only for a pin that
+  operation derived and while it holds the participant's original
+  capability. Each names its coordinate, consumer contract, pin, status and
+  shared-coordinate digests.
+- **Never inputs.** A caller-supplied PASS or status, a cached authority
+  marker, or stored composition evidence used as a participant outcome.
+
+`C_D` (`documentation_consumer_contract_document`) binds the unit contract
+identity, the coordinate and pipeline, the inputs table above, the typed
+outcome, the stamp-catalog currentness contract below and the kept residuals.
 
 ### Every actual I/O is counted
 
@@ -191,23 +241,66 @@ Each must be named with its exact existing contract and allowed coordinates
 before it is counted as `catalog`. Reading another participant's project
 inputs is never `catalog`.
 
-**What an unchanged sibling opens.** In the zero-child selection that exists
-today, `P_D`'s pin is derived from all of its inputs. So deciding `P_D` opens
-or lists every documentation file and directory even when only `P_R`'s
-release policy changed. That is a full scan, not proof of no-open. Two
-answers are possible:
+**What an unchanged sibling opens: the stamp-catalog `P_D` selection.**
+Deriving `P_D`'s content pin needs every documentation byte, so a selection
+that derives it is a full scan. That violates the requirement and is no
+longer the design. `P_D` is selected from an owned stamp catalog instead
+(`adapters/documentation_stamps.py`; contract in `C_D`):
 
-1. Change the design: derive `P_D`'s currentness from held, owned witnesses,
-   such as directory identities and a reviewed per-file stamp catalog. Every
-   witness read still counts.
-2. Keep it as a stated unmet gap.
+- **Capture.** It happens inside the documentation observer's ONE capability
+  lifetime, after the final recheck of the held closure and the
+  re-observation of every served resolution, and only for a PASS. Each
+  consumed coordinate gets exactly one no-follow `lstat`. Then the held
+  closure is rechecked again and every resolution re-observed again, so the
+  stamps lie between two successful rechecks of the exact pinned bytes. A
+  failure is Unknown and no catalog is returned. The coordinates and the
+  fields compared, by role:
+  - **Full stamp** (kind, device, inode, mode, size, mtime and ctime):
+    - every pinned file and the agent skill (`content`);
+    - every held directory (`listing`);
+    - both candidate project-definition paths, present or absent
+      (`definition`);
+    - the approved unit module files, under the package anchor (`unit`).
+  - **Identity only** (kind, device and inode):
+    - every ancestor component (`component`);
+    - every local link target, and the lexical configured path of every
+      resolution (`target`).
+  - **Absences.** The nearest existing ancestor of an absent coordinate is
+    upgraded to a full `listing` stamp, so a created entry is seen.
+  - **Runtime.** The interpreter executable, both the lexical path and its
+    realpath (`runtime`).
+- **Racy entries.** A full stamp whose mtime or ctime is within 2 s of the
+  capture start makes the WHOLE catalog unusable. A later write in the same
+  filesystem tick could otherwise leave it equal.
+- **Selection.** `select_documentation_participant` does two things:
+  - one `catalog` lookup of the owned candidate (pin, catalog, catalog
+    identity);
+  - `lstat` of exactly the catalogued coordinates, recorded as `stat`.
 
-Until (1) is designed, reviewed and implemented, the row-2 counter states
-this exactly: an unchanged `P_D` performs N listings and M reads in its
-selection phase. The no-unrelated-sibling-open requirement is UNMET for the
-`P_D` side. Warm zero-child scans carry the same qualification. There is no
-hidden full scan and no counter renaming. Isolation of `PinInputOpener`
-proves only that seam.
+  It opens, reads and lists NOTHING. A missing or invalid candidate, a racy
+  catalog, an anchor mismatch or any changed stamp is RUN. In a RUN the unit
+  reads its inputs, because the participant may have changed.
+- **Why equal stamps mean equal inputs.** Every write to a file or a listing
+  moves its ctime, which an unprivileged writer cannot set. A replaced,
+  renamed-in or retyped component changes identity or kind.
+- **Residuals.** Two remain:
+  - resetting the wall clock, or a privileged raw-device write;
+  - runtime and stdlib currentness beyond the executable stamp, which stays
+    behind the native residuals.
+- **Owned catalog boundary.** In production, the candidate is the ADR 0078
+  evidence index entry for (repository, `C_D` identity, runtime target), and
+  the catalog object is reached by the CAS digest named in that entry's
+  verified graph. That wiring is NOT built while signing is inactive. The
+  selection takes the candidate through a port.
+- **Exact claim.** An unchanged `P_D` (only `P_R`'s release policy changed,
+  in place) performs 0 opens, 0 reads and 0 listings of its inputs. It
+  performs 1 catalog lookup and N `stat` observations of its OWN catalogued
+  coordinates. The counter shows this through the real observer.
+- **Conservative cases.** These cause a false RUN, never a false reuse:
+  - a top-level entry created, removed or renamed (for example an editor's
+    atomic rename of a root file) perturbs the root listing stamp whenever an
+    absent project-definition candidate upgraded the root to a listing;
+  - any change within 2 s before capture.
 
 The fresh-only unit already records every observation it makes in its `io`
 list (enumerate, list, read, resolve, recheck). Nothing is excluded from that
@@ -294,7 +387,16 @@ not the original witness. Revised:
 
 The fresh-only unit implements this lifetime for its own closure: one
 creation, held through the runs and the final recheck, and released in a
-`finally`.
+`finally`. The inactive `OperationResourceScope`
+(`adapters/documentation_composition.py`) implements it for the composed
+operation:
+- it is not re-entrant, and it is single-use;
+- `adopt` holds the SAME object, and adopting a different object for a
+  participant that is already held refuses
+  (`capability_replacement_refused`);
+- `recheck` goes through every original capability in adoption order;
+- `release` runs once, in reverse order, on every unwind path, and a later
+  recheck refuses.
 
 ### Dispatch through the existing owners
 
@@ -311,13 +413,22 @@ scope above:
    published, under that participant's own consumer contract. A FAIL or
    Unknown is never published.
 3. **Decide the composition.** `P_C` is derived from the participant pins this
-   operation derived. It is never read from stored evidence. Stored
+   operation derived (`scope.derive`). It is never read from stored evidence. Stored
    composition evidence is trusted only when its graph verifies and is
    current, and the participant bindings it names equal the ones this
    operation trusted or published. On a miss, the in-process composition runs
-   under `C_C`. It needs both owner-issued outcomes to be PASS and current, and
-   the shared-coordinate digests to be equal.
-4. **Linearize and release.** Run the final recheck above, then release.
+   under `C_C`. It needs both owner-issued outcomes from THIS operation, and
+   the shared-coordinate digests must be equal. A participant FAIL is the
+   verdict.
+4. **Pre-publication boundary.** Before the composition's single index
+   rename, `prepublication_boundary` refuses a MIXED composition and
+   rechecks every held capability. Mixed means any of:
+   - an outcome from another operation;
+   - a pin this operation did not derive;
+   - a non-PASS composition.
+5. **Linearize and release.** `final_linearization` is the ONLY acceptance.
+   It rechecks every original capability, refuses an unreviewed `C_C` TCB,
+   checks the original deadline LAST, and then the scope releases.
 
 Results follow the row-9 verdict contract (`row9_roadmap_subgate`):
 
@@ -404,21 +515,34 @@ the identity). Each wrapper fixes one expiry at entry and passes it on.
 
 ### Mutation, publication and compensation
 
-- **What "nothing published" means.** Participants publish before the
-  composition, so a later mismatch or Unknown can leave valid, independently
-  true participant histories. The exact claim is:
-  - no mixed or non-current composition is ever accepted or published;
-  - only exact-pin participant histories, and orphan objects, may remain.
-  
-  "Nothing published" was too broad and is withdrawn. No history is deleted to
-  force a stronger claim. All-or-nothing semantics would need a real
-  transaction, and none is proposed.
+- **What is published, and what is accepted.** These are different claims.
+  An end-only recheck cannot show that no stale composition was PUBLISHED
+  before it, so this ADR does not claim that. The exact claims are:
+  - **No MIXED composition is ever published.** The pre-publication boundary
+    refuses outcomes from another operation, pins this operation did not
+    derive, differing shared-coordinate digests and a non-PASS composition.
+    It also rechecks every held capability immediately before the rename.
+  - **A published composition can be non-current.** The boundary narrows
+    the window before the rename but cannot close it: a mutation can land
+    between the boundary and the rename, or after the rename. Such a record
+    is still a true exact-pin history for the participant pins it names.
+  - **No mixed or non-current composition is ever ACCEPTED.** Acceptance
+    happens only at the final linearization, after every original
+    capability is rechecked.
+  - **Retained history is exact-pin only.** Only valid exact-pin participant
+    histories, exact-pin composition records and orphan objects may remain.
+    None is ever presented as current. The next operation derives new pins
+    and misses unless the inputs are byte-for-byte back at those pins, and in
+    that case the record is true again.
+
+  No history is deleted to force a stronger claim. No transaction is
+  claimed or proposed.
 - **Mutations by phase.**
 
   | Mutation lands | Result |
   |---|---|
-  | After a participant's publication, before the final recheck | Detected by the recheck. The operation is Unknown, and no composition is published. The participant's evidence stays true for its exact old pin and is never presented as current. |
-  | After the composition's publication, before reporting | Detected by the final recheck. The step reports Unknown. The composition object stays true for its exact old pins. The next operation derives new pins and misses. |
+  | After a participant's publication, before the pre-publication boundary | The boundary recheck detects it. The result is Unknown and no composition is published. The participant's evidence stays true for its exact old pin and is never presented as current. |
+  | Between the boundary and the composition's rename, or after the rename and before reporting | The final linearization recheck detects it, and the step reports Unknown. The published record is a true exact-pin history and is never accepted. The next operation derives new pins and misses. |
   | After reporting | Outside the operation. Exact-pin evidence is never claimed current for later inputs. |
 
 - **Interrupted writes.** These use the existing CAS store, a staged and
@@ -437,8 +561,8 @@ reports every I/O kind above by participant and phase. Its table:
 
 | Change | Runs (launch, sign) | Never launched or signed | Selection I/O (recorded, not excluded) |
 |---|---|---|---|
-| none (warm) | nothing | `P_R`, `P_D`, `P_C` | both participants' selection reads and listings |
-| release policy outside documentation roots | `P_R`, `P_C` | `P_D` | `P_D` selection still lists and reads its inputs (gap above) |
+| none (warm) | nothing | `P_R`, `P_D`, `P_C` | `P_R`: its own selection reads; `P_D`: 1 catalog lookup and N `stat`, with 0 open, read or list |
+| release policy outside documentation roots (in place) | `P_R`, `P_C` | `P_D` | `P_D`: 1 catalog lookup and N `stat` of its own coordinates, with 0 open, read or list |
 | an ordinary document, a listing or `SKILL.md` | `P_D`, `P_C` | `P_R` | `P_R` reads only its own coordinates |
 | a shared queue or manifest | `P_R`, `P_D`, `P_C` | none | all |
 | one unit's approved bytes, profile or runtime | that unit, `P_C` | the other unit | all |
@@ -465,7 +589,7 @@ Further controls:
 
 ## Implementation status
 
-Built in this batch (fresh-only; no reuse):
+Built earlier (fresh-only; no reuse):
 
 1. **Core extraction (piece 1).** `application/documentation_graph.py`;
    `documentation.py` delegates to it. Exact parity is checked:
@@ -480,17 +604,49 @@ Built in this batch (fresh-only; no reuse):
    exactly, and records about 2,800 resolutions, 388 reads and 42 held
    listings.
 
-Still required (all six pieces remain required):
+Built in this batch:
 
-- **Piece 3.** Generalize the bound, mediated and zero-child owners by
-  contract, plus the D71 consumer profile.
-- **Piece 4.** The composed decision and run, the `C_C` contract, the
-  composition gate and evidence, the signer instances and the capability
-  lifetime above.
-- **Piece 5.** The caller route and the fresh release purpose, including the
-  roadmap-route amendment.
-- **Piece 6.** The counter and the controls.
-- **The P_D selection gap.** Close it or keep it stated.
+4. **Operation purpose (piece 5, ACTIVE).** `operation_purpose.py`, with
+   dominance and reconciling propagation. The Makefile goal-wide override,
+   target-specific override and command-line refusal. The roadmap route now
+   requires a reconciled `development`. `documentation-review --purpose`.
+5. **Per-contract core (piece 3, inactive).**
+   - **Contracts.** `contracts/documentation_composition.py` holds the exact
+     `C_D`, `C_C`, profile, stamp-currentness and signer-scope contracts. The
+     signer scope document's workflow IS the contract identity, so a `C_R`
+     signer can never sign `C_D` or `C_C`.
+   - **Owner.** In `development_evidence.py`, the owner's document check now
+     takes a `ConsumerPinShape`. Only the unchanged `C_R` shape is
+     registered; the `C_D` and `C_C` shapes refuse
+     (`consumer_shape_unregistered`).
+   - **Empty review sets.** `REVIEWED_COMPOSITION_PROFILES`,
+     `REVIEWED_PARTICIPANT_CONTRACTS` and `APPROVED_COMPOSITION_TCB` are all
+     empty.
+6. **Resource scope and composition core (piece 4, inactive).**
+   `adapters/documentation_composition.py` holds:
+   - the I/O ledger;
+   - the scope;
+   - scope-issued outcomes;
+   - `C_C`;
+   - the pre-publication boundary;
+   - the final linearization.
+7. **`P_D` no-unrelated-open selection (inactive).**
+   `adapters/documentation_stamps.py`, plus capture inside the observer
+   (`stamp_catalog=True`; no production caller).
+
+Still required:
+
+- **Composed run.** The composed decision and run wired to
+  `_ConsumptionSession` and `produce_development_evidence` for `C_D` and
+  `C_C`.
+- **Catalog storage.** The production stamp-catalog storage in the evidence
+  graph.
+- **Signer instances.** They are not created; no key exists.
+- **Bound, mediated and zero-child execution of the documentation unit.**
+- **Piece 6.** The counter through the real caller route under labelled TEST
+  trust, and the remaining controls (substitution, interruption, concurrent
+  producers, and deadline expiry in each composed phase).
+- **Reviews.** Exact source and counter review of everything above.
 
 The work is batched: one union re-pin of the driver and documentation
 authority, then one focused qualification per batch.
