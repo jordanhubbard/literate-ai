@@ -306,6 +306,45 @@ class ClosingSourceCheckTests(_Base):
             self.assertEqual(gate_attempts.source_match(observed, observed), "unknown")
             self.assertEqual(self.gates(lambda gate: 0, root=root, gates=("a",)), 1)
 
+    def test_first_git_probe_failure_is_unknown_not_unobserved(self) -> None:
+        # Codex counter: a timeout at the first probe of a real Git root was
+        # swallowed as "unobserved" and accepted by the closing check.
+        from literate_ai import gate_attempts
+
+        root = self.repository()
+        real_run = subprocess.run
+
+        def timeout_first_probe(argv, *args, **kwargs):
+            if "--show-toplevel" in argv:
+                raise subprocess.TimeoutExpired(argv, 120)
+            return real_run(argv, *args, **kwargs)
+
+        def spawn_fails(argv, *args, **kwargs):
+            if "--show-toplevel" in argv:
+                raise PermissionError(13, "denied")
+            return real_run(argv, *args, **kwargs)
+
+        for broken, reason in (
+            (timeout_first_probe, "unknown:git-rev-parse:timeout"),
+            (spawn_fails, "unknown:git-rev-parse:spawn:13"),
+        ):
+            with mock.patch.object(gate_attempts.subprocess, "run", broken):
+                observed = source_observation(root)
+                self.assertEqual(observed, reason)
+                self.assertEqual(
+                    gate_attempts.source_match(observed, observed), "unknown"
+                )
+                self.assertEqual(self.gates(lambda gate: 0, root=root), 1)
+
+    def test_only_a_proven_boundary_is_unobserved(self) -> None:
+        root = self.repository()
+        (root / "sub").mkdir()
+        self.assertEqual(source_observation(self.base), SOURCE_UNOBSERVED)
+        self.assertEqual(source_observation(root / "sub"), SOURCE_UNOBSERVED)
+        self.assertTrue(
+            source_observation(self.base / "missing").startswith("unknown:root:")
+        )
+
     def test_git_failure_inside_a_work_tree_is_unknown(self) -> None:
         root = self.base / "empty"
         root.mkdir()

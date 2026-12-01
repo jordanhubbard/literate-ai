@@ -177,21 +177,53 @@ class SourceUnknown(Exception):
         self.reason = reason
 
 
-def _git(root: Path, *arguments: str) -> bytes:
+def _git_completed(root: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
     try:
-        completed = subprocess.run(
+        return subprocess.run(
             ("git", "-C", str(root), *arguments),
             capture_output=True,
             check=False,
             timeout=GIT_OBSERVATION_TIMEOUT_SECONDS,
+            # Git's "not a git repository" diagnostic is matched literally.
+            env={**os.environ, "LC_ALL": "C", "LANGUAGE": ""},
         )
     except subprocess.TimeoutExpired as exc:
         raise SourceUnknown(f"git-{arguments[0]}:timeout") from exc
     except OSError as exc:
         raise SourceUnknown(f"git-{arguments[0]}:spawn:{exc.errno}") from exc
+
+
+def _git(root: Path, *arguments: str) -> bytes:
+    completed = _git_completed(root, *arguments)
     if completed.returncode != 0:
         raise SourceUnknown(f"git-{arguments[0]}:exit:{completed.returncode}")
     return completed.stdout
+
+
+_NOT_A_REPOSITORY = b"not a git repository"
+
+
+def _work_tree_root(resolved: Path) -> bool:
+    """True for a Git work tree root; False only when Git PROVES it is not one.
+
+    Git must run and either report that ``resolved`` is not in a repository
+    (exit 128 with its "not a git repository" diagnostic) or name another
+    top-level directory. A timeout, spawn or permission failure, or any other
+    exit is :class:`SourceUnknown`, never a proven boundary.
+    """
+
+    completed = _git_completed(resolved, "rev-parse", "--show-toplevel")
+    if completed.returncode == 128 and _NOT_A_REPOSITORY in completed.stderr:
+        return False
+    if completed.returncode != 0:
+        raise SourceUnknown(f"git-rev-parse:exit:{completed.returncode}")
+    top = completed.stdout.strip()
+    if not top:
+        raise SourceUnknown("git-rev-parse:empty-top-level")
+    try:
+        return Path(os.fsdecode(top)).resolve(strict=True) == resolved
+    except OSError as exc:
+        raise SourceUnknown(f"git-rev-parse:top-level:{exc.errno}") from exc
 
 
 def _regular_digest(path: Path, observed: os.stat_result) -> str:
@@ -233,6 +265,14 @@ def _regular_digest(path: Path, observed: os.stat_result) -> str:
             remaining -= len(block)
         if os.read(descriptor, 1):
             raise SourceUnknown("grew-during-read")
+        closing = os.fstat(descriptor)
+        if (
+            (closing.st_dev, closing.st_ino, closing.st_size)
+            != (opened.st_dev, opened.st_ino, opened.st_size)
+            or closing.st_mtime_ns != opened.st_mtime_ns
+            or closing.st_ctime_ns != opened.st_ctime_ns
+        ):
+            raise SourceUnknown("changed-during-read")
     except OSError as exc:
         raise SourceUnknown(f"read:{exc.errno}") from exc
     finally:
@@ -264,10 +304,11 @@ def source_observation(root: Path) -> str:
 
     The identity covers HEAD, the full porcelain status (untracked files
     included, ignored files excluded) and the current bytes of every listed path,
-    so editing an already-modified file is also seen. ``unobserved`` means
-    ``root`` is not a Git work tree root. Any failure to observe a fact inside a
-    work tree is ``unknown:<reason>``, which never equals another observation and
-    fails the closing check; an error is never counted as an unchanged source.
+    so editing an already-modified file is also seen. ``unobserved`` means Git
+    ran and positively reported that ``root`` is not a Git work tree root. Any
+    other failure to observe a fact, including the first probe, is
+    ``unknown:<reason>``, which never equals another observation and fails the
+    closing check; an error is never counted as an unchanged source.
 
     This is a LIMITED, Git-scoped before/after guard for the generic gate and
     Python runners only. Inputs outside Git (interpreter, toolchain,
@@ -275,14 +316,13 @@ def source_observation(root: Path) -> str:
     run are not seen; it is not dependency coverage for any reusable pipeline.
     """
 
-    resolved = Path(root).resolve()
     try:
-        top = _git(resolved, "rev-parse", "--show-toplevel")
-    except SourceUnknown:
-        return SOURCE_UNOBSERVED
-    if Path(os.fsdecode(top.strip())).resolve() != resolved:
-        return SOURCE_UNOBSERVED
-    try:
+        try:
+            resolved = Path(root).resolve(strict=True)
+        except OSError as exc:
+            raise SourceUnknown(f"root:{exc.errno}") from exc
+        if not _work_tree_root(resolved):
+            return SOURCE_UNOBSERVED
         head = _git(resolved, "rev-parse", "--verify", "HEAD^{commit}")
         status = _git(
             resolved, "status", "--porcelain=v1", "-z", "--untracked-files=all"
