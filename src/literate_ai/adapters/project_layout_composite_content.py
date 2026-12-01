@@ -133,6 +133,10 @@ def _catalog_replacements(root, observation, candidates):
     from .repository_updates import _required_imports, planned_lineage_authority
 
     def read(relative):
+        # Recorded paths are already root-relative in a contained project
+        # (``litai/...``); producer records are framework-relative.
+        if relative.startswith(authority.FRAMEWORK_PREFIX):
+            return _local_bytes(root, relative, observation)
         return _local_bytes(
             root, _framework_coordinate(root, relative, observation), observation
         )
@@ -278,7 +282,11 @@ def _catalog_stage(
         for file in value.files:
             if file.after_identity == file.before:
                 continue
-            coordinate = _framework_coordinate(root, file.path, observation)
+            coordinate = (
+                file.path
+                if file.path.startswith("litai/")
+                else _framework_coordinate(root, file.path, observation)
+            )
             observed = _local_bytes(root, coordinate, observation)
             if (
                 coordinate in replaced

@@ -18,6 +18,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -180,6 +181,40 @@ class ReplacementAuthorityOwnerTests(unittest.TestCase):
         self.assertEqual(authority.decode_public_rows(rows), rows)
         replaced = authority.replaced_imports(self.imports(), replacements)
         self.assertEqual(replaced.imports[0].source, value.source)
+
+    def test_contained_record_paths_are_the_same_reviewed_item(self):
+        """journeyG (DEV): after catalog placement the relocated record names
+        root-relative ``litai/...`` paths; the content owner's re-admission
+        and the durable recognition use the same reviewed pins."""
+        prefixed = CatalogImportsFile(
+            tuple(
+                replace(
+                    item,
+                    files=tuple(
+                        replace(row, path="litai/" + row.path) for row in item.files
+                    ),
+                )
+                for item in self.imports().imports
+            )
+        )
+        read = {"litai/" + path: data for path, data in self.earlier.items()}.get
+        replacements, refusals = self.admit(imports=prefixed, read=read)
+        self.assertEqual(refusals, ())
+        (value,) = replacements
+        self.assertEqual(
+            {row.path for row in value.files},
+            {"litai/" + path for path in authority.REVIEWED[_KEY]},
+        )
+        replaced = authority.replaced_imports(prefixed, replacements)
+        owned = authority.replacement_owned_paths(replaced, self.lineage, _CURRENT_URL)
+        self.assertEqual(owned, {"litai/" + path for path in authority.REVIEWED[_KEY]})
+        mixed = CatalogImportsFile(
+            tuple(
+                replace(item, files=(*item.files[:1], *prefixed.imports[0].files[1:]))
+                for item in self.imports().imports
+            )
+        )
+        self.assertIn("file set", self.refused(imports=mixed))
 
     def test_foreign_provenance_is_refused(self):
         foreign = CatalogImportSource(

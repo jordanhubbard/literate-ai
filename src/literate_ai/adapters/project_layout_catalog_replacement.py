@@ -176,6 +176,26 @@ def _same_repository(first: str, second: str) -> bool:
     return canonical_repository_origin(first) == canonical_repository_origin(second)
 
 
+FRAMEWORK_PREFIX = "litai/"
+
+
+def _unprefixed(path: str) -> str:
+    """A recorded import path as its framework-relative reviewed coordinate:
+    a contained project records root-relative ``litai/...`` paths (the
+    catalog owner relocates the record), a legacy one framework-relative."""
+    return path.removeprefix(FRAMEWORK_PREFIX)
+
+
+def _reviewed_files(item, pins) -> bool:
+    paths = [row.path for row in item.files]
+    prefixes = {path.startswith(FRAMEWORK_PREFIX) for path in paths}
+    return (
+        len(paths) == len(pins)
+        and len(prefixes) == 1
+        and {_unprefixed(path) for path in paths} == set(pins)
+    )
+
+
 def _split_ref(ref: str):
     if not ref.startswith("git:"):
         return None, None
@@ -213,7 +233,7 @@ def _admit(item, read, origin, lineage, tree) -> CatalogReplacement:
     pins = REVIEWED.get(key)
     if pins is None:
         raise _Refused("item is outside the reviewed replacement set")
-    if {row.path for row in item.files} != set(pins) or len(item.files) != len(pins):
+    if not _reviewed_files(item, pins):
         raise _Refused("imported file set differs from the reviewed set")
     source = item.source
     nodes = [
@@ -235,8 +255,9 @@ def _admit(item, read, origin, lineage, tree) -> CatalogReplacement:
         current = read(row.path)
         if current is None or _identity(current) != row.identity:
             raise _Refused("project bytes differ from the recorded import")
-        replacement = tree.file(row.path)
-        if replacement is None or _identity(replacement[0]) != pins[row.path]:
+        reviewed = _unprefixed(row.path)
+        replacement = tree.file(reviewed)
+        if replacement is None or _identity(replacement[0]) != pins[reviewed]:
             raise _Refused("replacement bytes differ from the reviewed bytes")
         files.append(ReplacementFile(row.path, row.identity, *replacement))
     current = tree.origin
@@ -305,7 +326,8 @@ def read_origin(read) -> ProjectInitializationOrigin:
 
 
 def public_rows(replacements, prefix: str) -> list[dict]:
-    """The bindable rows (no bytes): one per replaced file."""
+    """The bindable rows (no bytes): one per replaced file (``prefix`` +
+    the legacy framework-relative recorded path)."""
     return [
         {
             "kind": KIND,
@@ -450,8 +472,8 @@ def is_applied_replacement(item, lineage, origin_url=None) -> bool:
     url, revision = _split_ref(source.ref)
     if not (
         pins is not None
-        and len(item.files) == len(pins)
-        and {row.path: row.identity for row in item.files} == dict(pins)
+        and _reviewed_files(item, pins)
+        and {_unprefixed(row.path): row.identity for row in item.files} == dict(pins)
         and source.project_id == REVIEWED_PROJECT_ID
         and source.project_identity in REVIEWED_SOURCE_IDENTITIES
         and url is not None
@@ -471,5 +493,5 @@ def replacement_owned_paths(imports, lineage, origin_url=None) -> frozenset[str]
     owned = set()
     for item in imports.imports:
         if is_applied_replacement(item, lineage, origin_url):
-            owned.update(REVIEWED[(item.kind, item.name)])
+            owned.update(row.path for row in item.files)
     return frozenset(owned)
