@@ -678,10 +678,17 @@ def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
 # 5. RESIDUAL (stated, not hidden): any object that explicitly grants RESTRICTED
 #    read (shipped system namespace, or a same-user peer adding a RESTRICTED ACE
 #    to its own file) passes the second check. The SELECTION of what the
-#    unmodified provider opens by path is enforced only by 2c (NT mediation),
+#    unmodified provider opens by path (selected inputs, every namespace and IPC,
+#    not only the output SQLite paths) is enforced only by 2c (NT mediation),
 #    which stays a release blocker; (c) narrows the namespace from "anything
 #    Users or the logon session can read" to "the shipped RESTRICTED namespace
 #    plus explicit grants".
+# 6. SAME-USER GAP (OPEN, Codex): the default DACL and the station/desktop must
+#    grant the USER SID (the provider's normal access check), and same-user
+#    peers hold it; provider-created named sections, events, IOCPs and the
+#    desktop's WRITE_DAC are therefore NOT shown protected from peers. Native
+#    controls or mediation are required; removing Users and logon does not
+#    close this.
 #
 # Required NATIVE controls on an aligned windows-11 (W12; only winerror 5 is a
 # denial): NEGATIVES outside the selection: user-only ACL, explicit Users-read,
@@ -735,24 +742,30 @@ def candidate_c_desktop(run_name: str, user_sid: str) -> dict:
     }
 
 
-def candidate_c_refusals(token: dict, desktop: dict) -> list[str]:
-    """Every reason the (c) plan would admit a broad namespace (empty = none).
-    A non-empty result is a typed refusal before any process exists."""
+def candidate_c_refusals(token: dict, desktop: dict, *, user_sid: str, run_name: str) -> list[str]:
+    """Admit ONLY the exact canonical (c) plan (empty list = admitted). The
+    token AND the window station/desktop are compared WHOLE against the plan
+    ``candidate_c_token``/``candidate_c_desktop`` issue for this user and run:
+    any appended, removed or reordered ACE, SID, right or field refuses (Codex
+    receipt codex-c2-win-candidate-c-policy-admission-counter: a blacklist
+    admitted a World ACE, a Users GA on the desktop and an empty default DACL).
+
+    NOT A PEER-ISOLATION CLAIM: the default DACL and the station/desktop grant
+    the USER SID, which same-user peers share, so provider-created sections,
+    events and IOCPs and the desktop's DACL are not shown to be protected from
+    peer interference (native controls or mediation OPEN)."""
     reasons = []
-    if token.get("restricting") != [RESTRICTED_SID]:
-        reasons.append("restricting set is not exactly {RESTRICTED}")
-    for broad in (USERS_SID, "S-1-1-0", "S-1-5-11", "S-1-5-4"):
-        if broad in (token.get("restricting") or []) or f";;;{broad})" in token.get("default_dacl", ""):
-            reasons.append(f"broad principal {broad} admitted")
-    if any(sid.startswith("S-1-5-5-") for sid in token.get("restricting") or []):
-        reasons.append("logon SID admitted")
-    if "S-1-5-5-" in desktop.get("window_station_sddl", "") + desktop.get("desktop_sddl", ""):
-        reasons.append("logon SID granted on the provider desktop")
-    if desktop.get("lp_desktop", "").lower().startswith("winsta0"):
-        reasons.append("interactive window station selected")
-    if not desktop.get("creation_flags", 0) & DETACHED_PROCESS:
-        reasons.append("a console is attached")
-    return reasons
+    expected_token = candidate_c_token(user_sid)
+    expected_desktop = candidate_c_desktop(run_name, user_sid)
+    if type(token) is not dict or token != expected_token:
+        fields = sorted(set(expected_token) | set(token if isinstance(token, dict) else {}))
+        reasons += [f"token.{k} is not the canonical (c) value" for k in fields
+                    if not isinstance(token, dict) or token.get(k) != expected_token.get(k)]
+    if type(desktop) is not dict or desktop != expected_desktop:
+        fields = sorted(set(expected_desktop) | set(desktop if isinstance(desktop, dict) else {}))
+        reasons += [f"desktop.{k} is not the canonical (c) value" for k in fields
+                    if not isinstance(desktop, dict) or desktop.get(k) != expected_desktop.get(k)]
+    return reasons or ([] if token == expected_token and desktop == expected_desktop else ["not canonical"])
 
 
 def classify_w12(winerror) -> str:

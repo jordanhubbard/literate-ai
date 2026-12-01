@@ -494,7 +494,8 @@ class CandidateCConfinementTests(unittest.TestCase):
         self.assertNotIn(win.USERS_SID, str(token))
         self.assertNotIn("S-1-5-5-", str(token))
         self.assertEqual(token["default_dacl"], f"D:P(A;;GA;;;{self.user})(A;;GA;;;S-1-5-12)")
-        self.assertEqual(win.candidate_c_refusals(token, win.candidate_c_desktop("r1", self.user)), [])
+        self.assertEqual(
+            win.candidate_c_refusals(token, win.candidate_c_desktop("r1", self.user), user_sid=self.user, run_name="r1"), [])
         for bad in ("S-1-5-5-0-1", "S-1-5-18", "", None):
             with self.assertRaises(ProjectSourceIntelligenceError):
                 win.candidate_c_token(bad)
@@ -518,9 +519,21 @@ class CandidateCConfinementTests(unittest.TestCase):
             (token, dict(desktop, lp_desktop="WinSta0\\Default")),
             (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-5-0-7)")),
             (token, dict(desktop, creation_flags=win.CREATE_NO_WINDOW)),
+            # Codex counter codex-c2-win-candidate-c-policy-admission-counter:
+            (dict(token, default_dacl=token["default_dacl"] + "(A;;GA;;;WD)"), desktop),  # World alias
+            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;BU)")),  # Users alias
+            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-32-545)")),
+            (dict(token, default_dacl=""), desktop),  # empty default DACL
+            (dict(token, extra=1), desktop),
+            (token, dict(desktop, window_station_sddl=desktop["window_station_sddl"].replace("0x102", "0x37f"))),
+            (win.candidate_c_token("S-1-5-21-9-9-9-9"), desktop),  # another user's plan
+            (token, win.candidate_c_desktop("r2", self.user)),  # another run's desktop
+            ([], desktop),
         ]
         for case_token, case_desktop in cases:
-            self.assertTrue(win.candidate_c_refusals(case_token, case_desktop), (case_token, case_desktop))
+            self.assertTrue(
+                win.candidate_c_refusals(case_token, case_desktop, user_sid=self.user, run_name="r1"),
+                (case_token, case_desktop))
 
     def test_only_winerror_5_is_a_denial_and_the_verdict_needs_every_row(self):
         self.assertEqual(win.classify_w12(5), "denied")
