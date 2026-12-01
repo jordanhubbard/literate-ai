@@ -847,6 +847,17 @@ class _WinPorts:
     def user_sid(self):
         return "S-1-5-21-1-2-3-1001"
 
+    logon = "S-1-5-5-0-424242"
+
+    def logon_sid(self):
+        self.events.append(("logon_sid",))
+        return self.logon
+
+    def grant_restricted(self, path, expected, *, tree):
+        self.events.append(("grant", path, expected, tree))
+        if path == getattr(self, "fail_grant", None):
+            raise OSError(5, "denied")
+
     def lstat(self, path):
         if path in self.reparse:
             return _stat(stat.S_IFDIR, win.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -1206,8 +1217,10 @@ class Win32PortsRepairTests(unittest.TestCase):
     def test_restricted_token_frees_sids_and_closes_tokens_on_failure(self):
         ports, _ctypes = self.ports(SetTokenInformation=0)
         with self.assertRaises(OSError):
-            ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096"})
-        self.assertEqual(self.names().count("LocalFree"), 2)  # the deny-only SID and the integrity SID
+            ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096",
+                                    "restricting": list(win.restricting_sids("S-1-5-5-0-7"))})
+        # the deny-only SID, the three restricting SIDs and the integrity SID
+        self.assertEqual(self.names().count("LocalFree"), 5)
         self.assertEqual(self.names().count("CloseHandle"), 1)  # own token (the restricted one is None here)
 
     def test_a_failed_assignment_terminates_and_witnesses_the_unassigned_child(self):
@@ -1221,6 +1234,106 @@ class Win32PortsRepairTests(unittest.TestCase):
         self.assertLess(names.index("terminate_process"), names.index("wait_process"))
         self.assertNotIn("resume", names)
         self.assertIn("unassigned-exit-witnessed", broker.events)
+
+
+class WindowsRestrictedSidTests(unittest.TestCase):
+    """2a (UNQUALIFIED, mock/unit only; never executed natively): the provider
+    token restricts to EXACTLY {RESTRICTED, Users, logon}, and the broker adds
+    a RESTRICTED ACE on exactly its held staged inputs (bound to their held
+    file ids) and the provider bundle tree. Network confinement (2b), NT
+    mediation (2c) and a broker protected from birth (2d) stay open."""
+
+    root = os.path.abspath(os.sep + "run")
+
+    def inputs(self):
+        return {"/proj/a.py": os.path.join(self.root, "a.py"), "/proj/b.py": os.path.join(self.root, "b.py")}
+
+    def test_the_token_restricts_to_the_exact_set(self):
+        ports = _WinPorts()
+        plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
+        self.assertEqual(plan.token["restricting"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-424242"])
+        self.assertEqual(plan.token["deny_only"], [win.ADMINISTRATORS_SID])
+
+    def test_every_held_input_and_the_bundle_get_the_restricted_ace(self):
+        ports = _WinPorts()
+        bundle = os.path.join(self.root, "bundle")
+        plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=bundle)
+        grants = [e for e in ports.events if e[0] == "grant"]
+        self.assertEqual(grants[:2], [("grant", item.path, item.file_id, False) for item in plan.inputs])
+        self.assertEqual(grants[2:], [("grant", bundle, None, True)])
+        names = [e[0] for e in ports.events]
+        self.assertLess(max(i for i, n in enumerate(names) if n == "open_held"), names.index("grant"))
+
+    def test_without_a_bundle_only_the_inputs_get_the_ace(self):
+        ports = _WinPorts()
+        win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
+        self.assertEqual([e[3] for e in ports.events if e[0] == "grant"], [False, False])
+
+    def test_a_malformed_logon_sid_refuses_and_releases_every_input(self):
+        for bad in ("S-1-5-21-1-2-3-1001", "S-1-5-5-0", "", None, "S-1-5-5-x-1"):
+            ports = _WinPorts()
+            ports.logon = bad
+            with self.assertRaises(ProjectSourceIntelligenceError):
+                win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
+            self.assertEqual(sorted(ports.closed), [100, 101])
+            self.assertNotIn("grant", [e[0] for e in ports.events])
+
+    def test_a_failed_grant_releases_every_input(self):
+        ports = _WinPorts()
+        ports.fail_grant = os.path.join(self.root, "b.py")
+        with self.assertRaises(OSError):
+            win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
+        self.assertEqual(sorted(ports.closed), [100, 101])
+
+    def test_a_reparse_bundle_component_refuses_before_its_grant(self):
+        ports = _WinPorts(reparse={os.path.join(self.root, "bundle")})
+        with self.assertRaises(ProjectSourceIntelligenceError):
+            win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=os.path.join(self.root, "bundle"))
+        self.assertEqual([e[3] for e in ports.events if e[0] == "grant"], [False, False])
+        self.assertEqual(sorted(ports.closed), [100, 101])
+
+    def test_the_broker_refuses_a_plan_without_the_exact_restricting_set(self):
+        from dataclasses import replace
+
+        for restricting in ([], ["S-1-5-12", "S-1-5-32-545"], ["S-1-5-12", "S-1-5-11", "S-1-5-5-0-1"],
+                            ["S-1-5-32-545", "S-1-5-12", "S-1-5-5-0-1"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-21-1"]):
+            ports = _WinPorts()
+            plan = win.plan_launch(ports, ["node"], {}, {}, (1, 2, 3))
+            plan = replace(plan, token=dict(plan.token, restricting=restricting))
+            with self.assertRaises(ProjectSourceIntelligenceError):
+                win.WindowsBroker(ports, plan, sb.Deadline(30)).run()
+            self.assertNotIn("job", [e[0] for e in ports.events])
+
+    def test_win32_restricted_token_passes_the_restricting_sids(self):
+        ports, _ctypes = Win32PortsRepairTests.ports(self)
+        ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096",
+                                "restricting": list(win.restricting_sids("S-1-5-5-0-7"))})
+        (call,) = [a for n, a in self.log if n == "CreateRestrictedToken"]
+        self.assertEqual((call[2], call[6]), (1, 3))  # DisableSidCount 1, RestrictedSidCount 3
+        converted = [a[0] for n, a in self.log if n == "ConvertStringSidToSidW"]
+        self.assertEqual(converted, ["S-1-5-32-544", "S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-7", "S-1-16-4096"])
+
+    def test_win32_grant_refuses_a_node_that_is_not_the_held_input(self):
+        ports, _ctypes = Win32PortsRepairTests.ports(self, CreateFileW=0x30)
+        with self.assertRaises(OSError):
+            ports.grant_restricted(r"C:\\run\\a.py", (7, "ff" * 16), tree=False)
+        names = [n for n, _a in self.log]
+        self.assertNotIn("SetSecurityInfo", names)
+        self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
+
+    def test_win32_grant_sets_a_file_ace_by_handle_and_a_tree_ace_by_name(self):
+        for tree in (False, True):
+            ports, _ctypes = Win32PortsRepairTests.ports(
+                self, CreateFileW=0x30, GetSecurityInfo=0, SetEntriesInAclW=0, SetSecurityInfo=0, SetNamedSecurityInfoW=0)
+            ports.grant_restricted(r"C:\\run\\x", None if tree else (0, "00" * 16), tree=tree)
+            names = [n for n, _a in self.log]
+            self.assertEqual("SetNamedSecurityInfoW" in names, tree)
+            self.assertEqual("SetSecurityInfo" in names, not tree)
+            (opened,) = [a for n, a in self.log if n == "CreateFileW"]
+            self.assertEqual(opened[1], ports.READ_CONTROL | ports.WRITE_DAC)  # no data access
+            self.assertEqual(opened[2], win.FILE_SHARE_READ)
+            self.assertEqual([a[0] for n, a in self.log if n == "ConvertStringSidToSidW"], ["S-1-5-12"])
+            self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
 
 
 class DarwinStatusTests(unittest.TestCase):

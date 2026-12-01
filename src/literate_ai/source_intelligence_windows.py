@@ -89,6 +89,16 @@ CREATE_SUSPENDED = 0x00000004
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 LOW_INTEGRITY_SID = "S-1-16-4096"
 ADMINISTRATORS_SID = "S-1-5-32-544"
+# Restricting SIDs (2a, UNQUALIFIED): CreateRestrictedToken's SidsToRestrict. With a
+# restricting list the kernel runs a SECOND access check against ONLY these SIDs, so the
+# provider reaches an object only when BOTH its normal SIDs and one of these are granted.
+# RESTRICTED (S-1-5-12) is the dedicated well-known SID the broker grants on exactly its
+# staged inputs and bundle; Users (S-1-5-32-545) covers system binaries/DLLs; the logon
+# SID covers the session's window station/desktop. The user's profile and other user-only
+# trees (ACEs for the user SID, SYSTEM, Administrators) fail the second check.
+RESTRICTED_SID = "S-1-5-12"
+USERS_SID = "S-1-5-32-545"
+SE_GROUP_LOGON_ID = 0xC0000000
 # Share modes and attributes.
 FILE_SHARE_READ = 0x1
 FILE_SHARE_WRITE = 0x2
@@ -96,6 +106,7 @@ FILE_SHARE_DELETE = 0x4
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 # Access masks granted to the user SID on the protected objects.
 SYNCHRONIZE = 0x00100000
+FILE_GENERIC_EXECUTE = 0x001200A0
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 THREAD_QUERY_LIMITED_INFORMATION = 0x0800
 
@@ -129,7 +140,9 @@ STATUS = {
     "unqualified_reason": "never executed on Windows; native qualification not yet run",
     "blocked": "same-user by-path output authenticity: broker-owned share-exclusive output objects are "
     "implemented (UNQUALIFIED), the NT-debugger mediation of the provider's by-path opens is NOT; "
-    "input confinement (restricted SIDs) and a broker protected from birth are also open",
+    "network confinement and a broker protected from birth are also open; input confinement by "
+    "restricting SIDs {RESTRICTED, Users, logon} with a RESTRICTED ACE on the staged inputs and bundle "
+    "is implemented UNQUALIFIED (mock/unit only, never executed natively)",
 }
 
 
@@ -164,6 +177,8 @@ class WindowsPorts(Protocol):
     succeeds or raises ``OSError``."""
 
     def user_sid(self) -> str: ...
+    def logon_sid(self) -> str: ...
+    def grant_restricted(self, path: str, expected: tuple | None, *, tree: bool) -> None: ...
     def lstat(self, path: str) -> os.stat_result: ...
     def open_held(self, path: str, share: int) -> tuple[int, tuple]: ...
     def file_id(self, handle: int) -> tuple: ...
@@ -208,15 +223,44 @@ def require_no_reparse(ports: WindowsPorts, path: str) -> None:
         _refuse(UNAVAILABLE, f"a Windows broker input is not a regular file: {path}")
 
 
+def _logon_sid(text) -> str:
+    """The session's logon SID is exactly ``S-1-5-5-X-Y``; anything else refuses."""
+    parts = text.split("-") if isinstance(text, str) else []
+    if len(parts) != 6 or parts[:4] != ["S", "1", "5", "5"] or not all(p.isdigit() for p in parts[4:]):
+        _refuse(UNAVAILABLE, f"the Windows logon SID is not one logon session SID: {text!r}")
+    return text
+
+
+def restricting_sids(logon: str) -> tuple[str, str, str]:
+    """The EXACT restricting set (2a): RESTRICTED, Users, the logon SID."""
+    return (RESTRICTED_SID, USERS_SID, _logon_sid(logon))
+
+
+def require_bundle_directory(ports: WindowsPorts, path: str) -> None:
+    """Every component of the provider bundle root is a plain directory."""
+    for component in _components(path):
+        try:
+            metadata = ports.lstat(component)
+        except OSError as exc:
+            _refuse(UNAVAILABLE, f"the Windows provider bundle is unavailable: {component} ({exc})")
+        if stat_is_link_or_reparse(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            _refuse(UNAVAILABLE, f"the Windows provider bundle is not a plain directory: {component}")
+
+
 def plan_launch(
     ports: WindowsPorts,
     argv: list[str],
     environment: dict[str, str],
     inputs: dict[str, str],
     stdio: tuple[int, int, int],
+    bundle: str | None = None,
 ) -> WindowsLaunchPlan:
     """Hold every input (reparse-free, share-read only, file-id bound) and
-    build the exact launch plan. Pure policy apart from the held opens."""
+    build the exact launch plan. The restricted token gets the EXACT
+    restricting set (``restricting_sids``), so the broker grants RESTRICTED
+    read on each HELD staged input (bound to its held file id) and
+    read/execute on the provider bundle tree (``bundle``); nothing else gains
+    an ACE. UNQUALIFIED: mock/unit only."""
     held: list[HeldInput] = []
     try:
         for key, path in sorted(inputs.items()):
@@ -230,6 +274,12 @@ def plan_launch(
         # codex-c2-win32-repair-source-and-token-scope-review: user_sid()
         # raising after the opens leaked every held input).
         user = ports.user_sid()
+        restricting = restricting_sids(ports.logon_sid())
+        for item in held:
+            ports.grant_restricted(item.path, item.file_id, tree=False)
+        if bundle is not None:
+            require_bundle_directory(ports, bundle)
+            ports.grant_restricted(bundle, None, tree=True)
         return WindowsLaunchPlan(
             argv=tuple(argv),
             environment=tuple(sorted(environment.items())),
@@ -239,6 +289,7 @@ def plan_launch(
             token={
                 "flags": DISABLE_MAX_PRIVILEGE,
                 "deny_only": [ADMINISTRATORS_SID],
+                "restricting": list(restricting),
                 "integrity": LOW_INTEGRITY_SID,
                 "app_container": None,  # PROPOSAL only (new SID; joinable by peers)
             },
@@ -355,6 +406,9 @@ class WindowsBroker:
             _refuse(UNAVAILABLE, "the Windows job plan permits breakaway or survives its owner")
         if set(plan.inherited) != set(plan.inherited[:3]) | {item.handle for item in plan.inputs}:
             _refuse(UNAVAILABLE, "the Windows inherited-handle list is not the exact allowlist")
+        restricting = plan.token.get("restricting") or []
+        if len(restricting) != 3 or tuple(restricting) != restricting_sids(restricting[-1]):
+            _refuse(UNAVAILABLE, "the Windows token plan lacks the exact restricting SID set")
         self.deadline.require("windows launch")
         job, port = ports.create_job(plan.job_limits, plan.ui_limits, plan.active_process_limit)
         self.events.append("job")
@@ -482,6 +536,14 @@ def win32_structures(c):
     class FILE_ID_INFO(c.Structure):
         _fields_ = [("VolumeSerialNumber", c.c_ulonglong), ("FileId", c.c_ubyte * 16)]
 
+    class TRUSTEE_W(c.Structure):
+        _fields_ = [("pMultipleTrustee", LPVOID), ("MultipleTrusteeOperation", c.c_int), ("TrusteeForm", c.c_int),
+                    ("TrusteeType", c.c_int), ("ptstrName", LPVOID)]
+
+    class EXPLICIT_ACCESS_W(c.Structure):
+        _fields_ = [("grfAccessPermissions", DWORD), ("grfAccessMode", c.c_int), ("grfInheritance", DWORD),
+                    ("Trustee", TRUSTEE_W)]
+
 
     return type("SDK", (), {k: v for k, v in locals().items() if isinstance(v, type) and issubclass(v, c.Structure)})
 
@@ -500,6 +562,17 @@ class Win32Ports:  # pragma: no cover - Windows only
     TOKEN_ALL_ACCESS = 0xF01FF
     TOKEN_QUERY = 0x0008
     TOKEN_USER = 1
+    TOKEN_GROUPS = 2
+    READ_CONTROL = 0x00020000
+    WRITE_DAC = 0x00040000
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    SE_FILE_OBJECT = 1
+    DACL_SECURITY_INFORMATION = 0x4
+    GRANT_ACCESS = 1
+    NO_INHERITANCE = 0
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3
+    TRUSTEE_IS_SID = 0
+    TRUSTEE_IS_WELL_KNOWN_GROUP = 5
     TOKEN_INTEGRITY_LEVEL = 25
     SE_GROUP_INTEGRITY = 0x20
     JOB_BASIC_ACCOUNTING = 1
@@ -563,6 +636,13 @@ class Win32Ports:  # pragma: no cover - Windows only
         self.ConvertSidToStringSidW = declare(adv, "ConvertSidToStringSidW", BOOL, LPVOID, P(LPWSTR))
         self.ConvertStringSidToSidW = declare(adv, "ConvertStringSidToSidW", BOOL, LPCWSTR, P(LPVOID))
         self.GetLengthSid = declare(adv, "GetLengthSid", DWORD, LPVOID)
+        self.GetSecurityInfo = declare(
+            adv, "GetSecurityInfo", DWORD, HANDLE, c.c_int, DWORD, P(LPVOID), P(LPVOID), P(LPVOID), P(LPVOID), P(LPVOID))
+        self.SetSecurityInfo = declare(
+            adv, "SetSecurityInfo", DWORD, HANDLE, c.c_int, DWORD, LPVOID, LPVOID, LPVOID, LPVOID)
+        self.SetNamedSecurityInfoW = declare(
+            adv, "SetNamedSecurityInfoW", DWORD, LPWSTR, c.c_int, DWORD, LPVOID, LPVOID, LPVOID, LPVOID)
+        self.SetEntriesInAclW = declare(adv, "SetEntriesInAclW", DWORD, c.c_ulong, P(S.EXPLICIT_ACCESS_W), LPVOID, P(LPVOID))
         self.CreateRestrictedToken = declare(
             adv, "CreateRestrictedToken", BOOL, HANDLE, DWORD, DWORD, P(SID_AND_ATTRIBUTES), DWORD, LPVOID, DWORD,
             P(SID_AND_ATTRIBUTES), P(HANDLE))
@@ -615,6 +695,84 @@ class Win32Ports:  # pragma: no cover - Windows only
                 self.LocalFree(c.cast(text, c.c_void_p))
         finally:
             self.CloseHandle(token)
+
+    def logon_sid(self) -> str:
+        """The logon SID of this process's token (the TOKEN_GROUPS entry
+        carrying SE_GROUP_LOGON_ID); exactly one is required."""
+        c = self.c
+        token = c.c_void_p()
+        self._check(self.OpenProcessToken(self.GetCurrentProcess(), self.TOKEN_QUERY, c.byref(token)), "OpenProcessToken")
+        try:
+            size = c.c_uint32()
+            self.GetTokenInformation(token, self.TOKEN_GROUPS, None, 0, c.byref(size))
+            buffer = c.create_string_buffer(size.value)
+            self._check(self.GetTokenInformation(token, self.TOKEN_GROUPS, buffer, size, c.byref(size)), "GetTokenInformation(groups)")
+            count = c.c_uint32.from_buffer(buffer).value
+            offset = c.sizeof(c.c_void_p)  # TOKEN_GROUPS.Groups follows GroupCount at pointer alignment
+            entry = c.sizeof(self.S.SID_AND_ATTRIBUTES)
+            if offset + count * entry > len(buffer):
+                raise OSError(122, "TOKEN_GROUPS larger than its buffer")
+            found = []
+            for index in range(count):
+                group = self.S.SID_AND_ATTRIBUTES.from_buffer(buffer, offset + index * entry)
+                if group.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID:
+                    text = c.c_wchar_p()
+                    self._check(self.ConvertSidToStringSidW(group.Sid, c.byref(text)), "ConvertSidToStringSidW")
+                    try:
+                        found.append(text.value)
+                    finally:
+                        self.LocalFree(c.cast(text, c.c_void_p))
+            if len(found) != 1:
+                raise OSError(1312, f"expected exactly one logon SID, found {len(found)}")
+            return found[0]
+        finally:
+            self.CloseHandle(token)
+
+    def grant_restricted(self, path: str, expected, *, tree: bool) -> None:
+        """Add ONE ACE granting RESTRICTED (S-1-5-12) read (file) or
+        read/execute inherited to the whole tree (bundle directory). The node is
+        opened by path with READ_CONTROL|WRITE_DAC only (no data access, so the
+        broker's share-READ hold is not disturbed), reparse points are not
+        followed, and a file must be the HELD input (same file id). The tree
+        form uses SetNamedSecurityInfoW so Windows propagates the inheritable
+        ACE to the existing children."""
+        c = self.c
+        flags = self.FILE_FLAG_OPEN_REPARSE_POINT | (self.FILE_FLAG_BACKUP_SEMANTICS if tree else 0)
+        handle = self._handle(self.CreateFileW(path, self.READ_CONTROL | self.WRITE_DAC, FILE_SHARE_READ, None,
+                                               self.OPEN_EXISTING, flags, None), f"CreateFileW(WRITE_DAC {path})")
+        sid = descriptor = acl = None
+        try:
+            if expected is not None and self.file_id(handle) != expected:
+                raise OSError(1, f"the ACE target is not the held input: {path}")
+            sid = self._sid(RESTRICTED_SID)
+            old, descriptor = c.c_void_p(), c.c_void_p()
+            status = self.GetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION, None, None,
+                                          c.byref(old), None, c.byref(descriptor))
+            if status:
+                raise OSError(status, f"GetSecurityInfo({path})")
+            access = self.S.EXPLICIT_ACCESS_W()
+            access.grfAccessPermissions = FILE_GENERIC_READ | (FILE_GENERIC_EXECUTE if tree else 0)
+            access.grfAccessMode = self.GRANT_ACCESS
+            access.grfInheritance = self.SUB_CONTAINERS_AND_OBJECTS_INHERIT if tree else self.NO_INHERITANCE
+            access.Trustee.TrusteeForm, access.Trustee.TrusteeType = self.TRUSTEE_IS_SID, self.TRUSTEE_IS_WELL_KNOWN_GROUP
+            access.Trustee.ptstrName = sid.value
+            acl = c.c_void_p()
+            status = self.SetEntriesInAclW(1, c.byref(access), old, c.byref(acl))
+            if status:
+                raise OSError(status, f"SetEntriesInAclW({path})")
+            if tree:
+                status = self.SetNamedSecurityInfoW(path, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
+                                                    None, None, acl, None)
+            else:
+                status = self.SetSecurityInfo(handle, self.SE_FILE_OBJECT, self.DACL_SECURITY_INFORMATION,
+                                              None, None, acl, None)
+            if status:
+                raise OSError(status, f"Set*SecurityInfo({path})")
+        finally:
+            for pointer in (acl, descriptor, sid):
+                if pointer is not None and pointer.value:
+                    self.LocalFree(pointer)
+            self.CloseHandle(handle)
 
     def lstat(self, path: str):
         return os.lstat(path)
@@ -686,11 +844,19 @@ class Win32Ports:  # pragma: no cover - Windows only
         try:
             for text in spec["deny_only"]:
                 sids.append(self._sid(text))
-            deny = (self.S.SID_AND_ATTRIBUTES * max(1, len(sids)))()
+            denied = len(sids)
+            deny = (self.S.SID_AND_ATTRIBUTES * max(1, denied))()
             for index, sid in enumerate(sids):
                 deny[index].Sid, deny[index].Attributes = sid, 0
-            self._check(self.CreateRestrictedToken(own, spec["flags"], len(sids), deny if sids else None, 0, None,
-                                                   0, None, c.byref(restricted)), "CreateRestrictedToken")
+            restricting = list(spec["restricting"])  # REQUIRED: the exact restricting set (2a)
+            for text in restricting:
+                sids.append(self._sid(text))
+            limit = (self.S.SID_AND_ATTRIBUTES * max(1, len(restricting)))()
+            for index, sid in enumerate(sids[denied:]):
+                limit[index].Sid, limit[index].Attributes = sid, 0
+            self._check(self.CreateRestrictedToken(own, spec["flags"], denied, deny if denied else None, 0, None,
+                                                   len(restricting), limit if restricting else None,
+                                                   c.byref(restricted)), "CreateRestrictedToken")
             level = self._sid(spec["integrity"])
             sids.append(level)
             label = self.S.TOKEN_MANDATORY_LABEL()
