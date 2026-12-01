@@ -314,7 +314,7 @@ class InputsAndNamespace(unittest.TestCase):
 
     def test_system_images_continue_read_only(self):
         m, _ = make_mediator()
-        self.assertEqual(open_(m, "\\??\\C:\\Windows\\System32\\bcrypt.dll", 0x100021, 5, nt.FILE_OPEN, 0x60).action,
+        self.assertEqual(open_(m, "\\??\\C:\\Windows\\System32\\bcryptprimitives.dll", 0x100021, 5, nt.FILE_OPEN, 0x60).action,
                          "continue")
         self.assertIsNotNone(open_(m, "\\??\\C:\\Windows\\System32\\x.dll", 0xC0100080, 3, nt.FILE_OPEN_IF, 0).sticky)
         self.assertIsNotNone(open_(m, "\\??\\C:\\Windows\\System32\\drivers\\etc\\hosts", 0x120089, 7,
@@ -466,7 +466,7 @@ class DebugLoopProtocol(unittest.TestCase):
         loop = nt.MediatedDebugLoop(dbg, m, _deadline(), stubs=("NtCreateFile",))
         loop.step(nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 1))
         stub = dbg.stub_addresses["NtCreateFile"]
-        regs, _, _ = self._nt_create_frame(dbg, "\\??\\C:\\Windows\\System32\\bcrypt.dll", 0x100021, 5,
+        regs, _, _ = self._nt_create_frame(dbg, "\\??\\C:\\Windows\\System32\\bcryptprimitives.dll", 0x100021, 5,
                                            nt.FILE_OPEN, 0x60)
         dbg.contexts[5] = regs
         loop.step(nt.DebugEvent(nt.EXCEPTION_DEBUG_EVENT, 1, 5, exception=nt.EXCEPTION_BREAKPOINT, address=stub))
@@ -589,7 +589,7 @@ class CodexQ7Counters(unittest.TestCase):
 
     def test_2_system_image_is_existing_only_and_read_execute_only(self):
         m, _ = make_mediator()
-        image = "\\??\\C:\\Windows\\System32\\bcrypt.dll"
+        image = "\\??\\C:\\Windows\\System32\\bcryptprimitives.dll"
         for access, disposition in ((nt.MAXIMUM_ALLOWED, nt.FILE_OPEN_IF), (nt.MAXIMUM_ALLOWED, nt.FILE_OPEN),
                                     (0x120089, nt.FILE_OPEN_IF), (nt.GENERIC_ALL, nt.FILE_OPEN)):
             d = open_(m, image, access, 5, disposition, 0x60)
@@ -716,6 +716,291 @@ class CodexQ7Counters(unittest.TestCase):
     def test_scope_wording(self):
         self.assertIn("REVIEWED LAUNCH PATH", nt.PROTECTED_FROM_BIRTH_DEPENDENCY)
         self.assertIn("UNRELATED to the denied K0", nt.PROTECTED_FROM_BIRTH_DEPENDENCY)
+
+
+class System32Table(unittest.TestCase):
+    def test_unlisted_system_images_are_sticky(self):
+        m, _ = make_mediator()
+        self.assertEqual(open_(m, "\\??\\C:\\Windows\\System32\\ws2_32.dll", 0x100021, 5, nt.FILE_OPEN, 0x60).action,
+                         "continue")
+        d = open_(m, "\\??\\C:\\Windows\\System32\\bcrypt.dll", 0x100021, 5, nt.FILE_OPEN, 0x60)
+        self.assertIsNotNone(d.sticky)  # transitive closure only by W13 census review
+        self.assertNotIn("api-ms-win-crt-heap-l1-1-0.dll", nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS)
+
+    def _pe(self, names, delay=()):
+        """A minimal synthetic PE32+ with one section holding the import directories."""
+        data = bytearray(0x400)
+        data[0:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<H", data, 0x86, 1)  # one section
+        struct.pack_into("<H", data, 0x94, 240)  # SizeOfOptionalHeader
+        optional = 0x98
+        struct.pack_into("<H", data, optional, 0x20B)
+        section = optional + 240
+        struct.pack_into("<8sIIII", data, section, b".idata", 0x200, 0x1000, 0x200, 0x200)
+        rva = lambda off: 0x1000 + off - 0x200
+        strings = 0x300
+        imp, dly = 0x200, 0x280
+        for i, name in enumerate(names):
+            struct.pack_into("<IIIII", data, imp + 20 * i, 0, 0, 0, rva(strings), 0)
+            data[strings:strings + len(name) + 1] = name.encode() + b"\0"
+            strings += len(name) + 1
+        for i, name in enumerate(delay):
+            struct.pack_into("<IIIIIIII", data, dly + 32 * i, 1, rva(strings), 0, 0, 0, 0, 0, 0)
+            data[strings:strings + len(name) + 1] = name.encode() + b"\0"
+            strings += len(name) + 1
+        struct.pack_into("<I", data, optional + 112 + 8, rva(imp))
+        if delay:
+            struct.pack_into("<I", data, optional + 112 + 8 * 13, rva(dly))
+        return bytes(data)
+
+    def test_pe_direct_imports_parse_bytes(self):
+        image = self._pe(["KERNEL32.dll", "api-ms-win-crt-heap-l1-1-0.dll"], delay=["USER32.dll"])
+        self.assertEqual(nt.pe_direct_imports(image), {"import": ["kernel32.dll", "api-ms-win-crt-heap-l1-1-0.dll"],
+                                                       "delay": ["user32.dll"]})
+        self.assertEqual(nt.system32_table_from_images([image]), frozenset({"kernel32.dll", "user32.dll"}))
+        for bad in (b"", b"MZ" + b"\0" * 100, image[:0x150]):
+            with self.assertRaises(ValueError):
+                nt.pe_direct_imports(bad)
+
+    @unittest.skipUnless(__import__("os").environ.get("C2_WIN32_REVIEWED_TARBALL"), "opt-in: the reviewed win32 tgz")
+    def test_table_equals_the_reviewed_bundle_imports(self):
+        import hashlib
+        import os
+        import tarfile
+
+        path = os.environ["C2_WIN32_REVIEWED_TARBALL"]
+        self.assertEqual(hashlib.sha256(open(path, "rb").read()).hexdigest()[:8], "2d971d24")
+        images = []
+        with tarfile.open(path) as archive:
+            for name, digest in (("package/node.exe", "b3094d0b"), ("package/lib/kernel/codegraph-kernel.node", "45ece7c1")):
+                data = archive.extractfile(name).read()  # read as DATA only
+                self.assertEqual(hashlib.sha256(data).hexdigest()[:8], digest)
+                images.append(data)
+        self.assertEqual(nt.system32_table_from_images(images), nt.SYSTEM32_REVIEWED_DIRECT_IMPORTS)
+
+
+class _Fn:
+    def __init__(self, name, log, impl=None, result=1):
+        self.name, self.log, self.impl, self.result = name, log, impl, result
+        self.restype = self.argtypes = None
+
+    def __call__(self, *args):
+        self.log.append((self.name, args))
+        return self.impl(*args) if self.impl else self.result
+
+
+class _Dll:
+    def __init__(self, log, impls=None):
+        self._log, self._impls, self._fns = log, impls or {}, {}
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self._fns.setdefault(name, _Fn(name, self._log, self._impls.get(name)))
+
+
+class Win32PortLayouts(unittest.TestCase):
+    """Fake-DLL layout and call-order checks ONLY; the ports have NEVER EXECUTED natively."""
+
+    def test_debug_event_offsets(self):
+        raw = bytearray(nt.DEBUG_EVENT_SIZE)
+        struct.pack_into("<III", raw, 0, nt.EXCEPTION_DEBUG_EVENT, 10, 20)
+        struct.pack_into("<I", raw, 16, nt.EXCEPTION_BREAKPOINT)
+        struct.pack_into("<Q", raw, 32, 0x7FFA0010)
+        e = nt.parse_debug_event(bytes(raw))
+        self.assertEqual((e.code, e.pid, e.tid, e.exception, e.address), (1, 10, 20, nt.EXCEPTION_BREAKPOINT, 0x7FFA0010))
+        struct.pack_into("<I", raw, 0, nt.CREATE_PROCESS_DEBUG_EVENT)
+        struct.pack_into("<Q", raw, 16, 0x99)
+        self.assertEqual(nt.parse_debug_event(bytes(raw)).file_handle, 0x99)
+        struct.pack_into("<I", raw, 0, nt.EXIT_PROCESS_DEBUG_EVENT)
+        struct.pack_into("<I", raw, 16, 7)
+        self.assertEqual(nt.parse_debug_event(bytes(raw)).exit_code, 7)
+        with self.assertRaises(ValueError):
+            nt.parse_debug_event(b"\0" * 20)
+
+    def test_context_round_trip_preserves_every_other_byte(self):
+        import ctypes
+
+        log, seen = [], {}
+
+        def get_context(thread, address):
+            raw = bytearray(range(256)) * 5
+            raw = raw[:nt.CONTEXT_SIZE]
+            self.assertEqual(struct.unpack_from("<I", ctypes.string_at(address, 0x34), 0x30)[0],
+                             nt.CONTEXT_AMD64_CONTROL_INTEGER)
+            self.assertEqual(address % 16, 0)
+            ctypes.memmove(address, bytes(raw), nt.CONTEXT_SIZE)
+            seen["before"] = bytes(raw)
+            return 1
+
+        def set_context(thread, address):
+            self.assertEqual(address % 16, 0)
+            seen["after"] = ctypes.string_at(address, nt.CONTEXT_SIZE)
+            return 1
+
+        dll = _Dll(log, {"GetThreadContext": get_context, "SetThreadContext": set_context,
+                         "OpenThread": lambda *a: 0x55})
+        ports = nt.Win32DebugPorts(0x10, kernel32=dll)
+        regs = ports.context(4)
+        self.assertEqual(regs["rip"], struct.unpack_from("<Q", seen["before"], 0xF8)[0])
+        ports.set_context(4, nt.x64_continue(regs, 0x7FFA0000))
+        after = seen["after"]
+        self.assertEqual(struct.unpack_from("<Q", after, 0xF8)[0], 0x7FFA0003)
+        self.assertEqual(struct.unpack_from("<Q", after, 0xC8)[0], regs["rcx"])
+        changed = [i for i in range(nt.CONTEXT_SIZE) if after[i] != seen["before"][i]]
+        self.assertTrue(all(0xC8 <= i < 0xD0 or 0xF8 <= i < 0x100 for i in changed))
+        self.assertEqual([n for n, _ in log].count("CloseHandle"), 2)  # each thread handle closed
+
+    def test_read_and_write_require_the_exact_count(self):
+        import ctypes
+
+        def short_read(process, address, buffer, size, got):
+            ctypes.cast(got, ctypes.POINTER(ctypes.c_size_t)).contents.value = size - 1
+            return 1
+
+        ports = nt.Win32DebugPorts(0x10, kernel32=_Dll([], {"ReadProcessMemory": short_read}))
+        ports.c = type("C", (), {**{k: getattr(ctypes, k) for k in dir(ctypes) if not k.startswith("_")},
+                                 "get_last_error": staticmethod(lambda: 299)})
+        with self.assertRaises(OSError):
+            ports.read(0x1000, 8)
+
+    def test_rename_info_layout(self):
+        info = nt.file_rename_info(0x44, "00001-codegraph.db-wal")
+        self.assertEqual(struct.unpack_from("<I", info, 0)[0], 0)  # never ReplaceIfExists
+        self.assertEqual(struct.unpack_from("<Q", info, 8)[0], 0x44)
+        self.assertEqual(struct.unpack_from("<I", info, 16)[0], len("00001-codegraph.db-wal") * 2)
+        self.assertEqual(info[20:-2].decode("utf-16-le"), "00001-codegraph.db-wal")
+
+    def test_mediation_ports_open_relative_with_reparse_not_followed(self):
+        import ctypes
+
+        log, calls = [], []
+
+        def nt_create(handle, access, attributes, iosb, allocation, file_attributes, share, disposition, options,
+                      ea, ea_length):
+            raw = ctypes.string_at(ctypes.cast(attributes, ctypes.c_void_p).value, 48)
+            calls.append((access, struct.unpack_from("<Q", raw, 8)[0], share, disposition, options))
+            ctypes.cast(handle, ctypes.POINTER(ctypes.c_void_p)).contents.value = 0x77
+            return 0
+
+        def file_id(handle, kind, buffer, size):
+            ctypes.memmove(buffer, struct.pack("<Q", 9) + bytes(range(16)), 24)
+            return 1
+
+        dll = _Dll(log, {"NtCreateFile": nt_create, "GetFileInformationByHandleEx": file_id,
+                         "ConvertStringSecurityDescriptorToSecurityDescriptorW": lambda *a: 1})
+        ports = nt.Win32MediationPorts("S-1-5-21-1-2-3-1001", kernel32=dll, ntdll=dll, advapi32=dll)
+        handle, identity = ports.reopen_relative(0x30, "a.ts", nt.FILE_GENERIC_READ, 7, False)
+        self.assertEqual((handle, identity), (0x77, (9, bytes(range(16)).hex())))
+        access, root, share, disposition, options = calls[-1]
+        self.assertEqual((root, share, disposition), (0x30, 7, nt.FILE_OPEN))
+        self.assertTrue(options & nt.FILE_OPEN_REPARSE_POINT and options & nt.FILE_NON_DIRECTORY_FILE)
+        self.assertFalse(access & (nt.DELETE | nt.WRITE_DAC | nt._WRITE_BITS))
+        ports.create_output_at(0x31, "codegraph.db")
+        access, root, share, disposition, _ = calls[-1]
+        self.assertEqual((root, share, disposition), (0x31, 0x1, nt.FILE_CREATE))  # held share READ only
+        self.assertTrue(access & nt.DELETE)  # the broker's own handle can retire by rename
+
+
+class _BrokerPorts:
+    def __init__(self, messages=(4,), fail_assign=False):
+        self.events, self.messages, self.fail_assign, self.closed = [], list(messages), fail_assign, []
+
+    def create_job(self, *a):
+        self.events.append("job"); return 1, 2
+
+    def restricted_token(self, spec):
+        self.events.append(("token", spec["default_dacl"])); return 3
+
+    def create_suspended(self, plan, token):
+        self.events.append(("create", plan.creation_flags)); return 4, 5
+
+    def assign(self, job, process):
+        if self.fail_assign:
+            raise OSError(5, "assign")
+        self.events.append("assign")
+
+    def terminate_process(self, p):
+        self.events.append("terminate-process")
+
+    def wait_process(self, p, ms):
+        return True
+
+    def resume(self, t):
+        self.events.append("resume")
+
+    def terminate_job(self, j):
+        self.events.append("terminate-job")
+
+    def wait_job_message(self, port, ms):
+        return self.messages.pop(0) if self.messages else None
+
+    def close(self, h):
+        self.closed.append(h)
+
+
+class WiredBroker(unittest.TestCase):
+    def plan(self, **changes):
+        fields = dict(argv=("node.exe",), environment=(), job_limits=win.JOB_LIMITS, ui_limits=0xFF,
+                      active_process_limit=1, token=nt.candidate_c2_token(USER), process_sddl="", thread_sddl="",
+                      inherited=(11, 12, 13), creation_flags=win.DEBUG_ONLY_THIS_PROCESS)
+        fields.update(changes)
+        return win.WindowsLaunchPlan(**fields)
+
+    def run_broker(self, ports, events, plan=None):
+        mediator, _ = make_mediator()
+        dbg = FakeDebug(events)
+        broker = nt.MediatedWindowsBroker(ports, plan or self.plan(), _deadline(), user_sid=USER,
+                                          make_mediator=lambda process: mediator,
+                                          make_debug=lambda process: dbg)
+        return broker, mediator, dbg
+
+    def test_order_and_the_final_typed_refusal(self):
+        ports = _BrokerPorts()
+        broker, _, dbg = self.run_broker(ports, [nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 1),
+                                                 nt.DebugEvent(nt.EXIT_PROCESS_DEBUG_EVENT, 1, 1, exit_code=0)])
+        with self.assertRaises(ProjectSourceIntelligenceError) as caught:
+            broker.run()
+        self.assertEqual(caught.exception.code, nt.UNAVAILABLE)  # 2d: never read, never accepted
+        self.assertEqual(broker.events, ["job", "token", "suspended-debugged", "assigned", "resumed", "exited-0",
+                                         "active-zero"])
+        self.assertEqual(ports.events[2], ("create", win.DEBUG_ONLY_THIS_PROCESS))
+        self.assertEqual(ports.events[1], ("token", nt.DEFAULT_DACL_NO_PEER))
+        self.assertTrue(dbg.stub_addresses)  # armed at CREATE_PROCESS
+        self.assertTrue(caught.exception.census["readable"] is False)  # no db was produced
+        self.assertEqual(sorted(ports.closed), [1, 2, 3, 4, 5])
+
+    def test_sticky_or_nonzero_exit_is_provider_refused(self):
+        ports = _BrokerPorts()
+        broker, mediator, _ = self.run_broker(ports, [nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 1),
+                                                      nt.DebugEvent(nt.EXIT_PROCESS_DEBUG_EVENT, 1, 1, exit_code=3)])
+        with self.assertRaises(ProjectSourceIntelligenceError) as caught:
+            broker.run()
+        self.assertEqual(caught.exception.code, nt.REFUSED)
+
+    def test_plan_gates_refuse_before_any_job(self):
+        for changes in ({"creation_flags": 0}, {"token": win.candidate_c_token(USER)},
+                        {"inherited": (11, 12, 13, 14)}, {"job_limits": win.JOB_LIMITS | 0x800}):
+            ports = _BrokerPorts()
+            broker, _, _ = self.run_broker(ports, [], self.plan(**changes))
+            with self.assertRaises(ProjectSourceIntelligenceError):
+                broker.run()
+            self.assertEqual(ports.events, [], changes)
+
+    def test_assign_failure_terminates_and_witnesses(self):
+        ports = _BrokerPorts(fail_assign=True)
+        broker, _, _ = self.run_broker(ports, [])
+        with self.assertRaises(OSError):
+            broker.run()
+        self.assertIn("terminated-unassigned", broker.events)
+        self.assertIn("unassigned-exit-witnessed", broker.events)
+        self.assertNotIn("resumed", broker.events)
+
+    def test_win32_ports_pass_only_the_debug_flag(self):
+        self.assertEqual(win.DEBUG_CREATION_FLAGS, win.DEBUG_ONLY_THIS_PROCESS)
+        self.assertEqual(win.WindowsLaunchPlan.__dataclass_fields__["creation_flags"].default, 0)
 
 
 class NotWired(unittest.TestCase):

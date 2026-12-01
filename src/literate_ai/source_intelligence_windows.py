@@ -87,6 +87,8 @@ JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO = 4
 DISABLE_MAX_PRIVILEGE = 0x1
 CREATE_SUSPENDED = 0x00000004
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+DEBUG_ONLY_THIS_PROCESS = 0x00000002
+DEBUG_CREATION_FLAGS = DEBUG_ONLY_THIS_PROCESS
 LOW_INTEGRITY_SID = "S-1-16-4096"
 ADMINISTRATORS_SID = "S-1-5-32-544"
 # Restricting SIDs (2a, UNQUALIFIED): CreateRestrictedToken's SidsToRestrict. With a
@@ -173,6 +175,9 @@ class WindowsLaunchPlan:
     thread_sddl: str
     inherited: tuple[int, ...]
     inputs: tuple[HeldInput, ...] = field(default=())
+    # Extra CreateProcessAsUserW flags (Q7 wiring: DEBUG_ONLY_THIS_PROCESS for the 2c mediated
+    # launch). Only DEBUG_CREATION_FLAGS may appear; 0 keeps every earlier launch unchanged.
+    creation_flags: int = 0
 
 
 class WindowsPorts(Protocol):
@@ -207,6 +212,10 @@ class WindowsPorts(Protocol):
     def enumerate_batch(self, directory: int, restart: bool, limit: int) -> list[tuple[str, tuple, int]]: ...
     def grant_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
     def revoke_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
+    # Q7 image-load repair: replace a file's CREATING (write) handle by a read-only hold, and
+    # delete a sealed file by its held handle at release (no WRITE_DAC remains to revoke).
+    def seal_file(self, parent: int, name: str, creating: int, expected: tuple) -> int: ...
+    def delete_held(self, handle: int, expected: tuple) -> None: ...
 
 
 def _components(path: str) -> Iterable[str]:
@@ -376,6 +385,16 @@ def bundle_entry_sddl(user_sid: str) -> str:
     return f"D:P(A;;RC;;;OW)(A;;FRFWFX;;;{user_sid})"
 
 
+def bundle_file_sddl(user_sid: str) -> str:
+    """A created bundle FILE's protected DACL (Q7 image-load repair): the user gets read,
+    execute and DELETE only (``FRFXSD``) and NO write, because after sealing the read-only
+    hold shares WRITE (it is opened while the creating write handle still exists), so the
+    DACL alone must refuse every later write open; ``DELETE`` lets the broker's read-only
+    hold delete the file at release, and the hold's missing DELETE sharing refuses any
+    other DELETE open while held. OWNER RIGHTS gets RC only (no implicit WRITE_DAC)."""
+    return f"D:P(A;;RC;;;OW)(A;;FRFXSD;;;{user_sid})"
+
+
 def _portable_name(name) -> str:
     if (
         not isinstance(name, str)
@@ -425,6 +444,7 @@ class _Issued:
     receipt: str
     granted: list
     live: bool = True
+    sealed: set = field(default_factory=set)
 
 
 _ISSUED: dict[int, tuple] = {}  # id(bundle) -> (bundle, _Issued); identity-bound, never by value
@@ -583,9 +603,11 @@ def stage_bundle(
     _portable_name(name)
     members = _validated_members(members, entry_limit, byte_limit, deadline)
     deadline.require("windows bundle stage")
-    sddl = bundle_entry_sddl(ports.user_sid())
+    user = ports.user_sid()
+    sddl, file_sddl = bundle_entry_sddl(user), bundle_file_sddl(user)
     entries: list[HeldBundleEntry] = []
     granted: list[HeldBundleEntry] = []
+    sealed: set[int] = set()  # ids of entries whose handle is a sealed read-only hold
     try:
         handle, file_id = ports.create_stage_directory(parent, name, sddl)
         entries.append(HeldBundleEntry((), "dir", handle, file_id))
@@ -597,7 +619,7 @@ def stage_bundle(
             if member.kind == "dir":
                 handle, file_id = ports.create_directory_at(above.handle, member.parts[-1], sddl)
             else:
-                handle, file_id = ports.create_file_at(above.handle, member.parts[-1], member.data, sddl)
+                handle, file_id = ports.create_file_at(above.handle, member.parts[-1], member.data, file_sddl)
             entry = HeldBundleEntry(member.parts, member.kind, handle, file_id)
             entries.append(entry)
             if file_id in identities:
@@ -610,26 +632,49 @@ def stage_bundle(
             deadline.require("windows bundle grant")
             ports.grant_restricted_by_handle(entry.handle, entry.file_id)
             granted.append(entry)
+        # SEAL (Q7 finding): a creating handle keeps GENERIC_WRITE, so any later open that does
+        # not share WRITE (the kernel's image open of node.exe, LdrLoadDll of the addon) would
+        # fail with sharing violation 32. Each FILE's creating handle is replaced, by a reopen
+        # relative to its HELD parent bound to the same file id, by a read-only hold; the
+        # creating handle is then closed. Directories keep their creating handles.
+        by_parts = {e.parts: e for e in entries}
+        for index, entry in enumerate(entries):
+            if entry.kind != "file":
+                continue
+            deadline.require("windows bundle seal")
+            parent = by_parts[entry.parts[:-1]]
+            handle = ports.seal_file(parent.handle, entry.parts[-1], entry.handle, entry.file_id)
+            replacement = HeldBundleEntry(entry.parts, entry.kind, handle, entry.file_id)
+            entries[index] = replacement
+            granted[granted.index(entry)] = replacement
+            by_parts[entry.parts] = replacement
+            sealed.add(id(replacement))
         bundle = HeldBundle(path, tuple(entries), _bundle_receipt(path, entries))
-        _ISSUED[id(bundle)] = (bundle, _Issued(ports, deadline, bundle.receipt, granted))
+        _ISSUED[id(bundle)] = (bundle, _Issued(ports, deadline, bundle.receipt, granted, sealed=sealed))
         return bundle
     except BaseException:
-        _release(ports, entries, granted)
+        _release(ports, entries, granted, sealed)
         raise
 
 
-def _release(ports, entries, granted) -> None:
+def _release(ports, entries, granted, sealed=frozenset()) -> None:
+    """Reverse order: a SEALED file is deleted by its held handle (its grant goes with it;
+    no WRITE_DAC remains to revoke); every other granted entry is revoked by handle. Then
+    every handle is closed. Directories are retained, never deleted by name."""
     failures = []
     for entry in reversed(granted):
         try:
-            ports.revoke_restricted_by_handle(entry.handle, entry.file_id)
+            if id(entry) in sealed:
+                ports.delete_held(entry.handle, entry.file_id)
+            else:
+                ports.revoke_restricted_by_handle(entry.handle, entry.file_id)
         except OSError as exc:
             failures.append(f"{'/'.join(entry.parts) or '.'}: {exc}")
     granted.clear()
     for entry in reversed(entries):
         ports.close(entry.handle)
     if failures:
-        _refuse(UNAVAILABLE, "a Windows bundle grant could not be removed by handle: " + "; ".join(failures))
+        _refuse(UNAVAILABLE, "a Windows bundle grant or sealed file could not be removed by handle: " + "; ".join(failures))
 
 
 def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
@@ -640,7 +685,7 @@ def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
     issued = _issued(ports, bundle)
     issued.live = False
     _ISSUED.pop(id(bundle), None)
-    _release(ports, list(bundle.entries), issued.granted)
+    _release(ports, list(bundle.entries), issued.granted, issued.sealed)
 
 
 # ---------------------------------------------------------------------------
@@ -1481,6 +1526,77 @@ class Win32Ports:  # pragma: no cover - Windows only
     def revoke_restricted_by_handle(self, handle: int, expected) -> None:
         self._restricted_ace(handle, expected, self.REVOKE_ACCESS)
 
+    DELETE_ACCESS = 0x00010000
+    FILE_OPEN = 1
+    FILE_DISPOSITION_INFO_EX = 21  # FILE_INFO_BY_HANDLE_CLASS FileDispositionInfoEx
+    FILE_DISPOSITION_FLAG_DELETE = 0x1
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x2
+
+    def seal_file(self, parent: int, name: str, creating: int, expected) -> int:
+        """Reopen ``name`` RELATIVE TO THE HELD PARENT read-only (GENERIC_READ|DELETE|
+        READ_CONTROL|SYNCHRONIZE|FILE_READ_ATTRIBUTES), reparse points not followed, sharing
+        READ|WRITE (the creating write handle still exists), bound to ``expected``; then close
+        the creating handle. NEVER EXECUTED."""
+        handle = self._nt_open(parent, name, self.GENERIC_READ | self.DELETE_ACCESS | self.READ_CONTROL
+                               | self.SYNCHRONIZE_ACCESS | self.FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, directory=False)
+        try:
+            if self.file_id(handle) != expected:
+                raise OSError(1, f"the sealed bundle file is not the created one: {name}")
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+        self.CloseHandle(creating)
+        return handle
+
+    def delete_held(self, handle: int, expected) -> None:
+        """POSIX delete BY THE HELD HANDLE (FileDispositionInfoEx DELETE|POSIX_SEMANTICS)."""
+        c = self.c
+        if self.file_id(handle) != expected:
+            raise OSError(1, "the deleted bundle file is not the held one")
+        flags = c.c_uint32(self.FILE_DISPOSITION_FLAG_DELETE | self.FILE_DISPOSITION_FLAG_POSIX_SEMANTICS)
+        self._check(self._set_information_by_handle()(handle, self.FILE_DISPOSITION_INFO_EX, c.byref(flags),
+                                                       c.sizeof(flags)), "SetFileInformationByHandle(disposition)")
+
+    def _set_information_by_handle(self):
+        if getattr(self, "_SetFileInformationByHandle", None) is None:
+            c = self.c
+            k32 = c.WinDLL("kernel32", use_last_error=True)
+            function = k32.SetFileInformationByHandle
+            function.restype, function.argtypes = c.c_int32, [c.c_void_p, c.c_int, c.c_void_p, c.c_uint32]
+            self._SetFileInformationByHandle = function
+        return self._SetFileInformationByHandle
+
+    def _nt_open(self, root, name: str, access: int, share: int, *, directory: bool) -> int:
+        """FILE_OPEN one existing node RELATIVE to ``root``; reparse points never followed."""
+        c = self.c
+        self._nt()
+
+        class UNICODE_STRING(c.Structure):
+            _fields_ = [("Length", c.c_uint16), ("MaximumLength", c.c_uint16), ("Buffer", c.c_wchar_p)]
+
+        class OBJECT_ATTRIBUTES(c.Structure):
+            _fields_ = [("Length", c.c_uint32), ("RootDirectory", c.c_void_p), ("ObjectName", c.POINTER(UNICODE_STRING)),
+                        ("Attributes", c.c_uint32), ("SecurityDescriptor", c.c_void_p),
+                        ("SecurityQualityOfService", c.c_void_p)]
+
+        class IO_STATUS_BLOCK(c.Structure):
+            _fields_ = [("Status", c.c_void_p), ("Information", c.c_size_t)]
+
+        buffer = c.create_unicode_buffer(name)
+        text = UNICODE_STRING(len(name) * 2, len(name) * 2 + 2, c.cast(buffer, c.c_wchar_p))
+        attributes = OBJECT_ATTRIBUTES(c.sizeof(OBJECT_ATTRIBUTES), root, c.pointer(text), self.OBJ_CASE_INSENSITIVE,
+                                       None, None)
+        options = self.FILE_SYNCHRONOUS_IO_NONALERT | self.FILE_OPEN_REPARSE_POINT_OPTION
+        options |= self.FILE_DIRECTORY_FILE if directory else self.FILE_NON_DIRECTORY_FILE
+        handle, status_block = c.c_void_p(), IO_STATUS_BLOCK()
+        status = self.NtCreateFile(c.byref(handle), access, c.byref(attributes), c.byref(status_block), None, 0,
+                                   share, self.FILE_OPEN, options, None, 0)
+        if status < 0:
+            code = self.RtlNtStatusToDosError(status)
+            raise OSError(code, f"NtCreateFile(open {name}) NTSTATUS {status & 0xFFFFFFFF:#x}")
+        return self._handle(handle, f"NtCreateFile(open {name})")
+
     def lstat(self, path: str):
         return os.lstat(path)
 
@@ -1665,7 +1781,8 @@ class Win32Ports:  # pragma: no cover - Windows only
                 made_inheritable.append(handle)
             self._check(self.CreateProcessAsUserW(
                 token, None, command, c.byref(process_sa), c.byref(thread_sa), True,
-                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT,
+                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | self.CREATE_UNICODE_ENVIRONMENT
+                | (plan.creation_flags & DEBUG_CREATION_FLAGS),
                 environment, None, c.byref(startup), c.byref(information),
             ), "CreateProcessAsUserW")
             return information.hProcess, information.hThread

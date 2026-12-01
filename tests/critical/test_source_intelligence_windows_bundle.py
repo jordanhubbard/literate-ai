@@ -17,6 +17,7 @@ inventory must REFUSE with no grant on anything.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import stat
 import tempfile
@@ -54,6 +55,9 @@ class LinuxModelPorts:
         self.hook = None
         self.fail_grant_at = None
         self.fail_revoke = False
+        self.fail_delete = False
+        self.file_sddls: dict[str, str] = {}
+        self.sealed_names: dict[int, tuple] = {}
 
     def user_sid(self):
         return "S-1-5-21-1-2-3-1001"
@@ -85,6 +89,7 @@ class LinuxModelPorts:
 
     def create_file_at(self, parent, name, data, sddl):
         self.events.append(("create_file", name))
+        self.file_sddls[name] = sddl
         fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
         os.write(fd, data)
         return self._hold(fd)
@@ -122,6 +127,31 @@ class LinuxModelPorts:
         if self.fail_revoke:
             raise OSError(5, "denied")
         self.grants.pop(expected)
+
+    def seal_file(self, parent, name, creating, expected):
+        """MODEL of the Q7 seal: a read-only reopen relative to the held parent, bound to the
+        created id, then the creating descriptor is closed."""
+        self.events.append(("seal", name))
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        if self._id(fd) != expected:
+            os.close(fd)
+            raise OSError(1, "the sealed file is not the created one")
+        self.sealed_names[fd] = (parent, name)
+        self.close(creating)
+        self.open.add(fd)
+        return fd
+
+    def delete_held(self, handle, expected):
+        """MODEL of a POSIX delete by the held handle (unlinkat of the recorded name, after the
+        identity check; the grant goes with the file)."""
+        self.events.append(("delete", expected))
+        if self.fail_delete:
+            raise OSError(5, "denied")
+        parent, name = self.sealed_names[handle]
+        if os.stat(name, dir_fd=parent, follow_symlinks=False).st_ino != expected[1] or self._id(handle) != expected:
+            raise OSError(1, "not the held file")
+        os.unlink(name, dir_fd=parent)
+        self.grants.pop(expected, None)
 
     def close(self, handle):
         self.open.discard(handle)
@@ -172,6 +202,47 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.assertTrue((self.base / "work" / "bundle").is_dir())  # retained, never deleted by name
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=bundle)
+
+    def test_q7_files_are_sealed_read_only_and_deleted_by_handle_at_release(self):
+        """Q7 image-load repair: no CREATING (write) handle survives staging for a file; release
+        deletes sealed files by their held handle and retains directories."""
+        bundle = self.stage()
+        files = [e for e in bundle.entries if e.kind == "file"]
+        self.assertEqual([e[1] for e in self.ports.events if e[0] == "seal"], ["index.js", "addon.node", "package.json"])
+        for entry in files:
+            self.assertEqual(fcntl.fcntl(entry.handle, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+        kinds = [e[0] for e in self.ports.events]
+        self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
+        win.release_bundle(self.ports, bundle)
+        self.assert_nothing_held_or_granted()
+        self.assertFalse((self.base / "work" / "bundle" / "lib" / "index.js").exists())
+        self.assertTrue((self.base / "work" / "bundle" / "lib" / "native").is_dir())
+
+    def test_q7_a_substituted_file_refuses_at_seal(self):
+        stage = self.base / "work" / "bundle"
+        real = self.ports.seal_file
+
+        def substituted(parent, name, creating, expected):
+            if name == "index.js":
+                os.rename(stage / "lib" / "index.js", stage / "lib" / "index.moved")
+                (stage / "lib" / "index.js").write_bytes(b"foreign")
+            return real(parent, name, creating, expected)
+
+        self.ports.seal_file = substituted
+        with self.assertRaises(OSError):
+            self.stage()
+        self.assert_nothing_held_or_granted()
+
+    def test_q7_file_dacl_grants_the_user_no_write_and_no_security_rights(self):
+        sddl = win.bundle_file_sddl("S-1-5-21-1-2-3-1001")
+        self.assertEqual(sddl, "D:P(A;;RC;;;OW)(A;;FRFXSD;;;S-1-5-21-1-2-3-1001)")
+        self.assertNotIn("FW", sddl)
+        self.assertNotIn("FA", sddl)
+        self.assertNotIn("WD", sddl)
+        self.assertNotIn("WO", sddl)
+        self.stage()
+        self.assertEqual(set(self.ports.file_sddls.values()), {win.bundle_file_sddl(self.ports.user_sid())})
+        self.assertEqual(set(self.ports.file_sddls), {"index.js", "addon.node", "package.json"})
 
     def test_codex_redirection_counter_refuses_with_no_grant(self):
         """Codex counter: bundle/lib replaced by a link to an outside directory
@@ -382,7 +453,7 @@ class BundleCustodyOrderingTests(unittest.TestCase):
                 return self._new("create_file", parent, name, sddl)
 
             def entry_info(self, handle):
-                return (7, handle - 1000), 0
+                return (7, handle - (2000 if handle >= 2000 else 1000)), 0
 
             listings = {}
 
@@ -397,6 +468,14 @@ class BundleCustodyOrderingTests(unittest.TestCase):
 
             def revoke_restricted_by_handle(self, handle, expected):
                 events.append(("revoke", handle, expected))
+
+            def seal_file(self, parent, name, creating, expected):
+                events.append(("seal", parent, name, creating, expected))
+                events.append(("close", creating))  # the creating write handle is closed
+                return 2000 + expected[1]
+
+            def delete_held(self, handle, expected):
+                events.append(("delete", handle, expected))
 
             def close(self, handle):
                 events.append(("close", handle))
@@ -413,9 +492,17 @@ class BundleCustodyOrderingTests(unittest.TestCase):
         self.assertLess(max(i for i, k in enumerate(kinds) if k == "enumerate"), first_grant)
         self.assertEqual([e[1] for e in events if e[0] == "grant"], [1001, 1002, 1003])
         self.assertTrue(all(isinstance(e[1], int) for e in events if e[0] == "grant"))
+        # Q7 seal: after EVERY grant, each FILE's creating handle (1003) is replaced, relative
+        # to its held parent (1002), by a read-only hold (2003); directories keep theirs.
+        seals = [e for e in events if e[0] == "seal"]
+        self.assertEqual(seals, [("seal", 1002, "only.js", 1003, (7, 3))])
+        self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
+        self.assertEqual([e.handle for e in bundle.entries], [1001, 1002, 2003])
+        self.assertIs(win.admit_bundle(ports, bundle), bundle)
         win.release_bundle(ports, bundle)
-        self.assertEqual([e[1] for e in events if e[0] == "revoke"], [1003, 1002, 1001])
-        self.assertEqual([e[1] for e in events if e[0] == "close"], [1003, 1002, 1001])
+        self.assertEqual([e[1] for e in events if e[0] == "delete"], [2003])  # no WRITE_DAC left to revoke
+        self.assertEqual([e[1] for e in events if e[0] == "revoke"], [1002, 1001])
+        self.assertEqual([e[1] for e in events if e[0] == "close"], [1003, 2003, 1002, 1001])
 
     def test_a_path_bundle_still_refuses_typed_before_anything_is_opened(self):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:

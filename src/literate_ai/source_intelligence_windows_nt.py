@@ -2,10 +2,11 @@
 protected relaunch (2d, partial) and the next native W-matrix (ADR 0082 §12).
 
 STATUS, exactly: IMPLEMENTED, UNQUALIFIED, NOT WIRED. Everything here is unit-tested
-with MOCK ports on Linux. NO Win32 implementation of ``DebugPorts`` or ``MediationPorts``
-exists yet (NOT IMPLEMENTED); the observation primitives it needs (debug loop, stub
-arming, context and memory access) exist only in the proof harness ``ntobserve.py``,
-which executed natively in Q3/W11 as an observer. No production entry reaches this
+with MOCK ports on Linux. The Win32 ``Win32DebugPorts`` and ``Win32MediationPorts`` are
+WRITTEN and have NEVER EXECUTED (no windows-11 run is authorized); their primitives follow
+the observation-only ``ntobserve.py``, which executed natively in Q3/W11. The wired launch
+order is ``MediatedWindowsBroker``, which ALWAYS refuses typed and never reads an output.
+No production entry reaches this
 module: ``source_intelligence_windows.require_windows_support`` still refuses typed
 before any custody, and that refusal is an OPEN release blocker, never completion.
 No dedicated user, service, driver, privileged helper, elevation, AppContainer SID,
@@ -105,7 +106,8 @@ STATUS = {
     "module": "source_intelligence_windows_nt",
     "qualified": False,
     "wired": False,
-    "2c": "decision core and debug-loop protocol IMPLEMENTED-UNQUALIFIED (mock only); Win32 ports NOT IMPLEMENTED",
+    "2c": "decision core, debug-loop protocol, Win32 ports and the wired launch order IMPLEMENTED-UNQUALIFIED "
+    "(mock/fake-DLL only; Win32 ports NEVER EXECUTED; the wired broker always refuses typed)",
     "2b": "mediation layer IMPLEMENTED-UNQUALIFIED (cooperative); kernel layer UNKNOWN pending W14; "
     "a kernel-enforced confinement under existing authority is NOT established (AppContainer = new principal)",
     "2d": "partial mitigation IMPLEMENTED-UNQUALIFIED (protected relaunch plan + witness); protected from birth "
@@ -246,6 +248,74 @@ def reviewed_ipc_ports(session: int) -> tuple:
 
 def _refuse(code: str, message: str):
     raise ProjectSourceIntelligenceError(code, message)
+
+
+# --------------------------------------------------------------------------- reviewed System32 table
+# The DIRECT import tables of the reviewed win32-x64 1.6.2 bundle, read as DATA from the
+# registry-verified tgz (sha256 2d971d24; Codex B/codex-c2-win32-cg162-independent-registry-review):
+# node.exe b3094d0b and lib/kernel/codegraph-kernel.node 45ece7c1 (``pe_direct_imports``; no
+# member was extracted to disk or executed). ``api-ms-win-*`` API-set names resolve through the
+# loader's schema, never a System32 file open, so they are not listed. This is the DIRECT
+# closure only: the transitive closure (each listed DLL's own imports, delay loads, KnownDlls
+# sections) is NOT in this table and must come from the native W13 census by review; until then
+# an unlisted System32 open is a sticky refusal (fail closed, never a broad grant).
+SYSTEM32_REVIEWED_DIRECT_IMPORTS = frozenset({
+    "advapi32.dll", "crypt32.dll", "dbghelp.dll", "iphlpapi.dll", "kernel32.dll", "ole32.dll", "shell32.dll",
+    "user32.dll", "userenv.dll", "winmm.dll", "ws2_32.dll",  # node.exe b3094d0b
+    "bcryptprimitives.dll", "ntdll.dll", "vcruntime140.dll",  # codegraph-kernel.node 45ece7c1
+})
+
+
+def pe_direct_imports(data: bytes) -> dict:
+    """The import and delay-import DLL names of a PE32+ image, parsed from BYTES (never
+    loaded). Malformed input raises ``ValueError``."""
+    try:
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[:2] != b"MZ" or data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("not a PE image")
+        sections, optional_size = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+        optional = pe + 24
+        if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+            raise ValueError("not PE32+")
+        table = [struct.unpack_from("<8sIIII", data, optional + optional_size + 40 * k) for k in range(sections)]
+
+        def offset(rva):
+            for _name, virtual_size, address, raw_size, raw in table:
+                if address <= rva < address + max(virtual_size, raw_size):
+                    return raw + rva - address
+            raise ValueError(f"rva {rva:#x} outside every section")
+
+        def text(at):
+            end = data.index(b"\0", at)
+            if end - at > 260:
+                raise ValueError("an import name is too long")
+            return data[at:end].decode("ascii").casefold()
+
+        result = {"import": [], "delay": []}
+        for kind, index, size, name_field in (("import", 1, 20, 3), ("delay", 13, 32, 1)):
+            rva = struct.unpack_from("<I", data, optional + 112 + 8 * index)[0]
+            if not rva:
+                continue
+            at = offset(rva)
+            for _ in range(4096):
+                row = struct.unpack_from("<" + "I" * (size // 4), data, at)
+                if not any(row):
+                    break
+                result[kind].append(text(offset(row[name_field])))
+                at += size
+            else:
+                raise ValueError("an unterminated import directory")
+        return result
+    except (struct.error, IndexError, UnicodeDecodeError) as exc:
+        raise ValueError(f"a malformed PE image: {exc}") from exc
+
+
+def system32_table_from_images(images: Iterable[bytes]) -> frozenset:
+    names = set()
+    for image in images:
+        imports = pe_direct_imports(image)
+        names.update(n for n in imports["import"] + imports["delay"] if not n.startswith(("api-ms-win-", "ext-ms-win-")))
+    return frozenset(names)
 
 
 # --------------------------------------------------------------------------- path rules
@@ -413,8 +483,11 @@ class Mediator:
 
     def __init__(self, ports: MediationPorts, process: int, *, roots: Iterable[NamespaceRoot],
                  data_root: str, data_parts: tuple, data_directory: HeldNode, retired_directory: HeldNode,
-                 system_volume: str, system_prefix: tuple, session: int, own_ids: tuple = ()):
+                 system_volume: str, system_prefix: tuple, session: int, own_ids: tuple = (),
+                 system_images: frozenset | None = None):
         self.ports, self.process = ports, process
+        self.system_images = frozenset(n.casefold() for n in (
+            SYSTEM32_REVIEWED_DIRECT_IMPORTS if system_images is None else system_images))
         self.roots = tuple(roots)
         if not any(r.name == data_root and r.kind == "snapshot" for r in self.roots):
             raise ValueError("the data directory must lie inside the snapshot root")
@@ -474,6 +547,8 @@ class Mediator:
                 return ("root", root, parts[len(root.prefix):])
         if volume == self.system_volume and parts[: len(self.system_prefix)] == self.system_prefix and \
                 len(parts) == len(self.system_prefix) + 1:
+            if parts[-1] not in self.system_images:
+                return ("unreviewed", f"a system image outside the reviewed table: {parts[-1]}")
             return ("system", parts)
         return ("unreviewed", "a path outside every namespace root and reviewed table")
 
@@ -1294,10 +1369,395 @@ def w_verdict(results: dict, rows: Iterable[WRow] = W_MATRIX) -> dict:
         "FAIL" if "FAIL" in verdicts.values() else "CONTROLS-HELD-UNQUALIFIED")
     return {"rows": verdicts, "overall": overall}
 
+# --------------------------------------------------------------------------- Win32 ports
+# The REAL Win32 implementations of DebugPorts and MediationPorts (Q7 follow-up). WRITTEN, NEVER
+# EXECUTED: no windows-11 run is authorized (cleanup pending). Their primitives follow the
+# observation-only ntobserve.py, which executed natively in Q3/W11 (debug loop, stub arming,
+# CONTEXT at 0x30 flags / register offsets, DEBUG_EVENT offsets). Unit tests drive them with
+# fake DLL objects; that is layout and call-order evidence only, never native qualification.
+DEBUG_EVENT_SIZE = 176
+CONTEXT_SIZE = 0x4D0
+CONTEXT_AMD64_CONTROL_INTEGER = 0x100003
+CONTEXT_REGISTERS = {"rax": 0x78, "rcx": 0x80, "rdx": 0x88, "rbx": 0x90, "rsp": 0x98, "r8": 0xB8, "r9": 0xC0,
+                     "r10": 0xC8, "rip": 0xF8}
+THREAD_GET_SET_CONTEXT_QUERY = 0x0008 | 0x0010 | 0x0040
+ERROR_SEM_TIMEOUT = 121
+DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS = 0x1, 0x2
+
+
+def parse_debug_event(raw: bytes) -> DebugEvent:
+    """An x64 DEBUG_EVENT: code/pid/tid at 0/4/8; the union at 16 (ExceptionCode 16,
+    ExceptionAddress 32; hFile 16 for CREATE_PROCESS and LOAD_DLL; dwExitCode 16)."""
+    if len(raw) < DEBUG_EVENT_SIZE:
+        raise ValueError("a short DEBUG_EVENT")
+    code, pid, tid = struct.unpack_from("<III", raw, 0)
+    if code == EXCEPTION_DEBUG_EVENT:
+        exception = struct.unpack_from("<I", raw, 16)[0]
+        address = struct.unpack_from("<Q", raw, 32)[0]
+        return DebugEvent(code, pid, tid, exception=exception, address=address)
+    if code in (CREATE_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT):
+        return DebugEvent(code, pid, tid, file_handle=struct.unpack_from("<Q", raw, 16)[0])
+    if code == EXIT_PROCESS_DEBUG_EVENT:
+        return DebugEvent(code, pid, tid, exit_code=struct.unpack_from("<I", raw, 16)[0])
+    return DebugEvent(code, pid, tid)
+
+
+def _declare(dll, name, restype, *argtypes):
+    function = getattr(dll, name)
+    function.restype, function.argtypes = restype, list(argtypes)
+    return function
+
+
+class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
+    """``DebugPorts`` over kernel32 (WRITTEN, NEVER EXECUTED). Must be used on the thread that
+    created the debuggee: debug events are delivered only to the creating thread."""
+
+    def __init__(self, process: int, kernel32=None):
+        import ctypes
+
+        c = self.c = ctypes
+        H, B, D, P = c.c_void_p, c.c_int32, c.c_uint32, c.c_void_p
+        k32 = kernel32 if kernel32 is not None else c.WinDLL("kernel32", use_last_error=True)
+        self.process = process
+        self.WaitForDebugEvent = _declare(k32, "WaitForDebugEvent", B, P, D)
+        self.ContinueDebugEvent = _declare(k32, "ContinueDebugEvent", B, D, D, D)
+        self.ReadProcessMemory = _declare(k32, "ReadProcessMemory", B, H, P, P, c.c_size_t, c.POINTER(c.c_size_t))
+        self.WriteProcessMemory = _declare(k32, "WriteProcessMemory", B, H, P, P, c.c_size_t, c.POINTER(c.c_size_t))
+        self.FlushInstructionCache = _declare(k32, "FlushInstructionCache", B, H, P, c.c_size_t)
+        self.OpenThread = _declare(k32, "OpenThread", H, D, B, D)
+        self.GetThreadContext = _declare(k32, "GetThreadContext", B, H, P)
+        self.SetThreadContext = _declare(k32, "SetThreadContext", B, H, P)
+        self.CloseHandle = _declare(k32, "CloseHandle", B, H)
+        self.TerminateProcess = _declare(k32, "TerminateProcess", B, H, c.c_uint32)
+        self.GetModuleHandleW = _declare(k32, "GetModuleHandleW", H, c.c_wchar_p)
+        self.GetProcAddress = _declare(k32, "GetProcAddress", P, H, c.c_char_p)
+        self._contexts: dict[int, bytes] = {}
+
+    def _error(self, what):
+        code = self.c.get_last_error() if hasattr(self.c, "get_last_error") else 0
+        return OSError(code, f"{what} failed (Win32 error {code})")
+
+    def wait_event(self, timeout_ms: int):
+        buffer = self.c.create_string_buffer(DEBUG_EVENT_SIZE)
+        if not self.WaitForDebugEvent(buffer, max(0, min(int(timeout_ms), 0xFFFFFFFE))):
+            if self.c.get_last_error() == ERROR_SEM_TIMEOUT:
+                return None
+            raise self._error("WaitForDebugEvent")
+        return parse_debug_event(buffer.raw)
+
+    def continue_event(self, event: DebugEvent, status: int) -> None:
+        if not self.ContinueDebugEvent(event.pid, event.tid, status):
+            raise self._error("ContinueDebugEvent")
+
+    def own_stub(self, name: str):
+        module = self.GetModuleHandleW("ntdll.dll")
+        address = self.GetProcAddress(module, name.encode("ascii")) if module else None
+        if not address:
+            raise self._error(f"GetProcAddress(ntdll!{name})")
+        return address, self.c.string_at(address, MediatedDebugLoop.HEAD_BYTES)
+
+    def read(self, address: int, size: int) -> bytes:
+        c = self.c
+        buffer, got = c.create_string_buffer(size), c.c_size_t()
+        if not self.ReadProcessMemory(self.process, address, buffer, size, c.byref(got)) or got.value != size:
+            raise self._error(f"ReadProcessMemory({address:#x}, {size})")
+        return buffer.raw[:size]
+
+    def write(self, address: int, data: bytes) -> None:
+        c = self.c
+        done = c.c_size_t()
+        if not self.WriteProcessMemory(self.process, address, data, len(data), c.byref(done)) or done.value != len(data):
+            raise self._error(f"WriteProcessMemory({address:#x}, {len(data)})")
+        self.FlushInstructionCache(self.process, address, len(data))
+
+    def _aligned(self):
+        c = self.c
+        storage = c.create_string_buffer(CONTEXT_SIZE + 16)
+        return storage, (c.addressof(storage) + 15) & ~15
+
+    def context(self, tid: int) -> dict:
+        c = self.c
+        storage, address = self._aligned()
+        struct.pack_into("<I", (c.c_char * CONTEXT_SIZE).from_address(address), 0x30, CONTEXT_AMD64_CONTROL_INTEGER)
+        thread = self.OpenThread(THREAD_GET_SET_CONTEXT_QUERY, False, tid)
+        if not thread:
+            raise self._error(f"OpenThread({tid})")
+        try:
+            if not self.GetThreadContext(thread, address):
+                raise self._error("GetThreadContext")
+        finally:
+            self.CloseHandle(thread)
+        raw = c.string_at(address, CONTEXT_SIZE)
+        self._contexts[tid] = raw
+        return {name: struct.unpack_from("<Q", raw, at)[0] for name, at in CONTEXT_REGISTERS.items()}
+
+    def set_context(self, tid: int, regs: dict) -> None:
+        c = self.c
+        raw = bytearray(self._contexts.pop(tid))  # the full CONTEXT read at this stop
+        for name, at in CONTEXT_REGISTERS.items():
+            struct.pack_into("<Q", raw, at, regs[name] & 0xFFFFFFFFFFFFFFFF)
+        storage, address = self._aligned()
+        c.memmove(address, bytes(raw), CONTEXT_SIZE)
+        thread = self.OpenThread(THREAD_GET_SET_CONTEXT_QUERY, False, tid)
+        if not thread:
+            raise self._error(f"OpenThread({tid})")
+        try:
+            if not self.SetThreadContext(thread, address):
+                raise self._error("SetThreadContext")
+        finally:
+            self.CloseHandle(thread)
+
+    def close(self, handle: int) -> None:
+        self.CloseHandle(handle)
+
+    def terminate(self, code: int) -> None:
+        self.TerminateProcess(self.process, code)
+
+
+FILE_ID_INFO_CLASS, FILE_BASIC_INFO_CLASS, FILE_STANDARD_INFO_CLASS = 18, 0, 1
+FILE_RENAME_INFO_CLASS, FILE_END_OF_FILE_INFO_CLASS = 3, 6
+
+
+def file_rename_info(root: int, name: str) -> bytes:
+    """x64 FILE_RENAME_INFO: Flags/ReplaceIfExists (4) + pad, RootDirectory at 8,
+    FileNameLength at 16, FileName at 20; ReplaceIfExists is FALSE (a retire never replaces)."""
+    encoded = name.encode("utf-16-le")
+    return struct.pack("<I4xQI", 0, root, len(encoded)) + encoded + b"\0\0"
+
+
+class Win32MediationPorts:  # pragma: no cover - native paths are Windows only
+    """``MediationPorts`` over ntdll/kernel32 (WRITTEN, NEVER EXECUTED)."""
+
+    def __init__(self, user_sid: str, kernel32=None, ntdll=None, advapi32=None):
+        import ctypes
+
+        from literate_ai.source_intelligence_windows import output_object_sddl
+
+        c = self.c = ctypes
+        H, B, D, P = c.c_void_p, c.c_int32, c.c_uint32, c.c_void_p
+        k32 = kernel32 if kernel32 is not None else c.WinDLL("kernel32", use_last_error=True)
+        nt_dll = ntdll if ntdll is not None else c.WinDLL("ntdll")
+        adv = advapi32 if advapi32 is not None else c.WinDLL("advapi32", use_last_error=True)
+        self.output_sddl = output_object_sddl(user_sid)
+        self.GetCurrentProcess = _declare(k32, "GetCurrentProcess", H)
+        self.CloseHandle = _declare(k32, "CloseHandle", B, H)
+        self.DuplicateHandle = _declare(k32, "DuplicateHandle", B, H, H, H, c.POINTER(H), D, B, D)
+        self.GetFileInformationByHandleEx = _declare(k32, "GetFileInformationByHandleEx", B, H, c.c_int, P, D)
+        self.SetFileInformationByHandle = _declare(k32, "SetFileInformationByHandle", B, H, c.c_int, P, D)
+        self.SetFilePointerEx = _declare(k32, "SetFilePointerEx", B, H, c.c_int64, P, D)
+        self.LocalFree = _declare(k32, "LocalFree", P, P)
+        self.NtCreateFile = _declare(nt_dll, "NtCreateFile", c.c_int32, c.POINTER(H), D, P, P, P, D, D, D, D, P, D)
+        self.RtlNtStatusToDosError = _declare(nt_dll, "RtlNtStatusToDosError", D, c.c_int32)
+        self.ConvertStringSecurityDescriptorToSecurityDescriptorW = _declare(
+            adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW", B, c.c_wchar_p, D, c.POINTER(P), P)
+
+    def _error(self, what, code=None):
+        code = self.c.get_last_error() if code is None else code
+        return OSError(code, f"{what} failed (Win32 error {code})")
+
+    def _nt_create(self, root: int, name: str, access: int, share: int, disposition: int, options: int,
+                   sddl: str | None = None) -> int:
+        c = self.c
+        encoded = c.create_unicode_buffer(name)
+        unicode_string = struct.pack("<HH4xQ", len(name) * 2, len(name) * 2 + 2, c.addressof(encoded))
+        name_buffer = c.create_string_buffer(unicode_string, 16)
+        descriptor = c.c_void_p()
+        if sddl is not None and not self.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, c.byref(descriptor), None):
+            raise self._error("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+        try:
+            attributes = c.create_string_buffer(struct.pack(
+                "<I4xQQI4xQQ", 48, root or 0, c.addressof(name_buffer), 0x40, descriptor.value or 0, 0), 48)
+            status_block = c.create_string_buffer(16)
+            handle = c.c_void_p()
+            status = self.NtCreateFile(c.byref(handle), access, attributes, status_block, None, 0x80, share,
+                                       disposition, options | 0x20 | FILE_OPEN_REPARSE_POINT, None, 0)
+            if status < 0:
+                raise self._error(f"NtCreateFile({name})", self.RtlNtStatusToDosError(status))
+            return handle.value
+        finally:
+            if descriptor.value:
+                self.LocalFree(descriptor)
+
+    def _file_id(self, handle: int) -> tuple:
+        c = self.c
+        info = c.create_string_buffer(24)
+        if not self.GetFileInformationByHandleEx(handle, FILE_ID_INFO_CLASS, info, 24):
+            raise self._error("GetFileInformationByHandleEx(FileIdInfo)")
+        return (struct.unpack_from("<Q", info.raw, 0)[0], info.raw[8:24].hex())
+
+    def reopen_relative(self, parent, name, access, share, directory):
+        options = FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE
+        handle = self._nt_create(parent, name, access | SYNCHRONIZE, share, FILE_OPEN, options)
+        try:
+            return handle, self._file_id(handle)
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+
+    def duplicate_into(self, process, handle, access, close_source):
+        c = self.c
+        target = c.c_void_p()
+        if not self.DuplicateHandle(self.GetCurrentProcess(), handle, process, c.byref(target), access, False,
+                                    DUPLICATE_CLOSE_SOURCE if close_source else 0):
+            raise self._error("DuplicateHandle(into provider)")
+        return target.value
+
+    def identify_provider_handle(self, process, value):
+        c = self.c
+        local = c.c_void_p()
+        if not self.DuplicateHandle(process, value, self.GetCurrentProcess(), c.byref(local), 0, False,
+                                    DUPLICATE_SAME_ACCESS):
+            return None
+        try:
+            return self._file_id(local.value)
+        except OSError:
+            return None  # not a file object: never a namespace node
+        finally:
+            self.CloseHandle(local)
+
+    def served_handle_live(self, process, value, file_id):
+        return self.identify_provider_handle(process, value) == file_id
+
+    def create_output_at(self, directory, name):
+        access = GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES
+        handle = self._nt_create(directory, name, access, 0x1, FILE_CREATE, FILE_NON_DIRECTORY_FILE, self.output_sddl)
+        try:
+            return handle, self._file_id(handle)
+        except BaseException:
+            self.CloseHandle(handle)
+            raise
+
+    def truncate_held(self, handle):
+        size = self.c.c_int64(0)
+        if not self.SetFileInformationByHandle(handle, FILE_END_OF_FILE_INFO_CLASS, self.c.byref(size), 8):
+            raise self._error("SetFileInformationByHandle(EndOfFile)")
+
+    def reset_cursor(self, handle):
+        if not self.SetFilePointerEx(handle, 0, None, 0):
+            raise self._error("SetFilePointerEx")
+
+    def retire_held(self, handle, retired_directory, name):
+        info = file_rename_info(retired_directory, name)
+        buffer = self.c.create_string_buffer(info, len(info))
+        if not self.SetFileInformationByHandle(handle, FILE_RENAME_INFO_CLASS, buffer, len(info)):
+            raise self._error("SetFileInformationByHandle(Rename into retired)")
+
+    def attributes_of(self, handle, full):
+        c = self.c
+        basic = c.create_string_buffer(40)
+        if not self.GetFileInformationByHandleEx(handle, FILE_BASIC_INFO_CLASS, basic, 40):
+            raise self._error("GetFileInformationByHandleEx(FileBasicInfo)")
+        creation, access, write, change, attributes = struct.unpack_from("<qqqqI", basic.raw, 0)
+        if not full:
+            return basic_information(creation, access, write, change, attributes)
+        standard = c.create_string_buffer(24)
+        if not self.GetFileInformationByHandleEx(handle, FILE_STANDARD_INFO_CLASS, standard, 24):
+            raise self._error("GetFileInformationByHandleEx(FileStandardInfo)")
+        allocation, end = struct.unpack_from("<qq", standard.raw, 0)
+        return network_open_information(creation, access, write, change, allocation, end, attributes)
+
+
+# --------------------------------------------------------------------------- wiring
+class MediatedWindowsBroker:
+    """The 2c-WIRED launch order (UNQUALIFIED; mock-tested; NEVER EXECUTED natively).
+
+    job -> c2 token -> CREATE_SUSPENDED|DEBUG_ONLY_THIS_PROCESS -> assign (else terminate and
+    witness) -> mediator + debug loop bound to P -> resume -> the loop arms at CREATE_PROCESS
+    (before any P instruction) and serves every stub hit until EXIT_PROCESS -> the job's
+    active-zero within the ONE original deadline -> the mediator census.
+
+    It ALWAYS ends in a typed refusal and never reads or accepts an output: a sticky
+    refusal or a non-zero exit is ``provider_refused``; otherwise ``confinement_unavailable``
+    because output authenticity still needs a broker protected from birth (2d), which is
+    infeasible on the reviewed launch path. The census is returned on the exception
+    (``census`` attribute) for qualification evidence only. The debug loop must run on the
+    thread that called ``create_suspended``."""
+
+    def __init__(self, ports, plan, deadline, *, user_sid: str, make_mediator, make_debug):
+        self.ports, self.plan, self.deadline = ports, plan, deadline
+        self.user_sid, self.make_mediator, self.make_debug = user_sid, make_mediator, make_debug
+        self.events: list[str] = []
+        self.census: dict | None = None
+
+    def _check_plan(self) -> None:
+        from literate_ai.source_intelligence_windows import (DEBUG_ONLY_THIS_PROCESS, FORBIDDEN_JOB_LIMITS,
+                                                             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        plan = self.plan
+        if plan.job_limits & FORBIDDEN_JOB_LIMITS or not plan.job_limits & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE:
+            _refuse(UNAVAILABLE, "the Windows job plan permits breakaway or survives its owner")
+        if not plan.creation_flags & DEBUG_ONLY_THIS_PROCESS:
+            _refuse(UNAVAILABLE, "the mediated launch needs DEBUG_ONLY_THIS_PROCESS")
+        if plan.token != candidate_c2_token(self.user_sid):
+            _refuse(UNAVAILABLE, "the mediated launch needs exactly the candidate (c2) token")
+        if set(plan.inherited) != set(plan.inherited[:3]):
+            _refuse(UNAVAILABLE, "the mediated launch inherits stdio only (inputs are served by 2c)")
+
+    def run(self):
+        self._check_plan()
+        ports, plan = self.ports, self.plan
+        self.deadline.require("windows mediated launch")
+        job, port = ports.create_job(plan.job_limits, plan.ui_limits, plan.active_process_limit)
+        self.events.append("job")
+        process = thread = token = None
+        try:
+            token = ports.restricted_token(plan.token)
+            self.events.append("token")
+            process, thread = ports.create_suspended(plan, token)
+            self.events.append("suspended-debugged")
+            try:
+                ports.assign(job, process)
+            except BaseException:
+                ports.terminate_process(process)
+                self.events.append("terminated-unassigned")
+                witnessed = ports.wait_process(process, max(1, self.deadline.remaining_ms()))
+                self.events.append("unassigned-exit-witnessed" if witnessed else "unassigned-exit-unwitnessed")
+                raise
+            self.events.append("assigned")
+            mediator = self.make_mediator(process)
+            loop = MediatedDebugLoop(self.make_debug(process), mediator, self.deadline)
+            try:
+                ports.resume(thread)
+            except BaseException:
+                ports.terminate_job(job)
+                self.events.append("terminated-job")
+                raise
+            self.events.append("resumed")
+            try:
+                exit_code = loop.run()
+            except BaseException:
+                ports.terminate_job(job)
+                self.events.append("terminated-job")
+                raise
+            self.events.append(f"exited-{exit_code}")
+            while True:
+                if self.deadline.expired():
+                    ports.terminate_job(job)
+                    _refuse("project.source_intelligence_command_timeout",
+                            "the mediated provider's job outlived the original deadline")
+                if ports.wait_job_message(port, self.deadline.remaining_ms()) == 4:  # ACTIVE_PROCESS_ZERO
+                    break
+            self.events.append("active-zero")
+            self.census = mediator.shutdown_census()
+            if self.census["sticky"] or exit_code != 0:
+                error = ProjectSourceIntelligenceError(
+                    REFUSED, f"the mediated provider was refused (exit {exit_code}; sticky {len(self.census['sticky'])})")
+            else:
+                error = ProjectSourceIntelligenceError(
+                    UNAVAILABLE, "Windows output authenticity still needs a broker protected from birth (2d), "
+                    "infeasible on the reviewed launch path; the output is never read (open release blocker)")
+            error.census = self.census
+            raise error
+        finally:
+            for handle in (thread, process, token, port, job):
+                if handle is not None:
+                    ports.close(handle)
+
 
 __all__ = [
     "STATUS", "Mediator", "MediatedDebugLoop", "NamespaceRoot", "HeldNode", "Decision", "split_nt_path",
     "is_network_path", "candidate_c2_token", "candidate_c2_desktop", "candidate_c2_refusals",
     "protected_relaunch_plan", "relaunch_witness_refusals", "W_MATRIX", "w_verdict", "require_outside_path",
-    "classify_status", "PROTECTED_FROM_BIRTH_DEPENDENCY",
+    "classify_status", "PROTECTED_FROM_BIRTH_DEPENDENCY", "Win32DebugPorts", "Win32MediationPorts",
+    "MediatedWindowsBroker", "SYSTEM32_REVIEWED_DIRECT_IMPORTS", "pe_direct_imports", "parse_debug_event",
 ]
