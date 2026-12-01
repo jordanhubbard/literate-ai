@@ -1975,6 +1975,46 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
     - **Tests.** The NT module gave 79 run, 1 skipped, OK, as an in-process check only. The FOCUSED SUITE RUN
       IS OWED: its detached launch was denied by the auto-mode classifier and was not retried.
     - **Union.** The re-pin stays deferred.
+13. **The unnamed station and the exact offline dependency authority** (`9db479609`; UNQUALIFIED; nothing
+    executed on Windows).
+    - **Unnamed station (IMPLEMENTED-UNQUALIFIED).**
+      - `create_private_desktop` passes a NULL station name, so the system forms it from the logon session.
+      - It keeps `CWF_CREATE_ONLY`, so an existing same-session station refuses: denial of service only, never
+        an attach.
+      - A NAMED spec refuses before any call while `NAMED_STATION_QUALIFIED` is False.
+      - The assigned name is read back by handle (`UOI_NAME`) and must be joinable.
+      - **Two-phase plan.** Phase 1 requires `lpDesktop` to be unbound. Phase 2 binds it ONLY from the witnessed
+        name, into a plan that differs in nothing else, before any job or child exists.
+      - **One run per logon session.** `CWF_CREATE_ONLY` enforces this across processes, and an in-process
+        guard refuses a second live desktop before any call.
+      - The documented access masks are unchanged, and the fake enforces them. The fake also models the NULL-name
+        assignment and the refusal of an existing station.
+    - **Dependency authority (exact for what is derivable offline).** `DEPENDENCY_AUTHORITY` has these rows:
+
+      | Row | Status | Basis |
+      |---|---|---|
+      | `system32-direct` | reviewed | the PE import tables of node.exe `b3094d0b` and the addon `45ece7c1` |
+      | `api-sets` | OWED NATIVELY | the six names in `SYSTEM32_API_SET_IMPORTS` are listed, but never granted as a file; their host DLLs come from the target's schema |
+      | `knowndlls` | reviewed | EXACT reviewed names only; the `\KnownDlls\*` wildcard is REMOVED |
+      | `system32-transitive` | OWED NATIVELY | the system images are not available offline |
+      | `ipc` | reviewed | the CSR `ApiPort` only; every other port is owed |
+
+      `system32_authority_from_images` re-derives the direct and API-set sets, and the opt-in tgz test equals the
+      constants. Every unlisted image, section or port stays a sticky refusal.
+    - **Tests (in-process, `python -B`, no detached launch).** windows_nt: 86 run, OK, with the opt-in tgz test.
+      windows_bundle and platforms: 105 run, 2 skipped, OK. The focused suite is still OWED.
+    - **sha256.**
+
+      | File | sha256 |
+      |---|---|
+      | `source_intelligence_windows_nt` | `1bc4e4b6c76dd01fab3b6d8c991e0c02b11fa5cfbc4bda1100240a0774a26d31` |
+      | `source_intelligence_windows` | `3d1cacb811d284222ca0e12cdd13e78fd0cd7090de226e3ff4bd1b337cb38714` |
+      | NT tests | `12f765f0…` |
+
+    - **Native rows owed:** W12-station-unnamed-unelevated (the name format, the existing-station refusal, the
+      child on the private desktop) and the W13 census for the API-set hosts, the transitive images, the
+      KnownDlls list and IPC.
+    - **Union.** The re-pin stays deferred.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
