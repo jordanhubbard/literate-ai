@@ -841,8 +841,9 @@ class Win32PortLayouts(unittest.TestCase):
             return 1
 
         dll = _Dll(log, {"GetThreadContext": get_context, "SetThreadContext": set_context,
-                         "OpenThread": lambda *a: 0x55})
+                         "OpenThread": lambda *a: 0})  # by-id opens are DENIED (protected thread DACLs)
         ports = nt.Win32DebugPorts(0x10, kernel32=dll)
+        ports.observe(nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 4, file_handle=9, thread_handle=0x55))
         regs = ports.context(4)
         self.assertEqual(regs["rip"], struct.unpack_from("<Q", seen["before"], 0xF8)[0])
         ports.set_context(4, nt.x64_continue(regs, 0x7FFA0000))
@@ -851,7 +852,72 @@ class Win32PortLayouts(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<Q", after, 0xC8)[0], regs["rcx"])
         changed = [i for i in range(nt.CONTEXT_SIZE) if after[i] != seen["before"][i]]
         self.assertTrue(all(0xC8 <= i < 0xD0 or 0xF8 <= i < 0x100 for i in changed))
-        self.assertEqual([n for n, _ in log].count("CloseHandle"), 2)  # each thread handle closed
+        self.assertNotIn("OpenThread", [n for n, _ in log])
+        self.assertNotIn("CloseHandle", [n for n, _ in log])  # the granted handle is system-owned
+        self.assertTrue(all(args[0] == 0x55 for n, args in log if n in ("GetThreadContext", "SetThreadContext")))
+
+    def _event(self, code, tid, **fields):
+        raw = bytearray(nt.DEBUG_EVENT_SIZE)
+        struct.pack_into("<III", raw, 0, code, 1, tid)
+        for offset, value in fields.items():
+            struct.pack_into("<Q", raw, int(offset[1:]), value)
+        return bytes(raw)
+
+    def test_thread_handles_come_only_from_debug_events(self):
+        """Initial thread, a new worker, thread exit and thread-id reuse; OpenThread is denied
+        by the fake (as the protected DACLs deny it natively) and never called."""
+        import ctypes
+
+        log, queue, used = [], [], []
+
+        def wait(buffer, timeout):
+            raw = queue.pop(0)
+            ctypes.memmove(buffer, raw, len(raw))
+            return 1
+
+        def get_context(thread, address):
+            used.append(thread)
+            return 1
+
+        dll = _Dll(log, {"WaitForDebugEvent": wait, "GetThreadContext": get_context, "OpenThread": lambda *a: 0})
+        ports = nt.Win32DebugPorts(0x10, kernel32=dll)
+        queue.extend([
+            self._event(nt.CREATE_PROCESS_DEBUG_EVENT, 100, o16=0x9, o24=0x10, o32=0xA0),  # hFile, hProcess, hThread
+            self._event(nt.CREATE_THREAD_DEBUG_EVENT, 200, o16=0xB0),
+            self._event(nt.EXIT_THREAD_DEBUG_EVENT, 200),
+            self._event(nt.CREATE_THREAD_DEBUG_EVENT, 200, o16=0xC0),  # the tid is reused by a new thread
+            self._event(nt.EXIT_PROCESS_DEBUG_EVENT, 100),
+        ])
+        first = ports.wait_event(10)
+        self.assertEqual((first.file_handle, first.thread_handle), (0x9, 0xA0))
+        ports.context(100)
+        self.assertEqual(ports.wait_event(10).thread_handle, 0xB0)
+        ports.context(200)
+        ports.wait_event(10)  # EXIT_THREAD: the system closes 0xB0; the cache forgets it
+        with self.assertRaises(OSError):
+            ports.context(200)
+        ports.wait_event(10)
+        ports.context(200)
+        self.assertEqual(used, [0xA0, 0xB0, 0xC0])  # the reused tid gets the NEW handle
+        ports.wait_event(10)  # EXIT_PROCESS clears every entry
+        with self.assertRaises(OSError):
+            ports.context(100)
+        with self.assertRaises(OSError):
+            ports.context(999)  # an unregistered tid is an error, never an OpenThread
+        names = [n for n, _ in log]
+        self.assertNotIn("OpenThread", names)
+        self.assertNotIn("CloseHandle", names)
+
+    def test_a_create_event_without_a_thread_handle_refuses(self):
+        ports = nt.Win32DebugPorts(0x10, kernel32=_Dll([]))
+        with self.assertRaises(OSError):
+            ports.observe(nt.DebugEvent(nt.CREATE_THREAD_DEBUG_EVENT, 1, 7, thread_handle=0))
+
+    def test_debug_event_thread_offsets(self):
+        raw = self._event(nt.CREATE_PROCESS_DEBUG_EVENT, 5, o16=0x1, o24=0x2, o32=0x3)
+        self.assertEqual(nt.parse_debug_event(raw).thread_handle, 0x3)
+        raw = self._event(nt.CREATE_THREAD_DEBUG_EVENT, 6, o16=0x4)
+        self.assertEqual(nt.parse_debug_event(raw).thread_handle, 0x4)
 
     def test_read_and_write_require_the_exact_count(self):
         import ctypes

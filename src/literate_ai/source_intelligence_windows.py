@@ -212,10 +212,11 @@ class WindowsPorts(Protocol):
     def enumerate_batch(self, directory: int, restart: bool, limit: int) -> list[tuple[str, tuple, int]]: ...
     def grant_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
     def revoke_restricted_by_handle(self, handle: int, expected: tuple) -> None: ...
-    # Q7 image-load repair: replace a file's CREATING (write) handle by a read-only hold, and
-    # delete a sealed file by its held handle at release (no WRITE_DAC remains to revoke).
-    def seal_file(self, parent: int, name: str, creating: int, expected: tuple) -> int: ...
-    def delete_held(self, handle: int, expected: tuple) -> None: ...
+    # Q7 image-load repair (two holds, never DELETE): ``create_file_at`` returns the file's
+    # SECURITY hold (no data access) and keeps its writer internally; ``seal_file`` sets the
+    # sealed DACL through the security hold, opens the READ-ONLY data hold while the writer is
+    # still open, then closes the writer, and returns the data hold.
+    def seal_file(self, parent: int, name: str, security: int, expected: tuple, sddl: str) -> int: ...
 
 
 def _components(path: str) -> Iterable[str]:
@@ -386,13 +387,62 @@ def bundle_entry_sddl(user_sid: str) -> str:
 
 
 def bundle_file_sddl(user_sid: str) -> str:
-    """A created bundle FILE's protected DACL (Q7 image-load repair): the user gets read,
-    execute and DELETE only (``FRFXSD``) and NO write, because after sealing the read-only
-    hold shares WRITE (it is opened while the creating write handle still exists), so the
-    DACL alone must refuse every later write open; ``DELETE`` lets the broker's read-only
-    hold delete the file at release, and the hold's missing DELETE sharing refuses any
-    other DELETE open while held. OWNER RIGHTS gets RC only (no implicit WRITE_DAC)."""
-    return f"D:P(A;;RC;;;OW)(A;;FRFXSD;;;{user_sid})"
+    """A created bundle FILE's SEALED protected DACL (Q7 image-load repair), set through the
+    file's security hold before its writer closes: the user gets read and execute only
+    (``FRFX``), no write and no DELETE, because the read-only data hold shares WRITE (it is
+    opened while the writer is still open), so the DACL alone refuses every later write
+    open; the hold's missing DELETE sharing refuses any DELETE open (32). RESTRICTED keeps
+    the read grant made before sealing. OWNER RIGHTS gets RC only (no implicit WRITE_DAC)."""
+    return f"D:P(A;;RC;;;OW)(A;;FRFX;;;{user_sid})(A;;0x{FILE_GENERIC_READ:x};;;{RESTRICTED_SID})"
+
+
+# ---------------------------------------------------------------------------
+# Windows SHARE RULE model (pure; CreateFileW "dwShareMode" and the I/O manager's share-access
+# check). Only data-class access takes part: READ = FILE_READ_DATA|FILE_EXECUTE, WRITE =
+# FILE_WRITE_DATA|FILE_APPEND_DATA, DELETE = DELETE. An open whose access has none of these
+# (e.g. READ_CONTROL|WRITE_DAC|SYNCHRONIZE|FILE_READ_ATTRIBUTES) neither checks nor records
+# share access. A new open conflicts when an existing data open lacks the share for the new
+# access class, or the new share lacks a class an existing data open holds. Model only; the
+# native control is W13-bundle-image-load.
+_SHARE_CLASSES = ((0x0001 | 0x0020, FILE_SHARE_READ), (0x0002 | 0x0004, FILE_SHARE_WRITE),
+                  (0x00010000, FILE_SHARE_DELETE))
+
+
+def _file_access_classes(access: int) -> int:
+    mapped = access
+    if access & 0x80000000:  # GENERIC_READ
+        mapped |= FILE_GENERIC_READ
+    if access & 0x40000000:  # GENERIC_WRITE
+        mapped |= FILE_GENERIC_WRITE
+    if access & 0x20000000:  # GENERIC_EXECUTE
+        mapped |= 0x001200A0
+    if access & 0x10000000:  # GENERIC_ALL
+        mapped |= 0x001F01FF
+    return sum(share for bits, share in _SHARE_CLASSES if mapped & bits)
+
+
+def share_violation(existing, access: int, share: int) -> bool:
+    """True when opening ``(access, share)`` while every ``(access, share)`` in ``existing``
+    is open would fail with ERROR_SHARING_VIOLATION (32)."""
+    wanted = _file_access_classes(access)
+    if not wanted:
+        return False
+    for held_access, held_share in existing:
+        held = _file_access_classes(held_access)
+        if not held:
+            continue
+        if wanted & ~held_share or held & ~share:
+            return True
+    return False
+
+
+# The EXACT access/share arguments of the bundle-file custody flow (used by Win32Ports and
+# replayed through ``share_violation`` by the tests). SYNCHRONIZE 0x100000,
+# FILE_READ_ATTRIBUTES 0x80, READ_CONTROL 0x20000, WRITE_DAC 0x40000.
+BUNDLE_FILE_SECURITY = (0x00020000 | 0x00040000 | SYNCHRONIZE | 0x80, FILE_SHARE_READ)  # create: no data access
+BUNDLE_FILE_WRITER = (0x80000000 | 0x40000000 | SYNCHRONIZE, FILE_SHARE_READ)  # proves no other writer
+BUNDLE_FILE_HOLD = (0x80000000 | SYNCHRONIZE | 0x80, FILE_SHARE_READ | FILE_SHARE_WRITE)  # no DELETE, no WRITE
+IMAGE_LOADER_OPEN = (0x80000000 | 0x0020 | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_DELETE)  # LdrLoadDll / image open
 
 
 def _portable_name(name) -> str:
@@ -424,6 +474,7 @@ class HeldBundleEntry:
     kind: str
     handle: int
     file_id: tuple
+    data_handle: int | None = None  # files: the sealed READ-ONLY data hold (``handle`` = security hold)
 
 
 @dataclass(frozen=True)
@@ -444,7 +495,6 @@ class _Issued:
     receipt: str
     granted: list
     live: bool = True
-    sealed: set = field(default_factory=set)
 
 
 _ISSUED: dict[int, tuple] = {}  # id(bundle) -> (bundle, _Issued); identity-bound, never by value
@@ -458,7 +508,8 @@ def _bundle_receipt(path: str, entries) -> str:
         "schema": "literate-ai/windows-held-bundle@1",
         "path": path,
         "entries": [
-            {"parts": list(e.parts), "kind": e.kind, "handle": e.handle, "file_id": list(e.file_id)}
+            {"parts": list(e.parts), "kind": e.kind, "handle": e.handle, "file_id": list(e.file_id),
+             "data_handle": e.data_handle}
             for e in entries
         ],
     }
@@ -498,9 +549,14 @@ def admit_bundle(ports: WindowsPorts, bundle) -> HeldBundle:
     if [id(e) for e in issued.granted] != [id(e) for e in bundle.entries]:
         _refuse(UNAVAILABLE, "the Windows provider bundle custody is not completely granted")
     for entry in bundle.entries:
-        file_id, attributes = ports.entry_info(entry.handle)
-        if file_id != entry.file_id or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
-            _refuse(UNAVAILABLE, "a held Windows bundle entry changed identity before launch")
+        for handle in (entry.handle, entry.data_handle):
+            if handle is None:
+                continue
+            file_id, attributes = ports.entry_info(handle)
+            if file_id != entry.file_id or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                _refuse(UNAVAILABLE, "a held Windows bundle entry changed identity before launch")
+        if entry.kind == "file" and entry.data_handle is None:
+            _refuse(UNAVAILABLE, "a Windows bundle file is not sealed (no read-only data hold)")
     return bundle
 
 
@@ -604,10 +660,9 @@ def stage_bundle(
     members = _validated_members(members, entry_limit, byte_limit, deadline)
     deadline.require("windows bundle stage")
     user = ports.user_sid()
-    sddl, file_sddl = bundle_entry_sddl(user), bundle_file_sddl(user)
+    sddl, sealed_sddl = bundle_entry_sddl(user), bundle_file_sddl(user)
     entries: list[HeldBundleEntry] = []
     granted: list[HeldBundleEntry] = []
-    sealed: set[int] = set()  # ids of entries whose handle is a sealed read-only hold
     try:
         handle, file_id = ports.create_stage_directory(parent, name, sddl)
         entries.append(HeldBundleEntry((), "dir", handle, file_id))
@@ -619,7 +674,7 @@ def stage_bundle(
             if member.kind == "dir":
                 handle, file_id = ports.create_directory_at(above.handle, member.parts[-1], sddl)
             else:
-                handle, file_id = ports.create_file_at(above.handle, member.parts[-1], member.data, file_sddl)
+                handle, file_id = ports.create_file_at(above.handle, member.parts[-1], member.data, sddl)
             entry = HeldBundleEntry(member.parts, member.kind, handle, file_id)
             entries.append(entry)
             if file_id in identities:
@@ -632,49 +687,47 @@ def stage_bundle(
             deadline.require("windows bundle grant")
             ports.grant_restricted_by_handle(entry.handle, entry.file_id)
             granted.append(entry)
-        # SEAL (Q7 finding): a creating handle keeps GENERIC_WRITE, so any later open that does
-        # not share WRITE (the kernel's image open of node.exe, LdrLoadDll of the addon) would
-        # fail with sharing violation 32. Each FILE's creating handle is replaced, by a reopen
-        # relative to its HELD parent bound to the same file id, by a read-only hold; the
-        # creating handle is then closed. Directories keep their creating handles.
-        by_parts = {e.parts: e for e in entries}
+        # SEAL (Q7 finding; Codex counter codex-c2-bundle-seal-delete-sharing-counter): a held
+        # WRITE-capable handle blocks every later open that does not share WRITE (the image open
+        # of node.exe, LdrLoadDll of the addon: sharing violation 32), and a DELETE request
+        # against a share-READ creator is itself 32. So no handle ever asks for DELETE: each
+        # file's SECURITY hold (no data access, so it takes no part in sharing) sets the sealed
+        # DACL, the READ-ONLY data hold is opened while the writer is still open (custody is
+        # continuous), and only then the writer closes. Directories keep their creating handles.
         for index, entry in enumerate(entries):
             if entry.kind != "file":
                 continue
             deadline.require("windows bundle seal")
-            parent = by_parts[entry.parts[:-1]]
-            handle = ports.seal_file(parent.handle, entry.parts[-1], entry.handle, entry.file_id)
-            replacement = HeldBundleEntry(entry.parts, entry.kind, handle, entry.file_id)
+            parent = held[tuple(p.casefold() for p in entry.parts[:-1])]
+            data = ports.seal_file(parent.handle, entry.parts[-1], entry.handle, entry.file_id, sealed_sddl)
+            replacement = HeldBundleEntry(entry.parts, entry.kind, entry.handle, entry.file_id, data)
             entries[index] = replacement
             granted[granted.index(entry)] = replacement
-            by_parts[entry.parts] = replacement
-            sealed.add(id(replacement))
+            held[tuple(p.casefold() for p in entry.parts)] = replacement
         bundle = HeldBundle(path, tuple(entries), _bundle_receipt(path, entries))
-        _ISSUED[id(bundle)] = (bundle, _Issued(ports, deadline, bundle.receipt, granted, sealed=sealed))
+        _ISSUED[id(bundle)] = (bundle, _Issued(ports, deadline, bundle.receipt, granted))
         return bundle
     except BaseException:
-        _release(ports, entries, granted, sealed)
+        _release(ports, entries, granted)
         raise
 
 
-def _release(ports, entries, granted, sealed=frozenset()) -> None:
-    """Reverse order: a SEALED file is deleted by its held handle (its grant goes with it;
-    no WRITE_DAC remains to revoke); every other granted entry is revoked by handle. Then
-    every handle is closed. Directories are retained, never deleted by name."""
+def _release(ports, entries, granted) -> None:
+    """Reverse order: every grant is revoked BY ITS SECURITY/CREATING handle; then every
+    data hold and handle is closed. The stage is retained, never deleted by name."""
     failures = []
     for entry in reversed(granted):
         try:
-            if id(entry) in sealed:
-                ports.delete_held(entry.handle, entry.file_id)
-            else:
-                ports.revoke_restricted_by_handle(entry.handle, entry.file_id)
+            ports.revoke_restricted_by_handle(entry.handle, entry.file_id)
         except OSError as exc:
             failures.append(f"{'/'.join(entry.parts) or '.'}: {exc}")
     granted.clear()
     for entry in reversed(entries):
+        if entry.data_handle is not None:
+            ports.close(entry.data_handle)
         ports.close(entry.handle)
     if failures:
-        _refuse(UNAVAILABLE, "a Windows bundle grant or sealed file could not be removed by handle: " + "; ".join(failures))
+        _refuse(UNAVAILABLE, "a Windows bundle grant could not be removed by handle: " + "; ".join(failures))
 
 
 def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
@@ -685,7 +738,7 @@ def release_bundle(ports: WindowsPorts, bundle: HeldBundle) -> None:
     issued = _issued(ports, bundle)
     issued.live = False
     _ISSUED.pop(id(bundle), None)
-    _release(ports, list(bundle.entries), issued.granted, issued.sealed)
+    _release(ports, list(bundle.entries), issued.granted)
 
 
 # ---------------------------------------------------------------------------
@@ -1368,7 +1421,7 @@ class Win32Ports:  # pragma: no cover - Windows only
             self._ntdll = nt
         return self._ntdll
 
-    def _nt_create(self, root, name: str, *, directory: bool, sddl: str) -> int:
+    def _nt_create(self, root, name: str, *, directory: bool, sddl: str, access=None, share=FILE_SHARE_READ) -> int:
         """CREATE_NEW one node RELATIVE to ``root`` (or an absolute NT path when
         ``root`` is None), reparse points never followed, share READ only (no
         DELETE sharing: the held node cannot be renamed or deleted), with a
@@ -1395,13 +1448,14 @@ class Win32Ports:  # pragma: no cover - Windows only
         try:
             attributes = OBJECT_ATTRIBUTES(c.sizeof(OBJECT_ATTRIBUTES), root, c.pointer(text), self.OBJ_CASE_INSENSITIVE,
                                            descriptor, None)
-            access = self.READ_CONTROL | self.WRITE_DAC | self.SYNCHRONIZE_ACCESS | self.FILE_READ_ATTRIBUTES
-            access |= (self.FILE_LIST_DIRECTORY | self.FILE_TRAVERSE) if directory else (self.GENERIC_READ | 0x40000000)
+            if access is None:
+                access = self.READ_CONTROL | self.WRITE_DAC | self.SYNCHRONIZE_ACCESS | self.FILE_READ_ATTRIBUTES
+                access |= (self.FILE_LIST_DIRECTORY | self.FILE_TRAVERSE) if directory else (self.GENERIC_READ | 0x40000000)
             options = self.FILE_SYNCHRONOUS_IO_NONALERT | self.FILE_OPEN_REPARSE_POINT_OPTION
             options |= self.FILE_DIRECTORY_FILE if directory else self.FILE_NON_DIRECTORY_FILE
             handle, status_block = c.c_void_p(), IO_STATUS_BLOCK()
             status = self.NtCreateFile(c.byref(handle), access, c.byref(attributes), c.byref(status_block), None, 0,
-                                       FILE_SHARE_READ, self.FILE_CREATE, options, None, 0)
+                                       share, self.FILE_CREATE, options, None, 0)
             if status < 0:
                 code = self.RtlNtStatusToDosError(status)
                 raise OSError(code, f"NtCreateFile({name}) NTSTATUS {status & 0xFFFFFFFF:#x}")
@@ -1427,20 +1481,42 @@ class Win32Ports:  # pragma: no cover - Windows only
         return self._created(self._nt_create(parent, name, directory=True, sddl=sddl))
 
     def create_file_at(self, parent: int, name: str, data: bytes, sddl: str):
+        """FILE_CREATE the file holding ONLY its SECURITY hold (``BUNDLE_FILE_SECURITY``: no data
+        access, so no share record), then open the WRITER relative to the held parent with share
+        READ only (``BUNDLE_FILE_WRITER``: success proves no other writer exists at that moment),
+        bound to the created id; write every byte, set EOF to the exact length, read back and
+        compare. The writer is kept until ``seal_file``. Returns the security hold. NEVER EXECUTED.
+        Residual (stated): between the create and the writer's open, ``sddl`` lets the user write,
+        so a peer could write the default stream (fully overwritten, EOF set and read back) or a
+        named stream (2c refuses every stream path); a native control is owed."""
+        import hashlib
+
         c = self.c
-        handle = self._nt_create(parent, name, directory=False, sddl=sddl)
+        security, identity = self._created(self._nt_create(parent, name, directory=False, sddl=sddl,
+                                                           access=BUNDLE_FILE_SECURITY[0], share=BUNDLE_FILE_SECURITY[1]))
+        writer = None
         try:
+            writer = self._nt_open(parent, name, BUNDLE_FILE_WRITER[0], BUNDLE_FILE_WRITER[1], directory=False)
+            if self.file_id(writer) != identity:
+                raise OSError(1, f"the bundle writer is not the created file: {name}")
             view, written = memoryview(data), c.c_uint32()
             while view:
                 chunk = bytes(view[: 1 << 20])
-                self._check(self.WriteFile(handle, chunk, len(chunk), c.byref(written), None), "WriteFile")
+                self._check(self.WriteFile(writer, chunk, len(chunk), c.byref(written), None), "WriteFile")
                 if written.value == 0:
                     raise OSError(29, "WriteFile wrote nothing")
                 view = view[written.value:]
+            end = c.c_int64(len(data))
+            self._check(self._set_information_by_handle()(writer, 6, c.byref(end), 8), "SetFileInformationByHandle(EOF)")
+            if hashlib.sha256(self.read_held(writer, len(data) + 1)).digest() != hashlib.sha256(data).digest():
+                raise OSError(1, f"the bundle file did not read back exactly: {name}")
+            self.__dict__.setdefault("_writers", {})[security] = writer
+            return security, identity
         except BaseException:
-            self.CloseHandle(handle)
+            if writer is not None:
+                self.CloseHandle(writer)
+            self.CloseHandle(security)
             raise
-        return self._created(handle)
 
     def entry_info(self, handle: int):
         c = self.c
@@ -1526,37 +1602,51 @@ class Win32Ports:  # pragma: no cover - Windows only
     def revoke_restricted_by_handle(self, handle: int, expected) -> None:
         self._restricted_ace(handle, expected, self.REVOKE_ACCESS)
 
-    DELETE_ACCESS = 0x00010000
     FILE_OPEN = 1
-    FILE_DISPOSITION_INFO_EX = 21  # FILE_INFO_BY_HANDLE_CLASS FileDispositionInfoEx
-    FILE_DISPOSITION_FLAG_DELETE = 0x1
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x2
 
-    def seal_file(self, parent: int, name: str, creating: int, expected) -> int:
-        """Reopen ``name`` RELATIVE TO THE HELD PARENT read-only (GENERIC_READ|DELETE|
-        READ_CONTROL|SYNCHRONIZE|FILE_READ_ATTRIBUTES), reparse points not followed, sharing
-        READ|WRITE (the creating write handle still exists), bound to ``expected``; then close
-        the creating handle. NEVER EXECUTED."""
-        handle = self._nt_open(parent, name, self.GENERIC_READ | self.DELETE_ACCESS | self.READ_CONTROL
-                               | self.SYNCHRONIZE_ACCESS | self.FILE_READ_ATTRIBUTES,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, directory=False)
+    def seal_file(self, parent: int, name: str, security: int, expected, sddl: str) -> int:
+        """1. set the SEALED DACL (``sddl``: no user write) through the SECURITY hold; 2. open the
+        READ-ONLY data hold (``BUNDLE_FILE_HOLD``: GENERIC_READ, share READ|WRITE, NO DELETE)
+        relative to the held parent WHILE THE WRITER IS STILL OPEN, bound to ``expected``;
+        3. only then close the writer. Custody is continuous and no handle asks for DELETE.
+        NEVER EXECUTED."""
+        c = self.c
+        writer = self.__dict__.get("_writers", {}).get(security)
+        if writer is None:
+            raise OSError(1, f"no writer is held for the bundle file: {name}")
+        descriptor, present, dacl, defaulted = c.c_void_p(), c.c_int32(), c.c_void_p(), c.c_int32()
+        self._check(self.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, self.SDDL_REVISION_1, c.byref(descriptor), None), "ConvertStringSecurityDescriptorToSecurityDescriptorW")
         try:
-            if self.file_id(handle) != expected:
+            self._check(self._get_dacl()(descriptor, c.byref(present), c.byref(dacl), c.byref(defaulted)),
+                        "GetSecurityDescriptorDacl")
+            status = self.SetSecurityInfo(security, self.SE_FILE_OBJECT,
+                                          self.DACL_SECURITY_INFORMATION | 0x80000000,  # PROTECTED_DACL
+                                          None, None, dacl, None)
+            if status:
+                raise OSError(status, f"SetSecurityInfo(seal {name})")
+        finally:
+            self.LocalFree(descriptor)
+        hold = self._nt_open(parent, name, BUNDLE_FILE_HOLD[0], BUNDLE_FILE_HOLD[1], directory=False)
+        try:
+            if self.file_id(hold) != expected:
                 raise OSError(1, f"the sealed bundle file is not the created one: {name}")
         except BaseException:
-            self.CloseHandle(handle)
+            self.CloseHandle(hold)
             raise
-        self.CloseHandle(creating)
-        return handle
+        del self._writers[security]
+        self.CloseHandle(writer)
+        return hold
 
-    def delete_held(self, handle: int, expected) -> None:
-        """POSIX delete BY THE HELD HANDLE (FileDispositionInfoEx DELETE|POSIX_SEMANTICS)."""
-        c = self.c
-        if self.file_id(handle) != expected:
-            raise OSError(1, "the deleted bundle file is not the held one")
-        flags = c.c_uint32(self.FILE_DISPOSITION_FLAG_DELETE | self.FILE_DISPOSITION_FLAG_POSIX_SEMANTICS)
-        self._check(self._set_information_by_handle()(handle, self.FILE_DISPOSITION_INFO_EX, c.byref(flags),
-                                                       c.sizeof(flags)), "SetFileInformationByHandle(disposition)")
+    def _get_dacl(self):
+        if getattr(self, "_GetSecurityDescriptorDacl", None) is None:
+            c = self.c
+            adv = c.WinDLL("advapi32", use_last_error=True)
+            function = adv.GetSecurityDescriptorDacl
+            function.restype = c.c_int32
+            function.argtypes = [c.c_void_p, c.POINTER(c.c_int32), c.POINTER(c.c_void_p), c.POINTER(c.c_int32)]
+            self._GetSecurityDescriptorDacl = function
+        return self._GetSecurityDescriptorDacl
 
     def _set_information_by_handle(self):
         if getattr(self, "_SetFileInformationByHandle", None) is None:
@@ -1821,6 +1911,11 @@ class Win32Ports:  # pragma: no cover - Windows only
         return result == self.WAIT_OBJECT_0
 
     def close(self, handle: int) -> None:
+        """Close a handle; a bundle file's SECURITY hold also closes its still-held writer (a
+        failure between create and seal)."""
+        writer = self.__dict__.get("_writers", {}).pop(handle, None)
+        if writer is not None:
+            self.CloseHandle(writer)
         self.CloseHandle(handle)
 
 

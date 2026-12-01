@@ -925,6 +925,7 @@ def x64_continue(regs: dict, stub: int) -> dict:
 
 # --------------------------------------------------------------------------- debug loop
 CREATE_PROCESS_DEBUG_EVENT, EXCEPTION_DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT = 3, 1, 5, 6
+CREATE_THREAD_DEBUG_EVENT, EXIT_THREAD_DEBUG_EVENT = 2, 4
 EXCEPTION_BREAKPOINT = 0x80000003
 DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED = 0x00010002, 0x80010001
 
@@ -938,6 +939,7 @@ class DebugEvent:
     address: int = 0
     exit_code: int | None = None
     file_handle: int = 0
+    thread_handle: int = 0  # CREATE_PROCESS / CREATE_THREAD: the debugger-granted thread handle
 
 
 class DebugPorts(Protocol):
@@ -1272,6 +1274,14 @@ W_MATRIX = (
     WRow("W13-lock-semantics", "2c", "observer", "two concurrent SQLite connections on duplicated handles: "
          "exclusive lock conflicts, unlock of one does not release the other", ("LOCKS-INDEPENDENT",),
          ("LOCK-RELEASED-BY-OTHER",)),
+    WRow("W13-debugger-thread-handles", "2c", "observer", "B gets and sets the context of P's initial thread and of a "
+         "worker using ONLY the CREATE_PROCESS/CREATE_THREAD debug-event handles; B's own OpenThread by id is denied",
+         ("CONTEXT-INITIAL-OK", "CONTEXT-WORKER-OK", "B-OPENTHREAD-ATTEMPTED", "B-OPENTHREAD-FINISHED"),
+         ("CONTEXT-FAILED",), (("B-OPENTHREAD-WINERROR", 5),)),
+    WRow("W13-bundle-seal-share", "bundle", "observer", "the two-hold seal natively: writer open with share READ, data "
+         "hold opened before the writer closes, then the image load; a peer DELETE open is 32 and a peer write open 5",
+         ("SEAL-HOLD-OPENED", "WRITER-CLOSED", "IMAGE-LOADED"), ("SEAL-FAILED",),
+         (("PEER-DELETE-WINERROR", 32), ("PEER-WRITE-WINERROR", 5))),
     WRow("W13-bundle-image-load", "bundle", "positive", "node.exe and codegraph-kernel.node load from the HELD "
          "stage (the Q5 creating handles hold write access; see the sharing finding)"),
     # 2b network (W14): only winerror 5 denies; the loopback observer is literal on both sides.
@@ -1380,14 +1390,14 @@ CONTEXT_SIZE = 0x4D0
 CONTEXT_AMD64_CONTROL_INTEGER = 0x100003
 CONTEXT_REGISTERS = {"rax": 0x78, "rcx": 0x80, "rdx": 0x88, "rbx": 0x90, "rsp": 0x98, "r8": 0xB8, "r9": 0xC0,
                      "r10": 0xC8, "rip": 0xF8}
-THREAD_GET_SET_CONTEXT_QUERY = 0x0008 | 0x0010 | 0x0040
 ERROR_SEM_TIMEOUT = 121
 DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS = 0x1, 0x2
 
 
 def parse_debug_event(raw: bytes) -> DebugEvent:
     """An x64 DEBUG_EVENT: code/pid/tid at 0/4/8; the union at 16 (ExceptionCode 16,
-    ExceptionAddress 32; hFile 16 for CREATE_PROCESS and LOAD_DLL; dwExitCode 16)."""
+    ExceptionAddress 32; CREATE_PROCESS_DEBUG_INFO hFile 16, hProcess 24, hThread 32;
+    CREATE_THREAD_DEBUG_INFO hThread 16; LOAD_DLL hFile 16; dwExitCode 16)."""
     if len(raw) < DEBUG_EVENT_SIZE:
         raise ValueError("a short DEBUG_EVENT")
     code, pid, tid = struct.unpack_from("<III", raw, 0)
@@ -1395,7 +1405,12 @@ def parse_debug_event(raw: bytes) -> DebugEvent:
         exception = struct.unpack_from("<I", raw, 16)[0]
         address = struct.unpack_from("<Q", raw, 32)[0]
         return DebugEvent(code, pid, tid, exception=exception, address=address)
-    if code in (CREATE_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT):
+    if code == CREATE_PROCESS_DEBUG_EVENT:
+        return DebugEvent(code, pid, tid, file_handle=struct.unpack_from("<Q", raw, 16)[0],
+                          thread_handle=struct.unpack_from("<Q", raw, 32)[0])
+    if code == CREATE_THREAD_DEBUG_EVENT:
+        return DebugEvent(code, pid, tid, thread_handle=struct.unpack_from("<Q", raw, 16)[0])
+    if code == LOAD_DLL_DEBUG_EVENT:
         return DebugEvent(code, pid, tid, file_handle=struct.unpack_from("<Q", raw, 16)[0])
     if code == EXIT_PROCESS_DEBUG_EVENT:
         return DebugEvent(code, pid, tid, exit_code=struct.unpack_from("<I", raw, 16)[0])
@@ -1410,7 +1425,16 @@ def _declare(dll, name, restype, *argtypes):
 
 class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
     """``DebugPorts`` over kernel32 (WRITTEN, NEVER EXECUTED). Must be used on the thread that
-    created the debuggee: debug events are delivered only to the creating thread."""
+    created the debuggee: debug events are delivered only to the creating thread.
+
+    THREAD HANDLES (Codex native-port review): the broker NEVER calls ``OpenThread``. P's initial
+    thread carries the protected thread DACL and its workers the c2 default DACL (OWNER RIGHTS:
+    SYNCHRONIZE only), so a same-user broker without SeDebugPrivilege would be denied
+    GET/SET_CONTEXT by id. Instead it uses the handles the system grants the debugger
+    (THREAD_GET_CONTEXT|SET_CONTEXT|SUSPEND_RESUME): ``hThread`` of CREATE_PROCESS_DEBUG_INFO and
+    of CREATE_THREAD_DEBUG_INFO, cached by thread id. The system closes them on EXIT_THREAD and
+    EXIT_PROCESS, so the cache forgets them there and never closes them itself; a stop on an
+    unregistered thread id is an error, never an ``OpenThread``."""
 
     def __init__(self, process: int, kernel32=None):
         import ctypes
@@ -1424,7 +1448,6 @@ class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
         self.ReadProcessMemory = _declare(k32, "ReadProcessMemory", B, H, P, P, c.c_size_t, c.POINTER(c.c_size_t))
         self.WriteProcessMemory = _declare(k32, "WriteProcessMemory", B, H, P, P, c.c_size_t, c.POINTER(c.c_size_t))
         self.FlushInstructionCache = _declare(k32, "FlushInstructionCache", B, H, P, c.c_size_t)
-        self.OpenThread = _declare(k32, "OpenThread", H, D, B, D)
         self.GetThreadContext = _declare(k32, "GetThreadContext", B, H, P)
         self.SetThreadContext = _declare(k32, "SetThreadContext", B, H, P)
         self.CloseHandle = _declare(k32, "CloseHandle", B, H)
@@ -1432,6 +1455,7 @@ class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
         self.GetModuleHandleW = _declare(k32, "GetModuleHandleW", H, c.c_wchar_p)
         self.GetProcAddress = _declare(k32, "GetProcAddress", P, H, c.c_char_p)
         self._contexts: dict[int, bytes] = {}
+        self._threads: dict[int, int] = {}  # tid -> debugger-granted thread handle (system-owned)
 
     def _error(self, what):
         code = self.c.get_last_error() if hasattr(self.c, "get_last_error") else 0
@@ -1443,7 +1467,29 @@ class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
             if self.c.get_last_error() == ERROR_SEM_TIMEOUT:
                 return None
             raise self._error("WaitForDebugEvent")
-        return parse_debug_event(buffer.raw)
+        event = parse_debug_event(buffer.raw)
+        self.observe(event)
+        return event
+
+    def observe(self, event: DebugEvent) -> None:
+        """Maintain the tid -> granted-handle cache from the event stream."""
+        if event.code in (CREATE_PROCESS_DEBUG_EVENT, CREATE_THREAD_DEBUG_EVENT):
+            if not event.thread_handle:
+                raise OSError(6, f"the debug event for thread {event.tid} carries no thread handle")
+            self._threads[event.tid] = event.thread_handle  # a reused tid replaces the exited entry
+            self._contexts.pop(event.tid, None)
+        elif event.code == EXIT_THREAD_DEBUG_EVENT:
+            self._threads.pop(event.tid, None)  # closed by the system; never closed here
+            self._contexts.pop(event.tid, None)
+        elif event.code == EXIT_PROCESS_DEBUG_EVENT:
+            self._threads.clear()
+            self._contexts.clear()
+
+    def _thread(self, tid: int) -> int:
+        handle = self._threads.get(tid)
+        if handle is None:
+            raise OSError(6, f"no debugger-granted handle for thread {tid} (OpenThread is never used)")
+        return handle
 
     def continue_event(self, event: DebugEvent, status: int) -> None:
         if not self.ContinueDebugEvent(event.pid, event.tid, status):
@@ -1479,14 +1525,8 @@ class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
         c = self.c
         storage, address = self._aligned()
         struct.pack_into("<I", (c.c_char * CONTEXT_SIZE).from_address(address), 0x30, CONTEXT_AMD64_CONTROL_INTEGER)
-        thread = self.OpenThread(THREAD_GET_SET_CONTEXT_QUERY, False, tid)
-        if not thread:
-            raise self._error(f"OpenThread({tid})")
-        try:
-            if not self.GetThreadContext(thread, address):
-                raise self._error("GetThreadContext")
-        finally:
-            self.CloseHandle(thread)
+        if not self.GetThreadContext(self._thread(tid), address):
+            raise self._error("GetThreadContext")
         raw = c.string_at(address, CONTEXT_SIZE)
         self._contexts[tid] = raw
         return {name: struct.unpack_from("<Q", raw, at)[0] for name, at in CONTEXT_REGISTERS.items()}
@@ -1498,14 +1538,8 @@ class Win32DebugPorts:  # pragma: no cover - native paths are Windows only
             struct.pack_into("<Q", raw, at, regs[name] & 0xFFFFFFFFFFFFFFFF)
         storage, address = self._aligned()
         c.memmove(address, bytes(raw), CONTEXT_SIZE)
-        thread = self.OpenThread(THREAD_GET_SET_CONTEXT_QUERY, False, tid)
-        if not thread:
-            raise self._error(f"OpenThread({tid})")
-        try:
-            if not self.SetThreadContext(thread, address):
-                raise self._error("SetThreadContext")
-        finally:
-            self.CloseHandle(thread)
+        if not self.SetThreadContext(self._thread(tid), address):
+            raise self._error("SetThreadContext")
 
     def close(self, handle: int) -> None:
         self.CloseHandle(handle)

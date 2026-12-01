@@ -17,7 +17,6 @@ inventory must REFUSE with no grant on anything.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import stat
 import tempfile
@@ -55,9 +54,9 @@ class LinuxModelPorts:
         self.hook = None
         self.fail_grant_at = None
         self.fail_revoke = False
-        self.fail_delete = False
+        self.writers: dict[int, int] = {}
         self.file_sddls: dict[str, str] = {}
-        self.sealed_names: dict[int, tuple] = {}
+        self.sealed_sddls: dict[str, str] = {}
 
     def user_sid(self):
         return "S-1-5-21-1-2-3-1001"
@@ -88,11 +87,15 @@ class LinuxModelPorts:
         return self._hold(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent))
 
     def create_file_at(self, parent, name, data, sddl):
+        """MODEL: the returned descriptor stands for the SECURITY hold; a separate writer is
+        kept until ``seal_file`` (the model cannot represent share modes)."""
         self.events.append(("create_file", name))
         self.file_sddls[name] = sddl
-        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-        os.write(fd, data)
-        return self._hold(fd)
+        writer = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        os.write(writer, data)
+        security = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        self.writers[security] = writer
+        return self._hold(security)
 
     def entry_info(self, handle):
         return self._id(handle), 0  # a held descriptor is never a link
@@ -128,32 +131,25 @@ class LinuxModelPorts:
             raise OSError(5, "denied")
         self.grants.pop(expected)
 
-    def seal_file(self, parent, name, creating, expected):
-        """MODEL of the Q7 seal: a read-only reopen relative to the held parent, bound to the
-        created id, then the creating descriptor is closed."""
+    def seal_file(self, parent, name, security, expected, sddl):
+        """MODEL of the Q7 seal: the sealed DACL is recorded through the security hold, the
+        read-only data hold is opened while the writer is still open, then the writer closes."""
         self.events.append(("seal", name))
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
-        if self._id(fd) != expected:
-            os.close(fd)
+        self.sealed_sddls[name] = sddl
+        writer = self.writers[security]
+        hold = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        if self._id(hold) != expected:
+            os.close(hold)
             raise OSError(1, "the sealed file is not the created one")
-        self.sealed_names[fd] = (parent, name)
-        self.close(creating)
-        self.open.add(fd)
-        return fd
-
-    def delete_held(self, handle, expected):
-        """MODEL of a POSIX delete by the held handle (unlinkat of the recorded name, after the
-        identity check; the grant goes with the file)."""
-        self.events.append(("delete", expected))
-        if self.fail_delete:
-            raise OSError(5, "denied")
-        parent, name = self.sealed_names[handle]
-        if os.stat(name, dir_fd=parent, follow_symlinks=False).st_ino != expected[1] or self._id(handle) != expected:
-            raise OSError(1, "not the held file")
-        os.unlink(name, dir_fd=parent)
-        self.grants.pop(expected, None)
+        self.open.add(hold)
+        del self.writers[security]
+        os.close(writer)  # only after the data hold exists: custody is continuous
+        return hold
 
     def close(self, handle):
+        writer = self.writers.pop(handle, None)
+        if writer is not None:
+            os.close(writer)
         self.open.discard(handle)
         os.close(handle)
 
@@ -203,46 +199,54 @@ class BundleCustodyModelTests(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=bundle)
 
-    def test_q7_files_are_sealed_read_only_and_deleted_by_handle_at_release(self):
-        """Q7 image-load repair: no CREATING (write) handle survives staging for a file; release
-        deletes sealed files by their held handle and retains directories."""
+    @unittest.skipUnless(os.name == "posix", "POSIX dir-fd model")
+    def test_q7_files_are_sealed_with_a_read_only_data_hold_and_no_writer_survives(self):
+        """Q7 image-load repair (two holds, never DELETE): after staging no writer survives,
+        each file has a read-only data hold, release revokes every grant by the security hold,
+        and the stage (files included) is retained."""
+        import fcntl  # POSIX only: Windows test discovery must not import it
+
         bundle = self.stage()
         files = [e for e in bundle.entries if e.kind == "file"]
         self.assertEqual([e[1] for e in self.ports.events if e[0] == "seal"], ["index.js", "addon.node", "package.json"])
+        self.assertEqual(self.ports.writers, {})
         for entry in files:
-            self.assertEqual(fcntl.fcntl(entry.handle, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            self.assertIsNotNone(entry.data_handle)
+            self.assertEqual(fcntl.fcntl(entry.data_handle, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+        self.assertTrue(all(e.data_handle is None for e in bundle.entries if e.kind == "dir"))
         kinds = [e[0] for e in self.ports.events]
         self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
+        self.assertIs(win.admit_bundle(self.ports, bundle), bundle)
         win.release_bundle(self.ports, bundle)
+        self.assertEqual(len([e for e in self.ports.events if e[0] == "revoke"]), len(bundle.entries))
         self.assert_nothing_held_or_granted()
-        self.assertFalse((self.base / "work" / "bundle" / "lib" / "index.js").exists())
-        self.assertTrue((self.base / "work" / "bundle" / "lib" / "native").is_dir())
+        self.assertTrue((self.base / "work" / "bundle" / "lib" / "index.js").exists())  # retained
 
     def test_q7_a_substituted_file_refuses_at_seal(self):
         stage = self.base / "work" / "bundle"
         real = self.ports.seal_file
 
-        def substituted(parent, name, creating, expected):
+        def substituted(parent, name, security, expected, sddl):
             if name == "index.js":
                 os.rename(stage / "lib" / "index.js", stage / "lib" / "index.moved")
                 (stage / "lib" / "index.js").write_bytes(b"foreign")
-            return real(parent, name, creating, expected)
+            return real(parent, name, security, expected, sddl)
 
         self.ports.seal_file = substituted
         with self.assertRaises(OSError):
             self.stage()
         self.assert_nothing_held_or_granted()
 
-    def test_q7_file_dacl_grants_the_user_no_write_and_no_security_rights(self):
+    def test_q7_sealed_file_dacl_grants_the_user_no_write_no_delete_and_no_security_rights(self):
         sddl = win.bundle_file_sddl("S-1-5-21-1-2-3-1001")
-        self.assertEqual(sddl, "D:P(A;;RC;;;OW)(A;;FRFXSD;;;S-1-5-21-1-2-3-1001)")
-        self.assertNotIn("FW", sddl)
-        self.assertNotIn("FA", sddl)
-        self.assertNotIn("WD", sddl)
-        self.assertNotIn("WO", sddl)
+        self.assertEqual(sddl, "D:P(A;;RC;;;OW)(A;;FRFX;;;S-1-5-21-1-2-3-1001)(A;;0x120089;;;S-1-5-12)")
+        for right in ("FW", "FA", "WD", "WO", "SD"):
+            self.assertNotIn(right, sddl)
         self.stage()
-        self.assertEqual(set(self.ports.file_sddls.values()), {win.bundle_file_sddl(self.ports.user_sid())})
-        self.assertEqual(set(self.ports.file_sddls), {"index.js", "addon.node", "package.json"})
+        user = self.ports.user_sid()
+        self.assertEqual(set(self.ports.sealed_sddls.values()), {win.bundle_file_sddl(user)})
+        self.assertEqual(set(self.ports.file_sddls.values()), {win.bundle_entry_sddl(user)})  # pre-seal (writer opens)
+        self.assertEqual(set(self.ports.sealed_sddls), {"index.js", "addon.node", "package.json"})
 
     def test_codex_redirection_counter_refuses_with_no_grant(self):
         """Codex counter: bundle/lib replaced by a link to an outside directory
@@ -426,6 +430,43 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.assertNotIn("FA", sddl)
 
 
+class ShareRuleReplay(unittest.TestCase):
+    """Codex counter codex-c2-bundle-seal-delete-sharing-counter: the EXACT access/share
+    arguments of the old and new flows through the pure Windows share rule. Model only; the
+    native control is W13-bundle-image-load."""
+
+    OLD_CREATOR = (0x00020000 | 0x00040000 | 0x00100000 | 0x80 | 0x80000000 | 0x40000000, win.FILE_SHARE_READ)
+    OLD_SEAL = (0x80000000 | 0x00010000 | 0x00020000 | 0x00100000 | 0x80, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE)
+
+    def test_the_old_flow_reproduces_sharing_violation_32(self):
+        self.assertTrue(win.share_violation([self.OLD_CREATOR], *self.OLD_SEAL))  # DELETE vs share READ
+        self.assertTrue(win.share_violation([self.OLD_CREATOR], *win.IMAGE_LOADER_OPEN))  # write held
+
+    def test_the_new_flow_passes_with_continuous_custody(self):
+        security, writer, hold = win.BUNDLE_FILE_SECURITY, win.BUNDLE_FILE_WRITER, win.BUNDLE_FILE_HOLD
+        self.assertFalse(win.share_violation([], *security))
+        self.assertFalse(win.share_violation([security], *writer))
+        self.assertFalse(win.share_violation([security, writer], *hold))  # opened BEFORE the writer closes
+        self.assertFalse(win.share_violation([security, hold], *win.IMAGE_LOADER_OPEN))  # node.exe / addon load
+        for access, _ in (security, writer, hold):
+            self.assertFalse(access & 0x00010000)  # no handle ever asks for DELETE
+
+    def test_peers_and_regressions_under_the_new_holds(self):
+        security, hold = win.BUNDLE_FILE_SECURITY, win.BUNDLE_FILE_HOLD
+        self.assertTrue(win.share_violation([security, hold], 0x00010000, 7))  # a peer DELETE: 32
+        self.assertTrue(win.share_violation([security, win.BUNDLE_FILE_WRITER], *self.OLD_SEAL))  # DELETE never fits
+        self.assertTrue(win.share_violation([security, win.BUNDLE_FILE_WRITER], 0x40000000, 7))  # a second writer
+        # a peer write open passes the SHARE rule (the hold shares WRITE); the sealed DACL refuses it (5)
+        self.assertFalse(win.share_violation([security, hold], 0x40000000, 7))
+        self.assertNotIn("FW", win.bundle_file_sddl("S-1-5-21-9"))
+
+    def test_the_rule_itself(self):
+        self.assertFalse(win.share_violation([(0x00020000 | 0x00040000, 0)], 0x80000000, 0))  # no data access
+        self.assertTrue(win.share_violation([(0x80000000, 0)], 0x80000000, 7))  # existing shares nothing
+        self.assertTrue(win.share_violation([(0x80000000, 7)], 0x80000000, 0))  # new shares nothing
+        self.assertFalse(win.share_violation([(0x80000000, 1)], 0x80000000, 1))
+
+
 class BundleCustodyOrderingTests(unittest.TestCase):
     """Mock ports: ordering only (no filesystem)."""
 
@@ -469,13 +510,9 @@ class BundleCustodyOrderingTests(unittest.TestCase):
             def revoke_restricted_by_handle(self, handle, expected):
                 events.append(("revoke", handle, expected))
 
-            def seal_file(self, parent, name, creating, expected):
-                events.append(("seal", parent, name, creating, expected))
-                events.append(("close", creating))  # the creating write handle is closed
-                return 2000 + expected[1]
-
-            def delete_held(self, handle, expected):
-                events.append(("delete", handle, expected))
+            def seal_file(self, parent, name, security, expected, sddl):
+                events.append(("seal", parent, name, security, expected))
+                return 2000 + expected[1]  # the read-only data hold; the security hold is kept
 
             def close(self, handle):
                 events.append(("close", handle))
@@ -497,12 +534,11 @@ class BundleCustodyOrderingTests(unittest.TestCase):
         seals = [e for e in events if e[0] == "seal"]
         self.assertEqual(seals, [("seal", 1002, "only.js", 1003, (7, 3))])
         self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
-        self.assertEqual([e.handle for e in bundle.entries], [1001, 1002, 2003])
+        self.assertEqual([(e.handle, e.data_handle) for e in bundle.entries], [(1001, None), (1002, None), (1003, 2003)])
         self.assertIs(win.admit_bundle(ports, bundle), bundle)
         win.release_bundle(ports, bundle)
-        self.assertEqual([e[1] for e in events if e[0] == "delete"], [2003])  # no WRITE_DAC left to revoke
-        self.assertEqual([e[1] for e in events if e[0] == "revoke"], [1002, 1001])
-        self.assertEqual([e[1] for e in events if e[0] == "close"], [1003, 2003, 1002, 1001])
+        self.assertEqual([e[1] for e in events if e[0] == "revoke"], [1003, 1002, 1001])  # by the security hold
+        self.assertEqual([e[1] for e in events if e[0] == "close"], [2003, 1003, 1002, 1001])
 
     def test_a_path_bundle_still_refuses_typed_before_anything_is_opened(self):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
