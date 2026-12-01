@@ -718,8 +718,8 @@ stays OPEN. A typed refusal is never completion.
 | Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED (compiled and unit-tested only) | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. It has never executed natively. `require_support` and `Broker.launch` refuse typed `confinement_unavailable` before any probe or stage. |
 | Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
-| Linux x86_64: native P0–P11 cells | PARTLY EXECUTED NATIVELY (2026-12-01, `ubuntu-26.04-x86-nvidia`) through the explicit test-only `QualificationGrant`. The strict offline verifier PASSES over Q1 plus the targeted Q2 P3 run, and Codex's artifact audit passes 43 checks. The native P5 full table, the P4 escape and the real-core-15 P8 cells are MISSING. UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batch". The protected step journeys still refuse typed by design until the reviewed flag flip. |
-| Windows | Win32Ports REPAIRED (Codex buffer/cleanup counter) and EXECUTED NATIVELY on `windows-11`, Q1 strict verdict PASS: job limits read back, launch order, active-process limit, unassigned-child termination, deadline, the medium-IL same-user peer denied, and reparse refusal. Output authenticity: a mechanism is DESIGNED (broker-held, share-exclusive output objects reached only by duplicated handles) but NOT IMPLEMENTED, so it stays BLOCKED. Production refuses typed | See "Native qualification batch". The broker never reads a by-path output. |
+| Linux x86_64: native P0–P11 cells | EXECUTED NATIVELY on `ubuntu-26.04-x86-nvidia`: Q1/Q2 at `aa936d8b3`, then EVERY cell again in Q3b at `bcb70f6e6` (broker pin changed), including the formerly MISSING P5 full table, P4 escape and P8 real core-15 rows. The strict verifier reports 0 failures but OPEN (QUALIFYING false): the postlin next-operation currentness. Codex's Q3b audit: 146 checks, 0 failures. UNQUALIFIED; `X86_64.qualified` stays False | See "Native qualification batch Q3". The contained `source-intelligence check` refuses on an unchanged DB (an implementation defect, partly repaired). |
+| Windows | Win32Ports EXECUTED NATIVELY (Q1). Broker-owned share-exclusive output objects IMPLEMENTED (unwired) with a native W9 COMPONENT counter PASS (Q3). BLOCKED: NT-debugger mediation (not implemented; W11 shows the unmodified CodeGraph 1.6.2 cannot run against held outputs without it), input and network confinement (RestrictedSids 0; outside reads and loopback succeed natively), a broker protected from birth. Production refuses typed | See "Native qualification batch Q3". The broker never reads a by-path output. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
 The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
@@ -1055,14 +1055,134 @@ aligned workers (`c2-native/align-all-1.json`).
      - **The current manifest `SHA256SUMS` is `3a0e0342f0f10376846b64ba8fda91eb7dccacfdf314d2a08f56b094e5e3e020`
        (742 files).**
 
+**Native qualification batch Q3 (2026-12-01).** This batch executes the cells Codex's Q1/Q2 audit found MISSING.
+It does NOT qualify a platform: `X86_64.qualified`, both `SUPPORTED_ARCHITECTURES` tuples and the Windows typed
+refusal are unchanged, and C2 acceptance stays on HOLD. `litai worker align --all` (read-only) first reported the
+same five aligned workers (`c2-native/align-all-2.json`).
+
+1. **Source changes** (so the x86_64 cells could NOT run on the Q1/Q2 candidate; EVERY x86_64 cell was re-run):
+   - `4a5403b44` broker `84148594` → `2e0c6e6b`: a leader reaped BEFORE the original budget expired while a
+     filtered task keeps the listener alive (an escape) is `shutdown_unwitnessed`, never `command_timeout`; the
+     witness still waits on the ORIGINAL deadline (Codex read the diff: no immediate-HUP race, no budget reset).
+     Two unit controls.
+   - `4a5403b44` windows `4dfad728` → `e53748fa`: `plan_launch` unwinds the held inputs when the SID lookup or the
+     plan construction fails (Codex CLOSED narrowly, `B/codex-c2-win32-sid-unwind-repair-replay.json`).
+   - `bcb70f6e6` windows `e53748fa` → `6788b7d7`: broker-owned output objects (`hold_outputs`, `grant_outputs`,
+     `read_output`; Win32 `create_output`, `duplicate_into`, `read_held`), UNQUALIFIED and UNWIRED.
+   - Focused units 141 OK (2 skips) on aarch64 (`c2-native/units-batch-6.log`).
+2. **x86_64 Q3b on `ubuntu-26.04-x86-nvidia`, candidate `bcb70f6e6`** (frozen bundle manifest `abadb2d3`; Codex
+   audited it, `B/codex-c2-q3b-local-frozen-bundle-review.json`). Production pins: broker `2e0c6e6b`, arch
+   `dc443af2`, binding `488abbe8`, protected owner `5caf58fc`, `project_source_index` `34082829`, step `701ae93d`,
+   windows `6788b7d7`, darwin `47be5aab`. Local evidence `c2-native/x86-q3b/` (208 files, manifest
+   `x86-q3b-MANIFEST.sha256` `8aad19d1…be77`).
+   - **Q3a (disclosed NON-RUN).** The first attempt's protected cells exited 3: the new harness imported `ctypes`
+     before the protected entry, and the worker's system interpreter's libffi opens a trampoline descriptor at
+     import, so the entry's exact-descriptor witness CORRECTLY refused. It was stopped; raw kept in
+     `c2-native/x86-q3a-raw/`. The harness now imports `ctypes` only after the entry.
+   - **Q3b** ran every cell once. Four `p8real` cells first failed on the worker's logical workspace path
+     (`~/literate-ai` is a symlink; the framework-resource observation correctly refuses a symlinked component).
+     ONLY those four were re-run from the physical path (`run_p8real.sh`); the failed raw is kept in
+     `raw/failed-logical-path/`.
+   - **Strict verifier** `verify_x86.py --require-q3` (`9acbb680`): 112 assertions, **0 failures, rc 2 = OPEN,
+     QUALIFYING false** (postlin next-operation; see below). Q1 + Q2 still PASS the old mode.
+   - **All earlier cells re-ran at the new pins and hold:** P0, P1, P6, the x86 counters (x32 and int80 KILL -31,
+     the legacy rows), P7 (EBADF at 70000, `RLIMIT_NOFILE-1` and 1003), P4 tail and deadline, P3 control (accepts
+     FOREIGN), protected (all denied, authentic) and signal (refused), synthetic P8 control and protected, parity
+     plain 15/19 and git 18/24, native units 141 OK (23 skips).
+   - **P4 escape (NEW):** a TEST-ONLY F1 with ONE added rule allowing `clone(CLONE_UNTRACED|SIGCHLD)` (every other
+     row is production); a typed `shutdown_unwitnessed` refusal at 20.0 s, so NO output is accepted. The harness
+     itself reads the output memfd AFTER the refusal, only to observe the delayed write, which lands at 26.1 s
+     (`accepted_output` is a literal null, not read instrumentation).
+   - **P5 (NEW): 137 rows, 0 fails**: 10 descriptor classes (input, output, stdout, stderr, copy-out, copy-in, own
+     pipe, eventfd, epoll, socket) x 9 metadata rows, each bound to its EXACT policy errno (EPERM, ENOTTY for
+     `FS_IOC_SETFLAGS`, EINVAL for OFD); the read-only input's write rows give EINVAL/EBADF/EACCES; the output's
+     writes and the POSIX record locks (SETLK, SETLKW, GETLK = F_UNLCK, unlock) on input and output SUCCEED; import
+     (SCM_RIGHTS, recvmsg, pidfd_open, pidfd_getfd, open_by_handle_at, memfd_create), network and process rows
+     EPERM; clone3/io_uring ENOSYS; the inherited slot EBADF; host-path rows ENOENT/EPERM and sticky (the run
+     refuses `provider_refused`). The host fixture's bytes, mode, mtime, ctime, inode and `user.c2b-fixture`
+     xattr are unchanged; the sealed input is unchanged. Codex reviewed the source and the ARM DEV raw
+     (`B/codex-c2-q3-arm-dev-p5-repair-review.json`).
+   - **P8 on the REAL core-15 publication path (NEW)**, each case one protected `PT_INTERP` owner and ONE reviewed
+     update through the composer (real held journal, writer gate, journaled no-replace publication,
+     post-publication check, held-descriptor linearization, canonical compensation). HARNESS ENTRY SEAM
+     (disclosed): in that process only, `require_qualified_profile`, `require_support` and `run_provider` are
+     rebound to carry the test-only grant; their gate bodies run unchanged with it.
+     - **premem:** the sibling opened `/proc/O/mem` of the PRE-exec image (live read of 8 bytes); after the
+       protected re-exec it reads and writes 0 bytes; all 15 peer channels on O are denied during custody; 3
+       broker runs witnessed and accepted; the published DB's hash equals the committed identity.
+     - **pathwrite:** the sibling writes the published path after publication → `the published CodeGraph
+       database changed`, compensated before the SI step completes; the tampered node retained with its marker.
+     - **lintamper:** the write lands immediately before the held-descriptor re-read → `_linearized` false,
+       `output_unauthentic`, compensated; the seeded pre-image's bytes, inode and mode are restored exactly.
+     - **postlin: PARTIAL, next-operation OPEN.** The post-commit write is not prevented, and the production
+       `_image` primitive hashes the changed bytes. BUT no next valid operation binds or refuses it: the next
+       update plan of a CONTAINED root selects no owner chain (by design), and the real contained operation
+       `litai project source-intelligence check` REFUSES `snapshot_unsafe` even on the UNCHANGED committed DB
+       (the positive control), so its refusal after the tamper is not detection.
+3. **Implementation defect found by the postlin control** (native cause chain): CodeGraph 1.6.2 `status` CREATES
+   `litai/.gitignore` in the shadow when absent; the evidence stage never issued that entry, so disposal refuses
+   (`EvidenceStagingError: unknown or missing stage entry`). Probed on aarch64: an existing `.gitignore` (any
+   content) is left untouched. Repair (this batch, after Q3b): the status stage issues `project/litai/.gitignore`
+   itself before the provider runs; the exact-entry custody check is unchanged (`ccfa248c2`,
+   `project_source_index` `34082829` → `2602e429`). This is a PARTIAL repair: an ARM DEV run of postlin on it
+   (`raw/native/q3/arm-dev/dev8`) moves the control's cause to `created stage node was replaced or changed`,
+   because CodeGraph opens the copied DB in WAL mode and creates and removes `codegraph.db-wal`/`-shm` in the staged
+   data directory (strace on aarch64). That needs a custody design decision, NOT a relaxed check; it is NOT
+   implemented. It is NOT natively re-run, and Q3b predates it, so no new pin is accepted. The contained-check
+   control and the postlin next-operation stay OPEN.
+4. **Windows Q3 on `windows-11`, candidate `bcb70f6e6`** (`c2-native/win-q3-q1-raw/`, `win-q3-q1.log`):
+   - **W9 component proof only (PASS):** the broker creates the output CREATE_NEW and holds it; the toy provider
+     writes only through the duplicated handle; the read-back happens only after the exact launch order,
+     active-zero, exit 0 and the DESIGNED post-witness refusal. control (share READ|WRITE): the medium-IL sibling
+     wrote 4 times and the read-back holds FOREIGN bytes; share-only (share READ, ordinary DACL): every write,
+     append, delete, move open gets sharing violation 32, read-back genuine; protected (share READ + protected
+     DACL): writes get 5, delete/move 32, read-back genuine.
+   - **W10 input confinement: OPEN gaps, native.** Under the plan's restricted token the selected input reads
+     through its held handle, but a file OUTSIDE the selection ALSO reads, and a loopback connect delivers
+     `PROVIDER-NET`. RestrictedSids is 0 on the child and on the parent token. The profile/users listing rows are
+     ERROR_PATH_NOT_FOUND (3), NOT a policy denial (the toy has no profile environment): namespace coverage is NOT
+     claimed. The named-object open is 5.
+   - **W11 CodeGraph 1.6.2 compatibility: UNRESOLVED.** The registry-verified win32-x64 bundle (sha256 `2d971d24`;
+     Codex `B/codex-c2-win32-cg162-independent-registry-review.json`: node.exe `b3094d0b`, cmd `251faa4e`,
+     package.json `d39bfe0c`) runs unmodified. Under the observation-only NT debugger (`ntobserve.py`, int3 on six
+     ntdll stubs, emulating `mov r10, rcx`; no argument changed) `init` exits 0 and opens `codegraph.db` 3 times,
+     `-shm` 4, `-wal` 2, `-journal` 2 (GENERIC_READ|WRITE, share READ|WRITE, OPEN_IF), opens `-wal/-shm/-journal`
+     for DELETE, and creates/opens `codegraph.lock` (an output name the design's list omits). With the broker
+     holding the four names share-READ and NO mediation, `init` exits 1: "attempt to write a readonly database".
+     So the designed mediation must serve repeated opens of one object, the delete lifecycle and the lock name;
+     duplicated handles share one file object (byte-range lock semantics), which is a further risk. No integrated
+     unmodified-provider positive exists.
+   - Windows stays BLOCKED: output authenticity (no NT mediation), input/network confinement (RestrictedSids 0),
+     a broker protected from birth, and the W11 compatibility requirements are release blockers.
+5. **macOS:** not attempted (capacity). C1 and C7 stay refuted, C6 on hold.
+6. **The ONE union re-pin of this batch.** The previous raw tree is archived as `raw-archive/union8-3a0e0342` with
+   its manifest copy. `run_all.sh` returned rc 0 in 51.2 s at HEAD `ccfa248c2` (clean). Each result was checked
+   individually: P11 plain 15/19 and git 18/24 PARITY at the new pins; P3 control accepts foreign bytes, protected
+   only the provider's, signal refuses; P4 tail reads the final write, escape unwitnessed and refused, deadline
+   refused; P7 protected and alias leave the host unchanged, control changes it; P8 control and protected hold,
+   pathwrite refused at linearization and compensated, postlin detected by the harness's named-file digest; P10
+   OK. P3–P10 are HARNESS proofs. `raw/native/` holds the earlier native trees plus `raw/native/q3/` (x86 Q3a and
+   Q3b, Windows Q3 and DEV1, the ARM DEV raw Codex reviewed, alignment, units, bundle manifests, the win32 registry
+   record). **The current manifest `SHA256SUMS` is
+   `799c65746a50ffb2f387db126aaed05d0fdd4a4624b067aa007c6b92898f5a5c` (1371 files: every file under `raw`,
+   `raw-archive` and `scripts` except `__pycache__`; `-c` OK).** Production pins at the union: broker `2e0c6e6b`,
+   binding `488abbe8`, protected owner `5caf58fc`, `project_source_index` `2602e429`, step `701ae93d`, arch
+   `dc443af2`, windows `6788b7d7`, darwin `47be5aab`.
+7. **Harness sha256 (old → new):** `probe.c` `0054dded` → `33bd4f6d`; `x86q.py` `c753475e` → `815a988b`;
+   `verify_x86.py` `c9850562` → `9acbb680`; `run_x86.sh` `25643dde` → `531a04ce`; new `peer8.py` `93cd1107`,
+   `run_p8real.sh` `5af8ce1c`; `peer.py` and `setup_x86.sh` unchanged. Windows: new `winq3.py` `62edc27f`,
+   `winpeer3.py` `0531dd6c`, `winq_common.py` `0587f299`, `ntobserve.py` `e8fadd33`.
+
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64: the MISSING native cells (the P5 full FD-authority table and host control, the P4 escape, P8
-  with the pre-exec old-mm handle and the real core-15 rows), review, the reviewed flag flip, and then the
-  protected step journeys;
-- Windows: IMPLEMENTING the designed broker-owned output-object mechanism (NT debugger-mediated handle
-  duplication), with a native P3-style counter (BLOCKED until then);
+- Linux x86_64: Codex review of Q3b; the postlin next-operation currentness (OPEN: the contained
+  `source-intelligence check` repair must be re-run natively with its unchanged-DB control returning, then bind
+  or refuse the post-commit write); then the reviewed flag flip and the protected step journeys;
+- Windows: the NT-debugger mediation serving the unmodified provider's by-path opens (repeated opens, the
+  delete lifecycle, `codegraph.lock`) with an integrated CodeGraph positive and peer denial; input and network
+  confinement (RestrictedSids 0; outside reads and loopback succeed natively); a broker protected from birth
+  (all BLOCKED; the output-object component exists and W9 passes);
 - macOS: directory creating custody (BLOCKED: C1 and C7 refuted, C6 on hold), output authenticity, the
   Darwin bundle binding and launcher (not implemented);
 - scale and full-repository qualification;
