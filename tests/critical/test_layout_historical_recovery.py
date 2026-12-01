@@ -466,10 +466,15 @@ class ProjectionTests(ProjectionFixture):
         self.assertEqual(sorted(binding["selection"]),
                          ["litai/.literate/a.json", "litai/literate.project.json"])
         retained = {row["path"] for row in result["retained"]}
+        journal = {row["path"] for row in result["retained_journal"]}
         self.assertNotIn("litai/.literate/a.json", retained)
         self.assertIn("litai/.literate/framework-placement-x", retained)
-        self.assertIn("intent.json", retained)
-        self.assertNotIn("original/.literate/a.json", retained)
+        self.assertIn("litai", retained)
+        self.assertIn("intent.json", journal)
+        self.assertNotIn("original/.literate/a.json", journal)
+        # Directories on an effect path are child-checked (rev4 §4).
+        rows = {row["path"]: row for row in result["retained"]}
+        self.assertIn("a.json", rows["litai/.literate"]["governed"])
         self.assertEqual(result, self.project())  # stable while unchanged
 
     def test_placed_node_mismatch_refuses_before_any_effect(self):
@@ -576,11 +581,324 @@ class RefusalTests(Base):
         self.assertEqual(self.code(lambda: hr.require_fact("not-a-recorded-fact")),
                          "project.layout.historical_fact_unverified")
 
-    def test_historical_recover_refuses_before_effects(self):
+    def test_sentinel_is_gone(self):
+        self.assertNotIn("historical_recovery_not_integrated", hr.UNRESOLVED)
+        self.assertFalse(hasattr(hr, "refuse_historical_effects"))
+
+
+class QRuleTests(ProjectionFixture):
+    """I3 + rev4 §4 over the projection's two custody trees."""
+
+    def planned(self):
+        self.build()
+        return self.project()
+
+    def test_unchanged_tree_passes_and_created_names_are_admitted(self):
+        planned = self.planned()
+        self.assertEqual(hr.q_problems(self.root, self.journal, planned), [])
+        (self.root / "litai/.literate/framework-recovery-d0").mkdir()
         self.assertEqual(
-            self.code(lambda: hr.refuse_historical_effects({"compatibility": {"case": "L4"}})),
-            "project.layout.historical_recovery_not_integrated",
-        )
+            hr.q_problems(self.root, self.journal, planned,
+                          {"litai/.literate": ["framework-recovery-d0"]}), [])
+
+    def test_foreign_extra_child_refuses(self):
+        planned = self.planned()
+        (self.root / "litai/.literate/foreign").write_text("x")
+        self.assertIn("foreign child litai/.literate/foreign",
+                      hr.q_problems(self.root, self.journal, planned))
+        self.assertEqual(self.code(lambda: hr.require_q(self.root, self.journal, planned)),
+                         "project.layout.retained_member_changed")
+
+    def test_governed_name_may_leave_protected_may_not(self):
+        planned = self.planned()
+        os.rename(self.root / "litai/.literate/a.json", self.base / "moved")
+        self.assertEqual(hr.q_problems(self.root, self.journal, planned), [])
+        (self.root / "litai/.literate/framework-placement-x").rmdir()
+        problems = hr.q_problems(self.root, self.journal, planned)
+        self.assertTrue(any("framework-placement-x" in p for p in problems), problems)
+
+    def test_consistent_replacement_of_a_journal_control_refuses(self):
+        planned = self.planned()
+        self.replace_same_bytes(self.journal / "intent.json")
+        problems = hr.q_problems(self.root, self.journal, planned)
+        self.assertTrue(any("intent.json" in p for p in problems), problems)
+
+
+class DriverFixture(Base):
+    """Candidate objects of one attempt on a synthetic root/Git admin."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "R"
+        self.git = self.base / "git"
+        (self.root / "litai/.literate").mkdir(parents=True)
+        self.git.mkdir()
+        self.udir = self.base / "S" / "key" / "u"
+        self.udir.mkdir(parents=True, mode=0o700)
+        for path in (self.base / "S", self.base / "S/key", self.udir):
+            os.chmod(path, 0o700)
+        self.binding = {"project_key": "key", "U": "urn:u", "root_node": [1],
+                        "git_admin_node": [2]}
+
+    def attempt(self):
+        attempt, preserved = hr._attempt_for(
+            self.udir, self.binding,
+            lambda n: hr.Coordinates(self.root, self.git, hr.attempt_digest("urn:u", n)))
+        attempt.directory.mkdir(mode=0o700, exist_ok=True)
+        return attempt, preserved
+
+
+class AttemptTests(DriverFixture):
+    def test_open_anchors_every_object_before_effects(self):
+        attempt, preserved = self.attempt()
+        self.assertEqual((attempt.number, preserved), (0, []))
+        hr._open_attempt(attempt, ["framework", "metadata"])
+        for owner in ("framework", "metadata"):
+            path = attempt.coordinates.progress(owner)
+            self.assertTrue((path / "intent.json").is_file())
+            hr.verify_object(hr.read_anchor(attempt.directory, attempt.anchor_name(
+                f"progress-{owner}")), path)
+        self.assertTrue(attempt.coordinates.held.is_dir())
+        again, _ = self.attempt()
+        self.assertEqual(again.number, 0)  # opened: resumed, never re-created
+
+    def test_unopened_attempt_is_preserved_and_a_fresh_one_allocated(self):
+        first, _ = self.attempt()
+        hr._prepare_progress(first, "framework")  # crash before "opened"
+        census = _census(first.coordinates.progress("framework"))
+        second, preserved = self.attempt()
+        self.assertEqual((second.number, preserved), (1, [0]))
+        self.assertNotEqual(second.coordinates.progress("framework"),
+                            first.coordinates.progress("framework"))
+        self.assertEqual(_census(first.coordinates.progress("framework")), census)
+        names = hr._created_names(self.root, self.udir, self.binding, ["framework"])
+        self.assertEqual(len(names["litai/.literate"]), 2)
+
+    def test_replaced_progress_journal_refuses(self):
+        attempt, _ = self.attempt()
+        hr._open_attempt(attempt, ["framework", "metadata"])
+        path = attempt.coordinates.progress("framework")
+        intent = path / "intent.json"
+        sibling = path / "intent.new"
+        sibling.write_bytes(intent.read_bytes())
+        os.chmod(sibling, 0o600)
+        os.replace(sibling, intent)
+        self.assertEqual(self.code(lambda: hr._open_attempt(attempt, ["framework",
+                                                                       "metadata"])),
+                         "project.layout.anchor_object_changed")
+
+    def test_attempts_exhausted(self):
+        for number in range(hr.MAX_ATTEMPTS):
+            hr.allocate_attempt(self.udir, self.binding)
+        self.assertEqual(self.code(self.attempt),
+                         "project.layout.recovery_attempts_exhausted")
+
+
+class TerminalTests(DriverFixture):
+    def opened(self):
+        attempt, _ = self.attempt()
+        hr._open_attempt(attempt, ["framework", "metadata"])
+        return attempt
+
+    def test_record_is_idempotent_and_no_historical_marker_is_written(self):
+        attempt = self.opened()
+        journal = self.root / "litai/.literate/framework-placement-x"
+        journal.mkdir()
+        self.assertFalse(hr.verify_terminal(attempt, "framework", journal))
+        hr.record_terminal(attempt, "framework", journal)
+        hr.record_terminal(attempt, "framework", journal)
+        self.assertTrue(hr.verify_terminal(attempt, "framework", journal))
+        self.assertEqual(list(journal.iterdir()), [])
+
+    def test_crash_after_anchor_before_publish_resumes(self):
+        attempt = self.opened()
+        journal = Path("framework-placement-y")
+        from literate_ai.adapters import exclusive_directory
+
+        original = exclusive_directory.move_file_between_owned_parents_exclusive
+
+        def crash(*args, **kwargs):
+            raise OSError("crash before publish")
+
+        exclusive_directory.move_file_between_owned_parents_exclusive = crash
+        try:
+            with self.assertRaises(OSError):
+                hr.record_terminal(attempt, "framework", journal)
+        finally:
+            exclusive_directory.move_file_between_owned_parents_exclusive = original
+        self.assertFalse(hr.verify_terminal(attempt, "framework", journal))
+        hr.record_terminal(attempt, "framework", journal)
+        self.assertTrue(hr.verify_terminal(attempt, "framework", journal))
+
+    def test_same_bytes_replacement_of_a_terminal_refuses(self):
+        attempt = self.opened()
+        journal = Path("framework-placement-z")
+        hr.record_terminal(attempt, "framework", journal)
+        leaf = attempt.coordinates.progress("framework") / hr._terminal_name(
+            "framework", journal)
+        sibling = leaf.with_name("x.tmp")
+        sibling.write_bytes(leaf.read_bytes())
+        os.chmod(sibling, 0o600)
+        os.replace(sibling, leaf)
+        self.assertEqual(self.code(lambda: hr.verify_terminal(attempt, "framework",
+                                                              journal)),
+                         "project.layout.anchor_object_changed")
+
+    def test_scope_redirects_owner_markers(self):
+        from literate_ai.adapters import project_layout_historical_scope as scope
+
+        seen = []
+        self.assertFalse(scope.scoped_terminal("framework", "/j"))
+        token = scope.enter(lambda owner, path: seen.append((owner, path.name)))
+        try:
+            self.assertTrue(scope.scoped_terminal("catalog-renewal", "/x/j"))
+        finally:
+            scope.leave(token)
+        self.assertEqual(seen, [("catalog-renewal", "j")])
+        self.assertFalse(scope.active())
+
+
+class TransferEffectTests(DriverFixture):
+    def opened_with_copy(self):
+        attempt, _ = self.attempt()
+        hr._open_attempt(attempt, ["metadata"])
+        source = self.root / "litai/.literate/a.json"
+        source.write_text("copy")
+        os.chmod(source, 0o644)
+        held = hr._live(self.root, "litai/.literate/a.json")
+        fresh = {**held.facts(), "node": held.node}
+        target = attempt.coordinates.held / "copies/.literate/a.json"
+        return attempt, source, target, fresh
+
+    def test_transfer_preserves_node_and_records_post_facts(self):
+        attempt, source, target, fresh = self.opened_with_copy()
+        post = hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        self.assertFalse(source.exists())
+        info = os.lstat(target)
+        self.assertEqual([info.st_dev, info.st_ino, info.st_mode], fresh["node"])
+        self.assertEqual(hr._transfer(attempt, 0, source, target, fresh, lambda: None),
+                         post)  # resume after done
+
+    def test_crash_after_rename_before_done_resumes(self):
+        attempt, source, target, fresh = self.opened_with_copy()
+        from literate_ai.adapters import exclusive_directory
+
+        original = exclusive_directory.move_file_between_owned_parents_exclusive
+
+        def rename_then_crash(src, dst, **kwargs):
+            original(src, dst, **kwargs)
+            raise OSError("crash after rename")
+
+        exclusive_directory.move_file_between_owned_parents_exclusive = rename_then_crash
+        try:
+            with self.assertRaises(OSError):
+                hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        finally:
+            exclusive_directory.move_file_between_owned_parents_exclusive = original
+        hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        self.assertTrue(target.is_file())
+
+    def test_source_change_before_transfer_refuses_without_write(self):
+        attempt, source, target, fresh = self.opened_with_copy()
+        os.utime(source, ns=(5, 5))
+        before = _census(self.base)
+        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
+                                                        fresh, lambda: None)),
+                         "project.layout.source_changed")
+        self.assertEqual(_census(self.base), before)
+
+    def test_held_membership_detects_foreign_and_replaced_members(self):
+        attempt, source, target, fresh = self.opened_with_copy()
+        post = hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        rows = [{"to": str(target), "post": post}]
+        held = attempt.coordinates.held
+        self.assertEqual(hr._held_membership(held, rows), [])
+        (held / "copies/extra").write_text("x")
+        self.assertTrue(any("foreign" in p for p in hr._held_membership(held, rows)))
+        (held / "copies/extra").unlink()
+        sibling = target.with_name("t.tmp")
+        sibling.write_bytes(target.read_bytes())
+        os.chmod(sibling, 0o644)
+        os.replace(sibling, target)
+        self.assertTrue(any("changed" in p for p in hr._held_membership(held, rows)))
+
+
+class FreshSelectionTests(ProjectionFixture):
+    def restore(self):
+        """Model M4: original/ slots renamed back to the root."""
+        for path in self.intent["files"]:
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(self.journal / "original" / path, target)
+
+    def test_closure_equal_after_m4(self):
+        self.build()
+        planned = self.project()
+        # A manifest copy and the restored manifest coexist only in this
+        # synthetic model; the selection compares facts, not discovery.
+        self.restore()
+        fresh = hr._fresh_selection(self.root, self.intent, planned)
+        self.assertEqual(fresh, planned["binding"]["selection"])
+
+    def test_copy_changed_after_planning_refuses(self):
+        self.build()
+        planned = self.project()
+        self.restore()
+        os.utime(self.root / "litai/.literate/a.json", ns=(7, 7))
+        self.assertEqual(self.code(lambda: hr._fresh_selection(self.root, self.intent,
+                                                               planned)),
+                         "project.layout.source_changed")
+
+    def test_restored_original_changed_refuses(self):
+        self.build()
+        planned = self.project()
+        self.restore()
+        self.replace_same_bytes(self.root / ".literate/a.json")
+        self.assertEqual(self.code(lambda: hr._fresh_selection(self.root, self.intent,
+                                                               planned)),
+                         "project.layout.source_changed")
+
+
+class AnchorStateTests(DriverFixture):
+    class _Coordination:
+        scope = "git-toplevel"
+
+        def __init__(self, git):
+            self.container = git
+            self.journal = git / "literate-layout-migration"
+
+    def test_absent_project_key_is_none_and_scope_is_typed(self):
+        state_root = self.base / "state"
+        state_root.mkdir(mode=0o700)
+        environment = {"LITAI_STATE_DIR": str(state_root), "HOME": str(self.base)}
+        coordination = self._Coordination(self.git)
+        self.assertIsNone(hr.historical_anchor_state(self.root, coordination, environment))
+        coordination.scope = "no-git"
+        self.assertIsNone(hr.historical_anchor_state(self.root, coordination, environment))
+        self.assertEqual(self.code(lambda: hr._key_directory(self.root, coordination,
+                                                             environment)),
+                         "project.layout.historical_coordination_scope")
+
+    def test_active_then_protecting(self):
+        state_root = self.base / "state"
+        state_root.mkdir(mode=0o700)
+        environment = {"LITAI_STATE_DIR": str(state_root), "HOME": str(self.base)}
+        coordination = self._Coordination(self.git)
+        anchor_root, _git, key = hr._key_directory(self.root, coordination, environment)
+        body = {"schema": "x", "chain": []}
+        from literate_ai.contracts import canonical_identity
+
+        orphan = {**body, "update_plan_identity": canonical_identity(body).uri}
+        udir = key / hr.plan_digest(orphan["update_plan_identity"])
+        hr.create_anchor_suffix(anchor_root.parent, udir)
+        hr._write_planned(udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan,
+                                 "projection": {}})
+        state = hr.historical_anchor_state(self.root, coordination, environment)
+        self.assertEqual(state["active"]["planned"]["orphan"], orphan)
+        hr._write_exclusive(udir, hr.COMPLETE_NAME, {"U": orphan["update_plan_identity"]})
+        state = hr.historical_anchor_state(self.root, coordination, environment)
+        self.assertIsNone(state["active"])
+        self.assertEqual(len(state["protecting"]), 1)
 
 
 @unittest.skipUnless(
@@ -590,10 +908,11 @@ class RefusalTests(Base):
 class AuthenticAcceptanceTests(unittest.TestCase):
     """P1-P4 (rev10): on the SAME authentic root, ``litai update`` reports
     recovery-required with U; ``--recover --acknowledge --expect-plan U``
-    completes; a fresh plan and full apply succeed. Expected to FAIL at the
-    recover step (``historical_recovery_not_integrated``) until the scoped
-    recoveries land and the UNRESOLVED items are closed; typed refusals stay
-    separate negatives."""
+    completes; a fresh plan and full apply succeed. The recover step is
+    implemented (A1, M1-a, transfers into H); the fresh plan is expected to
+    refuse ``historical_retained_update_owners`` (A3-A5/C1 not yet in the
+    successor owners) and archival ``historical_metadata_journal_retained``
+    (§7.5) until those UNRESOLVED items close; never reported as a pass."""
 
     def test_recover_then_full_update(self):
         from tests.critical.test_update_layout_cli import invoke

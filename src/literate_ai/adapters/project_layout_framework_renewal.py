@@ -1286,7 +1286,12 @@ def recover_framework_renewals(root, expected, frame_journal, frame, lease, name
                 )
                 _guard(root, journal, record, frame_journal, frame, lease, namespace)
         if not os.path.lexists(journal / "rolled-back"):
-            _write_marker(journal, record, "rolled-back")
+            from literate_ai.adapters.project_layout_historical_scope import (
+                scoped_terminal,
+            )
+
+            if not scoped_terminal("framework-renewal", journal):
+                _write_marker(journal, record, "rolled-back")
         filesystem._flush(journal)
         _guard(root, journal, record, frame_journal, frame, lease, namespace)
 

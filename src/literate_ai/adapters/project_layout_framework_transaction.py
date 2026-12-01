@@ -1325,7 +1325,14 @@ def recover_framework_authority(root, expected):
             if _state(root, journal, source, row) != "original":
                 _fail("original framework input was not restored exactly")
         if not os.path.lexists(journal / "rolled-back"):
-            _write_marker(journal, intent, "rolled-back")
+            # §7.3 (rev5 §1.6): inside the scoped historical recovery the
+            # terminal state is recorded in the candidate's progress journal.
+            from literate_ai.adapters.project_layout_historical_scope import (
+                scoped_terminal,
+            )
+
+            if not scoped_terminal("framework", journal):
+                _write_marker(journal, intent, "rolled-back")
         filesystem._flush(journal)
         _current(root, journal, intent, lease, namespace)
     return decode_framework_authority_result(

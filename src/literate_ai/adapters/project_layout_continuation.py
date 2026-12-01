@@ -2878,7 +2878,12 @@ def _bind_catalog_recovery(query):
                     if _entry_state(root, journal, source, entry) != "original":
                         _fail("recovery_conflict", "catalog original was not restored")
                 if not marker_present(journal, intent, "rolled-back"):
-                    _write_marker(journal, intent, "rolled-back")
+                    from literate_ai.adapters.project_layout_historical_scope import (
+                        scoped_terminal,
+                    )
+
+                    if not scoped_terminal("catalog", journal):
+                        _write_marker(journal, intent, "rolled-back")
                 _owner()._flush(journal)
                 _current(
                     root,

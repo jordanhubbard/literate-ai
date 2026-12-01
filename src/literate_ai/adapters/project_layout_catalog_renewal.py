@@ -1095,7 +1095,12 @@ def recover_catalog_renewals(root, parent, intent, namespace, *, successor=None)
                     successor=successor,
                 )
         if not _marker_present(journal, record, "rolled-back"):
-            _write_marker(journal, record, "rolled-back")
+            from literate_ai.adapters.project_layout_historical_scope import (
+                scoped_terminal,
+            )
+
+            if not scoped_terminal("catalog-renewal", journal):
+                _write_marker(journal, record, "rolled-back")
             filesystem._flush(journal)
 
 

@@ -1027,6 +1027,21 @@ def _read_selection(
         plan, selection = plan_contained_catalog_continuation(root, references)
         return plan, coordination, {"catalog_continuation": selection}
     if _owner_call("os.path.lexists", os.path.lexists, coordination.journal):
+        # §7.3 (rev10 A3): a singleton occupied by a PROTECTED historical
+        # journal (a completed, host-anchored historical recovery) is not a
+        # pending migration; the fresh update V is refused typed here, before
+        # any write, until A3-A5/C1 land in the owners.
+        from literate_ai.adapters.project_layout_historical_recovery import (
+            historical_anchor_state,
+            refuse_unresolved,
+        )
+
+        historical = historical_anchor_state(root, coordination)
+        if historical is not None and historical["protecting"]:
+            refuse_unresolved(
+                "historical_retained_update_owners",
+                f"protected: {coordination.journal}",
+            )
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
     required = _required_sources(files)

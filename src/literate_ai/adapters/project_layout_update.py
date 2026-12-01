@@ -711,6 +711,16 @@ def _orphan_renewal(
     return result
 
 
+def _historical_state(root: Path, coordination):
+    """The host-anchored §7.3 historical recovery state (read-only), or None
+    when no anchor exists for this project."""
+    from literate_ai.adapters.project_layout_historical_recovery import (
+        historical_anchor_state,
+    )
+
+    return historical_anchor_state(Path(root), coordination)
+
+
 def _historical_renewals(literate: Path, framework, catalog, refusal) -> list:
     """(owner, schema) of every renewal journal of this chain, read by the
     bounded owner-intent reader, for the closed historical shape match. A
@@ -941,10 +951,13 @@ def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict |
                 "historical-M1-a" if row["owner"] == "metadata" else "historical-A1"
             )
     # ``observed`` (progress and closing records) is reported, never bound.
+    # ``historical`` (the complete read-only projection U's compatibility
+    # binding names) is carried for ``--recover`` only, never bound or shown.
     return {
         **body,
         "update_plan_identity": canonical_identity(body).uri,
         "observed": observed,
+        **({} if historical is None else {"historical": historical}),
     }
 
 
@@ -966,6 +979,24 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
         snapshot = ProjectConfigurationStore.discover(selected)
     except ProjectError as exc:
         if exc.code == "project.manifest_ambiguous":
+            # §7.3: between M4 (root originals restored) and the transfer of
+            # the produced copies, BOTH manifests exist by design; an ACTIVE
+            # anchored historical recovery still reports its anchored U.
+            try:
+                historical = _historical_state(
+                    selected, layout_coordination(selected)
+                )
+            except (ProjectLayoutPlanError, OSError, ValueError):
+                historical = None
+            if historical is not None and historical["active"] is not None:
+                recorded = historical["active"]["planned"]["orphan"]
+                return LayoutState(
+                    RECOVERY_REQUIRED,
+                    selected,
+                    (recorded["reason"], "historical recovery in progress"),
+                    update_plan_identity=recorded["update_plan_identity"],
+                    recovery_plan=recorded,
+                )
             return LayoutState(BLOCKED, selected, (exc.code,))
         raise
     if snapshot is None:
@@ -996,6 +1027,36 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
             update_plan_identity=envelope["update_plan_identity"],
         )
     if _exists(coordination.journal):
+        # §7.3 historical compatibility (rev10 §3.6): a host-anchored
+        # historical recovery for this project decides first. ACTIVE: the
+        # user-visible U is the ANCHORED planned identity (stable across
+        # progress). PROTECTING: the retained historical metadata journal is
+        # U's protected Q (A3); the fresh update is refused typed until
+        # A3-A5/C1 land in the successor owners.
+        try:
+            historical = _historical_state(root, coordination)
+        except ProjectLayoutPlanError as exc:
+            return LayoutState(BLOCKED, root, (exc.code,))
+        if historical is not None and historical["active"] is not None:
+            recorded = historical["active"]["planned"]["orphan"]
+            return LayoutState(
+                RECOVERY_REQUIRED,
+                root,
+                (recorded["reason"], "historical recovery in progress"),
+                update_plan_identity=recorded["update_plan_identity"],
+                recovery_plan=recorded,
+            )
+        if historical is not None and historical["protecting"]:
+            # A3-A5/C1 are not yet in the successor owners: the fresh update
+            # is refused typed (UNRESOLVED, never a success) before planning.
+            return LayoutState(
+                BLOCKED,
+                root,
+                (
+                    "project.layout.historical_retained_update_owners",
+                    "historical retention protected",
+                ),
+            )
         completed = _exists(coordination.journal / "completed")
         # int15 (row 16, §7.3): owner journals without an envelope. A native
         # close that BEGAN (staging, anchor, published control journal or
@@ -1017,6 +1078,7 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
                 legacy=_legacy_detail(exc),
             )
         if orphan is not None:
+            orphan = {key: value for key, value in orphan.items() if key != "historical"}
             return LayoutState(
                 RECOVERY_REQUIRED,
                 root,
@@ -3039,7 +3101,31 @@ def recover_update_layout(
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
-        if envelope is None and _exists(coordination.journal):
+        historical = (
+            _historical_state(root, coordination)
+            if envelope is None and _exists(coordination.journal)
+            else None
+        )
+        if historical is not None and historical["active"] is not None:
+            # §7.3: resume the ANCHORED historical U (never re-derived from a
+            # tree its own progress has changed).
+            return _recover_orphan(
+                root,
+                selected,
+                historical["active"]["planned"]["orphan"],
+                expected,
+                coordination,
+                locks,
+            )
+        if historical is not None and historical["protecting"]:
+            if any(
+                row["planned"]["orphan"]["update_plan_identity"] == expected
+                for row in historical["protecting"]
+            ):
+                _fail("recovery_unavailable", "the historical recovery is complete")
+        if envelope is None and _exists(coordination.journal) and not (
+            historical is not None and historical["protecting"]
+        ):
             # int15 (§7.3): owner journals without an envelope. Re-derived
             # under the layout lock; ``None`` (row-16 PARTIAL) falls through.
             orphan = orphan_recovery_plan(
@@ -3162,20 +3248,48 @@ def _recover_orphan(root, selected, orphan, expected, coordination, locks) -> di
 
     if orphan["update_plan_identity"] != expected:
         _fail("plan_stale", "the retained owner journals bind another recovery plan")
-    if "compatibility" in orphan:
-        # §7.3 historical U, re-derived and matched under the layout lock.
-        # Its scoped recoveries are not implemented: refuse typed BEFORE the
-        # lifecycle coordinate or any payload write (never a success).
-        from literate_ai.adapters.project_layout_historical_recovery import (
-            refuse_historical_effects,
-        )
-
-        refuse_historical_effects(orphan)
     locks.enter_context(
         hold_lifecycle_lock_coordinate(
             _lifecycle_coordinate(root, root), operation="update.recover"
         )
     )
+    if "compatibility" in orphan:
+        # §7.3 historical U (rev10): the scoped A1 owner recoveries, M1-a,
+        # the fresh selection and the transfers into H, under the private
+        # host anchors. Typed refusals propagate; success only when every
+        # step verified and ``recovery-complete.json`` was written.
+        from literate_ai.adapters.project_layout_historical_recovery import (
+            recover_historical,
+        )
+
+        outcome = recover_historical(root, orphan, coordination)
+        return {
+            "schema": RESULT_SCHEMA,
+            "status": "recovered",
+            "update_plan_identity": expected,
+            "envelope_identity": None,
+            "recovery_plan": {
+                key: value for key, value in orphan.items() if key != "historical"
+            },
+            "steps": [],
+            "compensation": outcome.get("steps", []),
+            "historical": {
+                key: value for key, value in outcome.items() if key != "steps"
+            },
+            "full_containment": False,
+            "pending_qualification": None,
+            "pending_qualification_unrecorded": {
+                "code": "project.layout.pending_qualification_unrecorded",
+                "reason": (
+                    "the historical recovery records no pending aggregate; "
+                    "plan the update again to list them"
+                ),
+            },
+            "qualification": False,
+            "writes": True,
+            "exit_status": 0,
+            "retained": _retained_artifacts(coordination),
+        }
     by_name = {step.name: step for step in selected}
     chain = [tuple(row) for row in orphan["chain"]]
     rows, complete = [], True
