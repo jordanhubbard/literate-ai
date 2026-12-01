@@ -1784,10 +1784,10 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
 | Item | State | Dependency / next step |
 |---|---|---|
 | Output objects (held share-READ, duplicated) | IMPLEMENTED-UNQUALIFIED; native W9 COMPONENT PASS | W13 integrated positive |
-| 2c NT mediation: decision core, debug-loop protocol | IMPLEMENTED-UNQUALIFIED (mock) | Win32 ports and wiring NOT IMPLEMENTED; W13 |
+| 2c NT mediation: decision core, debug-loop protocol | IMPLEMENTED-UNQUALIFIED (mock) | item 10: Win32 ports and wiring IMPLEMENTED-UNQUALIFIED, NEVER EXECUTED; W13 |
 | 2c named objects / IPC (same-user gap) | IMPLEMENTED-UNQUALIFIED (mock), sticky refusal | W13-named-event, W13-census |
 | Candidate (c) revision 2 (default DACL, token object, desktop OWNER RIGHTS) | IMPLEMENTED-UNQUALIFIED (plan), NOT WIRED | W12 c2 rows, W13-peer-thread-hijack, W15-own-thread-reopen |
-| Bundle custody (Q5) | IMPLEMENTED-UNQUALIFIED; DEFECT found (creating write handle blocks image load) | repair DESIGN-ONLY; W13-bundle-image-load |
+| Bundle custody (Q5) | IMPLEMENTED-UNQUALIFIED; DEFECT found (creating write handle blocks image load) | item 10: two-hold seal IMPLEMENTED-UNQUALIFIED (share-rule model); W13-bundle-seal-share, W13-bundle-image-load |
 | 2a input confinement | IMPLEMENTED-UNQUALIFIED, insufficient | superseded by (c)/c2 + 2c; native W10/W12 |
 | 2b network, mediation layer | IMPLEMENTED-UNQUALIFIED (cooperative) | W14-mediated-afd |
 | 2b network, kernel layer | DESIGN-ONLY (unknown) | W14 AFD rows; otherwise INFEASIBLE without a new principal (AppContainer) or admin |
@@ -1834,6 +1834,67 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
    the three suites give "149 run, 2 skipped, OK, 0.256 s, RC 0" (`tmp/c2-q7-raw/dev3.log` `675b7c9d…`). The
    pinned modules are unchanged, so there was no re-pin. Finding 5's closure awaits Codex's replay of this
    repair.
+10. **The native bridge, written and never executed** (`a4b795b8d`, then `9d708f0d2`). Codex's replay
+    `B/codex-c2-q7-exact-status-repair-replay.json` closed finding 5 narrowly; the six-finding repair batch is
+    CLOSED at MOCK/source scope only. Nothing here ran on Windows, because worker cleanup is not authorized.
+    - **Win32 ports (IMPLEMENTED-UNQUALIFIED, NEVER EXECUTED).**
+      - `Win32DebugPorts`: debug events, exact-count memory access and stub heads, and an aligned x64 CONTEXT
+        round trip that preserves every byte it does not mediate. It NEVER calls `OpenThread` (Codex native-port
+        review): it caches the debugger-granted `hThread` of CREATE_PROCESS and CREATE_THREAD events by thread
+        id, and forgets it on EXIT_THREAD and EXIT_PROCESS without closing it, because the system owns it.
+      - `Win32MediationPorts`: relative `NtCreateFile` with reparse points not followed; output objects created
+        share READ with the protected DACL, plus DELETE on the broker's own handle so it can retire them;
+        duplication into P; the identity oracle by duplicating out of P; truncate, cursor reset, retire by
+        `FILE_RENAME_INFO`, and the attribute answers.
+      - Evidence is fake-DLL layout and call order only. The fake now DENIES `OpenThread`. The tests cover the
+        initial thread, a worker, thread exit and thread-id reuse.
+    - **Wiring (IMPLEMENTED-UNQUALIFIED).** `MediatedWindowsBroker` runs: job, the c2 token,
+      `CREATE_SUSPENDED|DEBUG_ONLY_THIS_PROCESS` (the new `WindowsLaunchPlan.creation_flags`, default 0), assign
+      (on failure, terminate and witness), resume, the debug loop, active-zero, then the census. It ALWAYS ends
+      in a typed refusal: `provider_refused` on a sticky refusal or a non-zero exit, otherwise
+      `confinement_unavailable` for 2d. It never reads an output. `require_windows_support` still refuses, and
+      the flags are unchanged.
+    - **Bundle image-load defect: REPAIRED in source (UNQUALIFIED), with two holds and never DELETE.**
+      - The first repair asked for `GENERIC_READ|DELETE` while the share-READ creating handle was live. That is
+        sharing violation 32 (Codex `codex-c2-bundle-seal-delete-sharing-counter`).
+      - **Create.** The file is created holding only a SECURITY hold (`READ_CONTROL|WRITE_DAC|SYNCHRONIZE|`
+        `FILE_READ_ATTRIBUTES`). That is no data access, so it takes no part in sharing.
+      - **Write.** A writer is opened relative to the held parent with share READ, which proves no other writer
+        exists at that moment. It writes, sets EOF and reads the bytes back.
+      - **Seal.** Through the security hold, the broker sets the sealed DACL `D:P(A;;RC;;;OW)(A;;FRFX;;;<user>)`
+        plus the RESTRICTED read grant: no user write and no DELETE. It then opens the read-only data hold
+        (`GENERIC_READ`, share READ|WRITE) WHILE THE WRITER IS STILL OPEN, and only then closes the writer.
+      - **Release.** Revoke by the security hold, close both holds, retain the stage.
+      - **Share-rule model** (`share_violation`). Replaying the EXACT old and new argument tuples: the old flow
+        gives 32 at both the seal and the image load; the new flow passes; a peer DELETE open gives 32.
+      - **Stated residual.** Between the create and the writer's open, the pre-seal DACL lets the user write.
+        The default stream is fully overwritten, EOF set and read back. A named stream is refused by 2c.
+      - Native rows: W13-bundle-seal-share and W13-bundle-image-load.
+    - **System32 table.** `SYSTEM32_REVIEWED_DIRECT_IMPORTS` holds the direct imports of the reviewed win32
+      tgz (`2d971d24`): node.exe `b3094d0b` and the addon `45ece7c1`. `pe_direct_imports` parses them as data
+      only, and an opt-in test re-derives the table from the tgz exactly. API-set names are excluded. An
+      unlisted System32 image is a sticky refusal: the transitive closure comes only from the W13 census,
+      after review.
+    - **Tests.** `fcntl` is now imported only inside the POSIX-only test. The detached focused run (windows_nt,
+      windows_bundle, platforms, qualification_entry, opt-in tgz) gave "195 run, 2 skipped, OK, 16.639 s,
+      RC 0" (`tmp/c2-q7-raw/dev5.log`).
+    - **sha256.**
+
+      | File | sha256 |
+      |---|---|
+      | `source_intelligence_windows_nt` | `f0f9d32f02e8d8b22aeaf15348cb2a31c60557ddc6cfc2ce20d900f1dfba8983` |
+      | `source_intelligence_windows` (`421af284` →) | `33e0c47712ed5a1fb49a87788f622f20e6321373bb8134f7b9b0f99e4be07a95` |
+      | NT tests | `241ceafe…` |
+      | bundle tests | `6f94609d…` |
+
+    - **Union.** A pinned module (`source_intelligence_windows`) changed, so the union P11 pin (`421af284`) NO
+      LONGER COVERS HEAD. The ONE re-pin, which also adds `source_intelligence_windows_nt` to P11, is deferred
+      until Codex's review of the native bridge closes, so no second re-pin is needed. Manifest `162205f1` is
+      unchanged.
+    - **Still NOT implemented:**
+      - the private window station/desktop creation;
+      - the reviewed transitive System32/KnownDlls tables (W13 census);
+      - a per-open byte-range-lock Key.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
