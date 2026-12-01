@@ -536,6 +536,9 @@ def run_fresh_unit(
                 if reason is not None:
                     return FreshUnitRun(None, reason, runs)
                 continue
+            # The terminal result counts only inside the original deadline.
+            if deadline - clock() <= 0:
+                return FreshUnitRun(None, "deadline_expired", runs, inventory)
             return FreshUnitRun(result, None, runs, inventory, closure, answers)
     finally:
         shutil.rmtree(owned, ignore_errors=True)

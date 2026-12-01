@@ -370,6 +370,15 @@ def observe_project_documentation_unit(
         documentation_total_byte_limit,
     )
 
+    if not timeout_seconds > 0:
+        raise ValueError("documentation unit timeout must be positive")
+    # ONE absolute expiry, fixed at entry: capture, every child, every
+    # recheck and the returned result all live inside it. Never reset.
+    deadline = clock() + timeout_seconds
+    if deadline_monotonic is not None:
+        if type(deadline_monotonic) not in (int, float):
+            raise ValueError("documentation unit deadline must be a number")
+        deadline = min(deadline, deadline_monotonic)
     contract = documentation_unit_contract_identity()
     io: list[tuple[str, str, str, int]] = []
 
@@ -414,6 +423,8 @@ def observe_project_documentation_unit(
             return unknown(exc.reason)
         except (PinnedInputClosureError, OSError, ValueError) as exc:
             return unknown(f"capture:{getattr(exc, 'code', type(exc).__name__)}")
+        if deadline - clock() <= 0:
+            return unknown("deadline_expired")
         documents = {
             path: content
             for path, content in captured.items()
@@ -474,9 +485,9 @@ def observe_project_documentation_unit(
             on_need=on_need,
             answers=answers,
             toolchain=toolchain,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=max(deadline - clock(), 1e-9),
             clock=clock,
-            deadline_monotonic=deadline_monotonic,
+            deadline_monotonic=deadline,
         )
         values = {"child_runs": run.child_runs, "loaded_modules": run.loaded_modules}
         if run.result is None:
@@ -517,6 +528,9 @@ def observe_project_documentation_unit(
             source, destination = key.split("\0", 1)
             if answer(source, destination) != served:
                 return unknown("resolution_changed", **values)
+        # No observed result after the original expiry, however late it lands.
+        if deadline - clock() <= 0:
+            return unknown("deadline_expired", **values)
         return DocumentationUnitObservation(
             outcome,
             None,

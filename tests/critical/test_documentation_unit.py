@@ -421,6 +421,53 @@ class FreshDocumentationUnitTests(unittest.TestCase):
         self.assertEqual(observation.reason, "deadline_expired")
         self.assertEqual(observation.child_runs, 0)
 
+    def test_expiry_after_the_terminal_child_is_never_an_observed_result(self):
+        # Codex counter (codex-r2-documentation-final-deadline-counter.json):
+        # real children, then the clock passes the ORIGINAL deadline before the
+        # parent's final rechecks. The observer must refuse, never PASS.
+        from literate_ai.adapters import documentation_unit as unit
+
+        root = _fixture(self)
+        now = [100.0]
+        original = unit.run_fresh_unit
+
+        def run_then_expire(*args, **kwargs):
+            run = original(*args, **kwargs)
+            self.assertIsNotNone(run.result)
+            now[0] = 1000.0
+            return run
+
+        with patch.object(unit, "run_fresh_unit", run_then_expire):
+            observation = self.observe(
+                root, clock=lambda: now[0], deadline_monotonic=160.0
+            )
+        self.assertTrue(observation.unknown)
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertEqual(observation.child_runs, 2)
+
+    def test_fresh_runner_refuses_a_terminal_child_after_expiry(self):
+        from literate_ai.adapters.builders import _process
+
+        root = _fixture(self)
+        now = [100.0]
+        original = _process.run_bounded_process
+
+        def child_then_expire(*args, **kwargs):
+            completed = original(*args, **kwargs)
+            # Expire only after the terminal child (its header says the
+            # resolutions were already requested), so only the runner's own
+            # final check can refuse it.
+            if b'"requested": true' in (kwargs.get("input_bytes") or b""):
+                now[0] = 1000.0
+            return completed
+
+        with patch.object(_process, "run_bounded_process", child_then_expire):
+            observation = self.observe(
+                root, clock=lambda: now[0], deadline_monotonic=160.0
+            )
+        self.assertEqual(observation.reason, "deadline_expired")
+        self.assertEqual(observation.child_runs, 2)
+
     def test_held_capabilities_are_released_on_every_path(self):
         from literate_ai.adapters import documentation_unit as unit
 

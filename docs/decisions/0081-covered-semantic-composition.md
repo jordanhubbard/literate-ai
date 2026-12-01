@@ -345,6 +345,13 @@ Results follow the row-9 verdict contract (`row9_roadmap_subgate`):
 The fresh-only runner already honours an enclosing `deadline_monotonic`. On an
 expired deadline it returns `deadline_expired` before starting any child.
 
+The documentation observer fixes ONE absolute expiry at entry. The capture,
+every child restart, the module, data and resolution rechecks, and the
+returned result all share it. Both the observer and `run_fresh_unit` re-check
+it before returning any observed result. A terminal child that finishes after
+the original expiry is the distinct refusal, never a PASS (this is the
+regression for the Codex final-deadline counter).
+
 ### Trust and signer scope
 
 - **Trust domains.** The ADR 0078 development trust is a DISTINCT feature
