@@ -277,6 +277,21 @@ def _validated(directory: Path, root: Path) -> dict:
             )
         ):
             raise ValueError("envelope bindings differ")
+        # §7.3 rev10 §3.3 (queued repair; evidence: Codex in-memory decoder
+        # counterexample): the record's publication node is COMPARED with the
+        # live directory node. The stage is renamed to the final (and later the
+        # archive) coordinate, which preserves the node, so a same-bytes copy
+        # at another coordinate or a re-created directory refuses here.
+        if schema == SCHEMA:
+            from literate_ai.adapters.exclusive_directory import directory_node
+
+            recorded = value.get("node")
+            if (
+                type(recorded) is not list
+                or len(recorded) != 3
+                or list(directory_node(directory)) != recorded
+            ):
+                raise ValueError("envelope node differs from its publication node")
         names = set(os.listdir(directory))
         if names - {_RECORD, _STAGING, *_MARKERS}:
             raise ValueError("envelope gained unknown entries")
