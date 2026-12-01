@@ -266,6 +266,8 @@ def _pending_root_archival(root: Path, coordination) -> dict | None:
 
 ORPHAN_RECOVERY_SCHEMA = "literate-ai/project-layout-owner-recovery@1"
 NATIVE_CLOSE_NOT_FINALIZED = "native close not finalized"
+HISTORICAL_RETENTION_PROTECTED = "historical retention protected"
+HISTORICAL_JOURNAL_RETAINED = "project.layout.historical_metadata_journal_retained"
 METADATA_NOT_TERMINAL = "metadata journal is not terminal"
 # Owner coordinates under ``litai/.literate`` whose chain binding cannot be
 # proved without an envelope (content: an opaque plan identity bound only by
@@ -721,6 +723,25 @@ def _historical_state(root: Path, coordination):
     return historical_anchor_state(Path(root), coordination)
 
 
+def _historical_protection(root: Path, protects: list | None = None):
+    """The PROTECTING retention of this root (§7.3 rev10 §3.6), re-validated
+    with the child-set rule; when ``protects`` is given (V's bound records)
+    the live anchors must bind exactly those. Refuses typed."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        load_retention,
+        revalidate,
+    )
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+
+    retention = load_retention(Path(root), layout_coordination(Path(root)))
+    if retention is None:
+        _fail("recovery_unanchored", "the protecting historical anchors are gone")
+    if protects is not None and retention.binding() != protects:
+        _fail("anchor_invalid", "the protecting anchors are not the ones V bound")
+    revalidate(retention)
+    return retention
+
+
 def _historical_renewals(literate: Path, framework, catalog, refusal) -> list:
     """(owner, schema) of every renewal journal of this chain, read by the
     bounded owner-intent reader, for the closed historical shape match. A
@@ -1026,13 +1047,15 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
             (f"update envelope is {envelope['state']}",),
             update_plan_identity=envelope["update_plan_identity"],
         )
+    protected = False
     if _exists(coordination.journal):
         # §7.3 historical compatibility (rev10 §3.6): a host-anchored
         # historical recovery for this project decides first. ACTIVE: the
         # user-visible U is the ANCHORED planned identity (stable across
         # progress). PROTECTING: the retained historical metadata journal is
-        # U's protected Q (A3); the fresh update is refused typed until
-        # A3-A5/C1 land in the successor owners.
+        # U's protected Q, never a pending migration (A3): every Q row is
+        # re-validated (I3, read-only) and the root is then classified
+        # normally, so a legacy root reports LEGACY with protected retention.
         try:
             historical = _historical_state(root, coordination)
         except ProjectLayoutPlanError as exc:
@@ -1047,16 +1070,20 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
                 recovery_plan=recorded,
             )
         if historical is not None and historical["protecting"]:
-            # A3-A5/C1 are not yet in the successor owners: the fresh update
-            # is refused typed (UNRESOLVED, never a success) before planning.
-            return LayoutState(
-                BLOCKED,
-                root,
-                (
-                    "project.layout.historical_retained_update_owners",
-                    "historical retention protected",
-                ),
+            from literate_ai.adapters.project_layout_historical_retention import (
+                load_retention,
+                rows_unchanged,
             )
+
+            try:
+                rows_unchanged(load_retention(root, coordination))
+            except (ProjectLayoutPlanError, OSError) as exc:
+                code = getattr(exc, "code", "project.layout.retained_member_changed")
+                return LayoutState(
+                    BLOCKED, root, (code, HISTORICAL_RETENTION_PROTECTED)
+                )
+            protected = True
+    if _exists(coordination.journal) and not protected:
         completed = _exists(coordination.journal / "completed")
         # int15 (row 16, §7.3): owner journals without an envelope. A native
         # close that BEGAN (staging, anchor, published control journal or
@@ -1108,7 +1135,9 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
     if provenance != "derived":
         return LayoutState(BLOCKED, root, ("project.layout.provenance_invalid",))
     if legacy:
-        return LayoutState(LEGACY, root)
+        return LayoutState(
+            LEGACY, root, (HISTORICAL_RETENTION_PROTECTED,) if protected else ()
+        )
     baseline = json.loads((context.framework_root / _INITIALIZATION[1]).read_bytes())
     findings, unknown = audit_root(
         root, declared=declared, root_literate_is_application=True
@@ -1826,6 +1855,10 @@ def _plan_update_layout(
     else:
         plan["applicable"] = False
     plan["project_id"] = _project_id(root)
+    if HISTORICAL_RETENTION_PROTECTED in state.reasons:
+        # §7.3 rev10 §3.6: V binds d(U) and U's anchor identities (the
+        # protecting records in the host state root), never project data.
+        plan["historical_protects"] = _historical_protection(root).binding()
     plan["update_plan_identity"] = canonical_identity(
         {
             "steps": [
@@ -1841,6 +1874,11 @@ def _plan_update_layout(
             **(
                 {"local_edit_dispositions": plan["local_edit_dispositions"]}
                 if plan.get("local_edit_dispositions")
+                else {}
+            ),
+            **(
+                {"historical_protects": plan["historical_protects"]}
+                if "historical_protects" in plan
                 else {}
             ),
         }
@@ -2310,6 +2348,9 @@ def apply_update_layout(
             )
             retirement_owner = consumer_plans[0].owner
         coordination = layout_coordination(root)
+        if "historical_protects" in plan:
+            # rev4 §4 (d): V apply start re-validates Q against U's anchors.
+            _historical_protection(root, plan["historical_protects"])
         # PARTIAL continuation: the metadata step's ALREADY-APPLIED completed
         # journal is admitted beside the new envelope only by its own plan
         # identity through the completed-placement decoder.
@@ -2387,6 +2428,14 @@ def apply_update_layout(
                     else {}
                 ),
                 **({"preserved_residue": prior_residue} if prior_residue else {}),
+                # §7.3 rev10 §3.6/§7: the protecting U records V bound, so the
+                # committed finalization (apply or recovery) archives H under
+                # exactly that protection. Present only when bound.
+                **(
+                    {"historical_protects": plan["historical_protects"]}
+                    if "historical_protects" in plan
+                    else {}
+                ),
             },
         )
         results: list[dict] = []
@@ -2544,6 +2593,14 @@ def _finalize_committed(
     findings = containment_audit(root, declared=declared)
     result = _result(plan, envelope, results, status="applied", archived=archived)
     result["full_containment"] = not findings
+    unresolved = archived.get("historical", {}).get("unresolved", [])
+    if unresolved:
+        # §7.5: the historical metadata journal (Q) stays in the Git
+        # administration directory, contrary to DESIGN.md:241. The committed
+        # update is reported WITH that typed unresolved conflict and a
+        # NONZERO exit (the post-commit residue rule), never clean success.
+        result["unresolved"] = list(unresolved)
+        result["exit_status"] = 1
     if findings:
         result["post_commit_residue"] = list(findings)
         # int21 (DESIGN 6.5): exit 0 ONLY when every step AND the canonical
@@ -3063,8 +3120,25 @@ def _complete_archival(
 
     identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
     archived = {}
+    protects = envelope.get("historical_protects")
+    if protects is not None:
+        # §7.3 H3: V's OWN history directory, witnessed in S, before any
+        # owner archival uses it (idempotent across a crash).
+        from literate_ai.adapters.project_layout_historical_retention import (
+            prepare_v_history,
+        )
+
+        v_history = prepare_v_history(
+            _historical_protection_rows(root, protects), plan["update_plan_identity"]
+        )
+        if after_step is not None:
+            after_step("historical-history")
     for step in selected:
         archived[step.name] = step.archive(root, identities[step.name])
+    if protects is not None:
+        archived["historical"] = _archive_historical(root, coordination, v_history)
+        if after_step is not None:
+            after_step("historical-archived")
     archived["envelope"] = str(
         archive_envelope(coordination, root, envelope["identity"])
     )
@@ -3075,6 +3149,46 @@ def _complete_archival(
             root, identities["metadata"], envelope["identity"]
         )
     return archived
+
+
+def _historical_protection_rows(root: Path, protects: list):
+    """Post-commit: the bound protection with every Q ROW unchanged (I3).
+    V's own members exist by now, so the child-set admission of V's names is
+    V's closing-membership concern, not the archival's."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        load_retention,
+        rows_unchanged,
+    )
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+
+    retention = load_retention(Path(root), layout_coordination(Path(root)))
+    if retention is None or retention.binding() != protects:
+        _fail("anchor_invalid", "the protecting anchors are not the ones V bound")
+    rows_unchanged(retention)
+    return retention
+
+
+def _archive_historical(root: Path, coordination, v_history: list) -> dict:
+    """§7.2-§7.5 inside V's committed boundary, after the owners' journals
+    are archived and before the envelope: H and the metadata-recovery
+    journal move to their declared history coordinates, then the §7.5 DESIGN
+    conflict is raised typed by ``archive_historical``. ONLY that conflict is
+    recorded (the committed payload is never compensated); any other refusal
+    propagates and leaves the committed envelope for ``--recover``."""
+    from literate_ai.adapters.project_layout_historical_recovery import (
+        HistoricalRecoveryError,
+        archive_historical,
+    )
+
+    try:
+        archive_historical(
+            root, coordination, v_committed=True, v_history_node=v_history
+        )
+    except HistoricalRecoveryError as exc:
+        if exc.code != HISTORICAL_JOURNAL_RETAINED:
+            raise
+        return {"unresolved": [{"code": exc.code, "message": str(exc)}]}
+    _fail("recovery_conflict", "historical archival ended without its §7.5 state")
 
 
 def recover_update_layout(
