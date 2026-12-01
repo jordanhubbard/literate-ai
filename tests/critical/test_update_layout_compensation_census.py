@@ -144,8 +144,9 @@ class CoreCompensationCensusTests(LegacyFixture):
         core = ["metadata", "catalog", "framework", "finalization", "output/config"]
         registered = composer.default_steps()
         self.steps = [step for step in registered if step.name in core]
+        # RELATIVE order of the selected owners only: the current core inserts
+        # renewal before finalization, so no registered-prefix assumption.
         self.assertEqual([step.name for step in self.steps], core)
-        self.assertEqual([step.name for step in registered][: len(core)], core)
 
     def plan(self):
         plan = composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
