@@ -59,6 +59,7 @@ from pathlib import Path
 
 from literate_ai import _cache_lock as cache_lock
 from literate_ai import _filesystem as base_filesystem
+from literate_ai.adapters import component_lock_operations as lock_operations
 from literate_ai.adapters import project_layout_filesystem as secured_filesystem
 from literate_ai.adapters import project_layout_native_security as native_security
 
@@ -375,6 +376,40 @@ _FROZENDICT = getattr(builtins, "frozendict", None)
 # ``_MISSING_TYPE()``) refuses typed, and every other ``builtins.sentinel`` /
 # unknown type still refuses typed through the general path.
 _MODULE_MARKERS = ((dataclasses, "MISSING", dataclasses.MISSING),)
+# Module-level CUSTODY REGISTRIES the real producer closure reaches. EXACTLY
+# these; never a type, a family, or "any dict holding weak references":
+#
+# - ``component_lock_operations._PREPARED_ADMISSIONS``: the issuance table of
+#   ``PreparedComponentLock`` objects (``id -> (weakref.ref(prepared),
+#   original members, preimage, admission, nested)``). Reached as the
+#   ``registry`` cell of ``_bind_prepared_validator.<locals>.raw_current``
+#   (``publish_prepared_pair`` -> cell ``aliases`` -> ``require`` -> cell
+#   ``raw_current``; also through ``_PREPARED_GLOBAL_ORIGIN``). rs3 path,
+#   pl-renewal-obj/diag6/trace2.log.
+#
+# Why its CONTENTS are not producer behaviour: an entry exists exactly while
+# one issued preparation is alive; it is consulted only to ADMIT a presented
+# object as that original issuance (identity of the weak referent plus the
+# recorded original members and preimage), and every admission is re-proved
+# on every call by ``_validate_prepared_component_origin`` (the code that
+# reads the table is bound through the functions' code above). Which
+# preparations are alive in this process never selects producer output; it
+# differs between plan and apply for an unchanged producer (the plan-time
+# preparation is released, apply issues its own), so binding contents would
+# be neither stable nor semantic. The table itself IS custody state: bound as
+# ``("registry", owning module, attribute)`` only when the value IS the dict
+# captured here at import, of exact type ``dict``, AND the module attribute
+# still IS it AND ``sys.modules`` still holds that module; otherwise refused
+# typed. A substituted dict anywhere in the closure is NOT this object, so it
+# takes the general path (bound by contents; a weak reference in it refuses),
+# which changes the identity or refuses.
+_ADMISSION_REGISTRIES = (
+    (
+        lock_operations,
+        "_PREPARED_ADMISSIONS",
+        lock_operations._PREPARED_ADMISSIONS,
+    ),
+)
 
 
 class Fingerprinter:
@@ -390,6 +425,10 @@ class Fingerprinter:
     - the identity-only module markers in ``_MODULE_MARKERS`` (exactly
       ``dataclasses.MISSING``) by owning module and attribute name, verified
       to BE the live attribute; a substituted object of its type refuses;
+    - the custody registries in ``_ADMISSION_REGISTRIES`` (exactly
+      ``component_lock_operations._PREPARED_ADMISSIONS``) by owning module
+      and attribute name, verified to BE the live attribute; their contents
+      (live issuances, weak references) are custody, not behaviour;
     - code by ``_CODE_FIELDS`` + ``co_consts``; functions by qualname, code,
       ``__defaults__``, ``__kwdefaults__``, closure cells and ``__dict__``;
     - classes defined in ``literate_ai`` by bases and their whole ``__dict__``;
@@ -510,6 +549,18 @@ class Fingerprinter:
         import functools
         import types
 
+        for module, name, original in _ADMISSION_REGISTRIES:
+            if value is original:
+                if (
+                    kind is not dict
+                    or vars(module).get(name) is not original
+                    or sys.modules.get(module.__name__) is not module
+                ):
+                    _unsupported(
+                        f"renewal identity registry {module.__name__}.{name} is "
+                        "no longer the live module attribute"
+                    )
+                return ("registry", module.__name__, name)
         for module, name, original in _MODULE_MARKERS:
             if value is original:
                 if vars(module).get(name) is not original or (
@@ -713,6 +764,8 @@ _CLOSURE_NAMES = (
             "_HEAPTYPE",
             "_FROZENDICT",
             "_MODULE_MARKERS",
+            "_ADMISSION_REGISTRIES",
+            "lock_operations",
             "Fingerprinter",
             "_CODE_FIELDS",
             "code_fingerprint",

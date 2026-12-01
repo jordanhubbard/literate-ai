@@ -93,6 +93,38 @@ def _restoring_renewal_step(path: Path, original: bytes):
     return Restoring()
 
 
+def _identity_in_plan_context():
+    """Spy on the REAL ``producer_identity`` call the renewal step makes
+    INSIDE the composer's active plan context, recording how many live
+    ``PreparedComponentLock`` issuances ``_PREPARED_ADMISSIONS`` holds at that
+    moment (rs3: one; the identity refused typed on its weak reference)."""
+    seen = []
+    real = step_module.producer_identity
+
+    def spy():
+        live = sum(
+            1
+            for record in tuple(operations._PREPARED_ADMISSIONS.values())
+            if record[0]() is not None
+        )
+        value = real()
+        seen.append((live, value))
+        return value
+
+    return patch.object(step_module, "producer_identity", spy), seen
+
+
+def _assert_identity_in_plan_context(case, seen, effects):
+    case.assertTrue(seen)
+    # The registry was populated as in the real journey ...
+    case.assertTrue(any(live for live, _value in seen), seen)
+    # ... and the identity is the same value every time, equal to the bound
+    # effects' and to a call outside the plan context (registry drained).
+    after = producer_identity()
+    case.assertEqual({value for _live, value in seen}, {after})
+    case.assertEqual({effect["producer"] for effect in effects}, {after})
+
+
 @unittest.skipUnless(os.name == "posix", "converted owner fixture")
 class RenewalStepTests(LegacyFixture):
     @classmethod
@@ -143,9 +175,12 @@ class RenewalStepTests(LegacyFixture):
         return row
 
     def test_renewal_plans_one_closed_input_set_per_producer_pair(self):
-        plan = self.plan()
+        spy, seen = _identity_in_plan_context()
+        with spy:
+            plan = self.plan()
         self.assertTrue(plan["applicable"], plan["blockers"])
         row = self.renewal(plan)
+        _assert_identity_in_plan_context(self, seen, row["effects"])
         framework = next(item for item in plan["steps"] if item["owner"] == "framework")
         self.assertTrue(row["effects"])
         for effect in row["effects"]:
@@ -477,10 +512,20 @@ def _initialize_component_catalog_project(case, *, stale=False):
     lock/audit pair is then produced by the NORMAL producer at the legacy
     coordinate (derived evidence is never inherited).
 
-    ``stale``: the pair is produced from an EARLIER authoring revision of the
-    same Component (the imported bytes are restored afterwards, so the
-    imports record stays exact), so the normal producer's check must RENEW
-    it."""
+    ``stale``:
+
+    - ``"flavor"``: the pair is produced against an EARLIER revision of the
+      inherited ``lang-python`` Flavor (one specification line; the imported
+      bytes are restored afterwards, so the imports record stays exact). The
+      Component's authoring is CURRENT, so the lock is typed history the
+      catalog owner relocates, and the normal producer's check must RENEW it
+      (selected Flavor revision changed). This is the renewal case.
+    - ``"authoring"``: the pair is produced from an EARLIER authoring revision
+      of the Component itself. The lock then selects an authoring ABSENT from
+      the current catalog, so it is not decodable typed history and the
+      catalog owner's original producer selection refuses it
+      (``component_lock.stale``) before any renewal can plan (rs3,
+      renewal-6 diagnosis: pl-renewal-obj/diag6/stale-*.log)."""
     from literate_ai.adapters.component_lock_application import (
         update_component_lock,
     )
@@ -533,8 +578,14 @@ def _initialize_component_catalog_project(case, *, stale=False):
     definition = ProjectConfigurationStore.discover(case.root).definition
     authoring = case.root / "components/peer/component.md"
     imported = authoring.read_bytes()
-    if stale:
+    flavor_spec = case.root / "flavors/lang-python/openspec/spec.md"
+    flavor_bytes = flavor_spec.read_bytes()
+    if stale == "authoring":
         authoring.write_bytes(imported + b"\nEarlier authoring revision.\n")
+    elif stale == "flavor":
+        flavor_spec.write_bytes(flavor_bytes + b"\nEarlier Flavor revision.\n")
+    elif stale:
+        raise AssertionError(f"unknown stale fixture {stale!r}")
     update_component_lock(
         case.root / "components/peer",
         target_name="macos-host",
@@ -542,6 +593,7 @@ def _initialize_component_catalog_project(case, *, stale=False):
         flavor_roots=tuple(case.root / path for path in definition.flavor_roots),
     )
     authoring.write_bytes(imported)
+    flavor_spec.write_bytes(flavor_bytes)
     commit(case.root)
 
 
@@ -589,10 +641,13 @@ class CatalogRenewalStepTests(unittest.TestCase):
         return {row["owner"]: row for row in plan["steps"]}
 
     def journey(self, action):
-        plan = self.plan()
+        spy, seen = _identity_in_plan_context()
+        with spy:
+            plan = self.plan()
         self.assertTrue(plan["applicable"], plan["blockers"])
         rows = self.rows(plan)
         bound = rows["renewal"]
+        _assert_identity_in_plan_context(self, seen, bound["effects"])
         owners = [effect["placed_by"] for effect in bound["effects"]]
         self.assertIn("catalog", owners)
         # Catalog effects precede framework effects (planning order).
@@ -690,10 +745,11 @@ class CatalogRenewalStepTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
 class StaleCatalogRenewalStepTests(CatalogRenewalStepTests):
-    """MANDATORY real RENEW: the catalog-placed pair is stale, so the planned
-    action is ``renew`` and a real @3 journal is created and proved."""
+    """MANDATORY real RENEW: the catalog-placed pair is stale (produced against
+    an earlier Flavor revision; authoring current), so the planned action is
+    ``renew`` and a real @3 journal is created and proved."""
 
-    STALE = True
+    STALE = "flavor"
 
     # Definition-time skips: unittest skips these BEFORE the inherited
     # (expensive) setUp; the base class keeps all three assertions.
@@ -793,6 +849,41 @@ class StaleCatalogRenewalStepTests(CatalogRenewalStepTests):
         )
         with self.assertRaises(ProjectLayoutPlanError):
             catalog.terminal_catalog_renewal_journals(self.root, identity)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class AuthoringStaleCatalogBoundaryTests(unittest.TestCase):
+    """CURRENT core boundary renewal relies on (renewal-6 diagnosis of the rs3
+    RENEW failure): a pair produced from an EARLIER authoring revision selects
+    an authoring absent from the current catalog, so the catalog owner's
+    original producer selection refuses it typed (``component_lock.stale``),
+    and renewal does not plan; nothing is written. Renewal renews only typed
+    history its placing owner relocated (see StaleCatalogRenewalStepTests).
+    Whether core should admit such a pair is routed to core (BATCH-PLAN
+    RENEWAL->CORE, renewal-6)."""
+
+    def test_authoring_stale_pair_is_refused_by_the_catalog_owner(self):
+        from literate_ai.adapters.project_layout_catalog_step import catalog_step
+
+        _initialize_component_catalog_project(self, stale="authoring")
+        self.steps = (
+            composer.MetadataStep(),
+            catalog_step(),
+            framework_step(),
+            renewal_step(),
+        )
+        plan = CatalogRenewalStepTests.plan(self)
+        self.assertFalse(plan["applicable"])
+        refusals = {(row["owner"], row["code"]) for row in plan["blockers"]}
+        self.assertIn(("catalog", "component_lock.stale"), refusals)
+        self.assertIn(("renewal", "project.layout.predecessor_unavailable"), refusals)
+        self.assertNotIn(
+            "project.layout.renewal_identity_unsupported_value",
+            {code for _owner, code in refusals},
+        )
+        self.assertFalse((self.root / "litai").exists())
+
+    origin = CatalogRenewalStepTests.origin
 
 
 class ForeignCatalogRenewalJournalTests(unittest.TestCase):
