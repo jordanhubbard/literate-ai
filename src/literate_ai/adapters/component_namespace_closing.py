@@ -947,32 +947,6 @@ def restored_source_closure_records(root, journal, intent):
     return names
 
 
-_RESTORED_PIN = []
-
-
-def require_restored_closure_owner():
-    """First-use pin of the post-restoration closure-record owner and its
-    strict residual check (function objects and code); residue owners call
-    it before admitting any ``retired-source`` record."""
-    module = sys.modules[__name__]
-    current = tuple(
-        (vars(module).get(name), getattr(vars(module).get(name), "__code__", None))
-        for name in (
-            "restored_source_closure_records",
-            "source_closure_records",
-            "_residual",
-            "_fixed_paths",
-        )
-    )
-    if not _RESTORED_PIN:
-        _RESTORED_PIN.append(current)
-    if current != _RESTORED_PIN[0] or any(
-        function is None or code is None for function, code in current
-    ):
-        _fail("restored source closure owner changed")
-    return vars(module)["restored_source_closure_records"]
-
-
 @contextmanager
 def restore_retired_source_namespaces(root, journal, intent):
     """Original recovery enters this BEFORE its ordinary live journal guards."""
@@ -995,3 +969,52 @@ globals().update(
     )
 )
 del _bind_native_identity_boundaries
+
+
+def _restored_owner_guard():
+    """Bind, at TRUSTED MODULE INITIALIZATION (after the native identity
+    boundaries above), the post-restoration closure-record owner and its
+    strict delegates: each function object, code, defaults and keyword
+    defaults, held only in this closure (no resettable global). Any later
+    substitution, rebinding or reset refuses typed."""
+    module = sys.modules[__name__]
+    names = (
+        "restored_source_closure_records",
+        "source_closure_records",
+        "_residual",
+        "_census_residual",
+        "_fixed_paths",
+        "_fail",
+    )
+    originals = tuple(
+        (
+            name,
+            vars(module)[name],
+            vars(module)[name].__code__,
+            vars(module)[name].__defaults__,
+            vars(module)[name].__kwdefaults__,
+        )
+        for name in names
+    )
+
+    def require_restored_closure_owner():
+        if sys.modules.get(__name__) is not module or (
+            vars(module).get("require_restored_closure_owner")
+            is not require_restored_closure_owner
+        ):
+            originals[-1][1]("restored source closure owner changed")
+        for name, function, code, defaults, keywords in originals:
+            if (
+                vars(module).get(name) is not function
+                or function.__code__ is not code
+                or function.__defaults__ is not defaults
+                or function.__kwdefaults__ is not keywords
+            ):
+                originals[-1][1]("restored source closure owner changed")
+        return originals[0][1]
+
+    return require_restored_closure_owner
+
+
+require_restored_closure_owner = _restored_owner_guard()
+del _restored_owner_guard

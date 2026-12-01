@@ -297,10 +297,37 @@ class CompletedMetadataCustodyTests(LegacyFixture):
 
 
 class RestoredClosureOwnerPinTests(unittest.TestCase):
-    """The post-restoration closure-record owner (RENEW census repair) is
-    pinned at first use; a substituted delegate refuses typed."""
+    """The post-restoration closure-record owner is bound at TRUSTED module
+    initialization (Codex int4 first-use counter): substitution BEFORE first
+    use, later substitution, rebinding the guard and a fresh process all
+    refuse or return only the original."""
 
-    def test_changed_delegate_refuses(self):
+    def test_substitution_before_first_use_refuses_in_a_fresh_process(self):
+        import subprocess
+        import sys
+
+        script = (
+            "from literate_ai.adapters import component_namespace_closing as c\n"
+            "c.restored_source_closure_records = lambda *a, **k: {'foreign.json'}\n"
+            "try:\n"
+            "    c.require_restored_closure_owner()\n"
+            "except Exception as e:\n"
+            "    print(type(e).__name__, getattr(e, 'code', None))\n"
+            "else:\n"
+            "    print('ACCEPTED')\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=dict(os.environ),
+        ).stdout.strip()
+        self.assertEqual(
+            out, "ProjectLayoutPlanError project.layout.source_namespace_closure"
+        )
+
+    def test_changed_delegate_or_rebound_guard_refuses(self):
         from unittest.mock import patch
 
         from literate_ai.adapters import component_namespace_closing as closing
@@ -308,14 +335,18 @@ class RestoredClosureOwnerPinTests(unittest.TestCase):
 
         original = closing.require_restored_closure_owner()
         self.assertIs(original, closing.restored_source_closure_records)
-        for name in ("restored_source_closure_records", "_residual"):
+        guard = closing.require_restored_closure_owner
+        for name in ("restored_source_closure_records", "_residual", "_fixed_paths"):
             with patch.object(closing, name, lambda *a, **k: set()):
                 with self.assertRaises(ProjectLayoutPlanError) as raised:
-                    closing.require_restored_closure_owner()
+                    guard()
                 self.assertEqual(
                     raised.exception.code, "project.layout.source_namespace_closure"
                 )
-        self.assertIs(closing.require_restored_closure_owner(), original)
+        with patch.object(closing, "require_restored_closure_owner", lambda: None):
+            with self.assertRaises(ProjectLayoutPlanError):
+                guard()
+        self.assertIs(guard(), original)
 
     def test_strict_mode_is_opt_in(self):
         import inspect
