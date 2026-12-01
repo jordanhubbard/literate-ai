@@ -65,6 +65,7 @@ from literate_ai.source_intelligence_arch import (
     PROFILES,
     X32_SYSCALL_BIT,
     ArchProfile,
+    admits,
     profile_for,
 )
 
@@ -455,14 +456,18 @@ def dumpable() -> int:
 SUPPORTED_ARCHITECTURES = tuple(name for name, item in PROFILES.items() if item.qualified)
 
 
-def support_facts(deadline: Deadline, *, simulate: Callable[[], None] | None = None) -> dict:
+def support_facts(
+    deadline: Deadline, *, simulate: Callable[[], None] | None = None, qualification_grant: object = None
+) -> dict:
     """Probe each required kernel feature by exercising it in a disposable
     child: architecture, GET_ACTION_AVAIL for USER_NOTIF and TRACE, a
     NEW_LISTENER filter, the ADDFD ioctl, close_range and the fd-only
     NULL-path statx form. Bounded by the original deadline."""
     deadline.require("support probe")
     facts: dict[str, Any] = {"platform": sys.platform, "arch": platform.machine()}
-    if not sys.platform.startswith("linux") or platform.machine() not in SUPPORTED_ARCHITECTURES:
+    if not sys.platform.startswith("linux") or not (
+        platform.machine() in SUPPORTED_ARCHITECTURES or admits(profile_for(), qualification_grant)
+    ):
         return facts
     numbers = profile_for().syscalls
     reader, writer = os.pipe2(os.O_CLOEXEC)
@@ -550,7 +555,7 @@ def require_qualified_profile(machine: str | None = None) -> None:
 REQUIRED_FEATURES = ("action_user_notif", "action_trace", "new_listener", "addfd", "close_range", "null_path_statx")
 
 
-def require_support(deadline: Deadline, *, simulate=None) -> dict:
+def require_support(deadline: Deadline, *, simulate=None, qualification_grant: object = None) -> dict:
     """Typed refusal BEFORE any provider execution when a required feature is
     absent. Missing NULL-path statx is a typed refusal (an OPEN blocker for
     that cell), never a new kernel minimum and never a fallback."""
@@ -562,15 +567,16 @@ def require_support(deadline: Deadline, *, simulate=None) -> dict:
         from literate_ai.source_intelligence_darwin import require_darwin_support
 
         require_darwin_support(deadline)
-    facts = support_facts(deadline, simulate=simulate)
+    facts = support_facts(deadline, simulate=simulate, qualification_grant=qualification_grant)
     profile = PROFILES.get(facts["arch"]) if facts["platform"].startswith("linux") else None
-    if profile is not None and not profile.qualified:
+    granted = profile is not None and admits(profile, qualification_grant)
+    if profile is not None and not granted:
         _refuse(
             UNAVAILABLE,
             f"{profile.unqualified_reason}; refused before any execution "
             "(an open release blocker, not completion)",
         )
-    if not facts["platform"].startswith("linux") or facts["arch"] not in SUPPORTED_ARCHITECTURES:
+    if not facts["platform"].startswith("linux") or not (facts["arch"] in SUPPORTED_ARCHITECTURES or granted):
         _refuse(
             UNAVAILABLE,
             f"the closed provider broker is proven only on Linux aarch64; "
@@ -1020,11 +1026,14 @@ class Broker:
         ports: Ports | None = None,
         stream_limit: int = STREAM_LIMIT,
         arch: ArchProfile | None = None,
+        qualification_grant: object = None,
     ):
         # The provider runs on THIS host's architecture: one reviewed profile
         # for the policy, the registers, the rewind and the stat layout.
         self.arch = arch or profile_for() or AARCH64
         self.sys = self.arch.syscalls
+        # TEST-ONLY (QualificationGrant); production (run_provider) never passes one.
+        self._qualification = qualification_grant
         self.namespace = namespace
         self.outputs = outputs
         self.loader = loader
@@ -1070,7 +1079,7 @@ class Broker:
     # ----------------------------------------------------------- launch
     def launch(self) -> None:
         self.deadline.require("provider launch")
-        if not self.arch.qualified or self.arch is not profile_for():
+        if not admits(self.arch, getattr(self, "_qualification", None)) or self.arch is not profile_for():
             _refuse(UNAVAILABLE, self.arch.unqualified_reason or "the broker profile is not this host's")
         library = _libc()
         co_r, co_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)

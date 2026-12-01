@@ -228,21 +228,31 @@ def wants_protection(arguments) -> bool:
     return bool(positional) and positional[0] == "update" and "--apply" in arguments
 
 
-def reexec_protected(arguments) -> None:
+def reexec_protected(arguments, *, qualification_grant: object = None) -> None:
     """Re-execute this invocation as the protected owner. Returns only when
-    the entry is unavailable here (the owner step then refuses typed)."""
+    the entry is unavailable here (the owner step then refuses typed).
+
+    ``qualification_grant`` is TEST-ONLY (``source_intelligence_arch.
+    QualificationGrant``): a native-qualification harness may enter an
+    implemented but unqualified architecture. The CLI process entry
+    (``enter_from_process_entry``) never passes one."""
     global _ENTRY_FAILURE
     if ENVIRONMENT in os.environ or _WITNESS is not None or _ENTRY_SEEN:
         return
+    granted = False
+    if qualification_grant is not None:
+        from literate_ai.source_intelligence_arch import admits, profile_for
+
+        granted = platform.machine() in IMPLEMENTED_ARCHITECTURES and admits(profile_for(), qualification_grant)
     if sys.platform.startswith("linux") and platform.machine() in IMPLEMENTED_ARCHITECTURES and (
         platform.machine() not in SUPPORTED_ARCHITECTURES
-    ):
+    ) and not granted:
         _ENTRY_FAILURE = (
             f"{UNAVAILABLE}: the {platform.machine()} protected owner entry is implemented "
             "but unqualified (never executed natively; an open release blocker)"
         )
         return
-    if not sys.platform.startswith("linux") or platform.machine() not in SUPPORTED_ARCHITECTURES:
+    if not sys.platform.startswith("linux") or not (platform.machine() in SUPPORTED_ARCHITECTURES or granted):
         _ENTRY_FAILURE = f"no protected owner entry on {sys.platform}/{platform.machine()}"
         return
     try:

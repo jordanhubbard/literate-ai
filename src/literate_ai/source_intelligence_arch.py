@@ -27,6 +27,7 @@ from __future__ import annotations
 import errno
 import platform
 import struct
+import weakref
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -282,6 +283,73 @@ X86_64 = ArchProfile(
 PROFILES = {profile.name: profile for profile in (AARCH64, X86_64)}
 
 
+class QualificationGrant:
+    """TEST-ONLY native-qualification capability (ADR 0082, the x86_64 plan).
+
+    It lets an explicit qualification harness run ONE named, registered but
+    UNQUALIFIED profile through the production broker, support probe and
+    protected-owner entry on its own host, so the native cells can execute
+    BEFORE the release flag is flipped. It never changes the profile:
+    ``X86_64.qualified`` stays False and every production entry still refuses.
+
+    Production can never reach it:
+    - no module under ``literate_ai`` constructs one (the package AST is
+      scanned by ``tests/critical/test_source_intelligence_qualification_entry``);
+    - no production entry accepts one: ``run_provider``, the source-
+      intelligence step, ``require_qualified_profile`` and the CLI process
+      entry (``enter_from_process_entry``) have no such parameter; only the
+      low-level ``support_facts``/``require_support``/``Broker`` and
+      ``reexec_protected`` take an explicit keyword, which production never
+      passes;
+    - it is not configuration: no environment variable, file or flag enables
+      it, and an object not issued by this constructor (a copy, a pickle, an
+      ``object.__new__`` instance or a duck type) is never admitted.
+    """
+
+    __slots__ = ("profile", "purpose", "__weakref__")
+
+    def __init__(self, profile: ArchProfile, *, purpose: str):
+        if not isinstance(profile, ArchProfile) or PROFILES.get(profile.name) is not profile:
+            raise ValueError("a qualification grant names exactly one registered profile")
+        if profile.qualified:
+            raise ValueError("a qualified profile needs no qualification grant")
+        if not isinstance(purpose, str) or not purpose.startswith("native-qualification:"):
+            raise ValueError("a qualification grant states its native-qualification purpose")
+        object.__setattr__(self, "profile", profile)
+        object.__setattr__(self, "purpose", purpose)
+        _GRANTS.add(self)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a qualification grant is immutable")
+
+    def __reduce__(self):
+        raise TypeError("a qualification grant is never serialized")
+
+    def __copy__(self):
+        raise TypeError("a qualification grant is never copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("a qualification grant is never copied")
+
+
+_GRANTS: "weakref.WeakSet[QualificationGrant]" = weakref.WeakSet()
+
+
+def admits(profile: ArchProfile | None, qualification_grant: object = None) -> bool:
+    """A profile may execute when it is QUALIFIED, or when the caller holds
+    an issued test-only grant for exactly that profile (never another)."""
+    if profile is None:
+        return False
+    if profile.qualified:
+        return True
+    return (
+        type(qualification_grant) is QualificationGrant
+        and qualification_grant in _GRANTS
+        and qualification_grant.profile is profile
+        and PROFILES.get(profile.name) is profile
+    )
+
+
 def profile_for(machine: str | None = None) -> ArchProfile | None:
     return PROFILES.get(machine or platform.machine())
 
@@ -290,6 +358,8 @@ __all__ = [
     "AARCH64",
     "ArchProfile",
     "PROFILES",
+    "QualificationGrant",
+    "admits",
     "X86_64",
     "profile_for",
 ]
