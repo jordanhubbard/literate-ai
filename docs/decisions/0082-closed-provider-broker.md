@@ -1587,6 +1587,22 @@ Windows work: `windows-11` is still MISALIGNED and was not touched, and no Windo
    items (the contained-check postlin item above, and Codex review of this cell). QUALIFYING is false.
 5. **Not claimed.** No qualification, no published-1.3.1 journey and no full-union or release claim. The Q5 first
    dispatch run (`c553a3a12`) stays on record as INVALID control evidence.
+6. **The ONE union re-pin of this batch** (it also covers `source_intelligence_windows` `421af284` from Q5 item 7,
+   which the `1ca63513` pin did not).
+   - The previous raw tree (manifest `1ca63513`) is archived as `raw-archive/union11-1ca63513`, with its manifest
+     copy; all 760 of its raw rows verify there.
+   - `raw/native/q6/` adds the native pull (`x86-q6-pull`, its sums, launch, setup, manifest and local verify), the
+     expected pin, both alignment reports (the first attempt ran outside a project and crashed; kept), the pre-Q6
+     harness, the four aarch64 DEV runs and `repin.sh`. `scripts/x86/` carries the Q6 `peer8.py`, `run_q4.sh`,
+     `verify_x86.py`, `x86q.py` and `q4-dispatch.sh`.
+   - `run_all.sh` (unchanged) returned rc 0 in 54.8 s at C2 `bb9447500` (clean) and c2b `4eaf3f39e`. P11 plain and git
+     are at PARITY; their source pin differs from the archived pass ONLY in `source_intelligence_windows`
+     (`f0ded6ac` → `421af284`). P3–P10 summaries equal the archived pass except run-variant fields (pids, timelines,
+     P4 escape stdout, P8 publication paths, P9 sealed-DB digests).
+   - **The manifest after this re-pin is `SHA256SUMS`
+     `162205f15f6c4c41a490b967b5e2fb9dae734f6fc60e184b979de849b5af5abe` (3763 files under `raw`, `raw-archive` and
+     `scripts`, excluding `__pycache__`; `-c` OK).** This is integrity of the archive only, not a full-union or
+     release claim.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
