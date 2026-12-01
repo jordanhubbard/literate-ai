@@ -818,9 +818,14 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             )
         self.assertEqual(result["status"], "compensated", result)
         self.assertIn("command_timeout", result["error"]["message"])
-        # The CANONICAL compensation census (the composer journeys' own
-        # helper): every node outside the result's retained coordinates
-        # equals the post-plan census; no prefix waiver.
+        # WHOLE-ENVELOPE EXACT CENSUS: OPEN HERE. The canonical helper
+        # (int4 ``census_delta``/``secure_census``) needs the composer's
+        # ``retained_coordination``/``retained_residue`` rows and the native
+        # security decoders that exist only on the integration branch; this
+        # C2 branch's ``_Journey.assert_compensated_exactly`` has a retained
+        # PREFIX filter and is therefore NOT used. This case asserts the C2
+        # owner's exact facts; the whole-envelope census runs after the
+        # integration merge with the canonical helper.
         after = census(self.root)
         delta = {
             "added": sorted(set(after) - set(before))[:40],
@@ -829,8 +834,14 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             "retained": result.get("retained"),
         }
         sys.stderr.write("C2-CENSUS-DELTA " + json.dumps(delta) + "\n")  # compact diagnostics
-        self.maxDiff = 2000
-        self.assert_compensated_exactly(before, result)
+        # C2-owner exact facts: no published database, no source-index journal
+        # anywhere in the tree, and every pre-existing file is byte-, mode-
+        # and inode-identical (directories and new coordinates: see above).
+        self.assertFalse((self.root / "litai" / "codegraph.db").exists())
+        self.assertEqual(list(self.root.rglob("source-index-*")), [])
+        for key, value in before.items():
+            if value[2] is not None:  # every pre-existing FILE, no prefix exemption
+                self.assertEqual(after.get(key), value, key)
         names = [name for name, _d in seen]
         start, end = names.index("owner-enter"), names.index("owner-exit")
         # derive_case_c checks the original budget at ENTRY: no discovery

@@ -597,6 +597,74 @@ class RunnerCascadeTests(unittest.TestCase):
     orphaned-case defect): a caller started through ``run_bound_to_parent``
     is SIGKILLed; its bound child must not survive."""
 
+    def test_adopted_child_refuses_instead_of_binding_the_wrong_parent(self):
+        from tests.critical.c2_protected_runner import _die_with_parent
+
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - child
+            _die_with_parent(os.getppid() + 999_999)()  # not our real parent
+            os._exit(0)
+        _pid, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 125)
+
+    @unittest.skipUnless(_LINUX_ARM, "Linux aarch64 protected owner entry")
+    def test_protected_entry_and_its_traced_child_die_with_the_caller(self):
+        """The EXACT protected re-exec entry (PDEATHSIG survives the loader
+        exec) and a traced child under PTRACE_O_EXITKILL (the provider's
+        lifecycle) both die when ONLY the outer caller is killed."""
+        directory = Path(tempfile.mkdtemp(prefix="c2-cascade2-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        marker = directory / "pids.json"
+        owner = directory / "owner.py"
+        owner.write_text(textwrap.dedent(
+            f"""
+            import ctypes, json, os, signal, sys, time
+            sys.path.insert(0, {_SRC!r})
+            from literate_ai import protected_owner as po
+            if po.protected_owner() is None:
+                po.reexec_protected([]); sys.exit(3)
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+            child = os.fork()
+            if child == 0:
+                libc.ptrace(0, 0, None, None); os.kill(os.getpid(), signal.SIGSTOP); time.sleep(120); os._exit(0)
+            os.waitpid(child, 0x40000000)
+            libc.ptrace(0x4200, child, None, ctypes.c_void_p(0x100000))  # PTRACE_O_EXITKILL
+            libc.ptrace(7, child, None, None)
+            open({str(marker)!r}, "w").write(json.dumps({{"owner": os.getpid(), "traced": child,
+                "exe": os.readlink("/proc/self/exe")}}))
+            time.sleep(120)
+            """
+        ))
+        caller = textwrap.dedent(
+            f"""
+            import sys
+            sys.path[:0] = [{str(Path(_SRC).parent)!r}, {_SRC!r}]
+            from tests.critical.c2_protected_runner import run_bound_to_parent
+            run_bound_to_parent([sys.executable, {str(owner)!r}], timeout=300)
+            """
+        )
+        process = subprocess.Popen([sys.executable, "-c", caller], cwd=Path(_SRC).parent)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        import time as _t
+        for _ in range(400):
+            if marker.exists() and marker.read_text():
+                break
+            _t.sleep(0.05)
+        pids = json.loads(marker.read_text())
+        self.assertIn("owner-loader", pids["exe"])  # the real protected re-exec
+        process.kill()
+        process.wait(timeout=10)
+        for pid in (pids["owner"], pids["traced"]):
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                _t.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
     def test_child_dies_with_its_stopped_caller(self):
         directory = Path(tempfile.mkdtemp(prefix="c2-cascade-"))
         self.addCleanup(shutil.rmtree, directory, True)

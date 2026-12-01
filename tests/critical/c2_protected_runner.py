@@ -23,11 +23,20 @@ from literate_ai import protected_owner as po
 PR_SET_PDEATHSIG = 1
 
 
-def _die_with_parent():  # runs in the child between fork and exec
-    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
-        os._exit(125)
-    if os.getppid() == 1:
-        os._exit(125)
+def _die_with_parent(expected: int):
+    """Child side, between fork and exec. ``expected`` is the CALLER's pid
+    captured BEFORE the spawn (Codex counter
+    codex-c2-pdeath-subreeper-race-counter): if the caller already died and
+    the child was adopted (by PID 1 OR any subreaper), the death signal
+    would bind to the wrong parent, so the child exits instead."""
+
+    def apply():
+        if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+            os._exit(125)
+        if os.getppid() != expected:
+            os._exit(125)
+
+    return apply
 
 
 def run_bound_to_parent(argv, *, timeout: float):
@@ -40,7 +49,7 @@ def run_bound_to_parent(argv, *, timeout: float):
         capture_output=True,
         text=True,
         timeout=timeout,
-        preexec_fn=_die_with_parent,
+        preexec_fn=_die_with_parent(os.getpid()),
         env={k: v for k, v in os.environ.items() if k != po.ENVIRONMENT},
     )
 
