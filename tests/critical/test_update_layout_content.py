@@ -624,8 +624,9 @@ class ContentJournalTests(_Content):
         exact membership); an UNRELATED journal, a FORGED copy at another
         identity's coordinate and a FOREIGN member are not admitted (the
         metadata ``_inspect`` then refuses ``recovery_conflict`` with them in
-        place); every journal is preserved. Adapter scope: the metadata
-        refusal itself is shown by the composite journey trace (d5-local)."""
+        place); every journal is preserved. ADAPTER-ONLY evidence: the
+        integrated metadata refusal of these three cases is OPEN (d5-local
+        predates this adapter and does not prove it)."""
         import shutil
 
         from literate_ai.adapters import project_layout_migration as migration
