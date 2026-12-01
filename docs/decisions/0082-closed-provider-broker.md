@@ -1,8 +1,9 @@
 # ADR 0082: Closed provider broker for required source intelligence
 
 - Status: Proposed, with a PRODUCTION OWNER IMPLEMENTED for Linux aarch64 under review. The Linux x86_64
-  profile and the Windows design are IMPLEMENTED but UNQUALIFIED, and macOS is BLOCKED; each refuses typed
-  before execution (see "Per-platform implementation status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
+  profile is IMPLEMENTED (reviewed bundle row) but UNQUALIFIED. Windows is a design with mocked
+  orchestration and unexecuted Win32 ports, with output authenticity BLOCKED. macOS is BLOCKED. Each refuses
+  typed before execution (see "Per-platform implementation status"). The C2 HOLD is unchanged; ADR 0079 is unchanged. Nothing here is production or release
   acceptance, nothing is a platform waiver, and root must review the exact production source first.
 - Date: 2026-11-30
 - Decision owners: directing user and literate-ai maintainers
@@ -713,10 +714,10 @@ stays OPEN. A typed refusal is never completion.
 |---|---|---|
 | Linux aarch64 | IMPLEMENTED; native P2–P11 executed; release acceptance on HOLD | Root's review of the exact source, the whole-envelope census (integration patch), scale and the published-1.3.1 journeys are still open. |
 | Linux x86_64: broker policy, registers, legacy calls, stat layout | IMPLEMENTED, UNQUALIFIED (compiled and unit-tested only) | `source_intelligence_arch.X86_64`: libseccomp 2.5.5 numbers; x32 and foreign-arch KILL; the legacy path calls are SERVED as their `*at` forms; `arch_prctl` is checked; `orig_rax`, `rax`, rdi/rsi/rdx/r10/r8/r9, the cookie in r9; a `rip -= 2` rewind that reloads `rax`; 216-byte `NT_PRSTATUS`; the x86_64 `struct stat`. It has never executed natively. `require_support` and `Broker.launch` refuse typed `confinement_unavailable` before any probe or stage. |
-| Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE UNREVIEWED | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
+| Linux x86_64: binding (package, ELF machine, `ld.so.cache`) | IMPLEMENTED, UNQUALIFIED; PROFILE REVIEWED since the x86_64 reviewed-row batch (see "x86_64 reviewed bundle provenance"); the "unreviewed" text in this row is superseded | The package is `@colbymchenry/codegraph-linux-x64`. ELF `e_machine` is checked for node, the addon, every closure library and the loader. The `ld.so.cache` flags are `0x0303`, with a bounded parser. NO reviewed shim or launcher bytes are pinned: the x86_64 tarball is not available locally and no pinned CodeGraph acquisition path exists, so nothing was fetched. `derive_case_c` refuses typed `project.source_intelligence_profile_unreviewed` before any read. The registry `dist` record for 1.6.2 is recorded as an acquisition anchor only (metadata, not a shape). |
 | Linux x86_64: protected owner `PT_INTERP` re-exec | IMPLEMENTED, UNQUALIFIED | `execveat` is 322 and `close_range` is 436, and the interpreter's `e_machine` is checked. The entry refuses typed ("implemented but unqualified") before any syscall. |
 | Linux x86_64: native P2–P9 | NOT EXECUTED | No x86_64 worker is available, and no dispatch is authorized. |
-| Windows | DESIGN plus gated implementation, UNQUALIFIED; output authenticity BLOCKED | `source_intelligence_windows`. **Confinement:** a job object with kill-on-close, an active-process limit of 1, no breakaway and UI limits, under a restricted low-integrity copy of the caller's token. There is no AppContainer by default: that would be a new SID, joinable by peers, so it is a proposal only. **Process custody:** a protected process and thread DACL with an `OWNER RIGHTS` ACE that removes implicit `WRITE_DAC`. **Handle custody:** held `FILE_SHARE_READ` inputs bound by file id, with an exact inherited-handle allowlist. **Reparse policy:** every component goes through `stat_is_link_or_reparse`. **Launch:** suspended, assigned to the job before resume. **Shutdown:** the job completion port's active-zero within the original deadline. The ordering and refusal invariants are unit-tested with mocks. **Blocked:** the provider writes its outputs BY PATH, and any DACL that lets it write must grant the caller's user SID, which a same-user peer holds. A conditional ACE on the AppContainer does not help, because a peer can join the AppContainer. The production entry refuses typed before any custody. No native Windows run has happened. |
+| Windows | DESIGN + MOCKED ORCHESTRATION; Win32 ports written in `b307d7de0` (`Win32Ports`, ctypes) but NEVER EXECUTED and unreviewed; output authenticity BLOCKED; production refuses typed | `source_intelligence_windows`. **Confinement:** a job object with kill-on-close, an active-process limit of 1, no breakaway and UI limits, under a restricted low-integrity copy of the caller's token. There is no AppContainer by default: that would be a new SID, joinable by peers, so it is a proposal only. **Process custody:** a protected process and thread DACL with an `OWNER RIGHTS` ACE that removes implicit `WRITE_DAC`. **Handle custody:** held `FILE_SHARE_READ` inputs bound by file id, with an exact inherited-handle allowlist. **Reparse policy:** every component goes through `stat_is_link_or_reparse`. **Launch:** suspended, assigned to the job before resume. **Shutdown:** the job completion port's active-zero within the original deadline. The ordering and refusal invariants are unit-tested with mocks. **Blocked:** the provider writes its outputs BY PATH, and any DACL that lets it write must grant the caller's user SID, which a same-user peer holds. A conditional ACE on the AppContainer does not help, because a peer can join the AppContainer. The production entry refuses typed before any custody. No native Windows run has happened. |
 | macOS | BLOCKED; gated parts UNQUALIFIED | `source_intelligence_darwin`. The broker needs per-run directories with creating custody, and Darwin has NO unprivileged creating primitive (`DARWIN-CUSTODY-DESIGN.md` rev 4): C1 and C7 are REFUTED and are not re-proposed, and C6 is on TECHNICAL HOLD. Same-uid by-path output authenticity is also unresolved. Implemented here: the deterministic deny-default Seatbelt profile text (unexecuted) and the typed refusal. NOT implemented: the Darwin bundle binding (Mach-O load commands and code signatures), the launcher and kqueue witness, and the `task_for_pid` denial witness. The binding refuses `provider_shape_unsupported` for every Darwin machine. |
 
 The aarch64 F1, F2, policy identity and `struct stat` bytes are byte-identical before and after the profile
@@ -765,11 +766,129 @@ refactor: `c2-platform-logs/aarch64-policy-{before,after}.json`, pinned in
   read-only. One hunk applies at an offset of 42 lines. It is NOT applied, and it remains the active
   integration obligation.
 
+**x86_64 reviewed bundle provenance (2026-12-01).** The "x86_64 review bytes missing" blocker is REMOVED.
+Codex supplied the bytes read-only. The binding now carries a REVIEWED x86_64 1.6.2 row. The profile stays
+UNQUALIFIED.
+
+- **Artifact.** `codex-claude-review/c2-x86-bundle-review/codegraph-linux-x64-1.6.2.tgz`:
+  - 64,299,092 bytes, sha256 `42da3e0834ca2423dbba1e6625d9d7d5a6bdeb533d78dd9eb6196053f035068e`;
+  - registry `dist`: integrity
+    `sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzBnNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==` and
+    shasum (sha1) `7fca3d49db06571846ca98bca778c4ee6e83553c`, 1321 members. These equal the committed
+    `ACQUISITION_ANCHORS` and the fresh `registry-1.6.2.json`.
+- **Receipts:**
+  - Codex `review.json` (`286cd493…e724`);
+  - Codex `B/codex-c2-arch-and-x86-lib-tree-independent-review.json`: all 1318 lib files were streamed, the lib
+    tree is `f5c5b522…`, and there are no non-regular members;
+  - this implementer's own in-memory inspection: `c2-platform-logs/x64-own-inspection.json` and
+    `x64-lib-tree.json`.
+  - No member was extracted, installed or executed.
+- **The reviewed row** `REVIEWED_SHAPES[("x86_64", "1.6.2")]` pins the whole bundle:
+  - the arch-independent installed shim, the same reviewed body as aarch64 (`80419260…`);
+  - the launcher, byte-identical to aarch64 (`3184bbf5…`);
+  - the platform `package.json` `15f267ae…`, with exactly the reviewed keys;
+  - `node` `b2959781…` (123,438,592 B, `e_machine` 62, PT_INTERP `/lib64/ld-linux-x86-64.so.2`, no
+    RPATH/RUNPATH);
+  - the addon `aba46b16…` (34,594,040 B, `e_machine` 62);
+  - the `lib/` tree digest `f5c5b522ecc2a1001e3d8f885c93fa621dda3551a6fb82558bd9a341ffc3aeae`.
+  - The pins are checked from the bound digests, with no extra reads. The aarch64 row is unchanged.
+- **Gate.** `require_qualified_profile()` now blocks an x86_64 PLAN typed (`confinement_unavailable`) before
+  the binding. The same check runs at apply before the re-binding, and `require_support` and `launch` still
+  refuse. Being reviewed and bound is NOT execution qualification.
+- **Unit tests** (`tests/critical/test_source_intelligence_platforms.py`):
+  - the reviewed REAL bytes bind (opt-in through `C2_X86_REVIEWED_TARBALL`; members are written as data, and
+    only the loader and system libraries are synthetic on this aarch64 host);
+  - a one-byte change to the launcher, `node` or the addon refuses `provider_shape_unsupported`;
+  - the reviewed x86_64 bundle never binds as aarch64;
+  - synthetic one-byte changes to `node`, the addon, a `lib/` file and `package.json`, and a wrong
+    interpreter, refuse.
+
+**Exact native x86_64 qualification plan** (to run ONLY when an x86_64 host is authorized and aligned:
+`litai worker align`, with no dispatch before authorization). It mirrors the aarch64 evidence cell by cell.
+Each cell must pass on a Linux x86_64 host with seccomp USER_NOTIF/TRACE, `NEW_LISTENER`, ADDFD,
+`close_range` and NULL-path statx. A host without them gives a typed refusal, which is NOT completion. Then
+flip `X86_64.qualified` and the protected owner's `SUPPORTED_ARCHITECTURES` in ONE reviewed change that pins
+the exact source, and run the union.
+
+1. **P0 host facts.** Record the arch, kernel, Yama, `fs.suid_dumpable`, `vm.memfd_noexec` and the seccomp
+   actions. Change no sysctl.
+2. **P1 binding.** The configured `codegraph` resolves to the reviewed x86_64 row. Derived case C equals the
+   configured command's actual final `execve` (strace, execve/execveat only, private fixture). The
+   environment delta is only `CODEGRAPH_HOST_PPID` and `PWD`.
+3. **P2a, P2, P2b.**
+   - The provider is non-dumpable, and the broker is denied `/proc/P/{mem,maps,environ,fd}` and
+     `process_vm_readv`.
+   - Paths are read by x86_64 register self-copy (rdi/rsi, a `rip -= 2` rewind).
+   - Sealed `node` and the addon run, and every executable mapping is a sealed memfd or `[vdso]`.
+   - `--version` prints 1.6.2, and `init` indexes the one-file fixture.
+4. **P3 authenticity:** the control accepts foreign bytes; the protected run denies every peer channel on P
+   and B; the foreign signal refuses.
+5. **P4 shutdown:** tail, escape and deadline.
+6. **P5 FD authority:** every metadata, import and network row is refused, and the legacy x86_64 `chmod`,
+   `chown`, `link`, `symlink` and `utime*` forms give EPERM.
+7. **P6 support:** simulated USER_NOTIF and ADDFD absence refuse typed.
+8. **P7 inherited fds:** 70000, `RLIMIT_NOFILE-1` and the alias case, plus the keep-fd control.
+9. **P8 owner boundary:** control, protected (the x86_64 `PT_INTERP` re-exec through `execveat` 322),
+   pathwrite and postlin.
+10. **P9 and P11 parity:** plain and git fixtures, case A on the host versus case C under the production
+    broker in a protected owner. Require equal node/edge sets, status counts and integrity, every shutdown
+    witnessed, and nothing sticky.
+11. **x86_64-specific counters:**
+    - an x32 syscall (`nr | 0x40000000`) KILLs;
+    - an i386 `int 0x80` call KILLs (a foreign audit arch);
+    - a legacy `open`, `stat`, `lstat`, `access`, `readlink`, `rename` or `unlink` is SERVED, never continued;
+    - `getdents` gives ENOSYS;
+    - `arch_prctl` other than SET_FS/GET_FS gives EPERM;
+    - a re-entry with a changed `orig_rax`, r9 or `rip` refuses with no `PT_CONT`;
+    - a notification with a foreign arch refuses.
+12. **Journeys.**
+    - The focused protected suite (`test_source_intelligence_broker`, `test_update_layout_source_intelligence`,
+      `test_source_intelligence_platforms`) with every protected case in its own owner;
+    - then the whole-envelope census integration test (patch `e72148fd`, once applied);
+    - then the published-1.3.1 and native full-release journeys on x86_64.
+13. **Union.** One `run_all` with the x86_64 cells added, a fresh manifest and independent review. No cell
+    is waived; a typed refusal on a required cell keeps x86_64 OPEN.
+
+**Consolidated pin after the x86_64 reviewed row and the Win32 ports (2026-12-01).**
+
+- C2 HEAD is `b307d7de0`:
+  - `53e031531` adds the x86_64 reviewed row and the plan gate;
+  - `b307d7de0` adds the unexecuted Win32 ports.
+- sha256 changes:
+  - binding `1573a364` → `2d25032e36462449dd914df8a1896126094623e3a2ce4f95068ebf5311ae44da`;
+  - broker `ca9b1031` → `72fd241a706f99ab2d0dba597bb3dd993f22ea1683d2d802ca8ea724c9aeb12c`;
+  - step `61d0ef05` → `701ae93d894e9134bf31ed2a08a598a43d3744c1ebd3e028b73facd34e7830f7`;
+  - windows `bbc0dfae` → `ae53c984043750885108c8119f8ec4db38f572b7691716150fba347d415a0758`.
+- **Focused units:** 125 tests OK with 10 skips (`units-x86-reviewed-3.log`, `57f8aa76…`). The platform module
+  then gave 46 OK after the Win32 ports (`units-win32-4.log`).
+- **Union passes:**
+  - two re-pins were made, one for the reviewed row and one for the Win32 ports, each archived
+    (`raw-archive/union5-6308b943` and `union6-9fc166aa`);
+  - the last `run_all` returned rc 0 in 144.5 s;
+  - P11 plain 15/19 and git 18/24 are PARITY true at `b307d7de0`;
+  - P9 is unchanged; P3, P4, P7 and P8 hold; P10 is OK.
+  - **Current manifest `5936d5919f3a7d0fe6b0e83a57ed82df700d16aa1455bab72dff3b491993d31b` (524 files).**
+- **Worker inventory.** `litai worker align --all` (read-only) wrote `c2-platform-logs/worker-align-all.json`;
+  Codex read it independently.
+  - ALIGNED:
+    - `ubuntu-26.04-x86-nvidia` (Linux x86_64);
+    - `windows-11`;
+    - `macos` and `macos-cxwwhggjx0` (macOS arm64);
+    - `natasha` (Linux aarch64).
+  - Misaligned:
+    - `meateater` and `macos-lyf66q362m` (model call);
+    - `ubuntu-26.04` (disk).
+  - Unreachable (transport): seven others.
+  - The earlier "no workers" statement was WRONG. It is corrected here.
+  - Nothing has been dispatched yet. The x86_64 cell needs an explicit, reviewed, test-only qualification entry,
+    because `launch` refuses every unqualified profile and has no raw override. The Windows cell needs its Win32
+    ports reviewed and an output-authenticity mechanism.
+
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
 - root's review of the exact production source;
-- Linux x86_64: reviewed CodeGraph x86_64 bundle bytes (the profile is unreviewed) and native execution of
-  P2–P9 (the implementation is unqualified);
+- Linux x86_64: native execution of the qualification plan's P0–P11 cells and journeys. The bundle bytes are
+  now REVIEWED, but the implementation is unqualified;
 - Windows: a same-user output-authenticity mechanism (BLOCKED) and native qualification of the unqualified
   design;
 - macOS: directory creating custody (BLOCKED: C1 and C7 refuted, C6 on hold), output authenticity, the
