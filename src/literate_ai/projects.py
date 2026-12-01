@@ -1389,7 +1389,9 @@ class ProjectConfigurationStore:
                 # placeholder byte only has to exist in the file so the 1-byte
                 # region is lockable -- it is advisory-lock scratch, not durable
                 # state, so there is no reason to force it to disk before locking.
-                if opened.st_size == 0:
+                # POSIX ``flock`` needs no byte, so an existing empty lock file
+                # keeps its exact bytes there.
+                if opened.st_size == 0 and os.name == "nt":
                     os.write(descriptor, b"\0")
                     os.lseek(descriptor, 0, os.SEEK_SET)
                 # POSIX blocks here on ``flock(LOCK_EX)`` so a concurrent loser

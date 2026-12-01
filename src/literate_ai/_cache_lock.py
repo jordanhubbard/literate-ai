@@ -248,7 +248,9 @@ def exclusive_cache_lock(
         # peer writes it; that peer's write then receives EACCES. Accept that
         # exact race only after the descriptor proves the byte now exists, then
         # let ``_acquire`` wait for the peer's byte-range lock normally.
-        if descriptor_metadata.st_size == 0:
+        # POSIX ``flock`` needs no byte: a pre-existing (or new) empty lock
+        # file keeps its exact bytes there (never rewritten by acquisition).
+        if descriptor_metadata.st_size == 0 and _is_windows():
             if existing_only:
                 raise CacheLockError(f"existing cache lock is empty: {lock_path}")
             try:

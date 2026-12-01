@@ -1795,8 +1795,10 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertEqual(code, 0, value)
         self.assertTrue(value["result"]["layout"]["applicable"], value)
         before = secure_census(self.root)
+        reached = []
 
         def fail(root):
+            reached.append(str(root))
             raise ProjectUpdateError("project.validation_failed", "injected")
 
         with patch("literate_ai.adapters.project_layout_content_step._validator", fail):
@@ -1808,6 +1810,19 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
                 "--expect-plan",
                 value["result"]["update_plan_identity"],
             )
+        # resume4 (Codex): the compensation must come from THE injected
+        # content validation failure, after every successor applied, never an
+        # earlier owner refusal. Compact diagnostic of the actual payload.
+        result = value.get("result") or {}
+        diagnostic = {
+            "code": code,
+            "status": result.get("status"),
+            "steps": result.get("steps"),
+            "compensation": result.get("compensation"),
+            "error": value.get("error") or result.get("error"),
+            "keys": sorted(result),
+        }
+        self.assertEqual(len(reached), 1, diagnostic)
         self.assertEqual(value["result"]["status"], "compensated", value)
         self.assertEqual(
             value["result"]["compensation"][-1],
@@ -1850,6 +1865,11 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             for prefix, path in self._rolled_back_journals().items()
         }
         second = self._compensated_partial(first=False)
+        self.assertIn(
+            "retained_residue",
+            second,
+            {key: second.get(key) for key in ("status", "steps", "compensation")},
+        )
         self.assertTrue(second["retained_residue"], second)
         for prefix, (name, inode) in earlier.items():
             self.assertEqual(
