@@ -11,11 +11,16 @@ import json
 import os
 import stat
 import sys
+import types
 from contextlib import ExitStack
 from pathlib import Path
 
 from literate_ai import projects
-from literate_ai._filesystem import require_safe_directory, stat_identity_value
+from literate_ai._filesystem import (
+    UnsafeFilesystemPathError,
+    require_safe_directory,
+    stat_identity_value,
+)
 from literate_ai.adapters import project_layout_continuation as native
 from literate_ai.adapters import project_layout_migration as filesystem
 from literate_ai.adapters.exclusive_directory import directory_node
@@ -382,10 +387,16 @@ def _guard_intent(root, journal, intent):
         != canonical_json_bytes(document) + b"\n"
     ):
         _fail("original framework journal document changed")
+    from literate_ai.adapters import (
+        project_layout_framework_source_controls as controls,
+    )
+
     if not native._names(journal) <= {
         "intent.json",
         *_journal_directories(intent["schema"]),
         *_MARKERS,
+        # int14: the control owner's anchors for recorded Components only.
+        *controls.anchor_names(intent),
     }:
         _fail("framework journal gained unknown data")
     for name, node in intent["journal_directories"].items():
@@ -1146,10 +1157,27 @@ def _decode(root, expected, journal=None):
         # int7: a successor-attempt coordinate is bound to its chain (the
         # previous member's live node) and to its own recorded node.
         require_link(journal, canonical, intent["journal_node"][1], _fail)
+        if "retired-source" in intent["journal_directories"]:
+            # int14 (DESIGN.md §7.2): successor-declared control journals are
+            # verified here, in the ONE canonical decoder, against the
+            # framework owner's anchors recorded when their nodes were created.
+            from literate_ai.adapters import (
+                project_layout_framework_source_controls as controls,
+            )
+
+            controls.verify_anchored(root, journal, intent)
         return journal, intent
     except ProjectLayoutPlanError:
         raise
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        # int14: an unavailable/unknown journal coordinate (e.g. an identity
+        # that names no journal) is the owner's TYPED conflict, never raw.
+        UnsafeFilesystemPathError,
+    ) as error:
         raise ProjectLayoutPlanError(
             "framework_transaction_conflict",
             "original framework intent is unavailable or invalid",
@@ -1411,6 +1439,8 @@ def admit_framework_residue(root, base, expected):
     # the successor coordinate; earlier attempts stay in place), each by the
     # same canonical decoder.
     members = chain(base / ".literate", canonical)
+    if members:
+        admitted |= _standalone_renewal_residue(root, base, expected, members[0])
     for index, journal in enumerate(members):
         if (
             index
@@ -1426,11 +1456,184 @@ def admit_framework_residue(root, base, expected):
     return admitted
 
 
+# int17 P2 (Codex: no trust on first use). The renewal owner REGISTERS its
+# original standalone residue decoder from its OWN module body while it is
+# being imported (``register_standalone_residue``); the function object and
+# its code are fixed there, never baselined at a callback. A registration from
+# anywhere else, a second registration, or a decoder that is not the owner
+# module's own top-level function refuses typed. Every use re-proves that the
+# owner module still exposes exactly the registered function and code.
+_STANDALONE_OWNER = "literate_ai.adapters.project_layout_framework_renewal"
+_STANDALONE_NAME = "rolled_back_standalone_renewal_residue"
+_STANDALONE_PINS: dict = {}
+
+
+def register_standalone_residue(function):
+    frame = sys._getframe(1)
+    owner = sys.modules.get(_STANDALONE_OWNER)
+    if (
+        _STANDALONE_PINS
+        or owner is None
+        or frame.f_code.co_name != "<module>"
+        or frame.f_globals is not vars(owner)
+        or type(function) is not types.FunctionType
+        or vars(owner).get(_STANDALONE_NAME) is not function
+        or function.__module__ != _STANDALONE_OWNER
+        or function.__qualname__ != _STANDALONE_NAME
+        or function.__code__.co_filename != owner.__file__
+    ):
+        _fail("original standalone renewal residue decoder changed")
+    _STANDALONE_PINS["residue"] = (function, function.__code__)
+
+
+def _standalone_owner():
+    """The framework RENEWAL owner's registered standalone residue decoder,
+    re-proved (registered function object and code, still the owner module's
+    attribute) on every use. Importing the owner registers it."""
+    import importlib
+
+    owner = importlib.import_module(_STANDALONE_OWNER)
+    pinned = _STANDALONE_PINS.get("residue")
+    if (
+        pinned is None
+        or vars(owner).get(_STANDALONE_NAME) is not pinned[0]
+        or pinned[0].__code__ is not pinned[1]
+    ):
+        _fail("original standalone renewal residue decoder changed")
+    return pinned[0]
+
+
+# int21 (G): the renewal owner REGISTERS its read-only completed-renewal
+# projection and that projection's sealed read-closure checker from its OWN
+# module body while it is imported (same no-trust-on-first-use rule as
+# ``register_standalone_residue``). Every use re-proves the function (object,
+# code, defaults) and the checker (object, code, closure cells and their
+# contents), then RUNS the pinned checker itself before handing them out.
+_PROJECTION_NAME = "completed_renewal_projection"
+_PROJECTION_CHECKER = "_projection_bindings"
+_PROJECTION_PINS: dict = {}
+
+
+def _projection_pin(function, checker):
+    cells = checker.__closure__ or ()
+    return (
+        function,
+        function.__code__,
+        function.__defaults__,
+        function.__kwdefaults__,
+        checker,
+        checker.__code__,
+        checker.__closure__,
+        tuple(cell.cell_contents for cell in cells),
+    )
+
+
+def register_renewal_projection(function, checker):
+    frame = sys._getframe(1)
+    owner = sys.modules.get(_STANDALONE_OWNER)
+    if (
+        _PROJECTION_PINS
+        or owner is None
+        or frame.f_code.co_name != "<module>"
+        or frame.f_globals is not vars(owner)
+        or type(function) is not types.FunctionType
+        or type(checker) is not types.FunctionType
+        or vars(owner).get(_PROJECTION_NAME) is not function
+        or vars(owner).get(_PROJECTION_CHECKER) is not checker
+        or function.__module__ != _STANDALONE_OWNER
+        or function.__qualname__ != _PROJECTION_NAME
+        or function.__code__.co_filename != owner.__file__
+        or checker.__code__.co_filename != owner.__file__
+        or checker.__qualname__ != "_bind_projection_reader.<locals>.check"
+    ):
+        _fail("original renewal projection changed")
+    _PROJECTION_PINS["projection"] = _projection_pin(function, checker)
+
+
+def _renewal_projection_owner():
+    """The renewal owner's registered projection and checker, re-proved on
+    every use and the pinned checker run; importing the owner registers."""
+    import importlib
+
+    owner = importlib.import_module(_STANDALONE_OWNER)
+    pinned = _PROJECTION_PINS.get("projection")
+    if (
+        pinned is None
+        or vars(owner).get(_PROJECTION_NAME) is not pinned[0]
+        or vars(owner).get(_PROJECTION_CHECKER) is not pinned[4]
+        or _projection_pin(pinned[0], pinned[4]) != pinned
+        or any(
+            live is not held
+            for live, held in zip(
+                _projection_pin(pinned[0], pinned[4])[7], pinned[7], strict=True
+            )
+        )
+    ):
+        _fail("original renewal projection changed")
+    pinned[4]()
+    return pinned[0], pinned[4]
+
+
+def _renewal_moved_on(root, journal, source, row):
+    """int21 (G, DESIGN row 16): DISCOVERY only, never admission. This
+    journal's own view of a MOVED action whose placed after-image a later
+    normal producer renewal may have replaced: the recorded original in
+    ``before``, nothing staged, the retired source coordinate empty, and the
+    destination no longer the recorded after-image. Only such an action is
+    offered to the renewal owner's projection; every other action keeps this
+    owner's own ``_state`` proof and its refusals."""
+    if row["from"] is None or row["destination"] == source:
+        return False
+    return (
+        native._matches(
+            native._view(journal / "before" / row["slot"]), row, original=True
+        )
+        and native._view(journal / "after" / row["slot"]) is None
+        and not os.path.lexists(root / source)
+        and not native._matches(
+            native._view(root / row["destination"]), row, original=False
+        )
+    )
+
+
+def _standalone_renewal_residue(root, base, expected, journal):
+    """int17 P2 (Codex-approved owner extension): the STANDALONE (``bound``
+    null) renewal journals this placing framework journal F names are THIS
+    owner's residue, admitted here ONLY (bound renewals stay admitted only by
+    the renewal step's ``admit_renewal_residue``; the partition is
+    disjoint). Each is decoded and witness-proved by the renewal owner's
+    ORIGINAL decoders at ``base``, ROLLED BACK with its exact closing
+    membership. A standalone renewal under a composer-BOUND placing journal
+    is cross-partition adoption and refuses typed; a historical unwitnessed
+    v1 journal naming F refuses typed in the renewal owner."""
+    root, base = Path(root), Path(base)
+    moved = None if base == root / "litai" else base
+    found = _standalone_owner()(root, expected, moved)
+    if not found:
+        return set()
+    _journal, intent = _decode(root, expected, journal)
+    if intent.get("bound") is not None:
+        raise ProjectLayoutPlanError(
+            "owner_recovery_ambiguous",
+            "a standalone renewal names a composer-bound framework journal",
+        )
+    names = set()
+    for renewal, members in found:
+        prefix = renewal.relative_to(base).as_posix()
+        names |= {prefix} | {f"{prefix}/{name}" for name in members}
+    return names
+
+
 def _admit_one(root, base, expected, journal):
     root, base = Path(root), Path(base)
     journal, intent = _decode(root, expected, journal)
-    if intent["schema"] != _JOURNAL_V4 or intent["bound"] is None:
-        _fail("only a bound v4 framework journal is successor residue")
+    # int17 P2: the standalone (``bound`` null) v4 journal carries EXACTLY the
+    # bound journal's owner-issued witnesses (intent node/security, journal
+    # security, creation witnesses), so it is admitted under ITS identity F
+    # (the native plan identity ``_decode`` binds); only the unwitnessed
+    # v1-v3 journals stay refused.
+    if intent["schema"] != _JOURNAL_V4:
+        _fail("only a witnessed v4 framework journal is successor residue")
     witnesses, security = intent["witnesses"], intent["journal_security"]
 
     def same(path, node, recorded, *, directory):
@@ -1526,13 +1729,25 @@ def _admit_one(root, base, expected, journal):
     # CLOSING membership: the journal holds exactly the validated names.
     # Actual membership ONLY (no expected name is unioned in), so a validated
     # member that disappears before this boundary is detected.
+    prefix = journal.relative_to(base).as_posix()
+    # int13: this intent's recorded-Component control journals (sibling
+    # ``.literate/framework-source-controls-<intent/component digest>``) are
+    # THIS owner's retained residue only once every control is restored; the
+    # control owner's ONE canonical decoder, bound at this module's trusted
+    # initialization (never late-imported), admits their exact names and
+    # (int14) the owner anchors in this journal that they were decoded against.
+    controls = _restored_controls()(root, base, intent, journal)
+    admitted |= {
+        name[len(prefix) + 1 :]
+        for name in controls
+        if name.startswith(prefix + "/") and "/" not in name[len(prefix) + 1 :]
+    }
     present = set(native._names(journal)) | {
         f"{area}/{name}" for area in areas for name in native._names(journal / area)
     }
     if present != admitted:
         _fail("framework residue journal holds an unrecorded member")
-    prefix = journal.relative_to(base).as_posix()
-    return {prefix} | {f"{prefix}/{name}" for name in admitted} | retained
+    return {prefix} | {f"{prefix}/{name}" for name in admitted} | retained | controls
 
 
 _PREFIX = "framework-placement-"
@@ -1548,6 +1763,15 @@ def completed_framework_prefix(root):
     and the journal's CLOSING membership (no other member). ``None`` when no
     such journal exists; two candidates, or any other shape, refuse typed.
 
+    int21 (G, DESIGN row 16): an action a later normal producer renewal
+    COMPLETED is admitted ONLY through the renewal owner's registered,
+    sealed, read-only projection (``completed_renewal_projection``); this
+    journal still proves the recorded original in ``before`` (node, bytes,
+    security) and the retired source. Its custody row keeps this journal's
+    original (``node``/``from``) and reports the renewal's after-image
+    (``to``/``mode``/``after_node``), as an ordered continuation; the renewal
+    journal's names join ``journal_names``.
+
     Returns plain custody: the bound plan identity, the intent identity, the
     journal coordinate relative to ``litai``, every replaced or created
     destination ``{path: {node, from, to, mode, after_node}}`` and the exact
@@ -1559,7 +1783,8 @@ def completed_framework_prefix(root):
     candidates = [
         literate / name
         for name in sorted(os.listdir(literate))
-        if name.startswith(_PREFIX) and not os.path.lexists(literate / name / "rolled-back")
+        if name.startswith(_PREFIX)
+        and not os.path.lexists(literate / name / "rolled-back")
     ]
     if not candidates:
         return None
@@ -1570,7 +1795,9 @@ def completed_framework_prefix(root):
         recorded = json.loads(filesystem._file(journal / "intent.json")[1])
         bound = recorded.get("bound")
         expected = (
-            bound["plan_identity"] if bound is not None else recorded["plan"]["plan_identity"]
+            bound["plan_identity"]
+            if bound is not None
+            else recorded["plan"]["plan_identity"]
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ProjectLayoutPlanError(
@@ -1610,8 +1837,38 @@ def completed_framework_prefix(root):
         if name in areas and native._names(journal / name):
             _fail(f"completed framework journal area holds data: {name}")
     admitted = {"intent.json", "placed", *areas}
+    # int14: a journal holding ANY control-owner record (anchor, closed record or
+    # staging: a native close began) is never a completed prefix; those names
+    # stay outside ``admitted`` so the closing membership below refuses typed.
     replaced = {}
+    moved_on = {
+        source
+        for source, row in intent["entries"].items()
+        if _renewal_moved_on(root, journal, source, row)
+    }
+    projected, renewal_names = {}, set()
+    if moved_on:
+        project, check = _renewal_projection_owner()
+        projected, renewal_names = project(root, expected, intent, witnesses)
+        check()
+    if not set(projected) <= moved_on:
+        _fail("framework renewal projects an action that was not renewed")
     for source, row in intent["entries"].items():
+        renewed = projected.get(source)
+        if renewed is not None:
+            same(
+                journal / "before" / row["slot"], None, row["security"], directory=False
+            )
+            admitted.add("before/" + row["slot"])
+            replaced[row["destination"]] = {
+                "source": source,
+                "node": row["node"],
+                "from": row["from"],
+                "to": renewed["to"],
+                "mode": renewed["after_mode"],
+                "after_node": renewed["after_node"],
+            }
+            continue
         if _state(root, journal, source, row) != "published":
             _fail(f"completed framework action is not published: {source}")
         same(
@@ -1621,7 +1878,9 @@ def completed_framework_prefix(root):
             directory=False,
         )
         if row["from"] is not None:
-            same(journal / "before" / row["slot"], None, row["security"], directory=False)
+            same(
+                journal / "before" / row["slot"], None, row["security"], directory=False
+            )
             admitted.add("before/" + row["slot"])
         replaced[row["destination"]] = {
             "source": source,
@@ -1638,7 +1897,12 @@ def completed_framework_prefix(root):
         _fail("completed framework journal holds an unrecorded member")
     created = {}
     for path, row in intent["new_directories"].items():
-        same(root / path, row["node"], witnesses["directories"][row["slot"]], directory=True)
+        same(
+            root / path,
+            row["node"],
+            witnesses["directories"][row["slot"]],
+            directory=True,
+        )
         created[path] = row["node"]
     coordination = []
     for path, row in intent["coordination"].items():
@@ -1656,10 +1920,140 @@ def completed_framework_prefix(root):
         "coordination": sorted(coordination),
         "journal_identity": canonical_identity(intent).uri,
         "journal": prefix,
-        "journal_names": sorted({prefix} | {f"{prefix}/{name}" for name in admitted}),
+        "journal_names": sorted(
+            {prefix} | {f"{prefix}/{name}" for name in admitted} | renewal_names
+        ),
         "replaced": replaced,
         "created_directories": created,
         "public_plan": intent["plan"],
+    }
+
+
+_CONTROL_RECORD = "source-controls-"
+
+
+def _close_evidence(journal):
+    """Names only (never a grant): the control-owner records directly in the
+    journal and every member of its ``retired-source`` area."""
+    controls = sorted(
+        name for name in native._names(journal) if name.startswith(_CONTROL_RECORD)
+    )
+    area = journal / "retired-source"
+    retired = sorted(native._names(area)) if os.path.lexists(area) else []
+    return controls, retired
+
+
+def close_evidence(journal):
+    """Names only (never a grant): whether ``journal`` carries ANY original
+    closing-owner state (control-owner records; ``retired-source`` members).
+    Recovered (rolled-back) journals keep theirs as residue/evidence."""
+    return any(_close_evidence(journal))
+
+
+def framework_journal_custody(root, journal, *, live=True):
+    """int15: ONE framework journal (live, or rolled back by its owner's
+    recovery; at ``litai/.literate`` or, ``live=False``, the metadata
+    rollback's ``future``) decoded by the canonical ``_decode`` under the
+    identity it BINDS (``bound.plan_identity`` when composer-bound, else the
+    native plan identity) with its closing state decoded by BOTH original
+    closing owners: control-owner names must be THIS intent's
+    ``anchor_names`` (``_decode`` verifies each anchor/staging/published
+    journal), and a non-empty ``retired-source`` is decoded by the
+    source-closure owner's ``records`` (live base only; at ``future`` the
+    metadata rollback's residue decoders own it). A ``rolled-back`` marker
+    must be the owner-issued witness. Plain custody; refuses typed."""
+    root, journal = Path(root), Path(journal)
+    try:
+        present, retired = _close_evidence(journal)
+        recorded = json.loads(filesystem._file(journal / "intent.json")[1])
+        bound = recorded.get("bound")
+        expected = (
+            bound["plan_identity"]
+            if bound is not None
+            else recorded["plan"]["plan_identity"]
+        )
+    except ProjectLayoutPlanError:
+        raise  # the bounded reader's own typed refusal, unchanged
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ProjectLayoutPlanError(
+            "framework_transaction_conflict",
+            "framework journal is unreadable",
+        ) from error
+    if type(expected) is not str:
+        _fail("framework journal identity is invalid")
+    decoded, intent = _decode(root, expected, journal)
+    rolled_back = os.path.lexists(journal / "rolled-back")
+    if rolled_back:
+        marker_witness(journal, intent, "rolled-back")
+    elif live and (decoded != journal or journal_path(root, expected) != journal):
+        _fail("live framework journal is not its chain's active member")
+    if present:
+        from literate_ai.adapters import (
+            project_layout_framework_source_controls as owner,
+        )
+
+        if not set(present) <= owner.anchor_names(intent):
+            _fail("framework journal holds an unrecorded control-owner member")
+    if retired and live:
+        from literate_ai.adapters import (
+            project_layout_framework_source_closure as closing,
+        )
+
+        closing.records(root, journal, intent)
+    return {
+        "plan_identity": expected,
+        "native_plan_identity": intent["plan"]["plan_identity"],
+        # int19 (F-1): the placing schema as the canonical ``_decode`` above
+        # accepted it (read-only; never re-read from the raw bytes).
+        "schema": intent["schema"],
+        "bound": intent.get("bound") is not None,
+        "journal_identity": canonical_identity(intent).uri,
+        "journal": journal,
+        "framework_node": intent["plan"]["framework_node"],
+        "native_close": bool(present or retired),
+        "rolled_back": rolled_back,
+        "records": [*present, *(f"retired-source/{name}" for name in retired)],
+    }
+
+
+def native_close_started(root, *, decode_always=False):
+    """int15 (DESIGN.md row 16, §7.3): THIS owner's ONE live (never rolled
+    back) framework journal and whether a native close BEGAN in it, from both
+    original closing owners' states (recorded-converter source controls:
+    staging, anchor, published control journal, closed record; genuine
+    source-namespace retirement: pending staging, closure record, archived
+    root), decoded by ``framework_journal_custody``.
+
+    ``None`` when there is no live framework journal, or (unless
+    ``decode_always``) when it holds no closing evidence at all: the row-16
+    PARTIAL continuation (placed framework, nothing closed) is never decoded
+    here. Two live journals refuse typed; never a PARTIAL view."""
+    root = Path(root).absolute()
+    literate = root / "litai" / ".literate"
+    if not os.path.lexists(literate):
+        return None
+    try:
+        # The owners' BUDGETED scan (safe directory, explicit entry limit).
+        live = [
+            literate / name
+            for name in sorted(native._names(literate))
+            if name.startswith(_PREFIX)
+            and not os.path.lexists(literate / name / "rolled-back")
+        ]
+        started = [journal for journal in live if close_evidence(journal)]
+    except (OSError, UnsafeFilesystemPathError) as error:
+        raise ProjectLayoutPlanError(
+            "framework_transaction_conflict",
+            "framework journal coordinate is unreadable",
+        ) from error
+    if not live or (not started and not decode_always):
+        return None
+    if len(live) != 1:
+        _fail("more than one live framework journal; recover first")
+    custody = framework_journal_custody(root, live[0])
+    return {
+        **custody,
+        "journal": live[0].relative_to(root / "litai").as_posix(),
     }
 
 
@@ -1676,3 +2070,34 @@ def _bind_restored_closure_records():
 
 _restored_closure_records = _bind_restored_closure_records()
 del _bind_restored_closure_records
+
+
+def _bind_restored_controls():
+    from literate_ai.adapters import project_layout_framework_source_controls as owner
+
+    checker = vars(owner)["admit_restored_controls"]
+    code = checker.__code__
+
+    def restored_controls():
+        if (
+            sys.modules.get(owner.__name__) is not owner
+            or vars(owner).get("admit_restored_controls") is not checker
+            or checker.__code__ is not code
+            or vars(sys.modules[__name__]).get("_restored_controls")
+            is not restored_controls
+        ):
+            _fail("original source control residue decoder changed")
+        return checker
+
+    return restored_controls
+
+
+_restored_controls = _bind_restored_controls()
+del _bind_restored_controls
+
+
+# int17: register the ORIGINAL residue decoder with the metadata owner from
+# THIS module body (never baselined at a callback).
+__import__(
+    "literate_ai.adapters.project_layout_migration", fromlist=["_"]
+).register_successor_residue("framework", admit_framework_residue)

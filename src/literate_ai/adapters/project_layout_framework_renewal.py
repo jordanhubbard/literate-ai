@@ -15,6 +15,7 @@ import stat
 from pathlib import Path
 
 from literate_ai import _atomic_publication as atomic
+from literate_ai._filesystem import UnsafeFilesystemPathError
 from literate_ai.adapters import component_lock_operations as operations
 from literate_ai.adapters import (
     component_locks,
@@ -487,6 +488,9 @@ def _stage(
     _ADMIT(prepared)
     if bound is not None:
         ContentIdentity.parse_uri(bound)
+    elif frame.get("bound") is not None:
+        # Partition (int17): refused BEFORE any write.
+        _fail("standalone renewal under a composer-bound framework journal")
     framework._guard(root, frame["plan"], lease, namespace)
     framework._guard_intent(root, frame_journal, frame)
     journal = _path(root, expected, component["source_root"], target)
@@ -676,6 +680,9 @@ def renew_framework_component(
     check()
     _ADMIT(prepared)
     frame_journal, frame = framework._decode(root, plan_identity)
+    if frame.get("bound") is not None:
+        # Partition (int17): the transition entry is always standalone.
+        _fail("standalone renewal under a composer-bound framework journal")
     framework._guard(root, frame["plan"], layout_lease, None)
     framework._guard_intent(root, frame_journal, frame)
     if any(
@@ -804,6 +811,9 @@ def renew_placed_framework_component(
     root = Path(root).absolute()
     require_layout_lease(layout_lease, root)
     frame_journal, frame = framework._decode(root, plan_identity)
+    if bound is None and frame.get("bound") is not None:
+        # Partition (int17): refused at producer entry, before any write.
+        _fail("standalone renewal under a composer-bound framework journal")
     framework._current(root, frame_journal, frame, layout_lease, None)
     if not os.path.lexists(frame_journal / "placed") or os.path.lexists(
         frame_journal / "rolled-back"
@@ -1054,8 +1064,12 @@ def rolled_back_renewal_residue(root, bound, base=None):
     marker, empty ``before``) with its validated members; the closing
     membership must equal them exactly. ``base``: the placed ``litai``
     (None) or the metadata journal's ``future``."""
+    return _rolled_back(_bound_decoded(root, bound, base))
+
+
+def _rolled_back(selected):
     found = []
-    for journal, decoded in _bound_decoded(root, bound, base):
+    for journal, decoded in selected:
         markers = set()
         for marker in _MARKERS:
             if os.path.lexists(journal / marker):
@@ -1084,34 +1098,36 @@ def rolled_back_renewal_residue(root, bound, base=None):
     return found
 
 
-def bound_renewal_journals(root, bound):
+def bound_renewal_journals(root, bound, base=None):
     """Discovery (recovery, applied): bound journals in ANY state, each
     proved by the shared canonical predicates."""
-    return [journal for journal, _decoded in _bound_decoded(root, bound)]
+    return [journal for journal, _decoded in _bound_decoded(root, bound, base)]
 
 
-def _bound_decoded(root, bound, base=None):
-    """The v2 renewal journals bound to the composer step ``bound``.
-
-    Every candidate under ``litai/.literate`` with the owner's journal prefix
-    is decoded by the ORIGINAL canonical decoder against its framework
-    journal (bounded no-follow reads), must sit at exactly the owner's own
-    coordinate for its (framework plan, Component, target), and must prove
-    its owner-issued native witnesses (intent node/security, directory nodes
-    and security, slot membership, markers). A candidate that does not decode
+def _owner_decoded(root, base=None):
+    """EVERY framework renewal journal under ``litai/.literate`` (or the
+    metadata journal's ``future`` when ``base`` is given), decoded by the
+    ORIGINAL canonical decoder against its framework journal (bounded
+    no-follow reads), at exactly the owner's own coordinate for its
+    (framework plan, Component, target). A candidate that does not decode
     refuses (foreign data under the owner's prefix is never skipped or
-    granted). Only decoded v2 journals whose ``bound`` equals ``bound`` are
-    returned.
-    """
-    ContentIdentity.parse_uri(bound)
+    granted). Yields ``(journal, decoded, placing_bound)``; the caller selects
+    its partition and proves the witnesses."""
     root = Path(root).absolute()
     moved = base is not None
     directory = (Path(base) if moved else root / "litai") / ".literate"
+    # int17 (Codex): the owners' BUDGETED safe scan (``native._names``: safe
+    # no-link directory, incremental entry cap, typed ``entry_limit``), never
+    # an unbounded listing; an absent coordinate holds no journal.
+    if not os.path.lexists(directory):
+        return
     try:
-        names = sorted(os.listdir(directory))
-    except FileNotFoundError:
-        return []
-    found = []
+        names = sorted(native._names(directory))
+    except UnsafeFilesystemPathError as error:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict",
+            f"renewal journal coordinate is not a safe directory: {error}",
+        ) from error
     for name in names:
         if not name.startswith("framework-renewal-"):
             continue
@@ -1153,11 +1169,83 @@ def _bound_decoded(root, bound, base=None):
         )
         if journal != candidate:
             _fail("normal producer journal is not at its owner coordinate")
+        yield journal, decoded, frame.get("bound") is not None
+
+
+def _bound_decoded(root, bound, base=None):
+    """The v2 renewal journals bound to the composer step ``bound`` (every
+    candidate decoded by ``_owner_decoded``), each proving its owner-issued
+    native witnesses (intent node/security, directory nodes and security,
+    slot membership, markers). Only decoded v2 journals whose ``bound``
+    equals ``bound`` are returned."""
+    ContentIdentity.parse_uri(bound)
+    root = Path(root).absolute()
+    found = []
+    for journal, decoded, _placing_bound in _owner_decoded(root, base):
         if decoded["schema"] == _SCHEMA_V1 or decoded["bound"] != bound:
             continue
         _journal_proof(root, journal, decoded)
         found.append((journal, decoded))
     return found
+
+
+def _standalone_decoded(root, plan_identity, base=None):
+    """int17 P2: the STANDALONE (v2, ``bound`` null) renewal journals of the
+    placing framework journal ``plan_identity`` (F, the identity that names
+    it), keyed by the PLACING identity, each proving the SAME owner-issued
+    witnesses as a bound journal (``_journal_proof``). Disjoint from
+    ``_bound_decoded``. A historical unwitnessed v1 journal naming F refuses
+    typed (never adopted on observation)."""
+    ContentIdentity.parse_uri(plan_identity)
+    root = Path(root).absolute()
+    found = []
+    for journal, decoded, placing_bound in _owner_decoded(root, base):
+        if decoded["plan_identity"] != plan_identity:
+            continue
+        if decoded["schema"] == _SCHEMA_V1:
+            _fail(
+                "historical unwitnessed normal producer journal is not "
+                "owner-recoverable residue"
+            )
+        if decoded["bound"] is not None:
+            continue
+        if placing_bound:
+            # Partition (Codex int17): a standalone renewal is residue ONLY of
+            # an UNBOUND placing framework journal; never adopted across.
+            _fail("standalone normal producer journal names a bound framework journal")
+        _journal_proof(root, journal, decoded)
+        found.append((journal, decoded))
+    return found
+
+
+def framework_renewals_naming(root, plan_identity, base=None):
+    """``(journal, bound)`` of EVERY framework renewal journal naming the
+    placing framework journal ``plan_identity`` (F), in any partition
+    (``bound`` None for a witnessed standalone v2, the step identity for a
+    bound v2, ``False`` for a historical unwitnessed v1). Read-only partition
+    evidence for the placing owner's cross-partition refusal; admits
+    nothing."""
+    ContentIdentity.parse_uri(plan_identity)
+    return [
+        (journal, False if decoded["schema"] == _SCHEMA_V1 else decoded["bound"])
+        for journal, decoded, _placing_bound in _owner_decoded(root, base)
+        if decoded["plan_identity"] == plan_identity
+    ]
+
+
+def rolled_back_standalone_renewal_residue(root, plan_identity, base=None):
+    """int17 P2: the SAME residue rule as ``rolled_back_renewal_residue`` over
+    the standalone journals of the placing framework journal F; admitted
+    only by the placing framework owner's residue delegate."""
+    return _rolled_back(_standalone_decoded(root, plan_identity, base))
+
+
+def standalone_renewal_journals(root, plan_identity, base=None):
+    """int17 P2 discovery: the standalone journals in ANY state of the
+    placing framework journal F, each proved by the shared predicates."""
+    return [
+        journal for journal, _decoded in _standalone_decoded(root, plan_identity, base)
+    ]
 
 
 def recover_framework_renewals(root, expected, frame_journal, frame, lease, namespace):
@@ -1354,3 +1442,304 @@ def _bind_original_delegates():
 
 
 _bindings = _bind_original_delegates()
+
+# int17 P2: register the ORIGINAL standalone residue decoder with the placing
+# framework owner from THIS module body (never at a callback).
+framework.register_standalone_residue(rolled_back_standalone_renewal_residue)
+
+
+def completed_renewal_projection(root, plan_identity, intent, witnesses):
+    """int21 (G, DESIGN row 16): THIS owner's READ-ONLY projection of its
+    COMPLETED standalone renewals of the placing framework journal
+    ``plan_identity`` (F), for the placing owner's completed prefix. The
+    §7.3 legacy-ladder obligation is NOT claimed here.
+
+    No lease and no writer guard (``_guard`` is never called); neither
+    journal presence nor current bytes are authority. Each journal is decoded
+    by this owner's ONE canonical decoder against F (``_standalone_decoded``:
+    same placing identity, unbound partition only; a standalone journal
+    naming a bound F, or a historical v1 journal, refuses), proves its
+    owner-issued witnesses (``_journal_proof``) and is projected only when
+    TERMINALLY renewed (``_terminal``). The canonical ``_decode`` already
+    binds each row's pre-image (node/bytes/mode) to F's recorded after-image;
+    this adds: the SAME placing intent identity, the original parents' nodes,
+    each action claimed once at F's own destination, this owner's ``_state``
+    ``published``, the destination's native security equal to the recorded
+    after-image security, the retained pre-image security equal to F's
+    recorded after-image creation witness, and exact closing membership. A
+    journal without a ``renewed`` marker is never projected.
+
+    The whole read closure is sealed at THIS module's initialization
+    (``_projection_bindings``) and re-proved before and after the live reads;
+    the placing owner holds the registered function and checker. Returns
+    ``({source: row}, litai-relative member names)``."""
+    _projection_bindings()
+    root = Path(root).absolute()
+    placing = canonical_identity(intent).uri
+    projected, names = {}, set()
+    for journal, decoded in _standalone_decoded(root, plan_identity):
+        if not os.path.lexists(journal / "renewed"):
+            continue
+        _terminal(journal, decoded)
+        if decoded["framework_intent_identity"] != placing:
+            _fail("normal producer renewal binds another placing intent")
+        for coordinate, node in decoded["original_directories"].items():
+            path = root if coordinate == "." else root / coordinate
+            if list(directory_node(path)) != node:
+                _fail("normal producer original parent changed")
+        closing = {"intent.json", "renewed", *_DIRECTORIES}
+        for coordinate, row in decoded["entries"].items():
+            source = row["source"]
+            original = intent["entries"].get(source)
+            if (
+                original is None
+                or original["destination"] != coordinate
+                or source in projected
+            ):
+                _fail("normal producer renewal claims a foreign or repeated action")
+            if _state(root, journal, coordinate, row) != "published":
+                _fail("normal producer renewal is not published")
+            if _native_security(root / coordinate) != row["after_security"]:
+                _fail("normal producer after-image security changed")
+            if row["before_security"] != witnesses["after"][original["slot"]]:
+                _fail("normal producer pre-image is not the placed after-image")
+            closing.add("before/" + row["slot"])
+            projected[source] = row
+        present = set(native._names(journal)) | {
+            f"{area}/{name}"
+            for area in _DIRECTORIES
+            for name in native._names(journal / area)
+        }
+        if present != closing:
+            _fail("normal producer renewal journal holds an unrecorded member")
+        prefix = journal.relative_to(root / "litai").as_posix()
+        names |= {prefix} | {f"{prefix}/{name}" for name in closing}
+    _projection_bindings()
+    return projected, names
+
+
+def _bind_projection_reader():
+    """Seal, at TRUSTED MODULE INITIALIZATION, the projection's ENTIRE invoked
+    read graph (int21, Codex): starting from ``completed_renewal_projection``,
+    every reachable ``literate_ai`` function (through its globals, its
+    closure cells, function-level imports and attribute reads on the owner
+    modules it references, to a fixpoint) is recorded with its FULL state
+    (code, defaults and keyword defaults: object AND repr, closure cells and
+    their contents, globals and builtins mappings), and every name each one
+    reads is recorded with its resolution (module global, or builtin with NO
+    shadowing global), plus every attribute those names reach on the
+    referenced owner modules. The checker below uses only callables captured
+    here (never a global or builtin lookup at check time). It first re-proves
+    the full function state (code, defaults, keyword defaults, closure cells)
+    of every helper it calls, and it refuses with an inline typed raise, never
+    through a callable failure function. The checker itself is pinned (code,
+    cells) by the placing owner.
+    Any later change, in place or by rebinding, refuses typed; nothing is
+    re-baselined at a callback."""
+    import sys as trusted_sys
+    import types as trusted_types
+
+    namespace = globals()
+    empty = object()
+    # Captured once here; the check-time helpers read them from their closure
+    # cells, never through a module global or builtin lookup.
+    trusted_repr, trusted_tuple, trusted_value_error = repr, tuple, ValueError
+
+    def cells_of(function):
+        held = []
+        for cell in function.__closure__ or ():
+            try:
+                held.append(cell.cell_contents)
+            except trusted_value_error:
+                held.append(empty)
+        return trusted_tuple(held)
+
+    def state_of(function):
+        return (
+            function.__code__,
+            function.__defaults__,
+            function.__kwdefaults__,
+            trusted_repr(function.__defaults__),
+            trusted_repr(function.__kwdefaults__),
+            function.__closure__,
+            cells_of(function),
+            function.__globals__,
+            function.__builtins__,
+        )
+
+    def names_of(code):
+        found, pending = set(), [code]
+        while pending:
+            item = pending.pop()
+            found.update(item.co_names)
+            pending.extend(
+                const
+                for const in item.co_consts
+                if isinstance(const, trusted_types.CodeType)
+            )
+        return found
+
+    def ours(value):
+        return isinstance(value, trusted_types.FunctionType) and (
+            value.__module__ or ""
+        ).startswith("literate_ai")
+
+    functions, modules, all_names = {}, {}, set()
+    pending = [completed_renewal_projection]
+    while pending:
+        while pending:
+            function = pending.pop()
+            if id(function) in functions:
+                continue
+            names = names_of(function.__code__)
+            all_names.update(names)
+            resolved = []
+            for name in sorted(names):
+                if name in function.__globals__:
+                    value = function.__globals__[name]
+                    resolved.append((name, True, value))
+                elif name in function.__builtins__:
+                    value = function.__builtins__[name]
+                    resolved.append((name, False, value))
+                else:
+                    module = trusted_sys.modules.get(name)
+                    if module is not None and name.startswith("literate_ai"):
+                        modules[id(module)] = module
+                    continue
+                if isinstance(value, trusted_types.ModuleType):
+                    if value.__name__.startswith("literate_ai"):
+                        modules[id(value)] = value
+                elif ours(value):
+                    pending.append(value)
+            for value in cells_of(function):
+                if ours(value):
+                    pending.append(value)
+            functions[id(function)] = (function, state_of(function), tuple(resolved))
+        for module in list(modules.values()):
+            for name in sorted(all_names):
+                child = trusted_sys.modules.get(module.__name__ + "." + name)
+                if child is not None and id(child) not in modules:
+                    modules[id(child)] = child
+        for module in list(modules.values()):
+            for name in sorted(all_names):
+                value = vars(module).get(name)
+                if ours(value) and id(value) not in functions:
+                    pending.append(value)
+    graph = tuple(functions.values())
+    attributes = tuple(
+        (module.__dict__, name, module.__dict__[name])
+        for module in modules.values()
+        for name in sorted(all_names)
+        if name in module.__dict__
+    )
+    # Policy constants: object AND value (a mutated marker table refuses).
+    constants = tuple(
+        (name, namespace[name], trusted_repr(namespace[name]))
+        for name in (
+            "_SCHEMA",
+            "_SCHEMA_V1",
+            "_MARKER_SCHEMA",
+            "_V2_FIELDS",
+            "_MARKERS",
+            "_DIRECTORIES",
+        )
+    )
+    closure_current = renewal_security.closure_current
+    error_type = ProjectLayoutPlanError
+    length = len
+    # int22 (Codex counter on the int21 binder): the checker has NO mutable
+    # failure function. Every refusal is an inline ``raise error_type(*reason)``
+    # of the captured original type with an immutable reason, so recoding a
+    # helper cannot turn a refusal into a no-op. EVERY function the checker
+    # calls at check time (``state_of``, ``cells_of`` and
+    # ``renewal_security.closure_current``) is sealed here: function object,
+    # code, defaults, keyword defaults, closure tuple and each cell's contents.
+    # These are re-proved FIRST by direct attribute reads, before any of those
+    # helpers is called. Explicit boundary: the reads that ``closure_current``
+    # itself performs are renewal_security's own guard over its own closure;
+    # this seal pins that function's state, not its read graph.
+    reason = (
+        "framework_producer_renewal_conflict",
+        "original renewal projection reader changed",
+    )
+
+    def helper_pin(function):
+        cells = function.__closure__ or ()
+        return (
+            function,
+            function.__code__,
+            function.__defaults__,
+            function.__kwdefaults__,
+            function.__closure__,
+            trusted_tuple(cell.cell_contents for cell in cells),
+        )
+
+    helpers = (
+        helper_pin(state_of),
+        helper_pin(cells_of),
+        helper_pin(closure_current),
+    )
+
+    def check():
+        for function, code, defaults, keywords, closure, contents in helpers:
+            if (
+                function.__code__ is not code
+                or function.__defaults__ is not defaults
+                or function.__kwdefaults__ is not keywords
+                or function.__closure__ is not closure
+            ):
+                raise error_type(*reason)
+            index = 0
+            for cell in closure or ():
+                try:
+                    held = cell.cell_contents
+                except trusted_value_error:
+                    raise error_type(*reason) from None
+                if held is not contents[index]:
+                    raise error_type(*reason)
+                index += 1
+        if namespace.get("_projection_bindings") is not check or not closure_current():
+            raise error_type(*reason)
+        for function, state, resolved in graph:
+            live = state_of(function)
+            if (
+                live[0] is not state[0]
+                or live[1] is not state[1]
+                or live[2] is not state[2]
+                or live[3] != state[3]
+                or live[4] != state[4]
+                or live[5] is not state[5]
+                or live[7] is not state[7]
+                or live[8] is not state[8]
+                or length(live[6]) != length(state[6])
+            ):
+                raise error_type(*reason)
+            index = 0
+            for value in live[6]:
+                if value is not state[6][index]:
+                    raise error_type(*reason)
+                index += 1
+            scope, builtin_scope = state[7], state[8]
+            for name, is_global, value in resolved:
+                if is_global:
+                    if name not in scope or scope[name] is not value:
+                        raise error_type(*reason)
+                elif name in scope or builtin_scope.get(name) is not value:
+                    raise error_type(*reason)
+        for scope, name, value in attributes:
+            if scope.get(name) is not value:
+                raise error_type(*reason)
+        for name, value, held in constants:
+            if namespace.get(name) is not value or trusted_repr(value) != held:
+                raise error_type(*reason)
+
+    return check
+
+
+_projection_bindings = _bind_projection_reader()
+
+# int21 (G): register the ORIGINAL read-only projection AND its sealed checker
+# with the placing framework owner from THIS module body (never at a callback).
+framework.register_renewal_projection(
+    completed_renewal_projection, _projection_bindings
+)

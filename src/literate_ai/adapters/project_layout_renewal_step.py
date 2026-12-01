@@ -835,3 +835,10 @@ __all__ = [
     "renewal_journals",
     "renewal_step",
 ]
+
+
+# int17: register the ORIGINAL residue decoder with the metadata owner from
+# THIS module body (never baselined at a callback).
+__import__(
+    "literate_ai.adapters.project_layout_migration", fromlist=["_"]
+).register_successor_residue("renewal", admit_renewal_residue)

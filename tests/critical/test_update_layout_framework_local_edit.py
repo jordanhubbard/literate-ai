@@ -229,7 +229,9 @@ class LocalEditFrameworkFileTests(LegacyFixture):
         extra = self.root / "docs/user/local-notes.md"
         extra.write_bytes(b"# Notes\n\nSee [the skill](../../SKILL.md).\n")
         commit(self.root)
-        plan = self.plan(DispositionStep(frozenset({_EDITED, "docs/user/local-notes.md"})))
+        plan = self.plan(
+            DispositionStep(frozenset({_EDITED, "docs/user/local-notes.md"}))
+        )
         self.assertNotIn("docs/user/local-notes.md", self.local_rows(plan))
 
 
@@ -264,9 +266,11 @@ class LocalEditGuardTests(unittest.TestCase):
     def _planned():
         row = {"owner": "local-edit-framework-file"}
         return (
-            composer.StepPlan("framework", "sha256:" + "5" * 64, (
-                {"kind": "placements", "path": _EDITED, "row": row},
-            )),
+            composer.StepPlan(
+                "framework",
+                "sha256:" + "5" * 64,
+                ({"kind": "placements", "path": _EDITED, "row": row},),
+            ),
             composer.StepPlan("disposition", "sha256:" + "3" * 64, ()),
         )
 
@@ -299,7 +303,6 @@ class LocalEditGuardTests(unittest.TestCase):
 
         with self.assertRaises(ProjectLayoutPlanError):
             composer._local_edit_requirements((framework, Malformed()), planned)
-
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -391,9 +394,7 @@ class DirectIssuerCustodyTests(LegacyFixture):
         self.refused(issued, dataclasses.replace(framework), binding)
         self.refused(issued, framework, dataclasses.replace(binding))
         self.refused(issued, binding, framework)  # order: binding after framework
-        invented = composer.StepPlan(
-            "invented-content-owner", "sha256:" + "3" * 64, ()
-        )
+        invented = composer.StepPlan("invented-content-owner", "sha256:" + "3" * 64, ())
         self.refused(issued, framework, invented)
 
     def test_mutated_closure_after_issue_is_refused(self):
@@ -436,7 +437,6 @@ class DirectIssuerCustodyTests(LegacyFixture):
             ),
             token,
         )
-
 
     def test_registries_have_a_finite_lifetime(self):
         import gc

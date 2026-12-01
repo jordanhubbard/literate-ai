@@ -1763,6 +1763,21 @@ and repository-lineage plans with exact content identities and three-way
 classifications. It rejects framework repository substitution and incomplete parent
 chains.
 
+Release 1.4.0 requires `litai update` to contain an existing root-layout or partially
+contained project as part of the same plan. This layout stage is not implemented yet.
+The plan must report the layout state and every move, edit, blocker and pending
+qualification, bound with the content plans into one update plan identity. When the
+layout state is `legacy` or `partial`, `--apply` must require the exact
+`apply_command` the plan returns, which repeats `--acknowledge --expect-plan` with
+the plan identity and, when the plan binds one, `--provenance-time` with the
+reviewed instant; contained, native and framework-authoring
+checkouts keep today's `--apply`. The required decision flags are
+`--rewrite-reference PATH` and `--declare-application PATH`, each accepted only for
+a path the plan reports as blocked. The exact `recover` command that
+`litai update` reports (`--recover --acknowledge --expect-plan` with the reported
+identity) must resume an interrupted update. See
+[upgrading a 1.3.1 project](project-layout.md#upgrading-a-131-project-with-litai-update).
+
 Projects created by a pre-lineage Literate AI release must first run an explicit
 `litai reparent URL[#REVISION]` (or `litai reparent none`) and review its plan before
 applying it. Only the simultaneous absence of both lineage documents is admitted as the

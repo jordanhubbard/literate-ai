@@ -108,7 +108,7 @@ class FinalizationStepTests(unittest.TestCase):
     def test_prospective_selection_never_applies(self):
         previous = self._issued()
         selection = finalization.plan_finalization(
-            self.root, {"framework": _FRAMEWORK}, previous
+            self.root, {"framework": _FRAMEWORK}, previous, recorded=frozenset()
         )
         with self.assertRaises(ProjectLayoutPlanError) as caught:
             finalization.apply_finalization(selection)
@@ -125,7 +125,7 @@ class FinalizationStepTests(unittest.TestCase):
     def test_admitted_closure_is_frozen_and_bound(self):
         previous = self._issued()
         selection = finalization.plan_finalization(
-            self.root, {"framework": _FRAMEWORK}, previous
+            self.root, {"framework": _FRAMEWORK}, previous, recorded=frozenset()
         )
         with self.assertRaises(TypeError):
             selection.statement["effects"] = ()
@@ -152,7 +152,7 @@ class FinalizationStepTests(unittest.TestCase):
         (self.root / "components" / "app").mkdir(parents=True)
         previous = self._issued((_record("components/app"),))
         selection = finalization.plan_finalization(
-            self.root, {"framework": _FRAMEWORK}, previous
+            self.root, {"framework": _FRAMEWORK}, previous, recorded=frozenset()
         )
         (row,) = selection.plain()["effects"]
         self.assertEqual(
@@ -160,11 +160,69 @@ class FinalizationStepTests(unittest.TestCase):
         )
         self.assertEqual(row["owner"], "framework")
 
+    def test_recorded_component_row_closes_controls_only(self):
+        # int13 contract correction: a recorded converter Component closes
+        # ONLY its controls; any other framework/catalog row is a namespace
+        # closure. The fact is explicit (never inferred from the live tree).
+        (self.root / "components" / "app").mkdir(parents=True)
+        previous = self._issued((_record("components/app"),))
+        selection = finalization.plan_finalization(
+            self.root,
+            {"framework": _FRAMEWORK},
+            previous,
+            recorded=frozenset({"components/app"}),
+        )
+        (row,) = selection.plain()["effects"]
+        self.assertEqual(row["closure"], "controls")
+        other = finalization.plan_finalization(
+            self.root,
+            {"framework": _FRAMEWORK},
+            previous,
+            recorded=frozenset({"components/other"}),
+        )
+        (row,) = other.plain()["effects"]
+        self.assertEqual(row["closure"], "namespace")
+        # The fact is required and typed: no default, no list/set stand-in.
+        with self.assertRaises(TypeError):
+            finalization.plan_finalization(
+                self.root, {"framework": _FRAMEWORK}, previous
+            )
+        with self.assertRaises(ProjectLayoutPlanError) as caught:
+            finalization.plan_finalization(
+                self.root,
+                {"framework": _FRAMEWORK},
+                previous,
+                recorded={"components/app"},
+            )
+        self.assertEqual(caught.exception.code, "project.layout.closure_changed")
+        # A catalog row can never be a control-only closure.
+        with self.assertRaises(ProjectLayoutPlanError):
+            finalization._record_row(
+                "catalog", _record("components/app"), (1, 2), "controls"
+            )
+
+    def test_recorded_sources_reads_only_the_exact_recorded_owner(self):
+        plan = {
+            "placements": {
+                "components/legacy-project-wrapper/component.md": {
+                    "owner": "recorded-converter-file"
+                },
+                "components/app/component.md": {"owner": "initialized-file"},
+                "components/x/notes.md": {"owner": "recorded-converter-file"},
+            },
+            "plan_identity": "sha256:" + "0" * 64,
+        }
+        self.assertEqual(
+            finalization.recorded_sources(plan),
+            frozenset({"components/legacy-project-wrapper"}),
+        )
+        self.assertEqual(finalization.recorded_sources({}), frozenset())
+
     def test_missing_source_namespace_is_typed(self):
         previous = self._issued((_record("components/gone"),))
         with self.assertRaises(ProjectLayoutPlanError) as caught:
             finalization.plan_finalization(
-                self.root, {"framework": _FRAMEWORK}, previous
+                self.root, {"framework": _FRAMEWORK}, previous, recorded=frozenset()
             )
         self.assertEqual(caught.exception.code, "project.layout.capture_changed")
 
@@ -212,7 +270,7 @@ class FinalizationStepTests(unittest.TestCase):
         record = _record("components/app")
         previous = self._issued((record,))
         selection = finalization.plan_finalization(
-            self.root, {"framework": _FRAMEWORK}, previous
+            self.root, {"framework": _FRAMEWORK}, previous, recorded=frozenset()
         )
         statement = selection.plain()
         (row,) = statement["effects"]
@@ -611,25 +669,45 @@ class NonEmptyIssueTests(LegacyFixture):
         self.assertTrue(roots, "fixture must carry Component transitions")
         with finalization._budgeted() as budget:
             selection = finalization.plan_finalization(
-                self.root, {"framework": framework.plan_identity}, previous
+                self.root,
+                {"framework": framework.plan_identity},
+                previous,
+                recorded=finalization.recorded_sources(framework.private),
             )
             value = finalization._issue(self.root, previous, selection)
             self.assertTrue(budget["charged"])
         self.assertEqual(value.owner, "finalization")
         self.assertIs(value.previous, previous)
+        rows = {row["path"]: row for row in selection.plain()["effects"]}
+        implementation = self._retained_implementation()
         for source in roots:
-            self.assertEqual(value.removed[source]["kind"], "directory")
-            # A successor's capture through P_fin no longer sees the namespace.
             observed, _ = _capture(
                 self.root, selected_scopes=(source,), predecessor=value
             )
-            self.assertFalse(
-                [
-                    path
-                    for path in observed
-                    if path == source or path.startswith(source + "/")
-                ]
+            members = [
+                path
+                for path in observed
+                if path == source or path.startswith(source + "/")
+            ]
+            if rows[source]["closure"] == "namespace":
+                self.assertEqual(value.removed[source]["kind"], "directory")
+                # A successor's capture through P_fin no longer sees it.
+                self.assertFalse(members)
+                continue
+            # int13 contract correction: a recorded wrapper retains its native
+            # application implementation; P_fin removes EXACTLY its bound
+            # controls, and the namespace + implementation stay in the view.
+            self.assertEqual(
+                {path for path in value.removed if path.startswith(source + "/")}
+                | ({source} & set(value.removed)),
+                set(rows[source]["coordination"]),
             )
+            self.assertIn(source, members)
+            self.assertTrue(implementation.startswith(source + "/"))
+            self.assertIn(implementation, members)
+            self.assertFalse(set(rows[source]["coordination"]) & set(members))
+        # The converted fixture's only Component is the recorded wrapper.
+        self.assertEqual({row["closure"] for row in rows.values()}, {"controls"})
         # Every closed row binds the live, unrenamed source directory node.
         for row in selection.plain()["effects"]:
             self.assertEqual(row["node"], list(directory_node(self.root / row["path"])))
@@ -649,7 +727,10 @@ class NonEmptyIssueTests(LegacyFixture):
         source = sorted(row["source_root"] for row in previous.components)[0]
         with finalization._budgeted():
             selection = finalization.plan_finalization(
-                self.root, {"framework": planned[1].plan_identity}, previous
+                self.root,
+                {"framework": planned[1].plan_identity},
+                previous,
+                recorded=finalization.recorded_sources(planned[1].private),
             )
             value = finalization._issue(self.root, previous, selection)
         foreign = self.root / source / "foreign.txt"
@@ -666,6 +747,19 @@ class NonEmptyIssueTests(LegacyFixture):
         self.assertEqual(caught.exception.code, "project.layout.plan_stale")
         self.assertIn("metadata predecessor", caught.exception.message)
         self.assertEqual(foreign.read_bytes(), b"x")
+
+    def _retained_implementation(self):
+        """The producer-owned layout authority for the retained application
+        (``.literate/legacy-lift-shift.json`` implementation_directory)."""
+        import json
+
+        for base in (self.root / ".literate", self.root / "litai" / ".literate"):
+            path = base / "legacy-lift-shift.json"
+            if path.exists():
+                document = json.loads(path.read_bytes())
+                self.assertEqual(document["schema"], "literate-ai/legacy-lift-shift@1")
+                return document["implementation_directory"]
+        self.fail("converted fixture lacks its legacy-lift-shift authority")
 
     def _census(self, paths):
         """FULL preservation census of each closed namespace (the source
@@ -736,9 +830,13 @@ class NonEmptyIssueTests(LegacyFixture):
         ):
             plan = composer.plan_update_layout(self.root, decisions, steps=steps)
             self.assertTrue(plan["applicable"], plan["blockers"])
+            self.update_plan = plan
             closing = plan["steps"][3]
             self.assertEqual(closing["owner"], "finalization")
-            roots = sorted(row["path"] for row in closing["effects"][0]["effects"])
+            self.closing_rows = {
+                row["path"]: row for row in closing["effects"][0]["effects"]
+            }
+            roots = sorted(self.closing_rows)
             self.assertTrue(roots, "the converted fixture must close namespaces")
             if before is not None:
                 before(roots)
@@ -751,10 +849,163 @@ class NonEmptyIssueTests(LegacyFixture):
             )
 
     def test_real_nonempty_native_close_applies_with_renewal_registered(self):
-        roots, result = self._journey(lambda *a, **k: ())
+        from literate_ai.adapters import (
+            project_layout_framework_finalization as native_close,
+        )
+        from literate_ai.adapters import project_layout_framework_transaction as tx
+        from literate_ai.projects import ProjectConfigurationStore
+
+        implementation = self._retained_implementation()
+        censuses = {}
+
+        def before(roots):
+            censuses["before"] = self._census(roots)
+
+        roots, result = self._journey(lambda *a, **k: (), before)
         self.assertEqual(result["status"], "applied", result)
         for source in roots:
-            self.assertFalse(os.path.lexists(self.root / source), source)
+            row = self.closing_rows[source]
+            if row["closure"] == "namespace":
+                # A framework-only namespace really retires.
+                self.assertFalse(os.path.lexists(self.root / source), source)
+                continue
+            # int13 CONTRACT CORRECTION (recorded converter wrapper): the
+            # producer-declared retained application implementation keeps
+            # its path, native nodes, bytes, modes, link counts and security;
+            # exactly the framework members (moved by framework/renewal) and
+            # the bound controls (archived) leave the namespace. Nothing is
+            # added.
+            self.assertTrue(implementation.startswith(source + "/"))
+            after = self._census([source])
+            before_rows = censuses["before"]
+            _journal, intent = tx._decode(self.root, self._framework_identity())
+            moved = {
+                path: entry["destination"]
+                for path, entry in intent["entries"].items()
+                if path.startswith(source + "/")
+            }
+            # EXACT removal: the framework files its bound journal moved plus
+            # the exact bound coordination controls; nothing else.
+            self.assertEqual(
+                set(before_rows) - set(after),
+                set(moved) | set(row["coordination"]),
+            )
+            self.assertFalse(set(after) - set(before_rows), source)
+            for _path, destination in moved.items():
+                self.assertTrue(os.path.lexists(self.root / destination), destination)
+            # The producer-declared implementation subtree: EXACT keyset and
+            # full census equality (node, mode, nlink, bytes, entries, security).
+            subtree = {
+                path
+                for path in before_rows
+                if path == implementation or path.startswith(implementation + "/")
+            }
+            self.assertTrue(subtree)
+            self.assertEqual(
+                {
+                    path
+                    for path in after
+                    if path == implementation or path.startswith(implementation + "/")
+                },
+                subtree,
+            )
+            for path in subtree:
+                self.assertEqual(after[path], before_rows[path], path)
+            # Nothing else remains in the namespace but its root.
+            self.assertEqual(set(after), subtree | {source})
+            # The source root keeps node, mode, link count and security; only
+            # its entry set changes (intentionally).
+            for key in ("node", "mode", "nlink", "security"):
+                self.assertEqual(after[source][key], before_rows[source][key], key)
+        # WRONG BINDING: the native close under the framework journal's own
+        # (unbound) native plan identity is not the composer-bound journal;
+        # it refuses before any write.
+        identity = self._framework_identity()
+        _journal, intent = tx._decode(self.root, identity)
+        native = intent["plan"]["plan_identity"]
+        self.assertNotEqual(native, identity)
+        snapshot = self._census(["litai/.literate", *roots])
+        with ProjectConfigurationStore.layout_lock(self.root):
+            with self.assertRaises(ProjectLayoutPlanError):
+                native_close.finalize_framework_components(self.root, native)
+        self.assertEqual(self._census(["litai/.literate", *roots]), snapshot)
+
+    def _framework_identity(self):
+        return next(
+            row["plan_identity"]
+            for row in self.update_plan["steps"]
+            if row["owner"] == "framework"
+        )
+
+    def test_real_nonempty_native_close_compensates_after_crash_before_anchor(self):
+        # int14: a crash inside the native close AFTER the control record was
+        # staged (in the framework journal's own custody) and BEFORE the
+        # owner anchor exists: the FULL metadata -> framework -> finalization
+        # compensation completes, the staging is exact owner residue, and
+        # every closed namespace is preserved exactly.
+        # int20 (A): the fault is injected BELOW the pinned native
+        # ``_parent_scope`` (an original delegate of the catalog finalizer
+        # and framework renewal bindings, which refuse a replacement), never
+        # by replacing it; the hook must be reached and must fire once.
+        from literate_ai.adapters import (
+            project_layout_framework_source_controls as controls,
+        )
+        from tests.support.native_parent_scope_fault import parent_scope_fault
+
+        censuses = {}
+        real = controls.native._parent_scope
+        crashed = []
+
+        def before(roots):
+            censuses["before"] = self._census(roots)
+
+        def crash(namespace, parent):
+            staged = parent / "source-controls-00000-staging" / "intent.json"
+            if parent.name.startswith("framework-placement-") and staged.exists():
+                crashed.append(parent)
+                raise OSError("synthetic crash before the owner anchor")
+
+        with parent_scope_fault(crash) as reached:
+            roots, result = self._journey(lambda *a, **k: (), before)
+        self.assertIs(controls.native._parent_scope, real)
+        self.assertTrue(reached, "original _parent_scope never reached")
+        self.assertEqual(len(crashed), 1, crashed)
+        self.assertEqual(result["status"], "compensated", result)
+        owners = {row["owner"] for row in result["compensation"]}
+        self.assertTrue({"framework", "metadata"} <= owners, result)
+        found = [
+            Path(directory) / name
+            for directory, names, _files in os.walk(self.root)
+            for name in names
+            if name.startswith("framework-source-controls-")
+            or name == "source-controls-00000-staging"
+        ]
+        # Only the exact owner staging; never a published control journal.
+        self.assertEqual(
+            [path.name for path in found], ["source-controls-00000-staging"]
+        )
+        (staging,) = found
+        placement = staging.parent
+        self.assertFalse(os.path.lexists(placement / "source-controls-00000"))
+        self.assertFalse((self.root / "litai").exists())
+        import json
+
+        intent = json.loads((placement / "intent.json").read_bytes())
+        intent.pop("identity")
+        base = placement.parent.parent
+        owner = placement.relative_to(base).as_posix()
+        self.assertEqual(
+            controls.admit_restored_controls(self.root, base, intent, placement),
+            {
+                f"{owner}/{staging.name}",
+                *(f"{owner}/{staging.name}/{name}" for name in os.listdir(staging)),
+            },
+        )
+        after = self._census(roots)
+        self.assertTrue(censuses["before"])
+        self.assertEqual(sorted(after), sorted(censuses["before"]))
+        for path, row in censuses["before"].items():
+            self.assertEqual(after[path], row, path)
 
     def test_real_nonempty_native_close_recovers_by_compensation(self):
         from literate_ai.adapters.project_layout_native_security import (
@@ -785,6 +1036,54 @@ class NonEmptyIssueTests(LegacyFixture):
         # Every closed namespace is preserved EXACTLY: same native nodes,
         # bytes, modes, link counts, entry sets and security, nothing added
         # or removed below it.
+        # int13: the recorded wrapper's control journal is retained evidence
+        # (never deleted) and, restored, is exactly the framework owner's
+        # admitted residue (its own canonical decoder).
+        # After a FULL metadata compensation ``litai`` is back in the metadata
+        # journal's ``future`` custody (rename: same nodes), so locate the
+        # journal there by exact name prefix under the project, never in
+        # ``root/litai``. Its admission at the pre-metadata boundary is what
+        # let ``compensated`` happen; re-prove it at the retained custody.
+        import json
+
+        from literate_ai.adapters import (
+            project_layout_framework_source_controls as controls,
+        )
+
+        found = [
+            Path(directory) / name
+            for directory, names, _files in os.walk(self.root)
+            for name in names
+            if name.startswith("framework-source-controls-")
+        ]
+        if any(row["closure"] == "controls" for row in self.closing_rows.values()):
+            self.assertEqual(len(found), 1, found)
+            (journal,) = found
+            self.assertFalse((self.root / "litai").exists())
+            self.assertEqual(os.listdir(journal / "controls"), [])
+            placements = [
+                path
+                for path in journal.parent.iterdir()
+                if path.name.startswith("framework-placement-")
+            ]
+            self.assertEqual(len(placements), 1, placements)
+            intent = json.loads((placements[0] / "intent.json").read_bytes())
+            intent.pop("identity")
+            base = journal.parent.parent
+            prefix = journal.relative_to(base).as_posix()
+            # int14: plus the framework owner's anchors it was decoded against.
+            owner = placements[0].relative_to(base).as_posix()
+            self.assertEqual(
+                controls.admit_restored_controls(
+                    self.root, base, intent, placements[0]
+                ),
+                {prefix, *(f"{prefix}/{name}" for name in os.listdir(journal))}
+                | {
+                    f"{owner}/{name}"
+                    for name in os.listdir(placements[0])
+                    if name.startswith("source-controls-")
+                },
+            )
         after = self._census(roots)
         before_rows = censuses["before"]
         self.assertTrue(before_rows)

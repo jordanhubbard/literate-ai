@@ -292,6 +292,20 @@ def component_mutation_gate(store):
         require_component_mutation_current(store)
 
 
+def observed_store_state(store):
+    """Complete state of an original store for the OBSERVE/DERIVE ledger.
+
+    A store's reads depend on its pointers AND on its namespace binding
+    (root identity, ancestry, authoring witness, project); both are encoded,
+    so two stores encode equal only when every read through either is the
+    same read. The object itself is never copied (``shared``): its binding
+    is registered by identity.
+    """
+    pair = _BOUND.get(id(store))
+    bound = pair[1] if pair is not None and pair[0]() is store else None
+    return {"pointers": dict(vars(store)), "binding": bound}
+
+
 def require_component_lifecycle_owner(store):
     """Project-bound lock and audit mutation requires the live lifecycle owner.
 

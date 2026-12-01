@@ -160,7 +160,11 @@ def already_applied_link(owner, root: Path, previous, custody, decoder):
     root = Path(root)
     snapshot = ProjectConfigurationStore.discover(root)
     live = ProjectConfigurationStore.context(root)
-    if snapshot is None or snapshot.root != root or live.framework_root != root / "litai":
+    if (
+        snapshot is None
+        or snapshot.root != root
+        or live.framework_root != root / "litai"
+    ):
         raise ProjectLayoutPlanError(
             "predecessor_invalid", f"completed {owner} journal lost its project"
         )
@@ -241,7 +245,10 @@ def require_already_applied(owner, root: Path, bound: dict, decoder) -> dict:
                 "journal": custody["journal_identity"],
             }
         ]
-        != [{key: row.get(key) for key in ("kind", "path", "journal")} for row in bound["effects"]]
+        != [
+            {key: row.get(key) for key in ("kind", "path", "journal")}
+            for row in bound["effects"]
+        ]
     ):
         raise ProjectLayoutPlanError(
             "closure_changed", f"the completed {owner} journal changed"
@@ -292,7 +299,11 @@ def framework_step():
 
             try:
                 already = already_applied_plan(
-                    self.name, root, previous, completed_framework_prefix, "P_fw-journal"
+                    self.name,
+                    root,
+                    previous,
+                    completed_framework_prefix,
+                    "P_fw-journal",
                 )
             except ProjectLayoutPlanError as exc:
                 identity, blockers = _blocked(exc.code, str(exc))

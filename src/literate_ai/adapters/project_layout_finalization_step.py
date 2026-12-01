@@ -55,8 +55,25 @@ from literate_ai.contracts import canonical_identity
 
 OWNER = "finalization"
 _PROOF = "P_fin"
-_STATEMENT = "literate-ai/project-layout-finalization-closure@1"
+_STATEMENT = "literate-ai/project-layout-finalization-closure@2"
 _CLOSERS = ("catalog", "framework")
+# int13 CONTRACT CORRECTION (closure model; for Codex review). A source row
+# states WHICH closure its existing closer performs, never inferred from the
+# live namespace:
+#   "namespace": the whole original source namespace retires (catalog rows and
+#     framework Components the converter did NOT record:
+#     ``closing.close_component_source``); P_fin removes every member.
+#   "controls": a framework Component whose ``component.md`` is placed by the
+#     ``recorded-converter-file`` owner (the 1.3.1 converter's wrapper, whose
+#     namespace holds the retained native application implementation declared
+#     by ``.literate/legacy-lift-shift.json``). Only its exact original
+#     coordination controls are archived (``controls.close_source_controls``);
+#     the namespace directory and the application payload stay live with their
+#     native nodes, bytes and security, so P_fin removes ONLY the controls.
+# Planning derives it from the framework owner's public plan (the action
+# owner of ``<source>/component.md``); native apply from the bound journal's
+# entries (``controls.is_recorded``) — the same fact, compared exactly.
+_RECORDED_OWNER = "recorded-converter-file"
 
 
 def _fail(code: str, message: str):
@@ -151,9 +168,38 @@ def _coordination(record) -> list[str]:
     return members
 
 
-def _record_row(owner: str, record, node) -> dict:
+def recorded_sources(public_plan) -> frozenset:
+    """Framework source roots whose ``component.md`` the public framework plan
+    places through the recorded converter owner (exact coordinate)."""
+    roots = set()
+    for _group, rows in public_plan.items():
+        if type(rows) is not dict:
+            continue
+        for path, row in rows.items():
+            if (
+                type(path) is str
+                and path.endswith("/component.md")
+                and isinstance(row, dict)
+                and row.get("owner") == _RECORDED_OWNER
+            ):
+                roots.add(path[: -len("/component.md")])
+    return frozenset(roots)
+
+
+def _closure(owner: str, record, recorded) -> str:
+    if owner == "framework" and record["source_root"] in recorded:
+        return "controls"
+    return "namespace"
+
+
+def _record_row(owner: str, record, node, closure: str) -> dict:
+    if closure not in ("namespace", "controls") or (
+        closure == "controls" and owner != "framework"
+    ):
+        _fail("closure_changed", "unknown source closure")
     return {
         "kind": "source-namespace",
+        "closure": closure,
         "owner": owner,
         "path": record["source_root"],
         "destination": record["destination_root"],
@@ -239,12 +285,24 @@ def _applied_records(root: Path, owner: str, identity: str) -> list:
     _fail("closure_changed", f"{owner} is not a closing owner")
 
 
-def plan_finalization(root: Path, identities: dict, previous) -> FinalizationSelection:
-    """Predecessor-mode closure (read-only); marked prospective."""
+def plan_finalization(
+    root: Path, identities: dict, previous, *, recorded: frozenset
+) -> FinalizationSelection:
+    """Predecessor-mode closure (read-only); marked prospective.
+
+    ``recorded`` (REQUIRED): ``recorded_sources`` of the framework owner's
+    public plan; a recorded Component's row closes only its controls."""
     from literate_ai.adapters.project_layout_predecessor import mark_prospective
 
+    if type(recorded) is not frozenset:
+        _fail("closure_changed", "recorded Component roots must be explicit")
     rows = [
-        _record_row(owner, record, _source_node(root, record["source_root"]))
+        _record_row(
+            owner,
+            record,
+            _source_node(root, record["source_root"]),
+            _closure(owner, record, recorded),
+        )
         for owner, record in _chain_records(previous)
     ]
     selection = _admit(Path(root), identities, _statement(identities, rows))
@@ -270,15 +328,27 @@ def native_finalization(root: Path, identities: dict) -> FinalizationSelection:
         ) or catalog.marker_present(journal, intent, "rolled-back"):
             _fail("closure_changed", "catalog placement is not completed")
         rows.extend(
-            _record_row("catalog", record, _source_node(root, record["source_root"]))
+            _record_row(
+                "catalog",
+                record,
+                _source_node(root, record["source_root"]),
+                "namespace",
+            )
             for record in intent["components"]
         )
     framework_identity = identities.get("framework")
     if framework_identity is None:
         _fail("predecessor_unavailable", "finalization needs the framework step")
     _journal, intent = tx._decode(root, framework_identity)
+    from literate_ai.adapters import project_layout_framework_source_controls as ctl
+
     rows.extend(
-        _record_row("framework", record, _source_node(root, record["source_root"]))
+        _record_row(
+            "framework",
+            record,
+            _source_node(root, record["source_root"]),
+            "controls" if ctl.is_recorded(intent, record) else "namespace",
+        )
         for record in intent["components"]
     )
     return _admit(root, identities, _statement(identities, rows))
@@ -344,13 +414,24 @@ def _issue(root: Path, previous, selection: FinalizationSelection):
         )
         for row in rows:
             prefix = row["path"]
-            members = {
-                path: dict(value)
-                for path, value in observations.items()
-                if path == prefix or path.startswith(prefix + "/")
-            }
-            if members.get(prefix, {}).get("kind") != "directory":
+            if observations.get(prefix, {}).get("kind") != "directory":
                 _fail("capture_changed", f"closed namespace is not observed: {prefix}")
+            if row["closure"] == "controls":
+                # int13: ONLY the exact bound controls leave the view; the
+                # retained namespace and its application payload stay visible.
+                members = {}
+                for path in row["coordination"]:
+                    if observations.get(path, {}).get("kind") != "file":
+                        _fail(
+                            "capture_changed", f"closed control is not observed: {path}"
+                        )
+                    members[path] = dict(observations[path])
+            else:
+                members = {
+                    path: dict(value)
+                    for path, value in observations.items()
+                    if path == prefix or path.startswith(prefix + "/")
+                }
             removed.update(members)
         del observations, _contents
     snapshot = ProjectConfigurationSnapshot(
@@ -449,7 +530,12 @@ def finalization_step():
                 return StepPlan(self.name, identity, (), False, blockers)
 
         def _plan(self, root, identities, previous, steps) -> StepPlan:
-            selection = plan_finalization(Path(root), identities, previous)
+            selection = plan_finalization(
+                Path(root),
+                identities,
+                previous,
+                recorded=recorded_sources(steps["framework"].private or {}),
+            )
             statement = selection.plain()
             if statement["effects"] and (
                 "renewal" not in steps or not steps["renewal"].applicable
@@ -523,3 +609,10 @@ __all__ = [
     "plan_finalization",
     "require_original_finalization",
 ]
+
+
+# int17: register the ORIGINAL residue decoder with the metadata owner from
+# THIS module body (never baselined at a callback).
+__import__(
+    "literate_ai.adapters.project_layout_migration", fromlist=["_"]
+).register_successor_residue("finalization", admit_finalization_residue)

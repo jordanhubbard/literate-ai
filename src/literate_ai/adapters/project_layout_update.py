@@ -98,6 +98,13 @@ class LayoutState:
     findings: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()
     update_plan_identity: str | None = None
+    # int15: the public owner-recovery plan (no envelope, §7.3) whose
+    # canonical identity IS ``update_plan_identity``.
+    recovery_plan: dict | None = None
+    # int19 (F-1): the read-only classification of the unwitnessed
+    # (pre-witness development build) journals a typed envelope-less
+    # refusal found; diagnostic only, never authority, never bound.
+    legacy: tuple | None = None
 
     def to_dict(self) -> dict[str, Any]:
         value = {
@@ -109,6 +116,10 @@ class LayoutState:
             value["unknown"] = list(self.unknown)
         if self.update_plan_identity is not None:
             value["update_plan_identity"] = self.update_plan_identity
+        if self.recovery_plan is not None:
+            value["recovery_plan"] = self.recovery_plan
+        if self.legacy is not None:
+            value["legacy"] = [dict(row) for row in self.legacy]
         return value
 
 
@@ -253,6 +264,629 @@ def _pending_root_archival(root: Path, coordination) -> dict | None:
     return None
 
 
+ORPHAN_RECOVERY_SCHEMA = "literate-ai/project-layout-owner-recovery@1"
+NATIVE_CLOSE_NOT_FINALIZED = "native close not finalized"
+METADATA_NOT_TERMINAL = "metadata journal is not terminal"
+# Owner coordinates under ``litai/.literate`` whose chain binding cannot be
+# proved without an envelope (content: an opaque plan identity bound only by
+# the composer's closed successor dispatch; output/config likewise). Their
+# presence refuses an envelope-less recovery typed, before any write: never
+# adopted, never rolled back, never carried away.
+_UNBOUND_ORPHAN_PREFIXES = ("content-update-", ".content-stage-", "output-config-")
+
+
+def _orphan_fail(message: str):
+    _fail("owner_recovery_ambiguous", message)
+
+
+def _scan(directory: Path) -> list[str]:
+    """The catalog owner's BUDGETED entry scan (``project_layout_continuation.
+    _names``: safe no-link directory, at most its explicit entry budget,
+    typed ``entry_limit``); never an unbounded name list."""
+    from literate_ai._filesystem import UnsafeFilesystemPathError
+    from literate_ai.adapters.project_layout_continuation import _names
+
+    try:
+        return sorted(_names(Path(directory).absolute()))
+    except UnsafeFilesystemPathError as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", f"owner coordinate is not a safe directory: {exc}"
+        ) from exc
+
+
+def _bounded_record(path: Path):
+    """An owner intent read by the ORIGINAL owners' bounded direct-file
+    reader (``project_layout_migration._file`` -> ``read_migration_file``:
+    regular, no-follow, single link, size-capped, stamp/growth checked) BEFORE
+    any decode; a FIFO, link or oversized leaf refuses typed unread."""
+    from literate_ai._filesystem import UnsafeFilesystemPathError
+    from literate_ai.adapters.project_layout_continuation import _unique
+    from literate_ai.adapters.project_layout_migration import _file
+
+    try:
+        return json.loads(_file(Path(path))[1], object_pairs_hook=_unique)
+    except UnsafeFilesystemPathError as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", f"owner intent is not a safe file: {exc}"
+        ) from exc
+
+
+def _native_or_none(decode, value):
+    try:
+        return list(decode(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _orphan_metadata(root: Path, coordination, completed: bool) -> dict:
+    """The live metadata journal, decoded by its owner's canonical loader under
+    the identity the journal itself binds (never a guess)."""
+    from literate_ai.adapters.project_layout_migration import _file, _load_journal
+
+    try:
+        identity = json.loads(_file(coordination.journal / "intent.json")[1])["plan"][
+            "plan_identity"
+        ]
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the metadata journal intent is unreadable"
+        ) from exc
+    if type(identity) is not str:
+        _fail("recovery_conflict", "the metadata journal identity is invalid")
+    _journal, intent = _load_journal(coordination, identity)
+    if intent["plan"].get("project") != str(root):
+        _fail("recovery_conflict", "the metadata journal belongs to another worktree")
+    future = intent.get("future_node")
+    if completed and type(future) is not list:
+        _fail("recovery_conflict", "the metadata journal records no placed directory")
+    return {
+        "plan_identity": identity,
+        "journal_identity": canonical_identity(intent).uri,
+        "future_node": future,
+    }
+
+
+def _orphan_base(root: Path, coordination) -> tuple[Path, bool] | None:
+    """Where the placed directory is: ``litai`` (live), or the metadata
+    journal's ``future`` while ITS rollback is interrupted (never both)."""
+    placed, future = root / "litai", coordination.journal / "future"
+    if _exists(placed) and _exists(future):
+        _fail("recovery_conflict", "the placed directory has two custodies")
+    if _exists(placed):
+        return placed, True
+    if _exists(future):
+        return future, False
+    return None
+
+
+def _envelope_bound_names(coordination, metadata_identity: str) -> set[tuple]:
+    """(prefix, canonical name) of the successor journals a RETAINED
+    compensated envelope bound beside THIS metadata identity: their rolled-back
+    journals are that envelope's history (PARTIAL compensation), never an
+    envelope-less owner chain."""
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        _canonical_name,
+    )
+    from literate_ai.adapters.project_layout_migration import (
+        _compensated_successor_journals,
+    )
+
+    names = set()
+    for owner, identity in _compensated_successor_journals(
+        coordination, metadata_identity
+    ):
+        if owner == "framework":
+            names.add(_canonical_name(identity))
+        elif owner == "catalog":
+            names.add(
+                "catalog-placement-"
+                + canonical_identity({"layout_plan": identity}).digest
+            )
+    return names
+
+
+def _owner_journals(literate: Path, prefix: str, excluded: set) -> list[Path]:
+    from literate_ai.adapters.project_layout_rolled_back import is_chain_name
+
+    return [
+        literate / name
+        for name in _scan(literate)
+        if name.startswith(prefix)
+        and not any(is_chain_name(name, canonical) for canonical in excluded)
+    ]
+
+
+def _catalog_evidence(journal: Path) -> list[str]:
+    area = journal / "retired-source"
+    return _scan(area) if _exists(area) else []
+
+
+def _catalog_custody(root: Path, journal: Path, *, live: bool) -> dict:
+    """ONE catalog journal (live or owner-rolled-back), under the identity it
+    binds (``bound`` when composer-bound, else native), canonically decoded
+    (``_decode_intent``); its native-close state decoded by the ORIGINAL
+    source-closure owner (``source_closure_records``: pending names, exact
+    records, archives) at the live base; a ``rolled-back`` marker must be the
+    owner-issued one (``marker_present``)."""
+    from literate_ai.adapters import component_namespace_closing as closing
+    from literate_ai.adapters import project_layout_continuation as catalog
+
+    try:
+        retired = _catalog_evidence(journal)
+        recorded = _bounded_record(journal / "intent.json")
+        bound = recorded.get("bound")
+        expected = (
+            bound["plan_identity"]
+            if bound is not None
+            else recorded["plan"]["plan_identity"]
+        )
+    except ProjectLayoutPlanError:
+        raise  # the bounded reader's own typed refusal, unchanged
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "a catalog journal is unreadable"
+        ) from exc
+    if type(expected) is not str or (
+        live and catalog.journal_path(root, expected) != journal
+    ):
+        _fail("recovery_conflict", "the catalog journal binds another plan")
+    journal, intent = catalog._decode_intent(root, expected, journal)
+    rolled_back = _exists(journal / "rolled-back")
+    if rolled_back and not catalog.marker_present(journal, intent, "rolled-back"):
+        _fail("recovery_conflict", "the catalog rolled-back marker is not its owner's")
+    if retired:
+        if "retired-source" not in intent["journal_directories"]:
+            _orphan_fail("a catalog journal without retired-source holds closures")
+        if live:
+            closing.source_closure_records(root, journal, intent)
+    return {
+        "plan_identity": expected,
+        # int19 (F-1): the placing schema as the canonical ``_decode_intent``
+        # accepted it (read-only; never re-read from the raw bytes).
+        "schema": intent["schema"],
+        "bound": intent.get("bound") is not None,
+        "journal_identity": canonical_identity(intent).uri,
+        "framework_node": intent["plan"]["framework_node"],
+        "native_close": bool(retired),
+        "rolled_back": rolled_back,
+        "records": [f"retired-source/{name}" for name in retired],
+    }
+
+
+LEGACY_LADDER_UNPROVEN = "project.layout.legacy_ladder_unproven"
+
+
+def _legacy_detail(exc) -> tuple | None:
+    """The diagnostic classification an envelope-less refusal carries (int19,
+    F-1), or ``None``. Never changes the refusal's code or message."""
+    rows = getattr(exc, "legacy", None)
+    return None if rows is None else tuple(dict(row) for row in rows)
+
+
+def _placing_preflight(placing: dict) -> None:
+    """int19 (F-1, LEGACY-LADDER-73 recommendation 9): at PLAN time, before
+    any recovery/compensation payload write, the placing journals of an
+    envelope-less owner chain must carry the
+    owner-witnessed schema their own metadata-rollback residue admission
+    accepts (``admit_framework_residue``: framework v4;
+    ``admit_catalog_residue``: catalog continuation @3). A natively closed
+    catalog @1/@2 or framework v1-v3 placing journal (an unreleased 1.4
+    development build) would otherwise be compensated by the framework and
+    catalog owners and then refused at the metadata rollback, leaving the
+    tree written and stuck. The schema is the one the canonical custody
+    decoder accepted (``placing``: owner -> (journal, custody)); nothing is
+    whitelisted, rebaselined or re-read. Refuses typed
+    ``legacy_ladder_unproven`` with a read-only ``legacy`` detail."""
+    from literate_ai.adapters.project_layout_continuation import (
+        _JOURNAL_V3 as catalog_witnessed,
+    )
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        _JOURNAL_V4 as framework_witnessed,
+    )
+
+    supported = {"framework": framework_witnessed, "catalog": catalog_witnessed}
+    legacy = []
+    for owner in ("framework", "catalog"):
+        entry = placing.get(owner)
+        if entry is None:
+            continue
+        journal, custody = entry
+        if custody["schema"] == supported[owner]:
+            continue
+        legacy.append(
+            {
+                "owner": owner,
+                "kind": "placing",
+                "journal": ".literate/" + Path(journal).name,
+                "placing_schema": custody["schema"],
+                "supported_schema": supported[owner],
+                "bound": custody["bound"],
+                "native_close": custody["native_close"],
+                "rolled_back": custody["rolled_back"],
+            }
+        )
+    if legacy:
+        error = ProjectLayoutPlanError(
+            "legacy_ladder_unproven",
+            "placing journals carry no owner-issued witness, so their residue "
+            "cannot be proved for envelope-less recovery; nothing was "
+            "recovered or compensated: "
+            + ", ".join(
+                f"{row['owner']} {row['journal']} ({row['placing_schema']})"
+                for row in legacy
+            ),
+        )
+        error.legacy = legacy
+        raise error
+
+
+_LEGACY_RENEWAL_SCHEMAS = {
+    "framework": ("literate-ai/project-layout-framework-producer-renewal@1",),
+    "catalog": (
+        "literate-ai/catalog-producer-renewal@1",
+        "literate-ai/catalog-producer-renewal@2",
+    ),
+}
+
+
+def _renewal_rows(root: Path, owner: str, path: Path, live: bool):
+    """READ-ONLY per-coordinate state of ONE renewal journal, computed by its
+    owner's ORIGINAL canonical discovery/decoder (``_owner_decoded``: bounded
+    reads, budgeted scan) and state classifier (``_state``). Never a guess:
+    ``"unobserved"`` while the placed directory is in the metadata journal's
+    ``future``; ``"undecodable"`` when the owner decoder refuses; a row the
+    owner classifies as ambiguous is ``"ambiguous"``."""
+    from literate_ai.adapters import project_layout_catalog_renewal as catalog
+    from literate_ai.adapters import project_layout_framework_renewal as frame
+
+    if not live:
+        return "unobserved"
+    module = frame if owner == "framework" else catalog
+    try:
+        for journal, decoded, _extra in module._owner_decoded(root):
+            if journal != path:
+                continue
+            rows = {}
+            for coordinate, row in decoded["entries"].items():
+                try:
+                    rows[coordinate] = module._state(root, journal, coordinate, row)
+                except ProjectLayoutPlanError:
+                    rows[coordinate] = "ambiguous"
+            return rows
+    except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
+        return "undecodable"
+    return "undecodable"
+
+
+_FRAMEWORK_RENEWAL_WITNESSED = "literate-ai/project-layout-framework-producer-renewal@2"
+_CATALOG_RENEWAL_WITNESSED = (
+    "literate-ai/catalog-producer-renewal@3",
+    "literate-ai/catalog-producer-renewal@4",
+)
+
+
+def _orphan_renewal(
+    literate: Path,
+    framework: dict | None,
+    catalog: dict | None = None,
+    *,
+    root: Path | None = None,
+    live: bool = True,
+) -> dict:
+    """The renewal journals of this owner chain, partitioned (int17 P2).
+
+    Renewals are recovered by the placing owners (§7.1); this only lets the
+    metadata rollback admit their exact residue. Every renewal journal is
+    either BOUND (it binds ONE composer renewal step R: the chain gains
+    ``renewal`` R, admitted by ``admit_renewal_residue``) or STANDALONE
+    (witnessed, ``bound`` null: admitted by the PLACING owner's residue
+    delegate under F or C and listed on that owner's recovery row). The
+    partitions are disjoint: mixed bound and standalone renewals, a
+    standalone renewal under a composer-bound placing journal, a bound
+    renewal under a standalone placing journal, and a renewal naming another
+    placing journal refuse typed (``owner_recovery_ambiguous``). A historical
+    unwitnessed journal (framework v1, catalog @1/@2) keeps its exact typed
+    refusal: no creation witness is fabricated and no security is
+    rebaselined on observation. The candidates are proved EXACTLY and
+    COMPLETELY equal to the owners' canonical discovery at the base the
+    placed directory is at (the live ``litai`` or, while the metadata
+    rollback is interrupted, its journal's ``future``)."""
+    from literate_ai.adapters.project_layout_catalog_renewal import (
+        bound_catalog_renewal_journals,
+        standalone_catalog_renewal_journals,
+    )
+    from literate_ai.adapters.project_layout_framework_renewal import (
+        bound_renewal_journals,
+        standalone_renewal_journals,
+    )
+
+    root = literate.parent.parent if root is None else Path(root)
+    custodies = {"framework": framework, "catalog": catalog}
+    bound_candidates, bounds = [], set()
+    standalone = {"framework": [], "catalog": []}
+    for name in _scan(literate):
+        if not name.startswith(("framework-renewal-", "catalog-renewal-")):
+            continue
+        path = literate / name
+        owner = "framework" if name.startswith("framework-renewal-") else "catalog"
+        try:
+            record = _bounded_record(path / "intent.json")
+            schema = record.get("schema")
+            bound = record.get("bound")
+            if owner == "framework":
+                witnessed = schema == _FRAMEWORK_RENEWAL_WITNESSED
+                placed = record.get("plan_identity")
+            else:
+                witnessed = schema in _CATALOG_RENEWAL_WITNESSED
+                placed = record.get("catalog_journal" if witnessed else "plan_identity")
+        except ProjectLayoutPlanError:
+            raise  # the bounded reader's own typed refusal, unchanged
+        except (OSError, TypeError, ValueError, AttributeError) as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_conflict", f"renewal journal is unreadable: {name}"
+            ) from exc
+        if not witnessed or (bound is not None and type(bound) is not str):
+            # Historical unwitnessed renewal (compatibility gap, recorded).
+            # The typed code and message are UNCHANGED (int17); int19 adds
+            # only a separate read-only diagnostic for a KNOWN legacy schema.
+            error = ProjectLayoutPlanError(
+                "owner_recovery_ambiguous",
+                f"renewal journal binds no renewal step: {name}",
+            )
+            if schema in _LEGACY_RENEWAL_SCHEMAS[owner]:
+                custody = custodies[owner]
+                error.legacy = [
+                    {
+                        "owner": owner,
+                        "kind": "renewal",
+                        "journal": ".literate/" + name,
+                        "renewal_schema": schema,
+                        # The placing journal it names, if it is this chain's.
+                        "placing_schema": (
+                            custody["schema"]
+                            if custody is not None
+                            and placed
+                            in (
+                                custody["plan_identity"],
+                                custody.get("native_plan_identity"),
+                            )
+                            else None
+                        ),
+                        "markers": [
+                            marker
+                            for marker in ("renewed", "rolled-back")
+                            if _exists(path / marker)
+                        ],
+                        "rows": _renewal_rows(root, owner, path, live),
+                    }
+                ]
+            raise error
+        custody = custodies[owner]
+        if custody is None or placed != custody["plan_identity"]:
+            _orphan_fail(f"renewal journal names another {owner} journal: {name}")
+        if bound is None:
+            if custody["bound"]:
+                _orphan_fail(
+                    f"a standalone renewal names a composer-bound {owner} "
+                    f"journal: {name}"
+                )
+            standalone[owner].append(path)
+        else:
+            if not custody["bound"]:
+                _orphan_fail(
+                    f"a bound renewal names a standalone {owner} journal: {name}"
+                )
+            bound_candidates.append(path)
+            bounds.add(bound)
+    if bound_candidates and any(standalone.values()):
+        _orphan_fail("renewal journals mix bound and standalone partitions")
+    moved = None if live else literate.parent
+    result = {"bound": None, "framework": [], "catalog": []}
+    if bound_candidates:
+        if len(bounds) != 1:
+            _orphan_fail("renewal journals bind more than one renewal step")
+        (bound,) = bounds
+        discovered = [
+            *bound_catalog_renewal_journals(root, bound, moved),
+            *bound_renewal_journals(root, bound, moved),
+        ]
+        if sorted(discovered) != sorted(bound_candidates):
+            _orphan_fail("renewal journals are not exactly the bound renewal step's")
+        result["bound"] = bound
+    discover = {
+        "framework": standalone_renewal_journals,
+        "catalog": standalone_catalog_renewal_journals,
+    }
+    for owner, custody in custodies.items():
+        discovered = (
+            []
+            if custody is None
+            else discover[owner](root, custody["plan_identity"], moved)
+        )
+        if sorted(discovered) != sorted(standalone[owner]):
+            _orphan_fail(
+                f"standalone renewal journals are not exactly the {owner} owner's"
+            )
+        result[owner] = sorted(path.name for path in discovered)
+    return result
+
+
+def orphan_recovery_plan(root: Path, coordination, *, completed: bool) -> dict | None:
+    """DESIGN.md §7.3 "owner journals without an envelope": the canonically
+    bound, public owner-recovery plan, or ``None`` when no recovery is due.
+
+    Read-only and lock-free. A native close is recognised from BOTH original
+    closing owners' states in BOTH placing journals: framework source
+    controls (staging, anchor, published control journal, closed record) and
+    genuine source-namespace retirement (pending staging, closure record,
+    archived root) in the framework journal; source-namespace retirement in
+    the catalog journal. ``None`` (the row-16 PARTIAL continuation, unchanged)
+    when no placing journal of this chain carries any closing evidence.
+
+    STABLE ACROSS PROGRESS (option b): the plan is reconstructed from the
+    canonically retained owner chain INCLUDING owner journals already rolled
+    back by an earlier, interrupted run of this recovery (their closing
+    evidence is retained residue), and while the metadata rollback itself is
+    interrupted (placed directory in the metadata journal's ``future``). Only
+    successor journals a retained compensated envelope bound beside this
+    metadata identity are excluded (that envelope's PARTIAL history). The
+    identity binds the chain and each owner's journal identity, never a
+    progress state, so ``--expect-plan`` resumes the exact remaining reverse
+    sequence with the original successor residue.
+
+    The recovery is the §7.1 rows only, in reverse envelope order: framework
+    (restores source controls, namespaces and its renewals), catalog (its
+    namespace and renewals), then metadata with the exact successor residue.
+    There is NO separate finalization or renewal recovery and nothing is
+    recovered twice. Content/output journals (whose chain binding cannot be
+    proved without an envelope) and any ambiguity refuse typed."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_framework_transaction import (
+        close_evidence,
+        framework_journal_custody,
+    )
+    from literate_ai.adapters.project_layout_native_identity import native_node
+
+    root = Path(root)
+    framework = catalog = renewal = None
+    renewals = {"framework": [], "catalog": []}
+    observed = {}
+    if completed:
+        located = _orphan_base(root, coordination)
+        if located is None:
+            return None
+        base, live = located
+        literate = base / ".literate"
+        if not _exists(literate):
+            return None
+        try:
+            # Names only, before any decode: row 16 stays untouched.
+            evidence = any(
+                close_evidence(path)
+                for path in _owner_journals(literate, "framework-placement-", set())
+            ) or any(
+                _catalog_evidence(path)
+                for path in _owner_journals(literate, "catalog-placement-", set())
+            )
+        except OSError as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_conflict", "a placing journal coordinate is unreadable"
+            ) from exc
+        if not evidence:
+            return None
+        metadata = _orphan_metadata(root, coordination, completed)
+        if list(directory_node(base)) != metadata["future_node"]:
+            _fail("recovery_conflict", "the placed directory is not the metadata's")
+        excluded = _envelope_bound_names(coordination, metadata["plan_identity"])
+        frames = _owner_journals(literate, "framework-placement-", excluded)
+        catalogs = _owner_journals(literate, "catalog-placement-", excluded)
+        if not any(close_evidence(path) for path in frames) and not any(
+            _catalog_evidence(path) for path in catalogs
+        ):
+            return None  # only an envelope's compensated history: row 16
+        if len(frames) > 1 or len(catalogs) > 1:
+            _orphan_fail("more than one placing journal; the owner chain is ambiguous")
+        unbound = [
+            name
+            for name in _scan(literate)
+            if name.startswith(_UNBOUND_ORPHAN_PREFIXES)
+        ]
+        if unbound:
+            _orphan_fail(
+                "owner journals whose chain binding cannot be proved without an "
+                "envelope: " + ", ".join(".literate/" + name for name in unbound)
+            )
+        if frames:
+            framework = framework_journal_custody(root, frames[0], live=live)
+        if catalogs:
+            catalog = _catalog_custody(root, catalogs[0], live=live)
+        for owner, custody in (("framework", framework), ("catalog", catalog)):
+            if custody is None:
+                continue
+            if (
+                _native_or_none(native_node, custody["framework_node"])
+                != metadata["future_node"]
+            ):
+                _orphan_fail(f"the {owner} journal does not continue this placement")
+            observed[owner] = {
+                "rolled_back": custody["rolled_back"],
+                "native_close_records": custody["records"],
+            }
+        if not any(
+            custody and custody["native_close"] for custody in (framework, catalog)
+        ):
+            _orphan_fail("closing evidence did not decode as a native close")
+        # int19 (F-1): placing-schema preflight, read-only, at plan time:
+        # before any recovery/compensation payload write and before the
+        # renewal partition (recover never enters owner compensation).
+        _placing_preflight(
+            {
+                owner: (journals[0], custody)
+                for owner, journals, custody in (
+                    ("framework", frames, framework),
+                    ("catalog", catalogs, catalog),
+                )
+                if custody is not None
+            }
+        )
+        renewals = _orphan_renewal(literate, framework, catalog, root=root, live=live)
+        renewal = renewals["bound"]
+    else:
+        metadata = _orphan_metadata(root, coordination, completed)
+    chain = [["metadata", metadata["plan_identity"]]]
+    if catalog is not None:
+        chain.append(["catalog", catalog["plan_identity"]])
+    if framework is not None:
+        chain.append(["framework", framework["plan_identity"]])
+    if renewal is not None:
+        chain.append(["renewal", renewal])
+    recoveries = []
+    for owner, custody, restores in (
+        ("framework", framework, ["source-controls", "source-namespaces", "renewals"]),
+        ("catalog", catalog, ["source-namespaces", "renewals"]),
+    ):
+        if custody is not None:
+            recoveries.append(
+                {
+                    "owner": owner,
+                    "plan_identity": custody["plan_identity"],
+                    "bound": custody["bound"],
+                    "journal_identity": custody["journal_identity"],
+                    "restores": restores,
+                    # int17 P2: the standalone (witnessed, ``bound`` null)
+                    # renewals THIS placing owner recovers and admits as its
+                    # residue; identity-bound, stable across rollback.
+                    "standalone_renewals": renewals[owner],
+                }
+            )
+    recoveries.append(
+        {
+            "owner": "metadata",
+            "plan_identity": metadata["plan_identity"],
+            "journal_identity": metadata["journal_identity"],
+            "successor_residue": [row for row in chain if row[0] != "metadata"],
+        }
+    )
+    body = {
+        "schema": ORPHAN_RECOVERY_SCHEMA,
+        "project": str(root),
+        "reason": NATIVE_CLOSE_NOT_FINALIZED if completed else METADATA_NOT_TERMINAL,
+        "chain": chain,
+        "recoveries": recoveries,
+        # §7.1: never called separately; covered by the rows above.
+        "delegated": {
+            "finalization": "framework/catalog",
+            "renewal": "framework/catalog",
+        },
+    }
+    # ``observed`` (progress and closing records) is reported, never bound.
+    return {
+        **body,
+        "update_plan_identity": canonical_identity(body).uri,
+        "observed": observed,
+    }
+
+
 def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutState:
     """Report exactly one §5.1 state; never acquires a lock or writes.
 
@@ -302,9 +936,32 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
         )
     if _exists(coordination.journal):
         completed = _exists(coordination.journal / "completed")
-        if not completed:
+        # int15 (row 16, §7.3): owner journals without an envelope. A native
+        # close that BEGAN (staging, anchor, published control journal or
+        # closed record) is never a PARTIAL continuation: it is
+        # recovery-required with the canonical owner-recovery plan whose
+        # identity ``--recover --expect-plan`` binds. The row-16 PARTIAL
+        # (placed framework, no control-owner record) is unchanged.
+        try:
+            orphan = orphan_recovery_plan(root, coordination, completed=completed)
+        except ProjectLayoutPlanError as exc:
+            if not completed:
+                return LayoutState(
+                    RECOVERY_REQUIRED, root, (METADATA_NOT_TERMINAL, exc.code)
+                )
             return LayoutState(
-                RECOVERY_REQUIRED, root, ("metadata journal is not terminal",)
+                BLOCKED,
+                root,
+                (exc.code, NATIVE_CLOSE_NOT_FINALIZED),
+                legacy=_legacy_detail(exc),
+            )
+        if orphan is not None:
+            return LayoutState(
+                RECOVERY_REQUIRED,
+                root,
+                (orphan["reason"],),
+                update_plan_identity=orphan["update_plan_identity"],
+                recovery_plan=orphan,
             )
         return LayoutState(
             PARTIAL, root, ("completed metadata journal without its successors",)
@@ -1766,6 +2423,11 @@ def _finalize_committed(
     result["full_containment"] = not findings
     if findings:
         result["post_commit_residue"] = list(findings)
+        # int21 (DESIGN 6.5): exit 0 ONLY when every step AND the canonical
+        # containment audit succeed. The committed payload stays "applied"
+        # (never compensated across the commit), but audit residue is a
+        # NONZERO exit; the CLI returns this exit_status unchanged.
+        result["exit_status"] = 1
     if retired:
         result["retired_locks"] = retired
     return result
@@ -1792,7 +2454,8 @@ def _lock_membership(directory: Path, nodes: dict) -> bool:
 
     if tuple(directory_node(directory)) != nodes["."]:
         return False
-    for name in os.listdir(directory):
+    names = os.listdir(directory)
+    for name in names:
         child = directory / name
         if (
             name == "."
@@ -1801,7 +2464,9 @@ def _lock_membership(directory: Path, nodes: dict) -> bool:
             or os.listdir(child)
         ):
             return False
-    return True
+    # int20 (M): EXACT membership: a recorded child that is missing is not
+    # the recorded tree (never retired as if it were).
+    return set(names) == set(nodes) - {"."}
 
 
 def _retire_lock_directories(root: Path, plan: dict, nodes: dict) -> dict:
@@ -2313,6 +2978,18 @@ def recover_update_layout(
         locks.enter_context(ProjectConfigurationStore.layout_lock(root))
         coordination = layout_coordination(root)
         envelope = load_envelope(coordination, root)
+        if envelope is None and _exists(coordination.journal):
+            # int15 (§7.3): owner journals without an envelope. Re-derived
+            # under the layout lock; ``None`` (row-16 PARTIAL) falls through.
+            orphan = orphan_recovery_plan(
+                root,
+                coordination,
+                completed=_exists(coordination.journal / "completed"),
+            )
+            if orphan is not None:
+                return _recover_orphan(
+                    root, selected, orphan, expected, coordination, locks
+                )
         if envelope is None:
             # A crash after the committed envelope's own archival: locate and
             # validate it from the user-facing update plan identity alone.
@@ -2409,6 +3086,72 @@ def recover_update_layout(
             ),
             **recorded,
         )
+
+
+def _recover_orphan(root, selected, orphan, expected, coordination, locks) -> dict:
+    """§7.3 envelope-less recovery: exactly the plan's §7.1 owner rows in
+    order (framework, catalog, metadata), each called ONCE through the same
+    owner entry point the envelope compensation uses, with the ORIGINAL later
+    chain members as its successors. An owner an interrupted earlier run
+    already recovered (its journal canonically decoded with the owner-issued
+    ``rolled-back`` marker, in the re-derived plan) is reported
+    ``already_recovered`` and never recovered twice. Finalization and renewal
+    are never called."""
+    from literate_ai.adapters.lifecycle_lock import hold_lifecycle_lock_coordinate
+
+    if orphan["update_plan_identity"] != expected:
+        _fail("plan_stale", "the retained owner journals bind another recovery plan")
+    locks.enter_context(
+        hold_lifecycle_lock_coordinate(
+            _lifecycle_coordinate(root, root), operation="update.recover"
+        )
+    )
+    by_name = {step.name: step for step in selected}
+    chain = [tuple(row) for row in orphan["chain"]]
+    rows, complete = [], True
+    for row in orphan["recoveries"]:
+        owner, identity = row["owner"], row["plan_identity"]
+        successors = tuple(chain[chain.index((owner, identity)) + 1 :])
+        if orphan["observed"].get(owner, {}).get("rolled_back"):
+            rows.append({"owner": owner, "status": "already_recovered"})
+            continue
+        try:
+            if owner not in by_name:
+                _fail("recovery_unavailable", f"the {owner} owner is not registered")
+            by_name[owner].compensate_after(root, identity, successors)
+            rows.append({"owner": owner, "status": "compensated"})
+        except (ProjectLayoutPlanError, ProjectError, OSError, ValueError) as exc:
+            complete = False
+            rows.append(
+                {
+                    "owner": owner,
+                    "status": "recovery_required",
+                    "error": getattr(exc, "code", type(exc).__name__),
+                }
+            )
+            break
+    return {
+        "schema": RESULT_SCHEMA,
+        "status": "compensated" if complete else "recovery_required",
+        "update_plan_identity": expected,
+        "envelope_identity": None,
+        "recovery_plan": orphan,
+        "steps": [],
+        "compensation": rows,
+        "full_containment": False,
+        "pending_qualification": None,
+        "pending_qualification_unrecorded": {
+            "code": "project.layout.pending_qualification_unrecorded",
+            "reason": (
+                "owner journals without an update envelope record no pending "
+                "aggregate; plan the update again to list them"
+            ),
+        },
+        "qualification": False,
+        "writes": True,
+        "exit_status": 1,
+        "retained": _retained_artifacts(coordination),
+    }
 
 
 def _result(plan, envelope, steps, *, status, **extra) -> dict[str, Any]:

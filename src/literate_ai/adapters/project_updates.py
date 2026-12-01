@@ -507,9 +507,7 @@ def _planned_structural_layout(root: Path, observation, lift_shift: dict):
     if "adoption-shim" not in authoring.profiles or not any(
         item.name == "legacy.pipeline" for item in authoring.provides
     ):
-        raise RetainedLayoutError(
-            "selected Component lacks the retained-harness role"
-        )
+        raise RetainedLayoutError("selected Component lacks the retained-harness role")
     if declaration.implementation_directory == ".":
         name = ".literate/initialization-baseline.json"
         coordinate = retained_scaffold_coordinate(root, name, _observation=view)
@@ -523,7 +521,9 @@ def _planned_structural_layout(root: Path, observation, lift_shift: dict):
             raise RetainedLayoutError(message) from exc
         owned = set(declaration.framework_owned_paths)
         if not {item.path for item in baseline.files}.issubset(owned):
-            raise RetainedLayoutError("root ownership omits initialized framework files")
+            raise RetainedLayoutError(
+                "root ownership omits initialized framework files"
+            )
         metadata = retained_scaffold_coordinate(root, ".literate", _observation=view)
         for path in observation.paths_beneath(root / metadata):
             if path.relative_to(root).as_posix() not in owned:

@@ -78,7 +78,13 @@ def _view_security(previous, root, path):
 
             return _thaw(row["security"])
         link = link.previous
-    return native_security_identity(Path(root) / path)
+    # A live native security read is an R1 read owner (plain call outside
+    # an observation).
+    from literate_ai.adapters.project_layout_observation import observed_call
+
+    return observed_call(
+        "native_security.identity", native_security_identity, Path(root) / path
+    )
 
 
 def framework_predecessor(public, selection):

@@ -645,6 +645,7 @@ def _guard_journal(
     if intent["schema"] in (_JOURNAL, _JOURNAL_V3):
         allowed.add("retired-source")
     _journal_directories(intent["schema"])
+    allowed |= _closure_leaves(root, journal, intent)
     if not _names(journal) <= allowed:
         _fail("recovery_conflict", "catalog journal has unknown content")
     for name, node in intent["journal_directories"].items():
@@ -1364,6 +1365,28 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
                 for name in _journal_directories(_JOURNAL)
             },
         }
+        if components:
+            # int23 (PC v2, Codex-cleared anchor): RESERVE each Component's
+            # native-close staging leaf NOW, in the held unpublished stage,
+            # BEFORE intent.json: a dormant top-level leaf (outside
+            # ``retired-source``, so detection is unchanged until closing
+            # starts) holding the exact closure record, whose creation
+            # witness (``write_migration_file``'s return) and pending
+            # coordinate the canonical intent carries.
+            from literate_ai.adapters.component_namespace_closing import (
+                reserve_closure_leaf,
+            )
+
+            intent["closure_reservations"] = {
+                component["source_root"]: reserve_closure_leaf(
+                    root,
+                    destination,
+                    intent,
+                    component["source_root"],
+                    incoming / f"closure-{ordinal:05d}",
+                )
+                for ordinal, component in enumerate(components)
+            }
         # v3: the creation-time security witness of the journal, its areas
         # and every node the owner creates in its unpublished 0700 staging.
         intent.update(
@@ -1438,6 +1461,13 @@ def _decode_intent(root, expected, journal=None):
                 if intent["schema"] == _JOURNAL_V3
                 else ()
             ),
+            # int23 (PC v2): present only when the placement owner recorded
+            # it (v3); an older intent keeps its exact omission.
+            *(
+                ("closure_reservations",)
+                if intent["schema"] == _JOURNAL_V3 and "closure_reservations" in intent
+                else ()
+            ),
         }:
             raise ValueError("catalog journal fields differ")
         entries = _entries(intent["plan"])
@@ -1457,6 +1487,8 @@ def _decode_intent(root, expected, journal=None):
         ):
             raise ValueError("catalog journal differs from acknowledged project/plan")
         _validate_components(intent["components"], entries)
+        if "closure_reservations" in intent:
+            _closure_reservations_valid(intent)
         coordination = intent["coordination"]
         expected_coordination = _coordination_coordinates(intent["components"])
         if type(coordination) is not dict or set(coordination) != set(
@@ -2296,7 +2328,10 @@ def completed_catalog_prefix(root):
         same(journal / name, node, security[name], directory=True)
     for name in ("after", "directories", "coordination", "retired-source"):
         if name in areas and _names(journal / name):
-            _fail("recovery_conflict", f"completed catalog journal area holds data: {name}")
+            _fail(
+                "recovery_conflict",
+                f"completed catalog journal area holds data: {name}",
+            )
     admitted = {"intent.json", "completed", *areas}
     for row in intent["history"].values():
         if _view(journal / "history" / row["slot"]) != (
@@ -2330,12 +2365,18 @@ def completed_catalog_prefix(root):
             ) or not _matches(
                 _view(journal / "before" / entry["slot"]), entry, original=True
             ):
-                _fail("recovery_conflict", f"catalog entry superseded by a foreign node: {source}")
+                _fail(
+                    "recovery_conflict",
+                    f"catalog entry superseded by a foreign node: {source}",
+                )
             if source != entry["destination"] and os.path.lexists(root / source):
                 _fail("recovery_conflict", "foreign file occupies retired coordinate")
         else:
             if _entry_state(root, journal, source, entry) != "published":
-                _fail("recovery_conflict", f"completed catalog entry not published: {source}")
+                _fail(
+                    "recovery_conflict",
+                    f"completed catalog entry not published: {source}",
+                )
             same(
                 root / entry["destination"],
                 None,
@@ -2351,11 +2392,14 @@ def completed_catalog_prefix(root):
             "mode": entry["mode"],
             "after_node": entry["after_node"],
         }
+    admitted |= _closure_leaves(root, journal, intent)
     present = set(_names(journal)) | {
         f"{area}/{name}" for area in areas for name in _names(journal / area)
     }
     if present != admitted:
-        _fail("recovery_conflict", "completed catalog journal holds an unrecorded member")
+        _fail(
+            "recovery_conflict", "completed catalog journal holds an unrecorded member"
+        )
     created = {}
     for path, row in intent["new_directories"].items():
         same(
@@ -2372,7 +2416,9 @@ def completed_catalog_prefix(root):
         if not path.startswith("litai/") or not _coord_matches(
             _coordination_view(root / path), row
         ):
-            _fail("recovery_conflict", f"completed catalog coordination changed: {path}")
+            _fail(
+                "recovery_conflict", f"completed catalog coordination changed: {path}"
+            )
         same(root / path, None, witnesses["coordination"][row["slot"]], directory=False)
         coordination.append(path)
     prefix = journal.relative_to(root / "litai").as_posix()
@@ -2503,6 +2549,7 @@ def admit_catalog_residue(root, base, expected):
         if not {f"{local(path)}/{name}" for name in _names(live)} <= retained:
             _fail("recovery_conflict", "catalog residue scaffold has unrecorded data")
         retained.add(local(path))
+    admitted |= _closure_leaves(root, journal, intent)
     # CLOSING membership: the journal holds exactly the validated names.
     present = set(_names(journal)) | {
         f"{area}/{name}" for area in areas for name in _names(journal / area)
@@ -2510,7 +2557,86 @@ def admit_catalog_residue(root, base, expected):
     if present != admitted:
         _fail("recovery_conflict", "catalog residue journal holds an unrecorded member")
     prefix = journal.relative_to(base).as_posix()
-    return {prefix} | {f"{prefix}/{name}" for name in admitted} | retained
+    return (
+        {prefix}
+        | {f"{prefix}/{name}" for name in admitted}
+        | retained
+        | _standalone_catalog_renewal_residue(root, base, expected, intent)
+    )
+
+
+# int17 P2 (Codex: no trust on first use). The renewal owner REGISTERS its
+# original standalone residue decoder from its OWN module body while it is
+# being imported (``register_standalone_residue``); the function object and
+# its code are fixed there, never baselined at a callback. A registration from
+# anywhere else, a second registration, or a decoder that is not the owner
+# module's own top-level function refuses typed. Every use re-proves that the
+# owner module still exposes exactly the registered function and code.
+_STANDALONE_OWNER = "literate_ai.adapters.project_layout_catalog_renewal"
+_STANDALONE_NAME = "rolled_back_standalone_catalog_renewal_residue"
+_STANDALONE_PINS: dict = {}
+
+
+def register_standalone_residue(function):
+    frame = sys._getframe(1)
+    owner = sys.modules.get(_STANDALONE_OWNER)
+    if (
+        _STANDALONE_PINS
+        or owner is None
+        or frame.f_code.co_name != "<module>"
+        or frame.f_globals is not vars(owner)
+        or type(function) is not types.FunctionType
+        or vars(owner).get(_STANDALONE_NAME) is not function
+        or function.__module__ != _STANDALONE_OWNER
+        or function.__qualname__ != _STANDALONE_NAME
+        or function.__code__.co_filename != owner.__file__
+    ):
+        _fail("recovery_conflict", "original standalone renewal decoder changed")
+    _STANDALONE_PINS["residue"] = (function, function.__code__)
+
+
+def _standalone_catalog_owner():
+    """The catalog RENEWAL owner's registered standalone residue decoder,
+    re-proved (registered function object and code, still the owner module's
+    attribute) on every use. Importing the owner registers it."""
+    import importlib
+
+    owner = importlib.import_module(_STANDALONE_OWNER)
+    pinned = _STANDALONE_PINS.get("residue")
+    if (
+        pinned is None
+        or vars(owner).get(_STANDALONE_NAME) is not pinned[0]
+        or pinned[0].__code__ is not pinned[1]
+    ):
+        _fail("recovery_conflict", "original standalone renewal decoder changed")
+    return pinned[0]
+
+
+def _standalone_catalog_renewal_residue(root, base, expected, intent):
+    """int17 P2 (Codex-approved owner extension): the STANDALONE witnessed
+    (@4, ``bound`` null) catalog renewal journals naming THIS placing catalog
+    journal C are THIS owner's residue, admitted here ONLY (bound @3 renewals
+    stay admitted only by the renewal step's ``admit_renewal_residue``; the
+    partition is disjoint). Each is decoded and witness-proved by the renewal
+    owner's ORIGINAL decoders at ``base`` and ROLLED BACK with its exact
+    closing membership. A standalone renewal under a composer-BOUND catalog
+    journal is cross-partition adoption and refuses typed; a historical
+    unwitnessed @1/@2 journal naming C refuses typed in the renewal owner."""
+    root, base = Path(root), Path(base)
+    moved = None if base == root / "litai" else base
+    found = _standalone_catalog_owner()(root, expected, moved)
+    if not found:
+        return set()
+    if intent.get("bound") is not None:
+        _fail(
+            "owner_recovery_ambiguous",
+            "a standalone renewal names a composer-bound catalog journal",
+        )
+    names = set()
+    for renewal, members in found:
+        prefix = renewal.relative_to(base).as_posix()
+        names |= {prefix} | {f"{prefix}/{name}" for name in members}
+    return names
 
 
 def _bind_catalog_recovery(query):
@@ -2855,3 +2981,110 @@ def _bind_restored_closure_records():
 
 _restored_closure_records = _bind_restored_closure_records()
 del _bind_restored_closure_records
+
+
+def _bind_closure_reservation_owners():
+    """int23 (PC v2): the normal/prefix/residue reservation proof and the
+    intent reservation validator, bound like ``_restored_closure_records``."""
+    from literate_ai.adapters.component_namespace_closing import (
+        bind_closure_reservation_consumer,
+    )
+
+    def fail(message):
+        _fail("recovery_conflict", message)
+
+    module = sys.modules[__name__]
+    return (
+        bind_closure_reservation_consumer(
+            (module, "_closure_leaves_owner"), fail, "closure_leaves_admitted"
+        ),
+        bind_closure_reservation_consumer(
+            (module, "_closure_reservations_owner"), fail, "closure_reservations"
+        ),
+    )
+
+
+_closure_leaves_owner, _closure_reservations_owner = _bind_closure_reservation_owners()
+del _bind_closure_reservation_owners
+
+
+def _bind_closure_reservation_consumers():
+    """int23 (Codex use boundary): the CONSUMER entry points pin, at this
+    module's trusted initialization, the INSTALLED proof callables (object,
+    code, defaults, kwdefaults, closure contents) and re-prove them inline
+    with captured builtins and a captured error class at every call, so a
+    rebound ``_closure_leaves_owner`` / ``_closure_reservations_owner`` or a
+    same-object recode of a proof refuses before any answer is used."""
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    module = sys.modules[__name__]
+    space = vars(module)
+    error_type = ProjectLayoutPlanError
+    _tuple = tuple
+    pins = _tuple(
+        (
+            name,
+            space[name],
+            space[name].__code__,
+            space[name].__defaults__,
+            space[name].__kwdefaults__,
+            _tuple(cell.cell_contents for cell in space[name].__closure__ or ()),
+        )
+        for name in ("_closure_leaves_owner", "_closure_reservations_owner")
+    )
+
+    def closure_leaves(root, journal, intent):
+        """Top-level names admitted for the ORIGINAL dormant closure
+        reservations (the closing owner's ``closure_leaves_admitted``
+        through its bound proof). Legacy intent: none."""
+        if "closure_reservations" not in intent:
+            return set()
+        for name, proof, code, defaults, keywords, contents in pins:
+            if (
+                space.get(name) is not proof
+                or proof.__code__ is not code
+                or proof.__defaults__ is not defaults
+                or proof.__kwdefaults__ is not keywords
+                or _tuple(cell.cell_contents for cell in proof.__closure__ or ())
+                != contents
+            ):
+                raise error_type(
+                    "recovery_conflict", "catalog closure reservation proof changed"
+                )
+        if space.get("_closure_leaves") is not closure_leaves:
+            raise error_type(
+                "recovery_conflict", "catalog closure reservation consumer changed"
+            )
+        return pins[0][1](root, journal, intent)
+
+    def closure_reservations_valid(intent):
+        for name, proof, code, defaults, keywords, contents in pins:
+            if (
+                space.get(name) is not proof
+                or proof.__code__ is not code
+                or proof.__defaults__ is not defaults
+                or proof.__kwdefaults__ is not keywords
+                or _tuple(cell.cell_contents for cell in proof.__closure__ or ())
+                != contents
+            ):
+                raise error_type(
+                    "recovery_conflict", "catalog closure reservation proof changed"
+                )
+        if space.get("_closure_reservations_valid") is not closure_reservations_valid:
+            raise error_type(
+                "recovery_conflict", "catalog closure reservation consumer changed"
+            )
+        return pins[1][1](intent)
+
+    return closure_leaves, closure_reservations_valid
+
+
+_closure_leaves, _closure_reservations_valid = _bind_closure_reservation_consumers()
+del _bind_closure_reservation_consumers
+
+
+# int17: register the ORIGINAL residue decoder with the metadata owner from
+# THIS module body (never baselined at a callback).
+__import__(
+    "literate_ai.adapters.project_layout_migration", fromlist=["_"]
+).register_successor_residue("catalog", admit_catalog_residue)

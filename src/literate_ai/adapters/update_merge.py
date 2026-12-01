@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -22,6 +23,7 @@ from literate_ai.projects import (
 )
 
 from .initialized_records import ProjectUpdateError as _ProjectUpdateError
+from .project_layout_observation import observable_state, observed
 
 CHECKPOINT = ".literate/update-bases.json"
 SCHEMA = "literate-ai/update-bases@1"
@@ -50,7 +52,140 @@ def digest(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
-def safe_path(root: Path, relative: str) -> Path:
+class ObservedPathCustody:
+    """One update-base DECODE's no-follow link/reparse walk.
+
+    ``initialized_records._project_path`` proves that no component of a
+    project coordinate is a link or reparse point by ``lstat``-ing every
+    prefix. EVERY walk of every entry still probes EVERY prefix live, charging
+    the active operation ledger (``charged_captures``) BEFORE each ``lstat``,
+    in the original order and with the original errors: a link verdict is
+    never reused, not even within one decode (Codex counter: a prefix that
+    becomes a link and is restored between two walks of the same decode must
+    refuse the second walk exactly as the original does).
+
+    What a decode shares is PURE PATH ARITHMETIC only (``_walk_parts``):
+    ``safe_path``'s own parse of the coordinate and each prefix's joined
+    ``Path`` and ``fspath`` key, built once per decode from immutable
+    standard-type inputs. No probe result, stamp or freshness is cached.
+
+    ``still_equal`` (after the decode) re-probes every first-observed
+    coordinate, charged again; a difference, or any probe that raises,
+    discards the result and the caller re-runs the original per-walk decode
+    against the live tree. Never persisted.
+
+    ``memo=False`` is the original per-walk proof without the record: the
+    fallback.
+    """
+
+    __slots__ = ("_links", "_memo", "_paths")
+
+    def __init__(self, *, memo: bool = True) -> None:
+        self._links: dict[str, tuple[Path, str, bool]] = {}
+        self._memo = memo
+        # PATH ARITHMETIC ONLY (never a probe result): (root, prefix) ->
+        # (joined path, its fspath key), for this decode's own walks.
+        self._paths: dict[tuple[str, str], tuple[Path, str]] = {}
+
+    @property
+    def observed(self) -> int:
+        """How many distinct coordinates this decode has probed."""
+        return len(self._links)
+
+    def project_path(self, root: Path, relative: str) -> Path:
+        from .project_updates import ProjectUpdateError
+
+        path = root
+        prefix = ""
+        for part in Path(relative).parts:
+            path /= part
+            prefix = part if not prefix else prefix + "/" + part
+            link = _charged_link_probe(root, prefix, path)
+            if self._memo:
+                self._links.setdefault(os.fspath(path), (root, prefix, link))
+            if link:
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    "initialized framework path crosses a link or reparse point: "
+                    f"{relative}",
+                )
+        return path
+
+    def _walk_parts(self, root: Path, relative: str, parts) -> Path:
+        """``project_path`` for a coordinate ``safe_path`` already parsed.
+
+        Identical probes, charges, order and errors: every prefix of every
+        walk is charged and probed live with the same (root, prefix, path) as
+        ``project_path``. Only the pure path arithmetic is shared: ``parts`` is
+        ``safe_path``'s own ``PurePosixPath`` parse (equal to
+        ``PosixPath(relative).parts``), and each prefix's joined ``Path`` and
+        ``fspath`` key are built once per decode. Anything but the standard
+        POSIX types (or the per-walk fallback) takes the original walk."""
+        if (
+            not self._memo
+            or type(root) is not _POSIX_PATH
+            or type(relative) is not str
+            or type(parts) is not tuple
+            or not parts
+            or any(type(part) is not str for part in parts)
+        ):
+            return self.project_path(root, relative)
+        from .project_updates import ProjectUpdateError
+
+        base = os.fspath(root)
+        path = root
+        prefix = ""
+        paths = self._paths
+        for part in parts:
+            prefix = part if not prefix else prefix + "/" + part
+            joined = paths.get((base, prefix))
+            if joined is None:
+                path = path / part
+                joined = (path, os.fspath(path))
+                paths[(base, prefix)] = joined
+            else:
+                path = joined[0]
+            link = _charged_link_probe(root, prefix, path)
+            self._links.setdefault(joined[1], (root, prefix, link))
+            if link:
+                raise ProjectUpdateError(
+                    "project.update_path_unsafe",
+                    "initialized framework path crosses a link or reparse point: "
+                    f"{relative}",
+                )
+        return path
+
+    def still_equal(self) -> bool:
+        """Re-probe every recorded coordinate now; False on any difference."""
+        for key, (root, prefix, link) in self._links.items():
+            try:
+                if _charged_link_probe(root, prefix, Path(key)) != link:
+                    return False
+            except OSError:
+                return False
+        return True
+
+
+def _charged_link_probe(root: Path, prefix: str, path: Path) -> bool:
+    from literate_ai._filesystem import path_is_link_or_reparse
+
+    charge = _operation_charge()
+    if charge is not None:
+        charge(root, prefix)
+    return path_is_link_or_reparse(path)
+
+
+def _operation_charge():
+    """The active operation ledger's charge (``charged_captures``), if any."""
+    from .project_layout_planning import _CAPTURE_CHARGE
+
+    return _CAPTURE_CHARGE.get()
+
+
+@observed("update_merge.safe_path")
+def safe_path(
+    root: Path, relative: str, custody: ObservedPathCustody | None = None
+) -> Path:
     from .project_updates import ProjectUpdateError, _project_path
 
     parsed = PurePosixPath(relative)
@@ -65,11 +200,29 @@ def safe_path(root: Path, relative: str) -> Path:
         or parsed.parts[0] == ".git"
     ):
         raise ProjectUpdateError("project.update_path_unsafe", "unsafe update path")
+    if custody is not None:
+        if (
+            type(custody) is ObservedPathCustody
+            and ObservedPathCustody.project_path is _ORIGINAL_PROJECT_PATH
+        ):
+            # Reuse this function's own parse (no second Path parse).
+            return custody._walk_parts(root, relative, parsed.parts)
+        return custody.project_path(root, relative)
     return _project_path(root, relative)
 
 
+_POSIX_PATH = type(Path("/")) if os.name == "posix" else None
+_ORIGINAL_PROJECT_PATH = ObservedPathCustody.project_path
+
+
 class UpdateBases:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, observe_once: bool = False):
+        """Read the live checkpoint.
+
+        ``observe_once`` (planning readers): this read and decode walk with
+        ``ObservedPathCustody`` (every prefix still probed live at every walk;
+        only pure path arithmetic is shared). Writers keep the plain walk.
+        """
         from .project_updates import ProjectUpdateError
 
         self.root = root
@@ -85,7 +238,9 @@ class UpdateBases:
             raise ProjectUpdateError(
                 "project.update_base_oversized", "update baseline exceeds byte limit"
             )
-        self._decode(path.read_bytes() if path.is_file() else None)
+        self._decode(
+            path.read_bytes() if path.is_file() else None, observe_once=observe_once
+        )
 
     @classmethod
     def from_observed(
@@ -95,6 +250,7 @@ class UpdateBases:
         *,
         maximum_entries: int | None = None,
         context=None,
+        observe_once: bool = False,
     ) -> UpdateBases:
         """Decode an already bounded observation without reopening its checkpoint.
 
@@ -115,11 +271,42 @@ class UpdateBases:
         result.metadata_prefix = (
             context.framework_path(".literate").relative_to(root).as_posix() + "/"
         )
-        result._decode(content, maximum_entries=maximum_entries)
+        result._decode(
+            content, maximum_entries=maximum_entries, observe_once=observe_once
+        )
         return result
 
     def _decode(
-        self, content: bytes | None, *, maximum_entries: int | None = None
+        self,
+        content: bytes | None,
+        *,
+        maximum_entries: int | None = None,
+        observe_once: bool = False,
+    ) -> None:
+        """Decode; ``observe_once`` walks with ``ObservedPathCustody`` (live
+        probes at every walk), re-proves the record after use and otherwise
+        falls back to the original per-walk decode."""
+        if not observe_once:
+            self._decode_with(content, maximum_entries, None)
+            return
+        from .project_updates import ProjectUpdateError
+
+        custody = ObservedPathCustody()
+        try:
+            self._decode_with(content, maximum_entries, custody)
+        except (ProjectUpdateError, OSError):
+            # Refusals are never derived from the record: the original walk
+            # decides them against the live tree (charged probes).
+            self._decode_with(content, maximum_entries, ObservedPathCustody(memo=False))
+            return
+        if not custody.still_equal():
+            self._decode_with(content, maximum_entries, ObservedPathCustody(memo=False))
+
+    def _decode_with(
+        self,
+        content: bytes | None,
+        maximum_entries: int | None,
+        custody: ObservedPathCustody | None,
     ) -> None:
         from .project_updates import ProjectUpdateError
 
@@ -165,13 +352,13 @@ class UpdateBases:
                 self.blobs[key] = content
             for scope in self.scopes:
                 for relative, key in value[scope].items():
-                    safe_path(root, relative)
+                    safe_path(root, relative, custody)
                     if relative.startswith(self.metadata_prefix):
                         raise ValueError("update metadata cannot be a merge target")
                     ContentIdentity.parse_uri(key)
                     self.scopes[scope][relative] = key
             for relative, ref in value["sources"].items():
-                safe_path(root, relative)
+                safe_path(root, relative, custody)
                 if not isinstance(ref, str) or not ref.startswith("git:"):
                     raise ValueError("invalid historical source")
                 self.sources[relative] = ref
@@ -610,3 +797,7 @@ def parse_resolutions(content: bytes, files):
         return selected
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ProjectUpdateError("project.update_resolution_invalid", str(exc)) from exc
+
+
+# OBSERVE outcome encoding: an update-base decode's complete value state.
+observable_state(UpdateBases)

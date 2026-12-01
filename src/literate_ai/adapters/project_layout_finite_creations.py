@@ -58,6 +58,8 @@ def _require_p2(proof):
 
     if type(proof) is not InitializedFrameworkFileProof:
         _fail("bootstrap helper requires an exact P2 initialized-file proof")
+
+
 _TRANSITION = reviewed_bootstrap_transition
 _CONSTANTS = tuple(
     (name, globals()[name])

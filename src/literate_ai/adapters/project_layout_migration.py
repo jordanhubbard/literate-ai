@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -39,6 +40,8 @@ from literate_ai.adapters.project_layout_native_identity import (
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_calls as _bind_native_identity_calls,
 )
+from literate_ai.adapters.project_layout_observation import observed as _owner
+from literate_ai.adapters.project_layout_observation import observed_call as _owner_call
 from literate_ai.adapters.project_layout_operation_custody import (
     hold_migration_namespaces,
 )
@@ -194,6 +197,7 @@ def _inside_git(root: Path) -> bool:
     return observed.returncode == 0 and observed.stdout.strip() == "true"
 
 
+@_owner("migration.layout_coordination")
 def layout_coordination(root: Path) -> LayoutCoordination:
     """Resolve the journal coordinate with the layout lease's own rule.
 
@@ -566,6 +570,7 @@ def bind_coordination_custody(namespace, coordination: LayoutCoordination) -> No
         namespace.hold_git_admin(coordination.container)
 
 
+@_owner("migration.require_worktree_members")
 def _require_worktree_members(root: Path, coordinates: tuple[str, ...]) -> None:
     gitlinks = set()
     if ProjectConfigurationStore.layout_metadata_directory(root) is not None or (
@@ -603,6 +608,7 @@ def _identity(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
+@_owner("migration.file")
 def _file(path: Path) -> tuple[list[int], bytes, int]:
     return read_migration_file(
         path, maximum_bytes=_MAX_FILE_BYTES, fail=_fail, stamp=_stamp
@@ -649,7 +655,13 @@ def _reference_framework_base_transition(root, files, rewritten, edits, document
         )
     checkpoint = ".literate/update-bases.json"
     old = original_record(checkpoint)
-    bases = UpdateBases.from_observed(root, rewritten.get(checkpoint, old))
+    bases = _owner_call(
+        "update_merge.bases_from_observed",
+        UpdateBases.from_observed,
+        root,
+        rewritten.get(checkpoint, old),
+        observe_once=True,
+    )
     initial = {row.path: row.identity.uri for row in baseline.files}
     imported = set()
     if _IMPORTS in files:
@@ -689,7 +701,14 @@ def _documentation_edits(
     if len(approved) != len(requested):
         _fail("reference_authority", "duplicate reference approval")
     for document in sorted(
-        {project.agent_skill, *documentation_reference_files(project)}
+        {
+            project.agent_skill,
+            *_owner_call(
+                "projects.documentation_reference_files",
+                documentation_reference_files,
+                project,
+            ),
+        }
     ):
         if document.suffix.casefold() != ".md":
             continue
@@ -832,6 +851,32 @@ def _declared_placeholder_root(definition, name: str) -> bool:
     return definition.test_receipt == _LEGACY_RECEIPT
 
 
+def _charge(root: Path, relative: str) -> None:
+    """Charge the active operation ledger BEFORE one stat-family probe
+    (G3-A: every stat'ed coordinate is charged before the I/O)."""
+    from literate_ai.adapters.project_layout_planning import _CAPTURE_CHARGE
+
+    charge = _CAPTURE_CHARGE.get()
+    if charge is not None:
+        charge(root, relative)
+
+
+# Fixed named read owners, one per probe kind: the primitive is resolved
+# INSIDE the owner (never an owner argument), so the observation key is
+# (name, root, relative) only. The probe, its position in the selector's
+# short-circuit order and its error are unchanged.
+@_owner("migration.charged_lstat")
+def _charged_lstat(root: Path, relative: str):
+    _charge(root, relative)
+    return os.lstat(root / relative)
+
+
+@_owner("migration.charged_lexists")
+def _charged_lexists(root: Path, relative: str):
+    _charge(root, relative)
+    return os.path.lexists(root / relative)
+
+
 def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
     from literate_ai.adapters.project_initialization import (
         INITIALIZER_PLACEHOLDER_ROOTS,
@@ -855,12 +900,12 @@ def _initializer_placeholders(root: Path, definition, files: dict) -> set[str]:
             or provenance.get("framework_base") is not None
             or provenance.get("initialization") is not None
             or any(
-                os.path.lexists(root / name / marker)
+                _charged_lexists(root, f"{name}/{marker}")
                 for marker in (".git", PROJECT_FILENAME)
             )
         ):
             continue
-        node = os.lstat(root / path)
+        node = _charged_lstat(root, path)
         if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1 or node.st_size:
             continue
         selected.add(path)
@@ -915,13 +960,13 @@ def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]
         # below the root may carry Git authority (directory or gitdir file),
         # a root manifest, or a canonical contained manifest.
         or any(
-            os.path.lexists(root / parent / marker)
+            _charged_lexists(root, f"{parent}/{marker}")
             for parent in ("verification", "verification/acceptance")
             for marker in _INDEPENDENT_CHILD_MARKERS
         )
     ):
         return set()
-    node = os.lstat(root / path)
+    node = _charged_lstat(root, path)
     if not stat.S_ISREG(node.st_mode) or node.st_nlink != 1:
         return set()
     _node, content, _mode = _file(root / path)
@@ -940,6 +985,16 @@ def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]
     return {path}
 
 
+def _load_conversion_authority(root: Path):
+    """The conversion authority store's optional record (one read owner)."""
+    return FilesystemConversionAuthorityStore(root).load_optional()
+
+
+def _load_lineage(root: Path):
+    """The repository lineage store's record (one read owner)."""
+    return FilesystemRepositoryLineageStore(root).load()
+
+
 def _read_selection(
     root: Path,
     references: tuple[str, ...],
@@ -948,7 +1003,9 @@ def _read_selection(
     place_release_policy: bool = False,
 ) -> tuple[dict, Path, dict]:
     inventory = plan_project_layout(root)
-    snapshot = ProjectConfigurationStore.discover(root)
+    snapshot = _owner_call(
+        "projects.discover", ProjectConfigurationStore.discover, root
+    )
     assert snapshot is not None
     root = snapshot.root
     coordination = layout_coordination(root)
@@ -969,7 +1026,7 @@ def _read_selection(
 
         plan, selection = plan_contained_catalog_continuation(root, references)
         return plan, coordination, {"catalog_continuation": selection}
-    if os.path.lexists(coordination.journal):
+    if _owner_call("os.path.lexists", os.path.lexists, coordination.journal):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
     required = _required_sources(files)
@@ -978,12 +1035,20 @@ def _read_selection(
             "migration_profile",
             "required retained-project producer records are missing",
         )
-    project = load_project(root)
+    project = _owner_call("projects.load_project", load_project, root)
     if required is _REQUIRED_SOURCES:
-        state = FilesystemConversionAuthorityStore(root).load_optional()
+        state = _owner_call(
+            "conversion_authority.load", _load_conversion_authority, root
+        )
         if state is None or state.project_id != snapshot.definition.project_id:
             _fail("migration_profile", "conversion authority does not own this project")
-        _require_qualified_parity(_load_retained_documents(project))
+        _require_qualified_parity(
+            _owner_call(
+                "retained_harness_receipts.load_retained_documents",
+                _load_retained_documents,
+                project,
+            )
+        )
     elif inventory.get("application_partition") != "generated":
         # Positive generated provenance is missing (for example a converted
         # project whose conversion records were lost): never bypass parity.
@@ -992,11 +1057,11 @@ def _read_selection(
             "generated admission requires positive generated initializer "
             "provenance; converted provenance requires its conversion records",
         )
-    parent, lineage = FilesystemRepositoryLineageStore(root).load()
+    parent, lineage = _owner_call("repository_lineage.load", _load_lineage, root)
     if _IMPORTS in files:
         _contained_catalog_records(json.loads(_file(root / _IMPORTS)[1]))
     else:
-        bases = UpdateBases(root)
+        bases = _owner_call("update_merge.bases", UpdateBases, root, observe_once=True)
         if (
             parent.mode.value != "root"
             or bases.scopes["catalog"]
@@ -1543,20 +1608,67 @@ def _residue_delegates():
     }
 
 
+# int17 (Codex: no trust on first use). Each successor owner REGISTERS its
+# ORIGINAL residue decoder from its OWN module body while it is imported
+# (``register_successor_residue``); the function object and its code are
+# fixed there, never baselined at a callback. A registration from anywhere
+# else, a second registration, an unknown owner, or a function that is not
+# the owner module's own top-level decoder refuses typed. Every use
+# re-proves the owner module still exposes exactly the registered function
+# and code.
+_RESIDUE_OWNERS = {
+    "catalog": (
+        "literate_ai.adapters.project_layout_continuation",
+        "admit_catalog_residue",
+    ),
+    "content": (
+        "literate_ai.adapters.project_update_journal",
+        "admit_content_step_residue",
+    ),
+    "finalization": (
+        "literate_ai.adapters.project_layout_finalization_step",
+        "admit_finalization_residue",
+    ),
+    "framework": (
+        "literate_ai.adapters.project_layout_framework_transaction",
+        "admit_framework_residue",
+    ),
+    "renewal": (
+        "literate_ai.adapters.project_layout_renewal_step",
+        "admit_renewal_residue",
+    ),
+}
 _RESIDUE_PINS: dict = {}
+
+
+def register_successor_residue(owner, function):
+    frame = sys._getframe(1)
+    module_name, name = _RESIDUE_OWNERS.get(owner, (None, None))
+    module = sys.modules.get(module_name) if module_name else None
+    if (
+        module is None
+        or owner in _RESIDUE_PINS
+        or frame.f_code.co_name != "<module>"
+        or frame.f_globals is not vars(module)
+        or type(function) is not types.FunctionType
+        or vars(module).get(name) is not function
+        or function.__module__ != module_name
+        or function.__qualname__ != name
+        or function.__code__.co_filename != module.__file__
+    ):
+        _fail("recovery_conflict", "successor residue registration refused")
+    _RESIDUE_PINS[owner] = (function, function.__code__)
 
 
 def _successor_residue(root: Path, base: Path, journals) -> set[str]:
     delegates = _residue_delegates()
-    if set(delegates) != _SUCCESSOR_OWNERS:
+    if set(delegates) != _SUCCESSOR_OWNERS or set(_RESIDUE_OWNERS) != (
+        _SUCCESSOR_OWNERS
+    ):
         _fail("recovery_conflict", "successor residue owners changed")
-    if not _RESIDUE_PINS:
-        _RESIDUE_PINS.update(
-            {owner: (fn, fn.__code__) for owner, fn in delegates.items()}
-        )
     for owner, fn in delegates.items():
-        pinned, code = _RESIDUE_PINS[owner]
-        if fn is not pinned or fn.__code__ is not code:
+        pinned = _RESIDUE_PINS.get(owner)
+        if pinned is None or fn is not pinned[0] or fn.__code__ is not pinned[1]:
             _fail("recovery_conflict", "original successor residue decoder changed")
     admitted: set[str] = set()
     for owner, identity in journals:
@@ -2308,10 +2420,25 @@ def _rollback(
     current = placed if visible else future
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
-    _inspect(root, current, files, successors=True, journals=journals)
+
+    def inspect_current():
+        # int21 (B(2)): while THIS owner inspects successor residue carried
+        # into its recorded future, it names only its plan identity; the
+        # consumer's answer comes from ``recorded_future_literate``'s own
+        # independent decode, never from this path or node.
+        if visible:
+            _inspect(root, current, files, successors=True, journals=journals)
+            return
+        token = _FUTURE_SCOPE.set((str(root), plan["plan_identity"]))
+        try:
+            _inspect(root, current, files, successors=True, journals=journals)
+        finally:
+            _FUTURE_SCOPE.reset(token)
+
+    inspect_current()
     _require_preexisting_root_locks(root, directory, plan)
     with _reserve(root, current) as reservation:
-        _inspect(root, current, files, successors=True, journals=journals)
+        inspect_current()
         for path, item in files.items():
             old, backup = root / path, directory / "original" / path
             old_present, backup_present = os.path.lexists(old), os.path.lexists(backup)
@@ -2856,6 +2983,7 @@ def completed_metadata_placement(root: Path) -> dict | None:
     # journal), and its published after-image is what the guard expects.
     successors = _completed_successor_prefix(root)
     replaced, overlay, admitted, moved = merge_successor_overlays(successors)
+
     def later_owner(path):
         return replaced.get(path) or moved.get(path)
 
@@ -2876,7 +3004,8 @@ def completed_metadata_placement(root: Path) -> dict | None:
     retired = frozenset(
         source.removeprefix("litai/")
         for source in moved
-        if source.startswith("litai/") and source.removeprefix("litai/") in intent["files"]
+        if source.startswith("litai/")
+        and source.removeprefix("litai/") in intent["files"]
     )
     for name in retired:
         if os.path.lexists(root / "litai" / name):
@@ -2887,7 +3016,8 @@ def completed_metadata_placement(root: Path) -> dict | None:
         ancestor.as_posix()
         for name in retired
         for ancestor in Path(name).parents
-        if ancestor != Path(".") and f"litai/{ancestor.as_posix()}" in intent["future_nodes"]
+        if ancestor != Path(".")
+        and f"litai/{ancestor.as_posix()}" in intent["future_nodes"]
     )
     _inspect(
         root,
@@ -2952,7 +3082,6 @@ def completed_metadata_placement(root: Path) -> dict | None:
             for owner, custody in sorted(successors.items())
         }
     return value
-
 
 
 def merge_successor_overlays(successors: dict):
@@ -3026,6 +3155,7 @@ def merge_successor_overlays(successors: dict):
                 overlay[destination.removeprefix("litai/")] = (row["mode"], row["to"])
     return replaced, overlay, admitted, moved
 
+
 def _completed_successor_prefix(root: Path) -> dict:
     """``{owner: custody}`` of the later owners' COMPLETED journals (int8
     PARTIAL prefix), each from that owner's ONE canonical decoder; absent
@@ -3047,3 +3177,236 @@ def _completed_successor_prefix(root: Path) -> dict:
         if custody is not None:
             found[owner] = custody
     return found
+
+
+# int21 (B(2)): the metadata owner's recorded-future answer for a successor
+# residue decoder. The scope names ONLY (root, plan identity) and is set only
+# by ``_rollback`` around its own residue inspection; it grants nothing by
+# itself: the answer is re-derived from THIS owner's canonical coordination
+# journal for ``root`` (``layout_coordination`` + ``_load_journal`` under that
+# plan identity), its project binding, no live ``litai`` and the recorded
+# ``future_node`` of the canonical ``future``.
+import contextvars as _contextvars  # noqa: E402
+
+_FUTURE_SCOPE = _contextvars.ContextVar("litai_metadata_future_scope", default=None)
+
+
+def recorded_future_literate(root):
+    scope = _FUTURE_SCOPE.get()
+    if scope is None or scope[0] != str(root):
+        return None
+    root = Path(root)
+    try:
+        journal, intent = _load_journal(layout_coordination(root), scope[1])
+    except ProjectLayoutPlanError:
+        return None
+    future = journal / "future"
+    if (
+        intent["plan"]["project"] != str(root)
+        or os.path.lexists(root / "litai")
+        or not os.path.lexists(future)
+        or list(directory_node(future)) != intent["future_node"]
+    ):
+        return None
+    return future.absolute() / ".literate"
+
+
+def _bind_recorded_future_reader():
+    """int22 (B(2), Codex HOLD): seal, at TRUSTED MODULE INITIALIZATION, the
+    ORIGINAL recorded-future reader's finite read closure (no baseline is
+    taken at first use). Starting from ``recorded_future_literate``, every
+    reachable ``literate_ai`` function (through its globals, its closure
+    cells, function-level imports and the attributes its names reach on the
+    modules it references, to a fixpoint; this includes ``_load_journal``,
+    ``layout_coordination`` and ``directory_node``) is recorded with its
+    function state: code, defaults and keyword defaults (object AND repr),
+    closure tuple and cell contents, and globals and builtins mappings. Every
+    name each one reads is recorded with its resolution (module global, or
+    builtin with NO shadowing global). So is every attribute those names
+    reach on a referenced module and on that module's loaded submodules,
+    standard-library modules included, which pins ``os.path.lexists``. The
+    checker uses only callables captured here. It first re-proves the full
+    state of each helper it calls by direct attribute reads, and it refuses
+    with an inline typed raise, never through a callable failure function.
+    Explicit boundary: functions outside ``literate_ai`` (standard library, C
+    builtins) and class internals (``Path`` methods, ``ContextVar.get``) are
+    pinned by identity where read, not walked. A module-level container
+    mutated in place keeps its identity and is not fingerprinted here."""
+    import sys as trusted_sys
+    import types as trusted_types
+
+    namespace = globals()
+    empty = object()
+    trusted_repr, trusted_tuple, trusted_value_error = repr, tuple, ValueError
+
+    def cells_of(function):
+        held = []
+        for cell in function.__closure__ or ():
+            try:
+                held.append(cell.cell_contents)
+            except trusted_value_error:
+                held.append(empty)
+        return trusted_tuple(held)
+
+    def state_of(function):
+        return (
+            function.__code__,
+            function.__defaults__,
+            function.__kwdefaults__,
+            trusted_repr(function.__defaults__),
+            trusted_repr(function.__kwdefaults__),
+            function.__closure__,
+            cells_of(function),
+            function.__globals__,
+            function.__builtins__,
+        )
+
+    def names_of(code):
+        found, pending = set(), [code]
+        while pending:
+            item = pending.pop()
+            found.update(item.co_names)
+            pending.extend(
+                const
+                for const in item.co_consts
+                if isinstance(const, trusted_types.CodeType)
+            )
+        return found
+
+    def ours(value):
+        return isinstance(value, trusted_types.FunctionType) and (
+            value.__module__ or ""
+        ).startswith("literate_ai")
+
+    functions, modules, all_names = {}, {}, set()
+    pending = [recorded_future_literate]
+    while True:
+        before = (len(functions), len(modules), len(all_names))
+        while pending:
+            function = pending.pop()
+            if id(function) in functions:
+                continue
+            names = names_of(function.__code__)
+            all_names.update(names)
+            resolved = []
+            for name in sorted(names):
+                if name in function.__globals__:
+                    value = function.__globals__[name]
+                    resolved.append((name, True, value))
+                elif name in function.__builtins__:
+                    value = function.__builtins__[name]
+                    resolved.append((name, False, value))
+                else:
+                    module = trusted_sys.modules.get(name)
+                    if module is not None:
+                        modules[id(module)] = module
+                    continue
+                if isinstance(value, trusted_types.ModuleType):
+                    modules[id(value)] = value
+                elif ours(value):
+                    pending.append(value)
+            for value in cells_of(function):
+                if ours(value):
+                    pending.append(value)
+            functions[id(function)] = (function, state_of(function), tuple(resolved))
+        for module in list(modules.values()):
+            for name in sorted(all_names):
+                child = trusted_sys.modules.get(module.__name__ + "." + name)
+                if child is not None and id(child) not in modules:
+                    modules[id(child)] = child
+        for module in list(modules.values()):
+            for name in sorted(all_names):
+                value = vars(module).get(name)
+                if ours(value) and id(value) not in functions:
+                    pending.append(value)
+        if not pending and before == (len(functions), len(modules), len(all_names)):
+            break
+    graph = tuple(functions.values())
+    attributes = tuple(
+        (module.__dict__, name, module.__dict__[name])
+        for module in modules.values()
+        for name in sorted(all_names)
+        if name in module.__dict__
+    )
+    error_type = ProjectLayoutPlanError
+    length = len
+    reason = (
+        "source_namespace_closure",
+        "original metadata recorded-future reader changed",
+    )
+
+    def helper_pin(function):
+        cells = function.__closure__ or ()
+        return (
+            function,
+            function.__code__,
+            function.__defaults__,
+            function.__kwdefaults__,
+            function.__closure__,
+            trusted_tuple(cell.cell_contents for cell in cells),
+        )
+
+    helpers = (helper_pin(state_of), helper_pin(cells_of))
+
+    def check():
+        for function, code, defaults, keywords, closure, contents in helpers:
+            if (
+                function.__code__ is not code
+                or function.__defaults__ is not defaults
+                or function.__kwdefaults__ is not keywords
+                or function.__closure__ is not closure
+            ):
+                raise error_type(*reason)
+            index = 0
+            for cell in closure or ():
+                try:
+                    held = cell.cell_contents
+                except trusted_value_error:
+                    raise error_type(*reason) from None
+                if held is not contents[index]:
+                    raise error_type(*reason)
+                index += 1
+        if namespace.get("_recorded_future_bindings") is not check:
+            raise error_type(*reason)
+        for function, state, resolved in graph:
+            live = state_of(function)
+            if (
+                live[0] is not state[0]
+                or live[1] is not state[1]
+                or live[2] is not state[2]
+                or live[3] != state[3]
+                or live[4] != state[4]
+                or live[5] is not state[5]
+                or live[7] is not state[7]
+                or live[8] is not state[8]
+                or length(live[6]) != length(state[6])
+            ):
+                raise error_type(*reason)
+            index = 0
+            for value in live[6]:
+                if value is not state[6][index]:
+                    raise error_type(*reason)
+                index += 1
+            scope, builtin_scope = state[7], state[8]
+            for name, is_global, value in resolved:
+                if is_global:
+                    if name not in scope or scope[name] is not value:
+                        raise error_type(*reason)
+                elif name in scope or builtin_scope.get(name) is not value:
+                    raise error_type(*reason)
+        for scope, name, value in attributes:
+            if scope.get(name) is not value:
+                raise error_type(*reason)
+
+    return check
+
+
+_recorded_future_bindings = _bind_recorded_future_reader()
+
+from literate_ai.adapters import component_namespace_closing as _closing  # noqa: E402
+
+_closing.register_recorded_future_owner(
+    recorded_future_literate, _recorded_future_bindings
+)
+# int23 (PC v2): the reservation proof's ORIGINAL bounded reader.
+_closing.register_reservation_read_port(_file)

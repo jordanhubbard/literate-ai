@@ -424,7 +424,25 @@ def _build_capture():
             known = {
                 logical for logical in proof_by_logical if item_owner(logical) == root
             }
-            if known != expected.get(root, frozenset()):
+            # int20 (D): the initializer's baseline also records the native
+            # producer pair it generated (``component.lock.json`` and the
+            # target's resolution audit); no per-item SOURCE proof is issued
+            # for them. Every issued proof must be expected, and an expected
+            # member without a proof is admissible ONLY as one of those
+            # producer coordinates, and ONLY once it is proven PRESENT and
+            # bound by the native typed lock/audit validation below
+            # (``producer_bound``); anything else still refuses here.
+            item_expected = expected.get(root, frozenset())
+            unproved = item_expected - known
+            if not known <= item_expected or any(
+                not path.startswith(root + "/")
+                or "/" in path[len(root) + 1 :]
+                or not (
+                    path[len(root) + 1 :] == "component.lock.json"
+                    or audit_name.fullmatch(path[len(root) + 1 :])
+                )
+                for path in unproved
+            ):
                 fail("complete original per-item issued source proofs required")
             for logical in known:
                 member = proof_by_logical[logical]
@@ -488,6 +506,23 @@ def _build_capture():
                 )
             if not finite_candidates <= allowed:
                 fail("producer file inventory lacks original typed target binding")
+            # Only PRESENT members that the native readers actually bound: the
+            # lock file whose content the typed lock reader decoded, and the
+            # audit of exactly that lock's target. A recorded member that has
+            # disappeared, an absent lock, or another target's audit is never
+            # reconciled (``allowed`` also names absent lock coordinates).
+            producer_bound = set()
+            if audit is not None:
+                producer_bound.update(
+                    path
+                    for path in (
+                        store.path.relative_to(snapshot.root).as_posix(),
+                        audit.path.relative_to(snapshot.root).as_posix(),
+                    )
+                    if path in finite_candidates
+                )
+            if not unproved <= producer_bound:
+                fail("complete original per-item issued source proofs required")
             selected_dirs = {
                 path
                 for path, row in frozen_nodes.items()

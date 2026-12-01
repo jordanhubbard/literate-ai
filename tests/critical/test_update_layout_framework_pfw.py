@@ -111,7 +111,8 @@ class FrameworkPredecessorClosureTests(LegacyFixture):
             publish_envelope(
                 coordination,
                 {
-                    "pending_qualification": [], "project": str(self.root),
+                    "pending_qualification": [],
+                    "project": str(self.root),
                     "update_plan_identity": "sha256:" + "0" * 64,
                     "steps": [
                         {"owner": "metadata", "plan_identity": plan["plan_identity"]}

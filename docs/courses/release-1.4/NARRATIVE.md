@@ -258,10 +258,10 @@ retires; the custodian hosts run.
 *Play:* He holds the existing-source folder. *Listen:* LitAI shakes her head.
 *Focus/hold:* Folder.
 
-**06.02 · LitAI:** “No. Install one point four in a fresh virtual environment and run doctor. Existing root-layout projects keep their recorded paths.”
+**06.02 · LitAI:** “No. Install one point four in a fresh virtual environment and run doctor. Then review what litai update plans for your project before you apply it.”
 
-*Play:* She places the WHEEL and DOCTOR cards. *Listen:* Sam relaxes his grip.
-*Focus/hold:* Recorded paths are kept.
+*Play:* She places the WHEEL, DOCTOR and UPDATE PLAN cards. *Listen:* Sam relaxes
+his grip. *Focus/hold:* Review the update plan first.
 
 **06.03 · Sam:** “And the Standard pin in my project? I could just edit it.”
 

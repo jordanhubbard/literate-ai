@@ -2139,7 +2139,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
 
         # A standalone framework apply is not P2-local authorized: the ladder
         # fixture carries no local edit.
-        (self.root / self.EDITED).write_bytes((self.template / self.EDITED).read_bytes())
+        (self.root / self.EDITED).write_bytes(
+            (self.template / self.EDITED).read_bytes()
+        )
         commit(self.root)
         meta = self.apply_metadata()
         options = _metadata_admissions(self.root, meta["plan_identity"])
@@ -2168,7 +2170,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         custody = completed_metadata_placement(self.root)
         self.assertEqual(custody["plan_identity"], meta["plan_identity"])
         self.assertEqual(sorted(custody["completed_successors"]), ["framework"])
-        self.assertEqual(composer.detect_layout_state(self.root).state, composer.PARTIAL)
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
         before = secure_census(self.root)
         code, value = self.invoke("update", str(self.root))
         self.assertEqual(code, 0, value)
@@ -2219,7 +2223,12 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertNotEqual(code, 0, value)
         self.assertIn(value["error"]["code"], codes, value)
         code, value = self.invoke(
-            "update", str(self.root), "--apply", "--acknowledge", "--expect-plan", identity
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
         )
         self.assertNotEqual(code, 0, value)
         self.assertIn(value["error"]["code"], codes, value)
@@ -2283,9 +2292,7 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
     @unittest.skipUnless(shutil.which("setfacl"), "POSIX ACL tool")
     def test_framework_prefix_with_a_changed_journal_acl_refuses(self):
         def tamper(journal):
-            subprocess.run(
-                ["setfacl", "-m", "u:nobody:rx", str(journal)], check=True
-            )
+            subprocess.run(["setfacl", "-m", "u:nobody:rx", str(journal)], check=True)
 
         self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
 

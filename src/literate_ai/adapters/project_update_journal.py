@@ -43,9 +43,10 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.initialized_records import ProjectUpdateError
@@ -1103,3 +1104,10 @@ __all__ = [
     "journal_path",
     "recover_content_update",
 ]
+
+
+# int17: register the ORIGINAL residue decoder with the metadata owner from
+# THIS module body (never baselined at a callback).
+__import__(
+    "literate_ai.adapters.project_layout_migration", fromlist=["_"]
+).register_successor_residue("content", admit_content_step_residue)

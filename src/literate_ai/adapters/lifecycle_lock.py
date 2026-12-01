@@ -273,11 +273,14 @@ def hold_lifecycle_lock_coordinate(
                 )
             return
     acquired: list[int] = []
-    with acquiring("L2", coordinate), exclusive_cache_lock(
-        coordinate,
-        timeout_seconds=0,
-        on_locked=acquired.append,
-        fork_private=True,
+    with (
+        acquiring("L2", coordinate),
+        exclusive_cache_lock(
+            coordinate,
+            timeout_seconds=0,
+            on_locked=acquired.append,
+            fork_private=True,
+        ),
     ):
         with _installed_owner(coordinate, operation, acquired):
             yield _CONTEXT_OWNERS.get()[-1]

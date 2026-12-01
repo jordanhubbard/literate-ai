@@ -584,11 +584,11 @@ def require_lineage_lock(lock: Path, issued: dict, descriptor: int | None = None
     HELD handle (the metadata owner's own held-witness readers)."""
     import stat as _stat
 
+    from literate_ai._filesystem import stat_is_link_or_reparse
     from literate_ai.adapters.project_layout_migration import (
         _held_lock_security,
         _held_witness,
     )
-    from literate_ai._filesystem import stat_is_link_or_reparse
 
     try:
         node = (
@@ -780,8 +780,20 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         composite, choices, effects, pending, local_edits, placements
                     )
 
-                    def recompute(private, effects, choices=dict(choices),
-                                  pending=pending, placements=dict(placements)):
+                    composite_choices = dict(choices)
+                    composite_placements = dict(placements)
+
+                    def recompute(
+                        private,
+                        effects,
+                        choices=None,
+                        pending=pending,
+                        placements=None,
+                    ):
+                        if choices is None:
+                            choices = composite_choices
+                        if placements is None:
+                            placements = composite_placements
                         mine = _composite_local_edits(private, placements)
                         return mine, _composite_identity(
                             private, choices, effects, pending, mine, placements
@@ -831,14 +843,29 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             if unresolved:
                 return _local_edit_conflict_blocked(StepPlan, unresolved)
             local_edits = local_edit_dispositions(plan.files, resolutions, placements)
-            identity = _identity(plan, choices, effects, pending, local_edits, placements)
+            identity = _identity(
+                plan, choices, effects, pending, local_edits, placements
+            )
 
-            def recompute(private, effects, choices=dict(choices),
-                          pending=pending, resolutions=dict(resolutions),
-                          placements=dict(placements)):
-                mine = local_edit_dispositions(
-                    private.files, resolutions, placements
-                )
+            plan_choices = dict(choices)
+            plan_resolutions = dict(resolutions)
+            plan_placements = dict(placements)
+
+            def recompute(
+                private,
+                effects,
+                choices=None,
+                pending=pending,
+                resolutions=None,
+                placements=None,
+            ):
+                if choices is None:
+                    choices = plan_choices
+                if resolutions is None:
+                    resolutions = plan_resolutions
+                if placements is None:
+                    placements = plan_placements
+                mine = local_edit_dispositions(private.files, resolutions, placements)
                 return mine, _identity(
                     private, choices, effects, pending, mine, placements
                 )
@@ -887,9 +914,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     _live_pending(root),
                     local_edit_dispositions(live.files, resolutions, placements),
                     placements,
-                ) != bound["plan_identity"] or list(
-                    effects
-                ) != list(bound["effects"]):
+                ) != bound["plan_identity"] or list(effects) != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
                         "closure_changed",
                         "the content owner's fresh native plan differs from the "
@@ -979,9 +1004,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     _live_pending(root),
                     _composite_local_edits(composite, placements),
                     placements,
-                ) != bound[
-                    "plan_identity"
-                ] or effects != list(bound["effects"]):
+                ) != bound["plan_identity"] or effects != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
                         "closure_changed",
                         "the composite content's fresh native plan differs from "

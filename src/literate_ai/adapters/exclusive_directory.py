@@ -16,9 +16,11 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
+from literate_ai.adapters.project_layout_observation import observed
 from literate_ai.contracts.paths import canonical_relative_posix_path
 
 
+@observed("exclusive_directory.directory_node")
 def directory_node(path: Path) -> tuple[int, int, int]:
     require_safe_directory(path)
     node = path.lstat()

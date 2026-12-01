@@ -650,7 +650,9 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
-hold, held, release, arguments = sys.argv[1] == "--hold", Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:]
+hold, held, release, arguments = (
+    sys.argv[1] == "--hold", Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:]
+)
 from literate_ai import _lock_order as order
 from literate_ai.adapters import project_layout_update as composer
 from literate_ai.cli import main
@@ -681,8 +683,11 @@ with (
     import io
     out, err = io.StringIO(), io.StringIO()
     code = main(["--json", *arguments], stdout=out, stderr=err)
-    sys.stdout.write(json.dumps({"code": code, "seconds": time.monotonic() - started,
-                                 "packet": json.loads(out.getvalue() or err.getvalue())}))
+    sys.stdout.write(json.dumps({
+        "code": code,
+        "seconds": time.monotonic() - started,
+        "packet": json.loads(out.getvalue() or err.getvalue()),
+    }))
 """
 
 
@@ -698,7 +703,6 @@ class PublicCommandContentionTests(unittest.TestCase):
 
     def test_loser_gets_a_typed_bounded_refusal_and_the_winner_proceeds(self):
         import json
-        import shutil
         import subprocess
         import sys
 

@@ -123,7 +123,15 @@ class ComposerTests(unittest.TestCase):
         # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
             [row["owner"] for row in first["steps"]],
-            ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"],
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
         )
         # Members no registered owner's plan covers stay typed blockers (here
         # the framework owner blocks without a modelled origin; since the
@@ -277,6 +285,7 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual(
             result["full_containment"], not result.get("post_commit_residue")
         )
+        self.assertEqual(result["exit_status"], 0 if result["full_containment"] else 1)
 
     def test_crash_after_root_archive_resumes_finalization(self):
         self.crash_at("root-archived")
@@ -307,6 +316,8 @@ class ComposerTests(unittest.TestCase):
         )
         self.assertFalse(result["full_containment"])
         self.assertIn(".litai-locks", result["post_commit_residue"])
+        # int21 (DESIGN 6.5): audit residue is a nonzero exit; still applied.
+        self.assertEqual(result["exit_status"], 1, result)
 
     def test_crash_inside_the_envelope_is_recovered_by_compensation(self):
         plan = self.plan()
@@ -643,6 +654,7 @@ class PendingQualificationChannelTests(unittest.TestCase):
         removed stands in for a decoded @1 envelope (no real canonical @1
         envelope is created or decoded here; the strict decoder test covers
         @1 decoding separately). A real @1 fixture remains to be added."""
+
         def legacy(value):
             value = dict(value)
             value.pop("pending_qualification")
@@ -735,7 +747,10 @@ class PendingQualificationChannelTests(unittest.TestCase):
             "node": [1, 2, 3],
         }
         cases = {
-            "v2-ok": ({"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]}, True),
+            "v2-ok": (
+                {"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]},
+                True,
+            ),
             "v1-ok": ({"schema": envelope.SCHEMA_V1}, True),
             "v2-missing": ({"schema": envelope.SCHEMA}, False),
             "v2-malformed": (

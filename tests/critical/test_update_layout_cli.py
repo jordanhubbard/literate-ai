@@ -306,7 +306,12 @@ class UpdateLayoutCliTests(unittest.TestCase):
         _claim_container(coordination)
         publish_envelope(
             coordination,
-            {"pending_qualification": [], "project": str(root), "update_plan_identity": "x", "steps": []},
+            {
+                "pending_qualification": [],
+                "project": str(root),
+                "update_plan_identity": "x",
+                "steps": [],
+            },
         )
         (envelope_path(coordination) / "envelope.json").chmod(0o600)
         (envelope_path(coordination) / "envelope.json").write_text("{}")
@@ -361,9 +366,12 @@ class LayoutApplyCommandTests(unittest.TestCase):
         )
 
         original, again = self.command(
-            "--repository-fetch-total-seconds", "120",
-            "--repository-fetch-no-progress-seconds", "60",
-            "--repository-fetch-connect-seconds", "7",
+            "--repository-fetch-total-seconds",
+            "120",
+            "--repository-fetch-no-progress-seconds",
+            "60",
+            "--repository-fetch-connect-seconds",
+            "7",
         )
         self.assertEqual(
             (

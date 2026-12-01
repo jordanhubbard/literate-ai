@@ -338,9 +338,7 @@ _ADMISSION_REGISTRIES = (
 # attribute still IS it AND ``sys.modules`` still holds that module;
 # otherwise refused typed. Any other ``ContextVar`` takes the general path
 # and refuses typed (no bindable semantic state).
-_CONTEXT_SLOTS = (
-    (secured_filesystem, "_HELD_STAGE", secured_filesystem._HELD_STAGE),
-)
+_CONTEXT_SLOTS = ((secured_filesystem, "_HELD_STAGE", secured_filesystem._HELD_STAGE),)
 
 
 class Fingerprinter:

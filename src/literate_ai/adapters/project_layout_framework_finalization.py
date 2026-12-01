@@ -94,7 +94,6 @@ def _bind_original_finalizer():
                     "physical",
                     "os",
                     "json",
-                    "tempfile",
                     "Path",
                     "directory_node",
                     "require_layout_lease",
@@ -105,7 +104,24 @@ def _bind_original_finalizer():
                     "_acquire",
                     "_release",
                     "_SCHEMA",
-                    "_CLOSED",
+                    # int14: the owner anchor (DESIGN.md §7.2) and the ONE
+                    # canonical decoder the framework decode path calls.
+                    "_MARKER_SCHEMA",
+                    "_ANCHOR_SCHEMA",
+                    "_decode",
+                    "_anchor",
+                    "_closed",
+                    "_journal",
+                    "_owner_record",
+                    "_anchored",
+                    "_index",
+                    "_publish",
+                    "_pending",
+                    "_staging_name",
+                    "_write_anchor",
+                    "anchor_names",
+                    "verify_anchored",
+                    "admit_restored_controls",
                 ),
             ),
             (
@@ -141,7 +157,7 @@ def _bind_original_finalizer():
     def _fail(message):
         raise ProjectLayoutPlanError("framework_finalization_conflict", message)
 
-    def _views(root, journal, intent, lease, namespace):
+    def _views(root, journal, intent, lease, namespace, expected):
         bindings()
         framework._current(root, journal, intent, lease, namespace)
         bindings()
@@ -152,14 +168,19 @@ def _bind_original_finalizer():
         ):
             _fail("source closure requires completed original framework placement")
         renewals, outputs = {}, {}
+        # int12: the normal producer journals are named and bound under the
+        # identity THIS framework journal was decoded under (``expected``: the
+        # composer's bound step identity for a bound placement, else the
+        # standalone plan identity), exactly as ``renew_placed_framework_
+        # component`` names them; the intent's own native plan identity
+        # differs for a bound placement and found no renewal (native close
+        # refused every renewed producer as unresolved).
         for component, target in renewal._expected_pairs(intent):
-            path = renewal._path(
-                root, intent["plan"]["plan_identity"], component["source_root"], target
-            )
+            path = renewal._path(root, expected, component["source_root"], target)
             if not os.path.lexists(path):
                 continue
             pair_journal, record = renewal._decode(
-                root, intent["plan"]["plan_identity"], component, target, intent
+                root, expected, component, target, intent
             )
             renewal._guard_journal(
                 root, pair_journal, record, journal, intent, lease, namespace
@@ -186,8 +207,8 @@ def _bind_original_finalizer():
                 _fail("original nonproducer framework output is not published")
         return renewals
 
-    def _normal_current(root, journal, intent, lease, namespace):
-        renewals = _views(root, journal, intent, lease, namespace)
+    def _normal_current(root, journal, intent, lease, namespace, expected):
+        renewals = _views(root, journal, intent, lease, namespace, expected)
         bindings()
         snapshot = ProjectConfigurationStore(root).read()
         bindings()
@@ -203,7 +224,7 @@ def _bind_original_finalizer():
                 root / component["destination_root"]
             )
             bindings()
-            _views(root, journal, intent, lease, namespace)
+            _views(root, journal, intent, lease, namespace, expected)
             if (
                 catalog.project is None
                 or catalog.project.root != root
@@ -230,7 +251,7 @@ def _bind_original_finalizer():
                 )
                 bindings()
                 operations.require_original_prepared_component_lock(prepared)
-                _views(root, journal, intent, lease, namespace)
+                _views(root, journal, intent, lease, namespace, expected)
                 if selection and (
                     prepared.plan.identity.uri != selection["prepared_plan_identity"]
                     or prepared.result.lock.identity.uri
@@ -250,7 +271,7 @@ def _bind_original_finalizer():
                     check=True,
                     difference=False,
                 )
-                _views(root, journal, intent, lease, namespace)
+                _views(root, journal, intent, lease, namespace, expected)
                 operations.require_original_prepared_component_lock(prepared)
                 if (
                     type(status) is not int
@@ -278,11 +299,11 @@ def _bind_original_finalizer():
         require_layout_lease(lease, root)
         journal, intent = framework._decode(root, expected)
         with native._operation(root) as namespace, native._reserve(root, namespace):
-            _normal_current(root, journal, intent, lease, namespace)
+            _normal_current(root, journal, intent, lease, namespace, expected)
             # No generic Component operation/write fences remain. The closing actor
             # takes separate original data-control handles and never unlinks them.
             for component in intent["components"]:
-                _normal_current(root, journal, intent, lease, namespace)
+                _normal_current(root, journal, intent, lease, namespace, expected)
                 if controls.is_recorded(intent, component):
                     controls.close_source_controls(
                         root, journal, intent, component, lease, namespace
@@ -291,8 +312,8 @@ def _bind_original_finalizer():
                     closing.close_component_source(
                         root, journal, intent, component, lease, namespace
                     )
-                _views(root, journal, intent, lease, namespace)
-            reports = _normal_current(root, journal, intent, lease, namespace)
+                _views(root, journal, intent, lease, namespace, expected)
+            reports = _normal_current(root, journal, intent, lease, namespace, expected)
             closed = closing.records(root, journal, intent)
             control_records = controls.records(root, journal, intent)
             closed_names = {record["source_root"] for record, _, _ in closed}

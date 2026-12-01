@@ -297,6 +297,13 @@ def _intent(value, decode):
     for name in ("original_directories", "journal_directories"):
         result[name] = _directories(result[name], decode)
     result["journal_node"] = _vector(result["journal_node"], decode)
+    # int23 (PC v2): the placement-time closure reservations participate in
+    # the wire (and so in the canonical intent identity) only when the owner
+    # recorded them; an older intent keeps its EXACT omission.
+    if "closure_reservations" in result:
+        result["closure_reservations"] = _rows(
+            result["closure_reservations"], ("node",), decode
+        )
     return result
 
 
@@ -314,6 +321,9 @@ def _renewal(value, decode):
         "literate-ai/catalog-producer-renewal@1",
         "literate-ai/catalog-producer-renewal@2",
         "literate-ai/catalog-producer-renewal@3",
+        # int17 P2: the standalone call's witnessed profile (@3 fields,
+        # ``bound`` null); the same finite record format.
+        "literate-ai/catalog-producer-renewal@4",
     ):
         raise ValueError("original catalog renewal schema required")
     result["entries"] = _rows(result["entries"], ("node", "after_node"), decode)
