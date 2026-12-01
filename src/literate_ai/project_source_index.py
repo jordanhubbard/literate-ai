@@ -7,14 +7,17 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import threading
+import weakref
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from literate_ai._cache_lock import CacheLockError
 from literate_ai._filesystem import UnsafeFilesystemPathError
@@ -241,6 +244,395 @@ def hold_codegraph_writer_gate(
             )
 
 
+# --------------------------------------------------------------------------
+# PROJECT-LAYOUT-001 C2: REQUIRED project-maintenance source intelligence
+# inside one reviewed ``litai update`` envelope.
+#
+# Delegation: the containment update's validators run under strict read-only
+# authority and never invoke the provider. A REQUIRED policy is then
+# DELEGATED to the registered source-intelligence owner step, never silently
+# downgraded. A delegation is an ISSUED object (registry-backed; constructing,
+# copying or re-binding one refuses typed), with a MANDATORY project root:
+#
+# - planning OFFER (``binding is None``): issued by the composer for the
+#   registered owner step; each validator/gate that reads a required policy
+#   CLAIMS it with the policy identity; the composer then requires the owner
+#   step's reviewed ``source-index`` row to bind exactly those claims;
+# - apply BINDING: issued only from the re-planned, identity-checked update
+#   plan's ONE ``source-index`` row (owner, owner plan identity, effect,
+#   policy identity) of the registered owner step.
+#
+# A claim under an unissued, foreign-root or mismatched delegation refuses
+# typed (``project.source_intelligence_delegation_invalid``); with no active
+# delegation the owner's ordinary refusal stands.
+
+_DELEGATION: ContextVar[object | None] = ContextVar(
+    "litai_source_intelligence_delegation", default=None
+)
+_ISSUED_DELEGATIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def source_intelligence_policy_identity(policy: ProjectSourceIntelligencePolicy) -> str:
+    """The delegated decision's policy identity: provider, command, version
+    floor and the PROJECT-MAINTENANCE mode. ``artifact_path`` is excluded on
+    purpose: the metadata owner rewrites the legacy coordinate to the
+    contained ``litai/codegraph.db``; the owner step binds that target in its
+    own effect row and the contained provider refuses any other one."""
+    return canonical_identity(
+        {
+            "provider_id": policy.provider_id,
+            "command": policy.command,
+            "minimum_version": policy.minimum_version,
+            "mode": policy.mode_for(SourceIntelligenceStage.PROJECT_MAINTENANCE).value,
+        }
+    ).uri
+
+
+def _delegation_invalid(message: str) -> NoReturn:
+    raise ProjectSourceIntelligenceError(
+        "project.source_intelligence_delegation_invalid", message
+    )
+
+
+class SourceIntelligenceDelegation:
+    """One update's ISSUED delegation of REQUIRED source intelligence to its
+    registered owner step (see the section comment). Never constructed."""
+
+    __slots__ = ("root", "binding", "owner_plan_identity", "claims", "__weakref__")
+
+    def __init__(self, *_args, **_kwargs):
+        raise TypeError("a source-intelligence delegation is issued, not constructed")
+
+    def _require_issued(self) -> None:
+        issued = _ISSUED_DELEGATIONS.get(self)
+        if issued is None or issued != (
+            self.root,
+            self.binding,
+            self.owner_plan_identity,
+        ):
+            _delegation_invalid("the active delegation was not issued for this update")
+
+    def claim(self, policy: ProjectSourceIntelligencePolicy) -> bool:
+        self._require_issued()
+        identity = source_intelligence_policy_identity(policy)
+        if self.binding is not None and identity != self.binding:
+            _delegation_invalid(
+                "the required policy differs from the reviewed owner step's binding"
+            )
+        self.claims.append(identity)
+        return True
+
+
+@contextmanager
+def issue_source_intelligence_delegation(*custody, **unexpected):
+    """Issue and activate one delegation from ORIGINAL composer custody only
+    (positional; any keyword or caller-supplied root/policy/owner refuses
+    typed): ``(planning,)`` - the composer's LIVE ``PlanningCustody`` whose
+    last selected step is a registered source-intelligence owner (planning
+    offer); or ``(issued, bound_plan)`` - the composer's ``IssuedUpdatePlan``
+    and the very ``StepPlan`` object of its registered owner carrying the ONE
+    ``source-index`` effect (apply binding). The root, policy identity and
+    owner plan identity are DERIVED from that custody by the owner step
+    module's verifier, never accepted from the caller."""
+    if unexpected or len(custody) not in (1, 2):
+        _delegation_invalid("a delegation is issued only from composer custody")
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+    from literate_ai.adapters.project_layout_source_intelligence_step import (
+        verify_delegation_custody,
+    )
+
+    try:
+        resolved, binding, owner_plan_identity = verify_delegation_custody(*custody)
+    except ProjectLayoutPlanError as exc:
+        _delegation_invalid(exc.message)
+    delegation = object.__new__(SourceIntelligenceDelegation)
+    delegation.root = resolved
+    delegation.binding = binding
+    delegation.owner_plan_identity = owner_plan_identity
+    delegation.claims = []
+    _ISSUED_DELEGATIONS[delegation] = (resolved, binding, owner_plan_identity)
+    token = _DELEGATION.set(delegation)
+    try:
+        yield delegation
+    finally:
+        _DELEGATION.reset(token)
+        _ISSUED_DELEGATIONS.pop(delegation, None)
+
+
+def claim_source_intelligence_delegation(
+    policy: ProjectSourceIntelligencePolicy, root: Path
+) -> bool:
+    """Whether REQUIRED ``policy`` of the project at ``root`` (mandatory) is
+    delegated to the update's owner step. No active delegation: False (the
+    caller's ordinary refusal). An active delegation that is unissued, names
+    another root or binds another policy: typed refusal."""
+    delegation = _DELEGATION.get()
+    if delegation is None:
+        return False
+    if root is None:
+        _delegation_invalid("a delegation claim names its project root")
+    if policy.mode_for(SourceIntelligenceStage.PROJECT_MAINTENANCE) is not (
+        SourceIntelligenceMode.REQUIRED
+    ):
+        return False
+    if type(delegation) is not SourceIntelligenceDelegation:
+        _delegation_invalid("the active delegation is not an issued delegation")
+    delegation._require_issued()
+    if Path(root).resolve(strict=True) != delegation.root:
+        _delegation_invalid("the active delegation belongs to another project")
+    return delegation.claim(policy)
+
+
+@dataclass(frozen=True, slots=True)
+class StagedSourceIndex:
+    """A database built in owned staging, never at the live root."""
+
+    path: Path
+    identity: str
+    runtime_version: str
+    executable_identity: str
+    operation: str
+    file_count: int
+    node_count: int
+    edge_count: int
+    inventory_identity: str
+    shadow_node: tuple
+    sealed_node: tuple | None = None
+
+
+# Owned staging, DESCRIPTOR-BOUND (Codex counters c2-owned-cleanup-counter.py
+# and c2-cleanup-final-rmdir-counter.py): every write of this owner inside its
+# stage happens relative to a held directory descriptor whose node was
+# verified BEFORE the operation; no path is re-resolved above a held
+# descriptor. NOTHING is ever removed: POSIX has no removal conditional on the
+# checked inode, so the finite owned shadow is PRESERVED in the owner's
+# journal and reported (its creation node recorded by the caller).
+# RECONCILE at integration with core-15's committed creating proof
+# (``project_layout_filesystem.create_witnessed_directory`` /
+# ``hold_witnessed_staging``, work/project-layout-001-core-15 @ 54b32bc19,
+# not on this branch): ``_make_held_directory`` creates an unpredictable
+# name and verifies the opened node (owner uid, 0700, empty, ``..`` is the
+# held parent) but is NOT a kernel creating witness; it must be replaced by
+# that interface.
+
+_DIRECTORY_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_CREATE_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _staging_refused(message: str) -> NoReturn:
+    raise ProjectSourceIntelligenceError(
+        "project.source_intelligence_snapshot_unsafe", message
+    )
+
+
+def _open_bound_directory(parent_fd: int | None, name, node) -> int:
+    """Open ``name`` (relative to ``parent_fd``, or an absolute path) as a
+    directory without following links and require its node BEFORE use."""
+    try:
+        descriptor = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+    except OSError as exc:
+        raise ProjectSourceIntelligenceError(
+            "project.source_intelligence_snapshot_unsafe",
+            "an owned source-index staging directory is unavailable",
+        ) from exc
+    opened = os.fstat(descriptor)
+    if not stat.S_ISDIR(opened.st_mode) or (opened.st_dev, opened.st_ino) != tuple(
+        node[:2]
+    ):
+        os.close(descriptor)
+        _staging_refused("an owned source-index staging directory was replaced")
+    return descriptor
+
+
+def _require_named(parent_fd: int, name: str, descriptor: int) -> None:
+    try:
+        named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        _staging_refused("an owned staging node left its held parent")
+    opened = os.fstat(descriptor)
+    if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+        _staging_refused("an owned staging name no longer names the held node")
+
+
+def _make_held_directory(parent_fd: int, name: str) -> int:
+    os.mkdir(name, 0o700, dir_fd=parent_fd)
+    descriptor = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+    opened = os.fstat(descriptor)
+    parent = os.fstat(parent_fd)
+    upward = os.stat("..", dir_fd=descriptor, follow_symlinks=False)
+    if (
+        (upward.st_dev, upward.st_ino) != (parent.st_dev, parent.st_ino)
+        or opened.st_uid != os.geteuid()
+        or stat.S_IMODE(opened.st_mode) & 0o077
+        or os.listdir(descriptor)
+    ):
+        os.close(descriptor)
+        _staging_refused("a created staging directory is not the owner's")
+    return descriptor
+
+
+def _write_held_file(
+    parent_fd: int, name: str, content: bytes, mode: int = 0o600
+) -> tuple[int, int]:
+    descriptor = os.open(name, _CREATE_FLAGS, 0o600, dir_fd=parent_fd)
+    try:
+        if mode != 0o600:
+            os.fchmod(descriptor, mode)  # through the creating descriptor
+        view = memoryview(content)
+        while view:
+            view = view[os.write(descriptor, view) :]
+        os.fsync(descriptor)
+        _require_named(parent_fd, name, descriptor)
+        opened = os.fstat(descriptor)
+        return opened.st_dev, opened.st_ino
+    finally:
+        os.close(descriptor)
+
+
+# Provider ISOLATION (C2; Codex provider-path leads, landlock counters
+# c2-landlock-counter.py). The external provider (CodeGraph, an on-disk
+# builder with no stdout/in-memory mode) computes absolute paths and also
+# changes metadata, so neither a held working directory nor Landlock binds
+# its effects. It therefore runs in an UNPRIVILEGED private user + mount
+# namespace (``unshare(CLONE_NEWUSER|CLONE_NEWNS)``, identity uid/gid map):
+#
+# 1. all mounts are made private, a fresh tmpfs is mounted on the owner's
+#    held, empty ``scratch`` directory, then EVERY mount is made read-only
+#    recursively (``mount_setattr(AT_RECURSIVE, MOUNT_ATTR_RDONLY)``) and
+#    read-write is restored on that tmpfs alone. Host writes, chmod/chown,
+#    utime and xattr changes by the provider fail with EROFS: no host state
+#    (owned or foreign) can be modified by it, whatever names are swapped;
+# 2. a fixed wrapper copies the owner's held shadow (read through the
+#    inherited descriptor's magic link) into the tmpfs, runs the provider
+#    there, and returns its ``status`` JSON on stdout and the database
+#    bytes through a pipe the owner created (fd 3);
+# 3. the owner validates and seals the bytes and creates the output file
+#    itself, exclusively, relative to its held stage.
+#
+# The tmpfs is private to the namespace (the host ``scratch`` stays empty).
+# OPEN, C2 ON HOLD (Codex c2-namespace-remount-counter.py, reproduced): a
+# SAME-UID peer can open /proc/<pid>/ns/{user,mnt}, setns into this
+# namespace (its owner uid holds every capability there), clear RDONLY on an
+# inherited host mount and let the provider's next write reach host state.
+# The read-only host view is therefore NOT a proven prevention yet. Under
+# evaluation: locked mounts via a nested user namespace, non-dumpable
+# provider processes, and no host mounts at all (fresh tmpfs root, inputs
+# and outputs only through owner-held descriptors).
+
+_ISOLATION_WRAPPER = r"""
+import json, os, shutil, subprocess, sys
+config = json.loads(sys.argv[1])
+root = os.getcwd()
+project = os.path.join(root, "project")
+shutil.copytree("/proc/self/fd/%d" % config["shadow_fd"], project, symlinks=True)
+environment = dict(config["environment"], HOME=root, TMPDIR=root)
+def run(*arguments):
+    return subprocess.run(
+        [config["executable"], *arguments], cwd=project, env=environment,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=config["timeout"],
+    )
+def check(result, code):
+    if result.returncode:
+        sys.stderr.write(result.stderr.decode("utf-8", "replace")[-400:].replace("\n", " ") + "\n")
+        sys.exit(code)
+if config["operation"] == "sync":
+    check(run("sync", project, "--quiet"), 3)
+elif config["operation"] == "init":
+    check(run("init", project), 3)
+status = run("status", "--json", project)
+if status.returncode or len(status.stdout) > 1024 * 1024:
+    sys.exit(4)
+database = os.path.join(project, config["data"], "codegraph.db")
+for sidecar in (database + "-wal", database + "-journal"):
+    if os.path.exists(sidecar) and os.path.getsize(sidecar):
+        sys.exit(5)
+with open(database, "rb") as stream, os.fdopen(config["output_fd"], "wb") as pipe:
+    shutil.copyfileobj(stream, pipe)
+sys.stdout.write(json.dumps({"project": project, "status": status.stdout.decode()}))
+"""
+
+
+def _confinement_unavailable(message: str) -> NoReturn:
+    raise ProjectSourceIntelligenceError(
+        "project.source_intelligence_confinement_unavailable", message
+    )
+
+
+def _isolation_preexec(scratch: str):
+    """Runs in the forked child before exec (see the section comment)."""
+    import ctypes
+    import struct
+
+    uid, gid = os.getuid(), os.getgid()
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def mount_setattr(path: bytes, flags: int, set_bits: int, clear_bits: int):
+        attribute = ctypes.create_string_buffer(
+            struct.pack("=QQQQ", set_bits, clear_bits, 0, 0)
+        )
+        return libc.syscall(442, -100, path, flags, attribute, 32)  # mount_setattr
+
+    def preexec():
+        try:
+            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+            with open("/proc/self/setgroups", "w") as stream:
+                stream.write("deny")
+            with open("/proc/self/uid_map", "w") as stream:
+                stream.write(f"{uid} {uid} 1")
+            with open("/proc/self/gid_map", "w") as stream:
+                stream.write(f"{gid} {gid} 1")
+        except OSError:
+            os._exit(125)
+        target = scratch.encode()
+        if (
+            libc.mount(b"none", b"/", None, 0x4000 | 0x40000, None) != 0  # rprivate
+            or libc.mount(b"tmpfs", target, b"tmpfs", 0, b"mode=0700") != 0
+            or mount_setattr(b"/", 0x8000, 1, 0) != 0  # AT_RECURSIVE, RDONLY
+            or mount_setattr(target, 0, 0, 1) != 0  # this tmpfs read-write
+        ):
+            os._exit(125)
+        os.chdir(scratch)
+
+    return preexec
+
+
+def _read_regular_file(path: Path) -> bytes:
+    """Bytes of a direct regular file, opened without following a link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise ProjectSourceIntelligenceError(
+            "project.source_intelligence_database_changed",
+            "the live CodeGraph database is unavailable",
+        ) from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_path_unsafe",
+                "the CodeGraph database must be a regular file",
+            )
+        chunks = []
+        while chunk := os.read(descriptor, 1024 * 1024):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
 class _ProjectIndexEngine(Protocol):
     def preflight(self, working_directory: Path) -> tuple[str, str]: ...
 
@@ -403,6 +795,423 @@ class _CodeGraphCommandEngine:
         )
         require_current()
         return result
+
+    def identify(self, working_directory: Path) -> tuple[str, str]:
+        """``--version`` and the executable's identity WITHOUT the contained
+        context guard: the update plans before the project is contained. It
+        runs no index command and writes nothing."""
+        version = self._run(working_directory, "--version").strip()
+        if not version or "\n" in version or "\r" in version:
+            self._fail(
+                "project.source_intelligence_version_invalid",
+                "the CodeGraph command did not report one semantic version",
+            )
+        if self.metadata_directory == "litai" and SemanticVersion.parse(
+            version
+        ) < SemanticVersion.parse("1.6.0"):
+            self._fail(
+                "project.source_intelligence_version_unsupported",
+                "contained CodeGraph requires verified CODEGRAPH_DIR "
+                "support from 1.6.0",
+            )
+        return version, self._require_executable_identity()
+
+    def check_published(
+        self,
+        project_root: Path,
+        stage: Path,
+        *,
+        stage_node,
+        expected: str,
+        require_live=lambda: None,
+        record_shadow=None,
+    ) -> StagedSourceIndex:
+        """The REQUIRED maintenance check of the PUBLISHED database, in the
+        owner's own descriptor-bound staging (same shadow protocol as
+        ``build_staged``, no ``init``/``sync``, no output): the live
+        application source and the published bytes (``expected``) are copied
+        into a fresh shadow, the provider's ``status`` must report it current,
+        and the live source must be unchanged. Used instead of ``check()``'s
+        evidence-staging workspace because the real CodeGraph 1.6.x
+        ``status`` writes its data-directory ``.gitignore`` into the shadow,
+        which that workspace (correctly) refuses to dispose of."""
+        return self.build_staged(
+            project_root,
+            stage,
+            stage_node=stage_node,
+            expected_before=expected,
+            require_live=require_live,
+            record_shadow=record_shadow,
+            _check_only=True,
+        )
+
+    def build_staged(
+        self,
+        project_root: Path,
+        stage: Path,
+        *,
+        stage_node,
+        expected_before: str | None,
+        require_live=lambda: None,
+        record_shadow=None,
+        sealed_mode: int = 0o644,
+        _check_only: bool = False,
+    ) -> StagedSourceIndex:
+        """Run ``init``/``sync`` in a SHADOW project under ``stage`` (a
+        directory the calling owner created; ``stage_node`` is its recorded
+        ``(dev, ino)``), never at the live root.
+
+        Every write of this owner inside the stage is DESCRIPTOR-BOUND: the
+        stage is opened no-follow and bound to ``stage_node`` before use; the
+        shadow, its directories and every copied source file are created
+        relative to held, verified directory descriptors (``openat``
+        exclusive, no-follow); the sealed output is created exclusively
+        relative to the held stage and re-bound by node after SQLite wrote
+        it; the shadow (an unpredictable name) is NEVER removed: it is
+        preserved in the owner's stage and its creation node is handed to
+        ``record_shadow(name, node)`` before anything is written into it. The
+        external
+        provider and SQLite address the shadow by PATH (a process boundary);
+        that path is re-bound to the held descriptors immediately before and
+        after each such use.
+
+        The source snapshot uses the same inventory and race checks as
+        ``capture``; when the live database exists its exact bytes
+        (``expected_before``) are copied in; the provider's own ``status``
+        must report the shadow current; the live source must be unchanged; the
+        result is a self-contained rollback-journal copy
+        (``stage/codegraph.db``: no SQLite sidecars on later read-only opens).
+        ``require_live`` is the calling owner's currentness check, run at each
+        boundary."""
+        if self.metadata_directory != "litai":
+            self._fail(
+                "project.source_intelligence_path_unsupported",
+                "staged builds publish only the contained CodeGraph database",
+            )
+        require_current = self._selected_context_guard(project_root)
+        root = self._safe_root(project_root)
+        stage = Path(stage).absolute()
+        if stage == root or not stage.is_relative_to(root / self.metadata_directory):
+            self._fail(
+                "project.source_intelligence_path_unsafe",
+                "the source-index stage must be owned framework staging",
+            )
+        database = root / self.metadata_directory / "codegraph.db"
+        runtime_version, executable_identity = self.preflight(root)
+        require_current()
+        require_live()
+        self._require_safe_database(root, database, allow_missing=True)
+        source_paths = self._source_paths(root)
+        if any(
+            self.metadata_directory in PurePosixPath(path).parts[:-1]
+            for path in source_paths
+        ):
+            self._fail(
+                "project.source_intelligence_snapshot_unsupported",
+                "CodeGraph's data-directory exclusion aliases nested application source",
+            )
+        stage_fd = _open_bound_directory(None, stage, stage_node)
+        held: dict[str, int] = {}
+        try:
+            import secrets
+
+            shadow_name = "project-" + secrets.token_hex(8)
+            shadow_fd = _make_held_directory(stage_fd, shadow_name)
+            held[""] = shadow_fd
+            created = os.fstat(shadow_fd)
+            shadow_node = (created.st_dev, created.st_ino)
+            shadow = stage / shadow_name
+            # The held, EMPTY scratch: the provider namespace's tmpfs
+            # mountpoint (it stays empty on the host).
+            scratch_name = "ns-" + secrets.token_hex(8)
+            scratch_fd = _make_held_directory(stage_fd, scratch_name)
+            held["\0scratch"] = scratch_fd
+            made = os.fstat(scratch_fd)
+            if record_shadow is not None:
+                # The caller journals the PRESERVED shadow's and scratch's
+                # creation nodes before anything is written into them.
+                record_shadow(
+                    shadow_name,
+                    shadow_node,
+                    scratch_name,
+                    (made.st_dev, made.st_ino),
+                )
+
+            def bound_paths():
+                """The PATHs handed to the provider/SQLite still name the
+                held stage and shadow (immediately before and after use)."""
+                _require_named(stage_fd, shadow_name, shadow_fd)
+                for label, descriptor in (("stage", stage_fd), ("shadow", shadow_fd)):
+                    named = (stage if label == "stage" else shadow).lstat()
+                    opened = os.fstat(descriptor)
+                    if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+                        _staging_refused(f"the {label} path no longer names the held node")
+
+            try:
+                held[self.metadata_directory] = _make_held_directory(
+                    shadow_fd, self.metadata_directory
+                )
+                inventory = self._copy_source_snapshot_held(root, held, source_paths)
+                if expected_before is not None:
+                    content = _read_regular_file(database)
+                    if "sha256:" + hashlib.sha256(content).hexdigest() != expected_before:
+                        self._fail(
+                            "project.source_intelligence_database_changed",
+                            "the live CodeGraph database is not the bound pre-image",
+                        )
+                    _write_held_file(held[self.metadata_directory], "codegraph.db", content)
+                require_current()
+                require_live()
+                operation = "sync" if expected_before is not None else "init"
+                if _check_only:
+                    operation = "check"
+                # The provider runs ISOLATED (private user + mount namespace,
+                # read-only host, private tmpfs on the held empty scratch);
+                # its output returns only through the owner's pipe.
+                bound_paths()
+                status, project_path, produced = self._run_isolated(
+                    shadow_fd, stage / scratch_name, operation
+                )
+                bound_paths()
+                snapshot = self._validated_snapshot(
+                    status,
+                    project_path=project_path,
+                    runtime_version=runtime_version,
+                    executable_identity=executable_identity,
+                    database_identity="staged",
+                )
+                require_current()
+                require_live()
+                self._require_source_unchanged(root, inventory)
+                sealed_node = None
+                if _check_only:
+                    identity = expected_before
+                else:
+                    identity, sealed_node = self._seal_bytes(
+                        stage_fd, produced, sealed_mode
+                    )
+                    bound_paths()
+            finally:
+                # The shadow is PRESERVED (never removed; see above).
+                for name, descriptor in sorted(held.items(), reverse=True):
+                    if name:
+                        os.close(descriptor)
+            for name in ("codegraph.db-wal", "codegraph.db-shm", "codegraph.db-journal"):
+                try:
+                    os.stat(name, dir_fd=stage_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                self._fail(
+                    "project.source_intelligence_unhealthy",
+                    "the sealed CodeGraph database kept a SQLite sidecar",
+                )
+        finally:
+            if "" in held:
+                os.close(held[""])
+            os.close(stage_fd)
+        return StagedSourceIndex(
+            stage / "codegraph.db",
+            identity,
+            runtime_version,
+            executable_identity,
+            operation,
+            snapshot.file_count,
+            snapshot.node_count,
+            snapshot.edge_count,
+            canonical_identity([list(row) for row in inventory]).uri,
+            shadow_node,
+            sealed_node,
+        )
+
+    def _seal_bytes(
+        self, stage_fd: int, produced: bytes, mode: int
+    ) -> tuple[str, tuple[int, int]]:
+        """The self-contained output WITHOUT any SQLite path (Codex counter
+        c2-sqlite-stage-swap-counter.py): the provider's database bytes (from
+        the owner's pipe; the wrapper refused a live ``-wal``) are normalised
+        to the rollback-journal header, rebuilt IN MEMORY (``deserialize`` ->
+        ``backup`` -> ``integrity_check`` -> ``serialize``) and written into
+        ``codegraph.db`` created EXCLUSIVELY relative to the held stage."""
+        raw = bytearray(produced)
+        if len(raw) < 100 or raw[:16] != b"SQLite format 3\x00":
+            self._fail(
+                "project.source_intelligence_unhealthy",
+                "the provider's database is not an SQLite database",
+            )
+        raw[18] = raw[19] = 1  # WAL -> rollback journal (no -wal: complete)
+        try:
+            source = sqlite3.connect(":memory:")
+            target = sqlite3.connect(":memory:")
+            try:
+                source.deserialize(bytes(raw))
+                source.backup(target)
+                if target.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                    self._fail(
+                        "project.source_intelligence_unhealthy",
+                        "the staged CodeGraph database failed its integrity check",
+                    )
+                sealed = target.serialize()
+            finally:
+                source.close()
+                target.close()
+        except sqlite3.Error as exc:
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_unhealthy",
+                "the staged CodeGraph database could not be sealed",
+            ) from exc
+        node = _write_held_file(stage_fd, "codegraph.db", bytes(sealed), mode)
+        return "sha256:" + hashlib.sha256(sealed).hexdigest(), node
+
+    def _run_isolated(
+        self, shadow_fd: int, scratch: Path, operation: str
+    ) -> tuple[Mapping[str, object], Path, bytes]:
+        """One isolated provider session (see the isolation section): returns
+        the provider's status, the project path it ran on (inside the
+        namespace) and the database bytes read from the owner's pipe."""
+        import sys
+
+        if not sys.platform.startswith("linux") or not hasattr(os, "unshare"):
+            _confinement_unavailable(
+                "isolated source-index builds need Linux user and mount namespaces"
+            )
+        executable = self._require_executable()
+        expected_identity = self._require_executable_identity()
+        environment = self._environment()
+        config = json.dumps(
+            {
+                "shadow_fd": shadow_fd,
+                "executable": str(executable),
+                "operation": operation,
+                "environment": environment,
+                "timeout": self.timeout_seconds,
+                "data": self.metadata_directory,
+            }
+        )
+        read_end, write_end = os.pipe()
+        config = json.dumps({**json.loads(config), "output_fd": write_end})
+        chunks: list[bytes] = []
+        overflow = threading.Event()
+
+        def drain():
+            total = 0
+            with os.fdopen(read_end, "rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > self.maximum_snapshot_bytes:
+                        overflow.set()
+                        continue
+                    chunks.append(chunk)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        try:
+            process = subprocess.Popen(
+                (sys.executable, "-I", "-c", _ISOLATION_WRAPPER, config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(shadow_fd, write_end),
+                preexec_fn=_isolation_preexec(str(scratch)),
+                env={"PATH": environment.get("PATH", "")},
+            )
+        except OSError as exc:
+            os.close(read_end)
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_command_unavailable",
+                "the isolated source-index session could not start",
+            ) from exc
+        finally:
+            os.close(write_end)
+        reader.start()
+        try:
+            stdout, stderr = process.communicate(timeout=self.timeout_seconds + 30)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.communicate()
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_command_timeout",
+                "the isolated CodeGraph session exceeded its timeout",
+            ) from exc
+        reader.join(timeout=30)
+        if process.returncode == 125:
+            _confinement_unavailable(
+                "unprivileged user and mount namespaces are unavailable here"
+            )
+        if process.returncode != 0 or overflow.is_set() or reader.is_alive():
+            detail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+            self._fail(
+                "project.source_intelligence_unhealthy",
+                f"the isolated CodeGraph {operation} session failed "
+                f"(exit {process.returncode}): {detail[0][:200]}",
+            )
+        if self._require_executable_identity() != expected_identity:
+            self._fail(
+                "project.source_intelligence_command_changed",
+                "the CodeGraph executable changed during use",
+            )
+        try:
+            reply = json.loads(stdout)
+            status = json.loads(reply["status"])
+            project_path = Path(reply["project"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_status_invalid",
+                "the isolated CodeGraph session returned no status",
+            ) from exc
+        if not isinstance(status, dict):
+            self._invalid_status("the CodeGraph status command did not return an object")
+        return status, project_path, b"".join(chunks)
+
+    def _copy_source_snapshot_held(
+        self, root: Path, held: dict[str, int], paths: tuple[str, ...]
+    ) -> tuple[tuple[str, tuple[int, int, int, int], str], ...]:
+        """``_copy_source_snapshot`` with every shadow write relative to held
+        directory descriptors (``held[""]`` is the shadow); intermediate
+        directories are created and held the same way."""
+        inventory: list[tuple[str, tuple[int, int, int, int], str]] = []
+        total_bytes = 0
+        for relative in paths:
+            parts = PurePosixPath(relative).parts
+            source = root.joinpath(*parts)
+            try:
+                before = source.stat(follow_symlinks=False)
+                resolved = source.resolve(strict=True)
+            except OSError as exc:
+                raise ProjectSourceIntelligenceError(
+                    "project.source_intelligence_snapshot_changed",
+                    "the source snapshot changed while it was captured",
+                ) from exc
+            if root not in resolved.parents or source.is_symlink() or not resolved.is_file():
+                self._fail(
+                    "project.source_intelligence_snapshot_unsafe",
+                    "the source snapshot contains an unsafe file",
+                )
+            total_bytes += before.st_size
+            if total_bytes > self.maximum_snapshot_bytes:
+                self._snapshot_limit()
+            parent = ""
+            for part in parts[:-1]:
+                child = part if not parent else f"{parent}/{part}"
+                if child not in held:
+                    held[child] = _make_held_directory(held[parent], part)
+                parent = child
+            try:
+                content = resolved.read_bytes()
+                _write_held_file(held[parent], parts[-1], content)
+                after = source.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise ProjectSourceIntelligenceError(
+                    "project.source_intelligence_snapshot_changed",
+                    "the source snapshot changed while it was captured",
+                ) from exc
+            identity = "sha256:" + hashlib.sha256(content).hexdigest()
+            stable = (before.st_mode, before.st_size, before.st_mtime_ns, before.st_ino)
+            if stable != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ino):
+                self._fail(
+                    "project.source_intelligence_snapshot_changed",
+                    "the source snapshot changed while it was captured",
+                )
+            inventory.append((relative, stable, identity))
+        return tuple(inventory)
 
     @contextmanager
     def _status_workspace(self, root, require_current):
@@ -1384,6 +2193,11 @@ def _disabled_lifecycle_index(
 __all__ = [
     "CodeGraphProjectSourceIntelligence",
     "ProjectSourceIntelligenceError",
+    "SourceIntelligenceDelegation",
+    "StagedSourceIndex",
+    "claim_source_intelligence_delegation",
+    "issue_source_intelligence_delegation",
     "hold_codegraph_writer_gate",
     "require_lifecycle_project_index",
+    "source_intelligence_policy_identity",
 ]

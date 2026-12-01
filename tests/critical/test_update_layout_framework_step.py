@@ -68,7 +68,7 @@ class FrameworkStepTests(LegacyFixture):
         names = [step.name for step in composer.default_steps()]
         self.assertEqual(
             names,
-            ["metadata", "catalog", "framework", "finalization", "output/config", "content"],
+            ["metadata", "catalog", "framework", "finalization", "output/config", "content", "source intelligence"],
         )
         self.assertNotIn("framework", composer.PENDING_OWNERS)
 

@@ -149,6 +149,7 @@ class StaticAuditTests(unittest.TestCase):
             "adapters/project_layout_catalog_step.py",
             "adapters/project_layout_framework_step.py",
             "adapters/project_layout_finalization_step.py",
+            "adapters/project_layout_source_intelligence_step.py",
         )
         for relative in modules:
             tree = ast.parse((_SRC / relative).read_text(encoding="utf-8"))

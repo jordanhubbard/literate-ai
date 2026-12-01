@@ -1037,7 +1037,38 @@ class FilesystemProjectValidationAdapter:
                 strict_authority_reads_required,
             )
 
-            if strict_authority_reads_required():
+            from literate_ai.project_source_index import (
+                claim_source_intelligence_delegation,
+                source_intelligence_policy_identity,
+            )
+
+            delegated = False
+            if (
+                strict_authority_reads_required()
+                and mode is SourceIntelligenceMode.REQUIRED
+                and source_intelligence_stage
+                is SourceIntelligenceStage.PROJECT_MAINTENANCE
+            ):
+                try:
+                    delegated = claim_source_intelligence_delegation(
+                        policy, project.root
+                    )
+                except ProjectSourceIntelligenceError as exc:
+                    raise ProjectValidationError(exc.code, exc.message) from exc
+            if delegated:
+                # PROJECT-LAYOUT-001 C2: inside a layout update envelope whose
+                # reviewed plan binds this exact REQUIRED policy to the
+                # registered source-intelligence owner step. Not downgraded:
+                # there is no stage status yet (required admits only
+                # "current"); the owner step builds the index in its own
+                # staging and runs the required check after publication.
+                source_intelligence_status = None
+                source_intelligence_observation = {
+                    "state": "delegated",
+                    "owner": "source intelligence",
+                    "policy_identity": source_intelligence_policy_identity(policy),
+                }
+            elif strict_authority_reads_required():
                 # check() also allocates shadow files and invokes the provider;
                 # neither it nor sync() is a pure-read primitive. Preserve the
                 # configured mode: required refuses, preferred is unavailable.

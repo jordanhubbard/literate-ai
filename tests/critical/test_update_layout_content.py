@@ -800,6 +800,12 @@ def _public_pending() -> str | None:
 _DECISIONS = {"rewrite_reference": (_REFERENCE,)}
 
 
+def _content_row(plan):
+    """The content owner's row (the source-intelligence owner follows it)."""
+    (row,) = [row for row in plan["steps"] if row["owner"] == "content"]
+    return row
+
+
 def assert_effects_published(case, root, effects):
     """Every bound content effect's post-image is the live file's bytes."""
     import hashlib
@@ -894,8 +900,8 @@ class LegacyRootComposerJourneyTests(_Journey):
                 self.root, _DECISIONS, steps=steps, content=content_decisions()
             )
         self.assertTrue(plan["applicable"], plan["blockers"])
-        self.assertEqual(plan["steps"][-1]["owner"], "content")
-        self.assertTrue(plan["steps"][-1]["effects"])
+        self.assertEqual(_content_row(plan)["owner"], "content")
+        self.assertTrue(_content_row(plan)["effects"])
         return plan
 
     def apply(self, plan, steps):
@@ -914,8 +920,11 @@ class LegacyRootComposerJourneyTests(_Journey):
     def test_default_steps_register_content_last(self):
         from literate_ai.adapters import project_layout_update as composer
 
-        self.assertEqual(composer.default_steps()[-1].name, "content")
-        self.assertTrue(composer.default_steps()[-1].successor)
+        names = [step.name for step in composer.default_steps()]
+        # C2: the source-intelligence owner follows content (it indexes the
+        # final tree); content is the last TREE-writing step.
+        self.assertEqual(names[-2:], ["content", "source intelligence"])
+        self.assertTrue(composer.default_steps()[-2].successor)
 
     def test_one_envelope_contains_and_merges(self):
         steps = self.steps(validator=lambda root: None)
@@ -923,7 +932,7 @@ class LegacyRootComposerJourneyTests(_Journey):
         result = self.apply(plan, steps)
         self.assertEqual(result["status"], "applied", result)
         self.assertIn("content", result["archived"])
-        assert_effects_published(self, self.root, plan["steps"][-1]["effects"])
+        assert_effects_published(self, self.root, _content_row(plan)["effects"])
         self.assert_merged_and_moved()
 
     def test_validation_failure_compensates_every_step_exactly(self):
@@ -946,12 +955,12 @@ _NOTE = b"\nLocal operator note.\n"
 
 def _registered(step):
     """Every REGISTERED real owner in ``default_steps()`` order, with the
-    given content step last (renewal is unregistered: PENDING_OWNERS)."""
+    given content step in its slot (before source intelligence)."""
     from literate_ai.adapters import project_layout_update as composer
 
-    return (
-        *(item for item in composer.default_steps() if item.name != "content"),
-        step,
+    registered = composer.default_steps()
+    return tuple(
+        step if item.name == "content" else item for item in registered
     )
 
 
@@ -1363,7 +1372,7 @@ class LocalEditCompositeJourneyTests(_LocalEdit):
         self.assertEqual(
             plan["local_edit_dispositions"][self.EDITED]["disposition"], disposition
         )
-        content = plan["steps"][-1]
+        content = _content_row(plan)
         self.assertEqual(
             plan["local_edit_dispositions"][self.EDITED]["plan_identity"],
             content["plan_identity"],
@@ -1452,7 +1461,7 @@ class LocalEditCompositeJourneyTests(_LocalEdit):
 
         plan, steps = self.plan(self.step(validator=lambda root: None))
         self.assertTrue(plan["applicable"], plan["blockers"])
-        content = plan["steps"][-1]
+        content = _content_row(plan)
         before_content = [s.name for s in steps][-2]
         drift = b"\nDrift after the framework move.\n"
         seen = {}
@@ -1554,7 +1563,7 @@ class LegacyRootUpdateJourneyTests(_Journey):
         self.assertEqual(code, 0, value)
         plan = value["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
-        self.assertEqual(plan["steps"][-1]["owner"], "content")
+        self.assertEqual(_content_row(plan)["owner"], "content")
         return value["update_plan_identity"]
 
     def test_public_update_contains_and_merges_in_one_envelope(self):
@@ -2232,7 +2241,7 @@ class SourceIntelligenceGateTests(_Parent):
             ["test receipt", "documentation authority"],
         )
         self.assertEqual(rows[2:], [_CONTENT_PENDING])
-        self.assertEqual(plan["steps"][-1]["pending_qualification"], [_CONTENT_PENDING])
+        self.assertEqual(_content_row(plan)["pending_qualification"], [_CONTENT_PENDING])
 
 
 _STAMP = "2026-11-30T12:00:00+00:00"
@@ -2448,7 +2457,7 @@ class ParentComposerJourneyTests(_Parent):
         merged = (self.root / _PARENT_FLAVOR).read_bytes()
         self.assertIn(b"# Parent", merged)
         self.assertTrue(merged.endswith(b"Local policy\n"))
-        assert_effects_published(self, self.root, plan["steps"][-1]["effects"])
+        assert_effects_published(self, self.root, _content_row(plan)["effects"])
 
     def test_another_instant_is_plan_stale_before_any_write(self):
         """The composer's whole-plan comparison refuses another instant before
@@ -2503,7 +2512,7 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         self.assertEqual(code, 0, value)
         plan = value["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
-        self.assertEqual(plan["steps"][-1]["owner"], "content")
+        self.assertEqual(_content_row(plan)["owner"], "content")
         return value["update_plan_identity"], value["provenance_time"]
 
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):

@@ -1278,7 +1278,12 @@ def _require_framework_git_boundary(root: Path, directory: Path) -> None:
 # the EXPECTED content step identity's canonical journal coordinates and
 # decodes them with its one canonical decoder; unrelated history is never
 # admitted.
-_SUCCESSOR_OWNERS = frozenset({"catalog", "content", "finalization", "framework"})
+# C2: the source-intelligence owner's ``admit_source_index_residue`` (same
+# contract: expected identity only, canonical intent, exact membership and
+# recorded nodes, rolled back).
+_SUCCESSOR_OWNERS = frozenset(
+    {"catalog", "content", "finalization", "framework", "source intelligence"}
+)
 
 
 def _residue_delegates():
@@ -1291,6 +1296,9 @@ def _residue_delegates():
     from literate_ai.adapters.project_layout_framework_transaction import (
         admit_framework_residue,
     )
+    from literate_ai.adapters.project_layout_source_intelligence_step import (
+        admit_source_index_residue,
+    )
     from literate_ai.adapters.project_update_journal import (
         admit_content_step_residue,
     )
@@ -1300,6 +1308,7 @@ def _residue_delegates():
         "content": admit_content_step_residue,
         "finalization": admit_finalization_residue,
         "framework": admit_framework_residue,
+        "source intelligence": admit_source_index_residue,
     }
 
 
