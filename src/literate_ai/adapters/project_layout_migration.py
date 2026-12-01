@@ -230,9 +230,58 @@ def layout_coordination(root: Path) -> LayoutCoordination:
     return LayoutCoordination(root, container, container / _ROOT_JOURNAL, scope)
 
 
+def publish_witnessed_directory(path: Path) -> dict:
+    """Create ONE directory at ``path`` (under a SHARED parent such as the
+    project root) with a creating witness, and return its witness row
+    ``{kind, node: [dev, ino, permission bits], security}``.
+
+    Core-16 (Codex: "absent then captured" is not creation proof): the node
+    is created as a private top stage by core-15's ``create_witnessed_stage``
+    (held, bound parent; name-filtered kernel creation events; identity and
+    security read from the CREATING descriptor), then published to ``path``
+    with the exclusive no-replace mover bound to that witnessed node. An
+    occupied ``path`` refuses typed and the stage is preserved; the published
+    node must still be that empty node with that security."""
+    from literate_ai.adapters.project_layout_filesystem import create_witnessed_stage
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    path = Path(path)
+    stage = create_witnessed_stage(path.parent, ".stage-")
+    parent = directory_node(path.parent)
+    try:
+        publish_directory_between_owned_parents_exclusive(
+            stage.path,
+            path,
+            expected_source=tuple(stage.node),
+            expected_source_parent=parent,
+            expected_destination_parent=parent,
+        )
+    except (FileExistsError, ValueError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict",
+            f"{path.name} appeared or changed while this owner created it; the "
+            "witnessed stage is preserved",
+        ) from exc
+    _flush(path.parent)
+    published = directory_node(path)
+    if (
+        published[:2] != tuple(stage.node[:2])
+        or os.listdir(path)
+        or native_security_identity(path) != stage.security
+    ):
+        _fail("recovery_conflict", f"{path.name} changed after its creation")
+    return {
+        "kind": "directory",
+        "node": [published[0], published[1], stat.S_IMODE(published[2])],
+        "security": stage.security,
+    }
+
+
 def _claim_container(
     coordination: LayoutCoordination, expected: str | None = None
-) -> None:
+) -> dict | None:
     """Create the project-scoped container exclusively, or admit an owned one.
 
     An existing container is admitted only when it is a safe, private
@@ -242,17 +291,18 @@ def _claim_container(
     envelope, refuses: a name prefix never establishes ownership.
     """
     if not coordination.project_scoped:
-        return
+        return None
     container = coordination.container
-    try:
-        os.mkdir(container, 0o700)
-        _flush(container.parent)
-    except FileExistsError:
+    if os.path.lexists(container):
         _require_owned_container(coordination, expected)
-        return
+        return None
+    # Core-16: created with a creating witness (never "absent, then
+    # captured"); the row is that witness, returned to the caller.
+    witness = publish_witnessed_directory(container)
     # A fresh container is admitted by the same platform-native decision: on
     # Windows mkdir's mode sets no DACL, so the inherited descriptor decides.
     _require_private_coordination(container)
+    return witness
 
 
 def _nt_current_user_sid() -> str:  # pragma: no cover - native Windows only
@@ -1748,6 +1798,131 @@ def _lock_custody(
     }
 
 
+def _read_lock_custody(journal: Path, root: Path, plan: dict) -> dict | None:
+    """This journal's own lock custody record, decoded and bound to project
+    and plan; ``None`` when the journal never wrote one (a crash before
+    placement completed)."""
+    path = journal / LOCK_CUSTODY
+    if not os.path.lexists(path):
+        return None
+    try:
+        value = json.loads(_file(path)[1])
+        rows = value["rows"]
+        if (
+            value["schema"] != LOCK_CUSTODY_SCHEMA
+            or value["project"] != str(root)
+            or value["plan_identity"] != plan["plan_identity"]
+            or type(rows) is not dict
+            or not set(rows) <= lock_custody_coordinates(root, plan)
+            or any(
+                type(row) is not dict
+                or row.get("kind") not in {"file", "directory"}
+                or type(row.get("node")) is not list
+                or len(row["node"]) != 3
+                or not all(type(item) is int for item in row["node"])
+                or type(row.get("security")) is not dict
+                for row in rows.values()
+            )
+        ):
+            raise ValueError("lock custody does not bind this journal")
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the lock custody record is invalid"
+        ) from exc
+    return value
+
+
+def _require_preexisting_root_locks(root: Path, journal: Path, plan: dict) -> None:
+    """Core-16: never let the rollback's reservation CREATE a replacement for a
+    ROOT lock coordinate that existed before this migration.
+
+    The apply-time custody records exactly the root coordinates the apply's
+    reservation created (F3). Every OTHER root coordinate in the closed set
+    therefore existed before the apply; its original node must be back at its
+    coordinate (the output/config owner restores what it retired) before the
+    rollback reserves it. A missing one refuses typed before any write."""
+    custody = _read_lock_custody(journal, root, plan)
+    if custody is None:
+        return
+    for relative in sorted(lock_custody_coordinates(root, plan)):
+        if relative.startswith("litai/") or relative in custody["rows"]:
+            continue
+        if not os.path.lexists(root / relative):
+            _fail(
+                "recovery_conflict",
+                f"the pre-existing lock coordinate {relative} is missing; the "
+                "rollback refuses to create a replacement node",
+            )
+
+
+def compensated_lock_coordinates(root: Path, expected: str) -> list[dict]:
+    """The ROOT lock coordinates a ROLLED-BACK migration of plan ``expected``
+    created and left in place (G8 retained coordination, design §7.3).
+
+    Each row is reported only on its creating witness: the rolled-back
+    journal's own ``lock-custody.json`` row (created by that apply's
+    reservation, recorded with native node and security while held), and only
+    while the live coordinate IS that node with that security. A replaced,
+    changed or pre-existing coordinate is never reported."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    root = Path(root).absolute()
+    coordination = layout_coordination(root)
+    container = coordination.container
+    if not os.path.lexists(container):
+        return []
+    prefix = coordination.rolled_back(0).name.removesuffix("0")
+    rows = []
+    for name in sorted(os.listdir(container)):
+        if not name.startswith(prefix):
+            continue
+        journal = container / name
+        try:
+            require_safe_directory(journal)
+            if str(journal.lstat().st_ino) != name.removeprefix(prefix):
+                continue
+            _, intent = _load_journal(coordination, expected, journal)
+            if (
+                intent["plan"]["project"] != str(root)
+                or _file(journal / "rolled-back")[1] != b"rolled back\n"
+            ):
+                continue
+        except (ProjectLayoutPlanError, OSError, ValueError):
+            continue  # another plan's (or foreign) journal: not this witness
+        custody = _read_lock_custody(journal, root, intent["plan"])
+        if custody is None:
+            continue
+        for relative, row in sorted(custody["rows"].items()):
+            if relative.startswith("litai/"):
+                continue
+            path = root / relative
+            if not os.path.lexists(path):
+                continue
+            node = path.lstat()
+            kind = "directory" if stat.S_ISDIR(node.st_mode) else "file"
+            if (
+                stat.S_ISLNK(node.st_mode)
+                or kind != row["kind"]
+                or [node.st_dev, node.st_ino, stat.S_IMODE(node.st_mode)]
+                != row["node"]
+                or native_security_identity(path) != row["security"]
+            ):
+                continue
+            rows.append(
+                {
+                    "path": relative,
+                    "kind": kind,
+                    "node": list(row["node"]),
+                    "security": row["security"],
+                    "owner": "metadata",
+                    "witness": str(journal / LOCK_CUSTODY),
+                }
+            )
+    return rows
+
+
 def _held_witness(path: Path, descriptor: int) -> os.stat_result:
     """The held descriptor's fstat, refused unless the named path still IS
     that node (native file ID on Windows, (dev, ino) on POSIX)."""
@@ -1903,6 +2078,7 @@ def _rollback(
     if list(directory_node(current)) != intent["future_node"]:
         _fail("recovery_conflict", "contained directory has foreign custody")
     _inspect(root, current, files, successors=True, journals=journals)
+    _require_preexisting_root_locks(root, directory, plan)
     with _reserve(root, current) as reservation:
         _inspect(root, current, files, successors=True, journals=journals)
         for path, item in files.items():

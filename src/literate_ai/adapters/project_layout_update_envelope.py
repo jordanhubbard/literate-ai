@@ -127,6 +127,63 @@ def _pending_rows_valid(rows) -> bool:
     )
 
 
+def _security_valid(value, mode: int) -> bool:
+    """The native security identity schema (POSIX or NT), nothing else."""
+    if type(value) is not dict:
+        return False
+    if value.get("kind") == "posix":
+        acl = value.get("acl")
+        return (
+            set(value) == {"kind", "mode", "uid", "gid", "acl"}
+            and all(type(value[key]) is int for key in ("mode", "uid", "gid"))
+            and value["mode"] == mode
+            and type(acl) is dict
+            and all(
+                type(name) is str and (item is None or type(item) is str)
+                for name, item in acl.items()
+            )
+        )
+    return (
+        value.get("kind") == "nt"
+        and set(value) == {"kind", "owner", "group", "control", "dacl"}
+        and all(type(value[key]) is str for key in ("owner", "group"))
+        and type(value["control"]) is int
+        and (value["dacl"] is None or type(value["dacl"]) is str)
+    )
+
+
+def _created_rows_valid(rows, project: str) -> bool:
+    """Core-16 ``created_coordination``: CLOSED roles only. The keys must be
+    the composer's own creatable coordinates for THIS project (its root
+    L2-legacy lifecycle coordinate and the project-scoped container) with
+    their fixed kinds; each row is ``{kind, node: [dev, ino, permission
+    bits], security}`` with the native security schema whose mode equals the
+    node's. Any other (application, pre-existing or forged) path refuses."""
+    import hashlib
+
+    if type(rows) is not dict:
+        return False
+    digest = hashlib.sha256(project.encode("utf-8")).hexdigest()
+    roles = {
+        ".litai-locks": "directory",
+        f".litai-locks/{digest}": "directory",
+        f".litai-locks/{digest}/lifecycle.lock": "file",
+        ".literate-layout-migration": "directory",
+    }
+    return all(
+        type(path) is str
+        and roles.get(path) is not None
+        and type(row) is dict
+        and set(row) == {"kind", "node", "security"}
+        and row["kind"] == roles[path]
+        and type(row["node"]) is list
+        and len(row["node"]) == 3
+        and all(type(item) is int for item in row["node"])
+        and _security_valid(row["security"], row["node"][2])
+        for path, row in rows.items()
+    )
+
+
 def _validated(directory: Path, root: Path) -> dict:
     """The ONE envelope decoder, for live and archived coordinates alike.
 
@@ -163,6 +220,9 @@ def _validated(directory: Path, root: Path) -> dict:
                 or not isinstance(node, list)
                 or not all(isinstance(item, int) for item in node)
                 for name, node in value.get("lock_directories", {}).items()
+            )
+            or not _created_rows_valid(
+                value.get("created_coordination", {}), str(root)
             )
             or not isinstance(steps, list)
             or any(
