@@ -768,8 +768,27 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             finally:
                 seen.append(("owner-exit", None))
 
+        def bounded(label, original_owner):
+            # The archive / recovery owners run OUTSIDE apply with their OWN
+            # fresh finite budget: their interval is recorded explicitly so
+            # their reads are never confused with the apply owner's.
+            def wrapped(*arguments, **options):
+                seen.append((f"{label}-enter", None))
+                try:
+                    return original_owner(*arguments, **options)
+                finally:
+                    seen.append((f"{label}-exit", None))
+
+            return wrapped
+
         stack = ExitStack()
         stack.enter_context(patch.object(si, "apply_source_intelligence", owner))
+        stack.enter_context(
+            patch.object(si, "archive_source_intelligence", bounded("archive", si.archive_source_intelligence))
+        )
+        stack.enter_context(
+            patch.object(si, "recover_source_intelligence", bounded("recover", si.recover_source_intelligence))
+        )
         stack.enter_context(patch.object(binding, "derive_case_c", derive))
         stack.enter_context(patch.object(binding, "seal_binding", seal))
         stack.enter_context(patch.object(binding, "read_finite", read))
@@ -801,7 +820,23 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         self.assertTrue(
             {"derive", "seal", "read", "step-read", "run", "support"} <= {n for n, _d in inside}
         )
-        self.assertEqual([n for n, _d in seen[end + 1 :]], [])
+        # AFTER apply: only the archive owner's interval, whose reads (its
+        # own journal records) carry ONE fresh, unexpired budget of its own,
+        # never the apply budget. Nothing runs outside a recorded interval.
+        after = seen[end + 1 :]
+        names_after = [n for n, _d in after]
+        self.assertEqual(names_after[:1], ["archive-enter"], names_after)
+        self.assertEqual(names_after.count("archive-enter"), 1)
+        self.assertEqual(names_after[-1], "archive-exit")
+        archive_reads = after[1:-1]
+        self.assertTrue(archive_reads)
+        self.assertEqual({n for n, _d in archive_reads}, {"step-read"})
+        budgets = {id(d) for _n, d in archive_reads}
+        self.assertEqual(len(budgets), 1)
+        archive_budget = archive_reads[0][1]
+        self.assertIsNot(archive_budget, original)
+        self.assertFalse(archive_budget.expired())
+        self.assertEqual(archive_budget.seconds, si._RECOVERY_SECONDS)
         self.assertEqual({n for n, _d in seen[:start]} - {"derive", "read", "step-read"}, set())
 
     def test_expiry_during_the_applied_binding_is_typed_with_no_later_effect(self):
@@ -855,6 +890,19 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         # read, no support probe, no seal, no provider, no journal and no
         # publication follow.
         self.assertEqual(names[start + 1 : end], ["derive"])
+        # After the failed apply, any step read belongs to a recorded
+        # recovery/archive interval with its OWN fresh budget, never the
+        # expired apply budget.
+        depth = 0
+        for name, budget in seen[end + 1 :]:
+            if name.endswith("-enter"):
+                depth += 1
+            elif name.endswith("-exit"):
+                depth -= 1
+            else:
+                self.assertGreater(depth, 0, name)
+                self.assertIsNot(budget, derives[1])
+                self.assertFalse(budget.expired())
         self.assertIs(seen[start + 1][1], derives[1])
         self.assertFalse((self.root / "litai" / "codegraph.db").exists())
         self.assertEqual(snapshots.get(si.OWNER), None)
